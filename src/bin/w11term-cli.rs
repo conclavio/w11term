@@ -81,6 +81,7 @@ struct Invocation {
 enum SuccessCheck {
     Command,
     TextMatch,
+    TimedTextMatch,
     SshGroup,
     OomEvidence,
     DockerUsageRepeat,
@@ -1008,6 +1009,9 @@ fn cli_exit_code(reply: &Reply, success_check: Option<SuccessCheck>) -> ExitCode
     let Some(result) = reply.result.as_ref() else {
         return ExitCode::FAILURE;
     };
+    if success_check == SuccessCheck::TimedTextMatch {
+        return compare_command_output::timed_exit(result);
+    }
     if success_check == SuccessCheck::TextMatch {
         return match result["matches"].as_bool() {
             Some(true) => ExitCode::SUCCESS,

@@ -4571,6 +4571,37 @@ async fn native_ssh_history_displays_timing_and_sorts_slowest_first() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "checks a measured slowdown with identical SSH output and exit status"]
+async fn native_history_checks_command_duration_limits() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("fixture-root"),
+        remote.path().to_str().unwrap(),
+    )
+    .unwrap();
+    fs::write(remote.path().join("hold-shell-output"), []).unwrap();
+    fs::write(
+        remote.path().join("copy-history.vt"),
+        concat!(
+            "\x1b]133;D;9\x07",
+            "\x1b]133;A\x07$ \x1b]133;B\x07timing run\r\n\x1b]133;C\x07timing-started\r\n\x1b]133;D;0\x07",
+            "timing-held\r\n",
+            "\x1b]133;A\x07$ \x1b]133;B\x07timing run\r\n\x1b]133;C\x07timing-started\r\n",
+        ),
+    ).unwrap();
+    fs::write(
+        remote.path().join("deferred-output.vt"),
+        b"\x1b]133;D;0\x07timing-ready\r\n",
+    )
+    .unwrap();
+    drive_mixed_gui("duration-check-ui.ps1", &ssh, state.path());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "compares retained outputs across native SSH panes and exports the full changes"]
 async fn native_history_compares_and_exports_two_shell_captures() {
     let state = tempfile::tempdir().unwrap();

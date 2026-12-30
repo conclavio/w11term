@@ -7,9 +7,27 @@ pub(super) const VERB: &str = "compare-command-output";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] compare-command-output --pane ID --connection-generation N --id ID ",
     "(--previous | --previous-success | --against-id ID [--against-pane ID --against-connection-generation N] | --against-comparison PATH --side before|after | --against-file PATH [--expect-exit-code N]) ",
-    "[--ignore-line-endings] [--ignore-timestamps] [--output-only] [--save-comparison PATH] [--require-match]\n",
+    "[--ignore-line-endings] [--ignore-timestamps] [--output-only] [--save-comparison PATH] [--require-match] [--max-duration-increase-ms N]\n",
+    "A duration limit implies --require-match. Missing timing exits 1. A change beyond the inclusive limit exits 2.\n",
     "Compare retained or saved captures without printing their contents. With --require-match a difference exits 2. Use --output-only to ignore exit codes. For a text file choose --output-only or --expect-exit-code N."
 );
+
+pub(super) fn duration_limit(input: &str) -> Result<u64> {
+    input
+        .parse()
+        .context("--max-duration-increase-ms requires a nonnegative integer")
+}
+
+pub(super) fn timed_exit(result: &serde_json::Value) -> ExitCode {
+    match (
+        result["duration_check"]["outcome"].as_str(),
+        result["matches"].as_bool(),
+    ) {
+        (Some("passed"), Some(true)) => ExitCode::SUCCESS,
+        (Some("passed" | "exceeded"), Some(false)) => ExitCode::from(2),
+        _ => ExitCode::FAILURE,
+    }
+}
 
 pub(super) fn parse(
     mut pid: Option<u32>,
@@ -31,6 +49,7 @@ pub(super) fn parse(
     let mut ignore_timestamps = false;
     let mut save_comparison = None;
     let mut require_match = false;
+    let mut max_duration_increase_ms = None;
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
@@ -85,6 +104,9 @@ pub(super) fn parse(
                 save_comparison = Some(std::path::absolute(value()?)?);
             }
             "--require-match" if !require_match => require_match = true,
+            "--max-duration-increase-ms" if max_duration_increase_ms.is_none() => {
+                max_duration_increase_ms = Some(duration_limit(&value()?)?);
+            }
             _ => bail!("unexpected or repeated {VERB} option {arg}"),
         }
     }
@@ -117,6 +139,10 @@ pub(super) fn parse(
         "--against-pane and --against-connection-generation require --against-id"
     );
     let against = if let Some(path) = file {
+        ensure!(
+            max_duration_increase_ms.is_none(),
+            "A local text file has no command duration"
+        );
         ensure!(
             output_only != expected_exit_code.is_some(),
             "For a file reference choose either --output-only or --expect-exit-code"
@@ -158,10 +184,15 @@ pub(super) fn parse(
             ignore_line_endings,
             ignore_timestamps,
             output_only,
+            max_duration_increase_ms,
             save_comparison,
         }),
     );
-    invocation.success_check = require_match.then_some(SuccessCheck::TextMatch);
+    invocation.success_check = if max_duration_increase_ms.is_some() {
+        Some(SuccessCheck::TimedTextMatch)
+    } else {
+        require_match.then_some(SuccessCheck::TextMatch)
+    };
     Ok(invocation)
 }
 
@@ -175,6 +206,38 @@ mod tests {
                 .split_whitespace()
                 .map(String::from),
         )
+    }
+
+    #[test]
+    fn command_time_limit_is_explicit_and_requires_a_checked_reply() {
+        let ordinary = call("--previous").unwrap();
+        assert!(
+            serde_json::to_value(ordinary.request)
+                .unwrap()
+                .get("max_duration_increase_ms")
+                .is_none()
+        );
+        let timed =
+            call("--previous --max-duration-increase-ms 0 --require-match --output-only").unwrap();
+        assert_eq!(timed.success_check, Some(SuccessCheck::TimedTextMatch));
+        let value = serde_json::to_value(timed.request).unwrap();
+        assert_eq!(value["max_duration_increase_ms"], 0);
+        assert!(serde_json::from_value::<Request>(value).is_ok());
+        for tail in [
+            "--previous --max-duration-increase-ms",
+            "--previous --max-duration-increase-ms -1",
+            "--previous --max-duration-increase-ms 1.5",
+            "--previous --max-duration-increase-ms 18446744073709551616",
+            "--previous --max-duration-increase-ms 3 --max-duration-increase-ms 6",
+            "--against-file x --output-only --max-duration-increase-ms 0",
+        ] {
+            assert!(call(tail).is_err(), "{tail}");
+        }
+        let reply = Reply::from_result(Ok(serde_json::json!({"matches":true})));
+        assert_eq!(
+            cli_exit_code(&reply, timed.success_check),
+            ExitCode::FAILURE
+        );
     }
 
     #[test]

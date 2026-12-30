@@ -743,6 +743,76 @@ fn offline_command_comparison_keeps_signed_durations_out_of_match_status() {
 }
 
 #[test]
+fn offline_command_duration_limits_are_inclusive_and_keep_independent_failures() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let file = dir.join("runs.w11diff");
+    let mut pair = json!({
+        "format":"w11term-pane-comparison", "version":1,
+        "before":{"label":"private reference","text":"same"},
+        "after":{"label":"private selected","text":"same"},
+        "command_exit_codes":[0,0],
+    });
+    let check = [
+        "check-file-comparison",
+        "runs.w11diff",
+        "--max-duration-increase-ms",
+    ];
+    for (times, limit, increase, expected, code) in [
+        (json!([100, 110]), "10", json!(10), "passed", 0),
+        (json!([100, 110]), "9", json!(10), "exceeded", 2),
+        (json!([100, 50]), "0", json!(0), "passed", 0),
+        (json!([0, 0]), "0", json!(0), "passed", 0),
+        (json!([0, 1]), "0", json!(1), "exceeded", 2),
+        (json!([null, 0]), "99", Value::Null, "inconclusive", 1),
+        (json!([100, null]), "0", Value::Null, "inconclusive", 1),
+    ] {
+        pair["command_durations_ms"] = times;
+        fs::write(&file, pair.to_string()).unwrap();
+        let result = comparison(dir, &[&check[..], &[limit]].concat(), code);
+        assert_eq!(result["matches"], code == 0);
+        assert_eq!(result["output_matches"], true);
+        assert!(result["first_difference"].is_null());
+        assert_eq!(
+            result["duration_check"],
+            json!({
+                "maximum_increase_ms": limit.parse::<u64>().unwrap(),
+                "increase_ms": increase, "outcome": expected,
+            })
+        );
+    }
+    pair["command_durations_ms"] = json!([0, 1]);
+    pair["command_exit_codes"] = json!([0, 7]);
+    fs::write(&file, pair.to_string()).unwrap();
+    let run = |options: &[&str], code| comparison(dir, &[&check[..], options].concat(), code);
+    assert_eq!(run(&["1"], 2)["duration_check"]["outcome"], "passed");
+    assert_eq!(
+        run(&["1", "--output-only"], 0)["exit_codes_compared"],
+        false
+    );
+    assert_eq!(
+        run(&["0", "--output-only"], 2)["duration_check"]["outcome"],
+        "exceeded"
+    );
+    pair["after"]["text"] = json!("changed");
+    fs::write(&file, pair.to_string()).unwrap();
+    assert_eq!(
+        run(&["1", "--output-only", "--require-match"], 2)["output_matches"],
+        false
+    );
+    for flags in [
+        &[][..],
+        &["-1"],
+        &["1.5"],
+        &["0", "--max-duration-increase-ms", "1"],
+    ] {
+        let raw = text_command(dir, &[&check[..], flags].concat());
+        assert_eq!(raw.status.code(), Some(1));
+        assert!(raw.stdout.is_empty());
+    }
+}
+
+#[test]
 fn offline_command_comparison_rejects_invalid_durations() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();
