@@ -105,13 +105,8 @@ impl Rule {
         total: Option<u8>,
         cores: &[(u32, Option<u8>)],
     ) -> Option<Hit> {
-        let memory = &current.memory;
         let percentage = match self.metric {
-            Metric::Cpu => total,
             Metric::Core => return self.busiest(cores),
-            Metric::Ram => MemoryUsage::new(memory).ram,
-            Metric::Swap => MemoryUsage::new(memory).swap,
-            Metric::Root => current.root_used_percent(),
             Metric::Pressure(series) => return self.pressure(series, &current.pressure),
             // The history and the journal link retain older incidents. Only a
             // change between these two comparable probes should stop sampling.
@@ -120,8 +115,39 @@ impl Rule {
                 let kills = current.oom_kill_delta(before)?;
                 return (kills > 0).then_some(Hit::Oom { count: kills });
             }
+            _ => self.gauge(current, total),
         };
         self.percentage(percentage, None)
+    }
+
+    fn gauge(self, current: &Snapshot, total: Option<u8>) -> Option<u8> {
+        match self.metric {
+            Metric::Cpu => total,
+            Metric::Ram => MemoryUsage::new(&current.memory).ram,
+            Metric::Swap => MemoryUsage::new(&current.memory).swap,
+            Metric::Root => current.root_used_percent(),
+            _ => None,
+        }
+    }
+
+    /// Missing counters are not evidence that an incident is over. A single
+    /// hot core triggers a watch, but all cores must be measured to clear it.
+    pub fn below_limit(
+        self,
+        current: &Snapshot,
+        total: Option<u8>,
+        cores: &[(u32, Option<u8>)],
+    ) -> bool {
+        let below = |value: u8| u16::from(value) * 100 < self.limit_bp;
+        match self.metric {
+            Metric::Core => {
+                !cores.is_empty() && cores.iter().all(|(_, value)| value.is_some_and(below))
+            }
+            Metric::Pressure(series) => series
+                .ten_second_basis_points(&current.pressure)
+                .is_some_and(|value| value < self.limit_bp),
+            _ => self.gauge(current, total).is_some_and(below),
+        }
     }
 
     fn pressure(self, series: PressureSeries, data: &PressureStalls) -> Option<Hit> {
@@ -251,6 +277,34 @@ impl Target {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_needs_a_measured_value_strictly_below_the_original_limit() {
+        let mut sample = sample_at(10);
+        let core = Rule {
+            metric: Metric::Core,
+            limit_bp: 9000,
+        };
+        assert!(!core.below_limit(&sample, Some(1), &[]));
+        for second in [None, Some(90), Some(91)] {
+            assert!(!core.below_limit(&sample, Some(1), &[(0, Some(1)), (1, second)]));
+        }
+        assert!(core.below_limit(&sample, None, &[(0, Some(1)), (1, Some(89))]));
+        let psi = Rule {
+            metric: Metric::Pressure(PressureSeries::IoFull),
+            limit_bp: 50,
+        };
+        assert!(!psi.below_limit(&sample, None, &[]));
+        sample.pressure.io.full = Some([0.50, 0., 0.]);
+        assert!(!psi.below_limit(&sample, None, &[]));
+        sample.pressure.io.full = Some([0.49, 0., 0.]);
+        assert!(psi.below_limit(&sample, None, &[]));
+        let swap = Rule {
+            metric: Metric::Swap,
+            limit_bp: 7500,
+        };
+        assert!(!swap.below_limit(&sample, None, &[]));
+    }
 
     #[test]
     fn consecutive_gauges_restart_on_miss_missing_boot_change_duplicate_and_gap() {

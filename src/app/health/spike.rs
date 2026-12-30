@@ -53,9 +53,14 @@ fn label(metric: Metric) -> String {
     .into()
 }
 
-fn waiting_label(rule: Rule, streak: Streak, reading: Option<&Reading>) -> String {
-    let mut label = format!("Watching · {}", description(rule));
-    if streak.required() > 1 {
+fn waiting_label(rule: Rule, options: WatchOptions, reading: Option<&Reading>) -> String {
+    let mut label = match options.phase {
+        Phase::Baseline => format!("Taking a fresh baseline · {}", description(rule, "≥")),
+        Phase::Recovery => format!("Waiting for recovery · {}", description(rule, "<")),
+        Phase::Watching => format!("Watching · {}", description(rule, "≥")),
+    };
+    let streak = options.streak;
+    if matches!(options.phase, Phase::Watching) && streak.required() > 1 {
         label.push_str(&format!(
             " · {}/{} in a row",
             streak.matched(),
@@ -71,23 +76,61 @@ fn waiting_label(rule: Rule, streak: Streak, reading: Option<&Reading>) -> Strin
     label
 }
 
-fn description(rule: Rule) -> String {
+fn description(rule: Rule, comparison: &str) -> String {
     match rule.metric {
         Metric::Oom => label(rule.metric),
         Metric::Pressure(series) => format!(
-            "{} · 10 s ≥ {}%",
+            "{} · 10 s {comparison} {}%",
             series.label(),
             f64::from(rule.limit_bp) / 100.
         ),
-        _ => format!("{} ≥ {}%", label(rule.metric), rule.limit_bp / 100),
+        _ => format!(
+            "{} {comparison} {}%",
+            label(rule.metric),
+            rule.limit_bp / 100
+        ),
     }
 }
 
 #[derive(Clone, Copy, Default)]
+enum Phase {
+    #[default]
+    Watching,
+    Baseline,
+    Recovery,
+}
+
+#[derive(Clone, Copy, Default)]
 pub(super) struct WatchOptions {
+    phase: Phase,
     across_tabs: bool,
     processes: bool,
     streak: Streak,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Trigger {
+    pub(super) hit: Hit,
+    pub(super) rule: Rule,
+    pub(super) options: WatchOptions,
+}
+
+impl Trigger {
+    fn can_rearm(self, recent: &recent::Connections) -> bool {
+        !self.options.across_tabs || recent.has_watch_slot()
+    }
+
+    fn rearm(self) -> Watch {
+        let mut options = self.options;
+        options.streak.reset();
+        // Do not attribute CPU usage or OOM kills from the paused interval
+        // to a watch the user has just started.
+        options.phase = match self.rule.metric {
+            Metric::Cpu | Metric::Core | Metric::Oom => Phase::Baseline,
+            _ => Phase::Recovery,
+        };
+        Watch::Waiting(self.rule, options)
+    }
 }
 
 #[derive(Default)]
@@ -96,7 +139,7 @@ pub(super) enum Watch {
     Off,
     Editing(Rule, WatchOptions),
     Waiting(Rule, WatchOptions),
-    Held(Hit),
+    Held(Trigger),
 }
 
 #[derive(Clone, Copy)]
@@ -125,18 +168,12 @@ impl Watch {
     }
 
     pub(super) fn background_label(&self, reading: Option<&Reading>) -> Option<String> {
-        let Self::Waiting(
-            rule,
-            WatchOptions {
-                across_tabs: true,
-                streak,
-                ..
-            },
-        ) = *self
-        else {
+        let Self::Waiting(rule, options) = *self else {
             return None;
         };
-        Some(waiting_label(rule, streak, reading))
+        options
+            .across_tabs
+            .then(|| waiting_label(rule, options, reading))
     }
 
     pub(super) fn reset_progress(&mut self) {
@@ -158,6 +195,7 @@ impl Watch {
             }
             (Self::Waiting(rule, options), Edit::Open) => {
                 options.streak.reset();
+                options.phase = Phase::Watching;
                 *self = Self::Editing(*rule, *options);
             }
             (Self::Editing(_, options), Edit::AcrossTabs(value)) => options.across_tabs = value,
@@ -200,10 +238,27 @@ impl Watch {
         }
     }
 
-    pub(super) fn observe(&mut self, reading: &Reading) -> Option<Hit> {
+    pub(super) fn observe(&mut self, reading: &Reading) -> Option<Trigger> {
         let Self::Waiting(rule, options) = self else {
             return None;
         };
+        match options.phase {
+            Phase::Baseline => {
+                options.phase = if rule.metric == Metric::Oom {
+                    Phase::Watching
+                } else {
+                    Phase::Recovery
+                };
+                return None;
+            }
+            Phase::Recovery => {
+                if rule.below_limit(&reading.snapshot, reading.cpu, &reading.core_usage) {
+                    options.phase = Phase::Watching;
+                }
+                return None;
+            }
+            Phase::Watching => {}
+        }
         let hit = options.streak.observe(
             *rule,
             &reading.snapshot,
@@ -211,12 +266,29 @@ impl Watch {
             reading.cpu,
             &reading.core_usage,
         )?;
-        *self = Self::Held(hit);
-        Some(hit)
+        let trigger = Trigger {
+            hit,
+            rule: *rule,
+            options: *options,
+        };
+        *self = Self::Held(trigger);
+        Some(trigger)
     }
 }
 
 impl Panel {
+    fn rearm_spike(&mut self) {
+        if let Watch::Held(trigger) = self.spike
+            && trigger.can_rearm(&self.recent)
+            && self.sampling.paused()
+        {
+            let previous = self.process_scope();
+            self.spike = trigger.rearm();
+            self.set_sampling_paused(false);
+            self.adjust_process_sampling(previous);
+        }
+    }
+
     pub(super) fn edit_spike(&mut self, edit: Edit) {
         let previous = self.process_scope();
         self.spike.edit(edit);
@@ -240,13 +312,14 @@ impl Panel {
 
     pub(super) fn spike_view(&self, ctx: &ViewContext<TerminalApp>) -> Option<KeyedView> {
         let connection = self.connection?;
-        if let Watch::Held(hit) = self.spike {
+        if let Watch::Held(trigger) = self.spike {
             return Some(KeyedView::new(
                 "held-spike",
                 View::component::<logs::Actions>(logs::Input {
                     source: connection,
                     sample: Arc::downgrade(&self.reading.as_ref()?.snapshot),
-                    hit,
+                    hit: trigger.hit,
+                    can_rearm: trigger.can_rearm(&self.recent),
                     sender: ctx.sender(),
                 }),
             ));
@@ -275,7 +348,7 @@ impl Panel {
                     .children((
                         caption(&format!(
                             "{}{}",
-                            waiting_label(rule, options.streak, self.reading.as_ref()),
+                            waiting_label(rule, options, self.reading.as_ref()),
                             if options.across_tabs {
                                 " · Across tabs"
                             } else {
@@ -407,6 +480,83 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rearm_resumes_once_and_retains_collection_options_and_threshold() {
+        let mut panel = Panel::default();
+        panel.set_sampling_paused(true);
+        panel.spike = Watch::Held(Trigger {
+            hit: Hit::Ram {
+                percent: 81,
+                limit: 75,
+            },
+            rule: Rule {
+                metric: Metric::Ram,
+                limit_bp: 7500,
+            },
+            options: WatchOptions {
+                across_tabs: true,
+                processes: true,
+                streak: Streak::new(3).unwrap(),
+                ..Default::default()
+            },
+        });
+        panel.rearm_spike();
+        assert!(!panel.sampling.paused());
+        assert_eq!(
+            panel.spike.background_label(None).unwrap(),
+            "Waiting for recovery · RAM used < 75%"
+        );
+        assert!(panel.spike.process_scope() == ProcessScope::Storage);
+        panel.spike.edit(Edit::Open);
+        panel.spike.edit(Edit::Arm);
+        panel.rearm_spike();
+        assert_eq!(
+            panel.spike.background_label(None).unwrap(),
+            "Watching · RAM used ≥ 75% · 0/3 in a row"
+        );
+    }
+
+    #[test]
+    fn rearm_interval_metrics_discard_the_paused_interval() {
+        for (metric, hit) in [
+            (
+                Metric::Cpu,
+                Hit::Cpu {
+                    percent: 82,
+                    limit: 80,
+                },
+            ),
+            (
+                Metric::Core,
+                Hit::Core {
+                    core: 0,
+                    percent: 82,
+                    limit: 80,
+                },
+            ),
+            (Metric::Oom, Hit::Oom { count: 1 }),
+        ] {
+            let trigger = Trigger {
+                hit,
+                rule: Rule {
+                    metric,
+                    limit_bp: if metric == Metric::Oom { 0 } else { 8000 },
+                },
+                options: WatchOptions::default(),
+            };
+            assert!(matches!(
+                trigger.rearm(),
+                Watch::Waiting(
+                    _,
+                    WatchOptions {
+                        phase: Phase::Baseline,
+                        ..
+                    }
+                )
+            ));
+        }
+    }
+
+    #[test]
     fn matching_count_is_bound_to_its_metric_and_never_delays_oom() {
         let mut watch = Watch::Off;
         for edit in [
@@ -535,7 +685,14 @@ mod tests {
         watch.edit(Edit::Cancel);
         watch.edit(Edit::Arm);
         assert!(matches!(watch, Watch::Off));
-        watch = Watch::Held(Hit::Oom { count: 1 });
+        watch = Watch::Held(Trigger {
+            hit: Hit::Oom { count: 1 },
+            rule: Rule {
+                metric: Metric::Oom,
+                limit_bp: 0,
+            },
+            options: WatchOptions::default(),
+        });
         watch.cancel_wait();
         assert!(matches!(watch, Watch::Held(_)));
         watch.release();

@@ -856,9 +856,9 @@ impl Panel {
                     self.disk_history = None;
                 }
                 if self.section() == Some(Section::Overview)
-                    && let Some(hit) = self.spike.observe(&reading)
+                    && let Some(trigger) = self.spike.observe(&reading)
                 {
-                    matched = Some((connection, SampleMatch::Spike(hit)));
+                    matched = Some((connection, SampleMatch::Spike(trigger.hit)));
                     self.set_sampling_paused(true);
                 }
                 self.reading = Some(reading);

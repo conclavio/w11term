@@ -67,6 +67,8 @@ To catch resource contention, select a **PSI** metric. The watch checks the same
 
 Keep the overview open. By default, changing SSH connections cancels a pending watch. Shells sharing the same connection keep it. A hit runs once and sends an [Attention alert](alerts.md). Inspect **Last sampled** for the preceding two minutes, or choose **Resume SSH Health sampling** to collect new readings.
 
+To catch the next incident with the same settings, choose **Watch for next health spike** beside the frozen reading. Sampling resumes and **Waiting for recovery** stays visible until a measured value drops below the limit. Missing data cannot clear an incident. A fresh run of matching readings then fires one new alert. For **Any CPU core**, all reported cores must have readings below the limit. CPU and OOM watches first take a new baseline so activity during the pause is excluded. **Resume SSH Health sampling** clears the watch.
+
 Select **Keep watching across tabs** before starting to monitor a host while working in PowerShell or a different SSH session. Each background watch shows the verified SSH address, pane and threshold. Select its row to return to the live graphs with the watch still armed. The adjacent **×** cancels just that watch. If the original pane closes, a surviving split on the same SSH connection can take over.
 
 Up to three inactive connections can be watched. By default the background probe skips process rankings. A hit freezes that host's graphs without changing focus. Choose its alert to return.

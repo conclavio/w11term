@@ -216,7 +216,7 @@ impl TerminalApp {
             source,
             ctx.sender(),
         );
-        let hit = watch.spike.observe(&reading);
+        let trigger = watch.spike.observe(&reading);
         state.reading = Some(Box::new(reading));
         state.error = None;
         state.sampling.completed(
@@ -225,12 +225,14 @@ impl TerminalApp {
             watch.spike.process_scope(),
             now,
         );
-        if let Some(hit) = hit {
+        if let Some(trigger) = trigger {
             state.background = None;
-            state.spike = Some(hit);
+            state.spike = Some(trigger);
             state.sampling.pause();
             if let Some(session) = self.history_log_session(source.pane, source.generation) {
-                session.events.record_health_spike(source.generation, hit);
+                session
+                    .events
+                    .record_health_spike(source.generation, trigger.hit);
             }
         }
     }

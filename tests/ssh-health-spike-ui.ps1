@@ -183,6 +183,27 @@ try {
     if ((Control @('ssh-health-history','--pane',"$remote")).sampled_at -ne $sampleTime) {
         throw 'The log viewer replaced the frozen spike'
     }
+    $again = 'Watch for next health spike'
+    Click-Spike $again
+    $null = Wait-Until 'the original incident stays above the limit without re-triggering' {
+        $recent = (Control @('ssh-health-history','--pane',"$remote")).history
+        $recent.buckets[-1].peaks.memory.ram_used_percent -eq 88 -and
+            (Find-Element "Waiting for recovery${dot}RAM used < 75%${dot}Across tabs")
+    } 20
+    Write-SpikeReading 116 4096 9
+    $null = Wait-Until 'a below-limit observation restores the same two-reading rule' {
+        Find-Element $watching
+    } 20
+    Write-SpikeReading 117 2048 9
+    $null = Wait-Until 'a second incident needs a fresh run' {
+        Find-Element ($watching.Replace('0/2','1/2'))
+    } 20
+    Write-SpikeReading 118 2048 9
+    $null = Wait-Until 'the next full run freezes a new sample with the same process settings' {
+        (Find-Element $held) -and (Find-Element 'Processes at health spike' $button) -and
+            (Control @('ssh-health-history','--pane',"$remote")).sampled_at -ne $sampleTime
+    } 20
+    Write-SpikeReading 119 1024 9
     Click-Spike 'Resume SSH Health sampling'
     $null = Wait-Until 'a higher reading after resume does not rearm the watch' {
         $recent = (Control @('ssh-health-history','--pane',"$remote")).history
@@ -208,6 +229,13 @@ try {
         (Find-Element "Paused${dot}2 new OOM kills") -and (Find-Element 'Resume SSH Health sampling' $button)
     } 20
     if (Find-Element 'Processes at health spike' $button) { throw 'Offered a process list without a sample' }
+    Write-SpikeReading 126 512 14
+    Click-Spike $again
+    $null = Wait-Until 'OOM rearm ignores kills during the pause' {
+        Find-Element "Watching${dot}New OOM kill"
+    } 20
+    Write-SpikeReading 127 512 15
+    $null = Wait-Until 'only the next new OOM kill counts' { Find-Element "Paused${dot}1 new OOM kill" } 20
     Click-Spike 'Resume SSH Health sampling'
     Invoke-NativeMenuAction 'SSH Health options' $watch
     Select-NativeComboItem 'Health watch metric' "PSI${dot}I/O full" -Close
@@ -215,10 +243,10 @@ try {
     Click-Spike 'Start health watch'
     $psi = "Watching${dot}I/O full${dot}10 s $atLeast 0.5%"
     $null = Wait-Until 'PSI is explicitly missing' { Find-Element "$psi${dot}No reading" }
-    Write-SpikeReading 130 512 11 '0.49'
+    Write-SpikeReading 130 512 15 '0.49'
     Click-Spike 'Refresh SSH Health'
     $null = Wait-Until '0.49% full is below the limit despite 32.50% some' { Find-Element $psi }
-    Write-SpikeReading 135 512 11 '0.50'
+    Write-SpikeReading 135 512 15 '0.50'
     $null = Wait-Until '0.50% pauses on the exact pressure limit' {
         (Find-Element "Paused${dot}I/O full${dot}10 s 0.50%${dot}Limit 0.50%") -and
         (Find-Element 'Resume SSH Health sampling' $button)
@@ -246,12 +274,14 @@ try {
     }
     $alerts = Control @('events','--pane',"$remote",'--kind','ssh-health-spike','--timeout','0')
     $hits = @($alerts.journal.events)
-    if ($hits.Count -ne 3 -or $hits[0].data.connection -ne $login.connection_generation -or
+    if ($hits.Count -ne 5 -or $hits[0].data.connection -ne $login.connection_generation -or
         $hits[0].data.metric -cne 'ram' -or $hits[0].data.percent -ne 75 -or $hits[0].data.limit -ne 75 -or
-        $hits[1].data.metric -cne 'oom' -or $hits[1].data.count -ne 2 -or
-        $hits[2].data.metric -cne 'pressure' -or $hits[2].data.series -cne 'io_full' -or
-        $hits[2].data.basis_points -ne 50 -or $hits[2].data.limit_basis_points -ne 50 -or
-        (($hits[1].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,count,metric') {
+        $hits[1].data.metric -cne 'ram' -or $hits[1].data.percent -ne 75 -or $hits[1].data.limit -ne 75 -or
+        $hits[2].data.metric -cne 'oom' -or $hits[2].data.count -ne 2 -or
+        $hits[3].data.metric -cne 'oom' -or $hits[3].data.count -ne 1 -or
+        $hits[4].data.metric -cne 'pressure' -or $hits[4].data.series -cne 'io_full' -or
+        $hits[4].data.basis_points -ne 50 -or $hits[4].data.limit_basis_points -ne 50 -or
+        (($hits[2].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,count,metric') {
         throw 'Expected one alert per held reading and no events from focus changes, cancel or resume'
     }
 } catch {

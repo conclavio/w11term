@@ -270,9 +270,16 @@ mod tests {
         list.order(Order::Memory);
         let visit = list.visit.clone();
         panel.processes = Some(list);
-        panel.spike = spike::Watch::Held(spike::Hit::Ram {
-            percent: 90,
-            limit: 85,
+        panel.spike = spike::Watch::Held(spike::Trigger {
+            hit: spike::Hit::Ram {
+                percent: 90,
+                limit: 85,
+            },
+            rule: w11term::ssh::health::spike::Rule {
+                metric: spike::Metric::Ram,
+                limit_bp: 8500,
+            },
+            options: spike::WatchOptions::default(),
         });
         panel.set_sampling_paused(true);
         panel.select_live(
