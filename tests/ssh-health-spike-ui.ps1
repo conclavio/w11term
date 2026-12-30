@@ -61,6 +61,26 @@ function Click-Spike([string]$Name) {
     }
 }
 
+function Wait-FreeLimit([string]$Draft, [bool]$Enabled, [switch]$Set) {
+    $search = @{ scroll = $null }
+    $null = Wait-Until "free limit '$Draft' with Start enabled=$Enabled" {
+        try {
+            $field = Find-Element 'Health watch free limit' ([System.Windows.Automation.ControlType]::Edit)
+            if (!$field -or !$field.Current.IsEnabled) { return }
+            $entry = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+            if ($Set) {
+                if ($field.Current.IsOffscreen) { Move-NativeControlIntoView $field $search; return }
+                if (!$field.Current.HasKeyboardFocus) { $field.SetFocus(); return }
+                if ($entry.Current.Value -cne $Draft) { $entry.SetValue($Draft); return }
+            }
+            $start = Find-Element 'Start health watch' $button
+            $entry.Current.Value -ceq $Draft -and $start -and $start.Current.IsEnabled -eq $Enabled
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+
 Write-SpikeReading 100 6144 8
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -371,6 +391,46 @@ try {
     Click-Spike 'Cancel health watch'
     $null = Wait-Until 'archive watch canceled' { !(Find-Element 'Cancel health watch' $button) }
     Invoke-NativeMenuAction 'SSH Health options' $watch
+    Select-NativeComboItem 'Health watch metric' 'Mount space available' -Close
+    Wait-FreeLimit '5 GiB' $false
+    Select-NativeComboItem 'Health watch mount' "/data archive${dot}ID 22" -Close
+    Wait-FreeLimit '5 GiB' $true
+    Wait-FreeLimit '1 MiB' $true -Set
+    Wait-FreeLimit '1.5 GiB' $false -Set
+    Wait-FreeLimit '' $false -Set
+    # Switching units keeps the selected mount but discards the invalid byte draft.
+    Select-NativeComboItem 'Health watch metric' 'Mount inodes free' -Close
+    Wait-FreeLimit '1000' $true
+    Wait-FreeLimit '1 MiB' $false -Set
+    Wait-FreeLimit '' $false -Set
+    # Post to the fixture's focused HWND only. A value-pattern edit alone bypasses key routing.
+    $beforeTyping = (Control @('get-text','--pane',"$remote")).text
+    $null = Press-FocusedKey 0x30
+    Wait-FreeLimit '0' $true
+    if ((Control @('get-text','--pane',"$remote")).text -cne $beforeTyping) {
+        throw 'Typing the free inode threshold reached the shell'
+    }
+    Click-Spike 'Start health watch'
+    $atMost = [char]0x2264
+    $freeWatch = "Watching${dot}Mount inodes free $atMost 0${dot}/data archive"
+    $null = Wait-Until 'watching the same mount with an exact zero limit' { Find-Element $freeWatch }
+    Write-SpikeReading 165 512 15 -FreeInodes 750 -ArchiveFreeInodes 0
+    $null = Wait-Until 'the last free inode triggered the inclusive limit' {
+        (Find-Element "Paused${dot}Mount 22${dot}0 free inodes${dot}Limit 0${dot}/data archive") -and
+            (Find-Element 'Scan current inode use on /data archive' $button)
+    } 20
+    $zeroTime = (Control @('ssh-health-history','--pane',"$remote")).sampled_at
+    Write-SpikeReading 170 512 15 -FreeInodes 750 -ArchiveFreeInodes 0
+    Click-Spike $again
+    $null = Wait-Until 'zero free inodes cannot clear a zero limit' {
+        (Control @('ssh-health-history','--pane',"$remote")).sampled_at -ne $zeroTime -and
+            (Find-Element "Waiting for recovery${dot}Mount inodes free > 0${dot}/data archive")
+    } 20
+    Write-SpikeReading 175 512 15 -FreeInodes 0 -ArchiveFreeInodes 1
+    $null = Wait-Until 'one free inode clears the zero limit' { Find-Element $freeWatch } 20
+    Click-Spike 'Cancel health watch'
+    $null = Wait-Until 'free inode watch canceled' { !(Find-Element 'Cancel health watch' $button) }
+    Invoke-NativeMenuAction 'SSH Health options' $watch
     Click-Spike 'Start health watch'
     Click-Spike 'Cancel health watch'
     $null = Wait-Until 'cancel keeps sampling' {
@@ -392,7 +452,7 @@ try {
     }
     $alerts = Control @('events','--pane',"$remote",'--kind','ssh-health-spike','--timeout','0')
     $hits = @($alerts.journal.events)
-    if ($hits.Count -ne 8 -or $hits[0].data.connection -ne $login.connection_generation -or
+    if ($hits.Count -ne 9 -or $hits[0].data.connection -ne $login.connection_generation -or
         $hits[0].data.metric -cne 'ram' -or $hits[0].data.percent -ne 75 -or $hits[0].data.limit -ne 75 -or
         $hits[1].data.metric -cne 'ram' -or $hits[1].data.percent -ne 75 -or $hits[1].data.limit -ne 75 -or
         $hits[2].data.metric -cne 'oom' -or $hits[2].data.count -ne 2 -or
@@ -404,6 +464,10 @@ try {
         $hits[7].data.metric -cne 'mount-inodes' -or $hits[7].data.mount_id -ne 22 -or
         $hits[7].data.percent -ne 100 -or $hits[7].data.limit -ne 95 -or $hits[7].data.connection -ne $login.connection_generation -or
         (($hits[7].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,limit,metric,mount_id,percent' -or
+        $hits[8].data.metric -cne 'mount-free-inodes' -or $hits[8].data.mount_id -ne 22 -or
+        $hits[8].data.free_inodes -ne 0 -or $hits[8].data.limit_inodes -ne 0 -or
+        $hits[8].data.connection -ne $login.connection_generation -or
+        (($hits[8].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,free_inodes,limit_inodes,metric,mount_id' -or
         (($hits[2].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,count,metric') {
         throw 'Expected one alert per held reading and no events from focus changes, cancel or resume'
     }
