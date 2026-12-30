@@ -87,6 +87,8 @@ fn process_order(hit: Hit, storage: bool) -> process_list::Order {
         } => Order::Memory,
         Hit::Root { .. }
         | Hit::RootInodes { .. }
+        | Hit::Mount { .. }
+        | Hit::MountInodes { .. }
         | Hit::Pressure {
             series: PressureSeries::IoSome | PressureSeries::IoFull,
             ..
@@ -137,6 +139,14 @@ impl Component for Actions {
             .upgrade()
             .is_some_and(|s| matches!(s.processes, Processes::Sample(_)));
         let log_sample = sample.clone();
+        let snapshot = sample.upgrade();
+        let scan = snapshot.as_ref().and_then(|s| s.spike_mount(hit));
+        let mut summary = format!("Paused · {}", hit.description());
+        if matches!(hit, Hit::Mount { .. } | Hit::MountInodes { .. })
+            && let Some((mount, _)) = scan
+        {
+            summary.push_str(&format!(" · {}", mount_path(mount)));
+        }
         let logs = Button::new()
             .automation_name("Logs around health spike")
             .automation_help_text(tip)
@@ -149,7 +159,7 @@ impl Component for Actions {
                     .column_spacing(6.)
                     .children((
                         FontIcon::new().glyph("\u{e823}"),
-                        caption(&format!("Paused · {}", hit.description()))
+                        caption(&summary)
                             .grid_column(1)
                             .vertical_alignment(VerticalAlignment::Center),
                         FontIcon::new().grid_column(2).glyph("\u{e70d}"),
@@ -189,16 +199,14 @@ impl Component for Actions {
                     .glyph("\u{e8ee}")
                     .tooltip_with(title_tools::below(help)),
             );
-        let scan = sample
-            .upgrade()
-            .and_then(|s| s.spike_mount(hit).map(|(_, unit)| unit));
-        let disk = if let Some(unit) = scan {
-            let label = match unit {
-                DiskUnit::Inodes => "Scan current inode use on /",
-                DiskUnit::Space => "Scan current disk use on /",
+        let disk = if let Some((mount, unit)) = scan {
+            let resource = match unit {
+                DiskUnit::Inodes => "inode",
+                DiskUnit::Space => "disk",
             };
+            let label = format!("Scan current {resource} use on {}", mount_path(mount));
             let frozen = sample.clone();
-            title_tools::button(label)
+            title_tools::button(&label)
                 .grid_column(2)
                 .width(32.)
                 .height(32.)
@@ -287,6 +295,16 @@ mod tests {
         assert!(process_order(pressure(PressureSeries::IoFull), true) == Order::Storage);
         assert!(process_order(pressure(PressureSeries::IoFull), false) == Order::Cpu);
         for hit in [
+            Hit::Mount {
+                mount_id: 2,
+                percent: 90,
+                limit: 90,
+            },
+            Hit::MountInodes {
+                mount_id: 2,
+                percent: 90,
+                limit: 90,
+            },
             Hit::Root {
                 percent: 99,
                 limit: 90,

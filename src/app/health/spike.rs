@@ -4,19 +4,21 @@ pub use logs::Request;
 pub(super) use w11term::events::HealthSpike as Hit;
 pub use w11term::ssh::health::spike::Metric;
 use w11term::ssh::health::{
-    PressureSeries,
-    spike::{Rule, Streak},
+    DiskUnit, Mount, PressureSeries,
+    spike::{MountKey, Rule, Streak},
 };
 
 const COUNTS: [u16; 5] = [1, 2, 3, 6, 12];
 
-const METRICS: [Metric; 12] = [
+const METRICS: [Metric; 14] = [
     Metric::Cpu,
     Metric::Core,
     Metric::Ram,
     Metric::Swap,
     Metric::Root,
     Metric::RootInodes,
+    Metric::Mount(DiskUnit::Space, None),
+    Metric::Mount(DiskUnit::Inodes, None),
     Metric::Oom,
     Metric::Pressure(PressureSeries::CpuSome),
     Metric::Pressure(PressureSeries::MemorySome),
@@ -49,12 +51,34 @@ fn label(metric: Metric) -> String {
         Metric::Swap => "Swap used",
         Metric::Root => "Root disk used",
         Metric::RootInodes => "Root inodes used",
-        Metric::Mount(w11term::ssh::health::DiskUnit::Space, _) => "Mount disk used",
-        Metric::Mount(w11term::ssh::health::DiskUnit::Inodes, _) => "Mount inodes used",
+        Metric::Mount(DiskUnit::Space, _) => "Mount disk used",
+        Metric::Mount(DiskUnit::Inodes, _) => "Mount inodes used",
         Metric::Oom => "New OOM kill",
         Metric::Pressure(series) => return format!("PSI · {}", series.label()),
     }
     .into()
+}
+
+fn mount_path(mount: &Mount) -> String {
+    w11term::diagnostic_text::approval_text_preview(&mount.path.display(), 120)
+}
+
+fn metric_choice(metric: Metric) -> Metric {
+    match metric {
+        Metric::Mount(unit, _) => Metric::Mount(unit, None),
+        metric => metric,
+    }
+}
+
+fn can_arm(metric: Metric, sample: Option<&Snapshot>) -> bool {
+    match metric {
+        Metric::Mount(unit, Some(key)) => sample
+            .and_then(|snapshot| key.resolve(snapshot))
+            .and_then(|mount| mount.watch_percent(unit))
+            .is_some(),
+        Metric::Mount(_, None) => false,
+        _ => true,
+    }
 }
 
 fn waiting_label(rule: Rule, options: WatchOptions, reading: Option<&Reading>) -> String {
@@ -71,7 +95,16 @@ fn waiting_label(rule: Rule, options: WatchOptions, reading: Option<&Reading>) -
             streak.required()
         ));
     }
-    if reading.is_some_and(|sample| match rule.metric {
+    if let Metric::Mount(unit, Some(key)) = rule.metric {
+        if let Some(mount) = reading.and_then(|sample| key.resolve(&sample.snapshot)) {
+            label.push_str(&format!(" · {}", mount_path(mount)));
+            if mount.watch_percent(unit).is_none() {
+                label.push_str(" · No reading");
+            }
+        } else {
+            label.push_str(&format!(" · Mount {} unavailable", key.id()));
+        }
+    } else if reading.is_some_and(|sample| match rule.metric {
         Metric::Pressure(series) => series.readings(&sample.snapshot.pressure).is_none(),
         Metric::RootInodes => sample.snapshot.root_inodes().is_none(),
         _ => false,
@@ -151,6 +184,7 @@ pub(super) enum Watch {
 pub enum Edit {
     Open,
     Choose(Metric),
+    Mount(DiskUnit, MountKey),
     Limit(Metric, u16),
     Consecutive(Metric, u16),
     AcrossTabs(bool),
@@ -213,7 +247,15 @@ impl Watch {
                 if pressure != matches!(rule.metric, Metric::Pressure(_)) {
                     rule.limit_bp = if pressure { 500 } else { 9000 };
                 }
-                rule.metric = metric;
+                // Preserve the selection when changing the measurement.
+                rule.metric = match (rule.metric, metric) {
+                    (Metric::Mount(_, key), Metric::Mount(unit, None)) => Metric::Mount(unit, key),
+                    _ => metric,
+                };
+            }
+            (Self::Editing(rule, _), Edit::Mount(unit, key)) if matches!(rule.metric, Metric::Mount(current, _) if current == unit) =>
+            {
+                rule.metric = Metric::Mount(unit, Some(key));
             }
             (Self::Editing(rule, _), Edit::Limit(metric, value))
                 if rule.metric == metric && limits(metric).contains(&value) =>
@@ -295,6 +337,16 @@ impl Panel {
     }
 
     pub(super) fn edit_spike(&mut self, edit: Edit) {
+        let snapshot = self.reading.as_ref().map(|r| r.snapshot.as_ref());
+        // A newer reading may have replaced the mount since the callback was built.
+        match edit {
+            Edit::Mount(unit, key) if !can_arm(Metric::Mount(unit, Some(key)), snapshot) => return,
+            Edit::Arm if matches!(self.spike, Watch::Editing(rule, _) if !can_arm(rule.metric, snapshot)) =>
+            {
+                return;
+            }
+            _ => {}
+        }
         let previous = self.process_scope();
         self.spike.edit(edit);
         if self.spike.process_scope() == ProcessScope::Storage
@@ -365,13 +417,19 @@ impl Panel {
                     )),
             )),
             Watch::Editing(rule, options) => {
+                let snapshot = self.reading.as_ref().map(|r| r.snapshot.as_ref());
+                let ready = can_arm(rule.metric, snapshot);
+                let selected = METRICS
+                    .iter()
+                    .position(|&m| m == metric_choice(rule.metric));
                 let metric = ComboBox::new()
                     .automation_name("Health watch metric")
                     .horizontal_alignment(HorizontalAlignment::Stretch)
                     .items_source(METRICS.map(label))
-                    .selected_index(METRICS.iter().position(|&m| m == rule.metric))
+                    .selected_index(selected)
                     .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                         index
+                            .filter(|&i| Some(i) != selected)
                             .and_then(|i| METRICS.get(i))
                             .map_or(Message::ControlIdle, |&metric| {
                                 message(Edit::Choose(metric))
@@ -425,6 +483,53 @@ impl Panel {
                         .into()
                 };
                 let hint: View = match rule.metric {
+                    Metric::Mount(unit, key) => {
+                        use std::hash::{DefaultHasher, Hash, Hasher};
+                        let mut labels = Vec::new();
+                        let mut keys = Vec::new();
+                        if let Some(snapshot) = snapshot {
+                            // The probe assigns capacity only to the visible mount per raw path.
+                            for mount in &snapshot.mounts {
+                                if mount.watch_percent(unit).is_some() {
+                                    labels.push(format!("{} · ID {}", mount_path(mount), mount.id));
+                                    keys.push(MountKey::new(snapshot, mount));
+                                }
+                            }
+                        }
+                        let selected = keys.iter().position(|&k| Some(k) == key);
+                        let hint = if keys.is_empty() {
+                            "No mounts have a reading for this metric."
+                        } else if key.is_some() && !ready {
+                            "The selected mount is unavailable. Choose a measured mount."
+                        } else if unit == DiskUnit::Inodes {
+                            "Choose a mount. 100% means no free inodes remain."
+                        } else {
+                            "Choose a mount to watch its disk space."
+                        };
+                        // Replacing the native items resets selection. Recreate the picker only
+                        // for inventory changes, never for ordinary percentage updates.
+                        let mut version = DefaultHasher::new();
+                        keys.hash(&mut version);
+                        let picker = ComboBox::new()
+                            .automation_name("Health watch mount")
+                            .placeholder_text("Choose a mount")
+                            .horizontal_alignment(HorizontalAlignment::Stretch)
+                            .is_enabled(!keys.is_empty())
+                            .items_source(labels)
+                            .selected_index(selected)
+                            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                                index
+                                    .filter(|&i| Some(i) != selected)
+                                    .and_then(|i| keys.get(i))
+                                    .map_or(Message::ControlIdle, |&key| {
+                                        message(Edit::Mount(unit, key))
+                                    })
+                            }));
+                        StackPanel::new().spacing(3.).keyed_children([
+                            KeyedView::new(format!("mount:{}", version.finish()), picker),
+                            KeyedView::new("mount-hint", caption(hint)),
+                        ])
+                    }
                     Metric::RootInodes => {
                         caption("Inodes on / · 100% means no free inodes remain").into()
                     }
@@ -471,6 +576,7 @@ impl Panel {
                                 Button::new()
                                     .grid_column(1)
                                     .automation_name("Start health watch")
+                                    .is_enabled(ready)
                                     .on_click(ctx.callback(move |_| message(Edit::Arm)))
                                     .content("Watch"),
                                 cancel,
@@ -486,6 +592,21 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mount_watch_cannot_start_without_a_measured_selection() {
+        let mut panel = Panel::default();
+        panel.edit_spike(Edit::Open);
+        panel.edit_spike(Edit::Choose(Metric::Mount(DiskUnit::Space, None)));
+        panel.edit_spike(Edit::Arm);
+        assert!(matches!(panel.spike, Watch::Editing(..)));
+        panel.edit_spike(Edit::Choose(Metric::Mount(DiskUnit::Inodes, None)));
+        panel.edit_spike(Edit::Arm);
+        assert!(matches!(panel.spike, Watch::Editing(..)));
+        panel.edit_spike(Edit::Choose(Metric::RootInodes));
+        panel.edit_spike(Edit::Arm);
+        assert!(matches!(panel.spike, Watch::Waiting(..)));
+    }
 
     #[test]
     fn rearm_resumes_once_and_retains_collection_options_and_threshold() {
