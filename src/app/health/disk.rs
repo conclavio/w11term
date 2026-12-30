@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::BTreeMap;
 use w11term::ssh::health::{
-    BlockIoSample, DiskFiles, DiskUnit, DiskUsage, FilesystemScan, Mount, RemotePath,
+    BlockIoSample, DiskBudget, DiskFiles, DiskUnit, DiskUsage, FilesystemScan, Mount, RemotePath,
 };
 
 pub enum Listing {
@@ -29,6 +29,7 @@ pub enum Action {
     Browse(Arc<()>, Option<usize>),
     Up(Arc<()>),
     Retry(Arc<()>),
+    RetryLonger(Arc<()>),
     Stop(Arc<()>),
     Mounts(Arc<()>),
     Finished(Arc<()>, Result<Listing, String>),
@@ -84,6 +85,10 @@ pub(super) struct SharedDisk {
 }
 
 impl Panel {
+    pub(super) fn spike_scan(&self) -> Option<&Navigation> {
+        self.disk.as_ref().filter(|scan| scan.location.from_spike)
+    }
+
     pub(super) fn take_shared_disk(&mut self) -> Option<Box<SharedDisk>> {
         (self.device_mounts.is_some() || self.disk.is_some()).then(|| {
             Box::new(SharedDisk {
@@ -167,6 +172,7 @@ struct Location {
     root: RemotePath,
     directory: RemotePath,
     unit: DiskUnit,
+    from_spike: bool,
 }
 
 pub(super) struct Navigation {
@@ -182,6 +188,7 @@ pub(super) struct Navigation {
 enum Phase {
     Scanning {
         job: Arc<()>,
+        budget: DiskBudget,
         _cancel: oneshot::Sender<()>,
     },
     Stopped,
@@ -473,10 +480,14 @@ impl Navigation {
 
     pub(super) fn view(&self, files_allowed: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let ticket = self.ticket.clone();
-        let mounts = Button::new()
-            .style(ButtonStyle::Subtle)
-            .on_click(ctx.callback(move |_| message(Action::Mounts(ticket.clone()))))
-            .content("Mounts");
+        let mounts = if self.location.from_spike {
+            View::empty()
+        } else {
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .on_click(ctx.callback(move |_| message(Action::Mounts(ticket.clone()))))
+                .content("Mounts")
+        };
         let ticket = self.ticket.clone();
         let up = Button::new()
             .style(ButtonStyle::Subtle)
@@ -542,6 +553,10 @@ impl Navigation {
             Phase::Scanning { .. } if file_view => {
                 caption("Checking files in this directory…").into()
             }
+            Phase::Scanning {
+                budget: DiskBudget::Extended,
+                ..
+            } => caption("Retrying directory scan for up to 20 seconds…").into(),
             Phase::Scanning { .. } if self.location.unit == DiskUnit::Inodes => {
                 caption("Counting inodes by directory…").into()
             }
@@ -580,7 +595,27 @@ impl Navigation {
                 });
                 StackPanel::new().spacing(3.0).children((
                     caption(&summary),
-                    if usage.directories.is_empty() {
+                    match usage.timed_out {
+                        Some(DiskBudget::Quick) => {
+                            let ticket = self.ticket.clone();
+                            StackPanel::new().spacing(3.0).children((
+                                caption(
+                                    "Reached the 3-second limit. Some directories may be missing.",
+                                ),
+                                Button::new()
+                                    .on_click(ctx.callback(move |_| {
+                                        message(Action::RetryLonger(ticket.clone()))
+                                    }))
+                                    .content("Retry for up to 20 seconds"),
+                            ))
+                        }
+                        Some(DiskBudget::Extended) => {
+                            caption("Reached the 20-second limit. Some directories may be missing.")
+                                .into()
+                        }
+                        None => View::empty(),
+                    },
+                    if usage.directories.is_empty() && usage.timed_out.is_none() {
                         caption("No directories reported").into()
                     } else {
                         View::empty()
@@ -604,6 +639,33 @@ impl Navigation {
 }
 
 impl TerminalApp {
+    pub(super) fn scan_health_spike(
+        &mut self,
+        connection: Connection,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let spike::Watch::Held(trigger) = self.health.spike else {
+            return;
+        };
+        let Some((mount, unit)) = self
+            .health
+            .reading
+            .as_ref()
+            .and_then(|reading| reading.snapshot.spike_mount(trigger.hit))
+        else {
+            return;
+        };
+        let location = Location {
+            mount_id: mount.id,
+            device_number: mount.device_number,
+            root: mount.path.clone(),
+            directory: mount.path.clone(),
+            unit,
+            from_spike: true,
+        };
+        self.start_disk_scan(connection, location, None, DiskBudget::Quick, ctx);
+    }
+
     pub(super) fn health_disk_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let health = &self.health;
         if !health.open {
@@ -631,6 +693,7 @@ impl TerminalApp {
                 device,
             } => {
                 if health.device_mounts.is_none()
+                    && health.spike_scan().is_none()
                     && health.expanded[Resource::BlockIo as usize]
                     && connection == (Connection { pane, generation })
                     && self.profile_connection()
@@ -670,12 +733,15 @@ impl TerminalApp {
                 return;
             }
             Some(device.number())
+        } else if let Some(scan) = health.spike_scan() {
+            scan.location.device_number
         } else if health.expanded[Resource::Disk as usize] {
             None
         } else {
             return;
         };
         let mut directories = None;
+        let mut budget = DiskBudget::Quick;
         let location = match action {
             Action::Browse(ticket, file) => {
                 if let Some(disk) = &health.disk
@@ -715,7 +781,8 @@ impl TerminalApp {
                 device_number,
                 mount_id,
                 path,
-            } if scope == device_number
+            } if health.spike_scan().is_none()
+                && scope == device_number
                 && connection == (Connection { pane, generation })
                 && health.reading.as_ref().is_some_and(|reading| {
                     reading.snapshot.mounts.iter().any(|mount| {
@@ -731,6 +798,7 @@ impl TerminalApp {
                     root: path.clone(),
                     directory: path,
                     unit: DiskUnit::Space,
+                    from_spike: false,
                 }
             }
             Action::Mount { .. } => return,
@@ -783,6 +851,13 @@ impl TerminalApp {
                             ..disk.location.clone()
                         }
                     }
+                    Action::RetryLonger(ticket)
+                        if Arc::ptr_eq(&ticket, &disk.ticket)
+                            && matches!(&disk.phase, Phase::Ready { usage, .. } if usage.timed_out == Some(DiskBudget::Quick)) =>
+                    {
+                        budget = DiskBudget::Extended;
+                        disk.location.clone()
+                    }
                     Action::Retry(ticket)
                         if Arc::ptr_eq(&ticket, &disk.ticket) && !disk.scanning() =>
                     {
@@ -803,6 +878,17 @@ impl TerminalApp {
                 }
             }
         };
+        self.start_disk_scan(connection, location, directories, budget, ctx);
+    }
+
+    fn start_disk_scan(
+        &mut self,
+        connection: Connection,
+        location: Location,
+        directories: Option<Arc<DiskUsage>>,
+        budget: DiskBudget,
+        ctx: &ComponentContext<Self>,
+    ) {
         let Some(session) = self
             .triage_session()
             .filter(|session| session.pane_id == connection.pane)
@@ -828,6 +914,7 @@ impl TerminalApp {
             revision: self.health.disk_revision,
             phase: Phase::Scanning {
                 job: ticket.clone(),
+                budget,
                 _cancel: cancel,
             },
         });
@@ -845,11 +932,12 @@ impl TerminalApp {
                                 .map(|files| Listing::Files(Arc::new(files)));
                         }
                         target
-                            .disk_directories_blocking(
+                            .disk_directories_with_budget_blocking(
                                 device_number,
                                 mount_id,
                                 directory,
                                 unit,
+                                budget,
                                 canceled,
                             )
                             .map(|dirs| Listing::Directories(Arc::new(dirs)))

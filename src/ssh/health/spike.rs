@@ -1,7 +1,7 @@
 //! Thresholds shared by the SSH Health sidebar and control clients.
 use super::{
-    HISTORY_INTERVAL, Memory, PressureSeries, PressureStalls, ProcessScope, Report, ReportSample,
-    Snapshot, Target,
+    DiskUnit, HISTORY_INTERVAL, Memory, Mount, PressureSeries, PressureStalls, ProcessScope,
+    Report, ReportSample, Snapshot, Target,
 };
 use crate::events::HealthSpike as Hit;
 use anyhow::{Result, bail};
@@ -190,12 +190,23 @@ impl Rule {
 
 impl Snapshot {
     pub fn root_used_percent(&self) -> Option<u8> {
-        self.mounts
-            .iter()
-            .rev()
-            .find(|item| item.path.is_root())
-            .and_then(|item| item.space.as_ref())
-            .and_then(|space| space.used_percent())
+        self.root_space()?.used_percent()
+    }
+
+    /// Resolve a storage alert against its frozen snapshot. Directory scans
+    /// use the same mount ID and device even when the path is overmounted.
+    pub fn spike_mount(&self, hit: Hit) -> Option<(&Mount, DiskUnit)> {
+        let mount = self.visible_root()?;
+        let unit = match hit {
+            Hit::Root { percent, .. } if mount.space.as_ref()?.used_percent()? == percent => {
+                DiskUnit::Space
+            }
+            Hit::RootInodes { percent, .. } if mount.inodes?.used_percent() == percent => {
+                DiskUnit::Inodes
+            }
+            _ => return None,
+        };
+        Some((mount, unit))
     }
 }
 
@@ -348,6 +359,55 @@ mod tests {
             })
         );
         assert!(!rule.below_limit(&at_limit, None, &[]));
+    }
+
+    #[test]
+    fn spike_scan_pins_the_visible_root_and_the_resource_that_triggered() {
+        let snapshot = super::super::parse(
+            b"w11term-health-v1\nuptime\t10\nload\t0\t0\t0\ncpu\tcpu\t1\t0\t0\t5\n\
+              memory\tMemTotal\t8192\nmemory\tMemFree\t4096\n\
+              mount\t1\t/\text4\t8:1\nmount\t2\t/\txfs\t8:2\nmount\t3\t/var\text4\t8:3\n\
+              space-inodes\t100\t85\t15\t100\t0\t/\nend\n",
+        )
+        .unwrap();
+        for (hit, expected) in [
+            (
+                Hit::Root {
+                    percent: 85,
+                    limit: 75,
+                },
+                DiskUnit::Space,
+            ),
+            (
+                Hit::RootInodes {
+                    percent: 100,
+                    limit: 95,
+                },
+                DiskUnit::Inodes,
+            ),
+        ] {
+            let (mount, unit) = snapshot.spike_mount(hit).unwrap();
+            assert_eq!((mount.id, mount.device_number), (2, Some((8, 2))));
+            assert!(mount.path.is_root());
+            assert_eq!(unit, expected);
+        }
+        assert!(
+            snapshot
+                .spike_mount(Hit::Root {
+                    percent: 100,
+                    limit: 95
+                })
+                .is_none()
+        );
+        assert!(snapshot.spike_mount(Hit::Oom { count: 1 }).is_none());
+        assert!(
+            sample_at(10)
+                .spike_mount(Hit::RootInodes {
+                    percent: 100,
+                    limit: 95
+                })
+                .is_none()
+        );
     }
 
     #[test]

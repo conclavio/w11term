@@ -79,7 +79,9 @@ Up to three inactive connections can be watched. By default the background probe
 
 Select **Include process CPU, memory and I/O** to collect process details on every watch sample, even with charts collapsed or another tab active. This adds work on the host and includes process names and IDs in saved snapshots. The alert itself only describes the metric. With no comparable previous reading, resident memory is still useful but CPU and I/O rates are unavailable.
 
-When a frozen sample has a process list, choose **Processes at health spike** beside the log menu. Memory and OOM spikes sort by resident memory, I/O pressure by storage activity when available, and other spikes by CPU usage. The list shows processes present at sampling time. A task that was killed or already exited may be absent. **Back** returns to the frozen graphs without another SSH request.
+For a frozen storage alert, choose **Scan current inode use on /** or **Scan current disk use on /** beside the log menu. The scan ranks directories on the root filesystem by the resource that triggered the alert. It checks the mount identity and uses the same time and output limits as the **Disk** view. The directory counts reflect the time of the scan. Files may have changed since the alert. Use **Back** to return to the frozen reading.
+
+When a frozen sample has a process list, choose **Processes at health spike** beside the log menu. Memory and OOM spikes sort by resident memory. Disk space, inode and I/O pressure alerts sort by storage activity when available. Other spikes use CPU usage. The list shows processes present at sampling time. A task that was killed or already exited may be absent. **Back** returns to the frozen graphs without another SSH request.
 
 Leave the table open to keep its filter, sort order and page when you switch to PowerShell or another host and back. Health keeps these results with the original SSH connection. A second login to the same address has its own measurements.
 
@@ -159,7 +161,9 @@ Choose a mount in **Disk** or **Disk I/O** to scan its largest directories. Swit
 
 The inode scan needs `du --inodes` on Linux. It stays on the same filesystem and uses the same time and output limits as **Space**. Partial results may omit directories or undercount their contents. Opening a child, going up or rescanning keeps the selected measurement. Switch back to **Space** at any time, including after a scan stops or fails.
 
-**Back** or **Up** scans the parent directory. At the root, **Back** returns to the mount list. **Mounts** goes straight to that list from any depth. A separate SSH login starts without your directory scan.
+Directory scans stop after three seconds. If the scan times out, w11term keeps any complete rows it received. Choose **Retry for up to 20 seconds** to give that directory a longer scan. The same mount check, 1,025-row limit and 512 KiB output limit still apply. You can stop the scan at any time. **Rescan** and navigating to another directory use the three-second limit again.
+
+**Back** or **Up** scans the parent directory. At the root, **Back** returns to the frozen alert or the mount list, depending on where you started. From a mount scan, **Mounts** goes straight to that list from any depth. A separate SSH login starts without your directory scan.
 
 **Read wait** and **Write wait** show how long completed requests spent in the Linux block layer on average. A dash means the interval had no completed requests in that direction or Linux did not provide a comparable timing. **Avg queue** estimates the average number of requests in flight over the sample interval. Saved SSH Health snapshots and their comparisons carry all three measurements. [Snapshot fields](../control/health.md#collect-an-ssh-health-snapshot)
 

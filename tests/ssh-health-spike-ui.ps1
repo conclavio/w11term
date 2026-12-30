@@ -6,8 +6,11 @@ $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $dot = ' ' + [char]0xb7 + ' '
 $atLeast = [char]0x2265
 $watch = 'Pause on health spike' + [char]0x2026
+$diskTrace = Join-Path $fixture 'disk-trace'
+[IO.File]::WriteAllText($diskTrace, '')
+[IO.File]::WriteAllText((Join-Path $fixture 'disk-mode'), 'normal')
 
-function Write-SpikeReading([int]$Tick, [int]$Free, [int]$Kills, [string]$Pressure, [int]$FreeInodes = -1) {
+function Write-SpikeReading([int]$Tick, [int]$Free, [int]$Kills, [string]$Pressure, [int]$FreeInodes = -1, [int]$Used = 1) {
     $records = @(
         'w11term-health-v1',
         'boot-id 9bad41f7-3825-4cc5-b7e9-28eba53a1615',
@@ -29,7 +32,7 @@ function Write-SpikeReading([int]$Tick, [int]$Free, [int]$Kills, [string]$Pressu
     if ($FreeInodes -ge 0) {
         $records = $records[0..($records.Count - 2)] + @(
             "mount`t1`t/`text4`t8:1",
-            "space-inodes`t1000`t1`t999`t1000`t$FreeInodes`t/", 'end'
+            "space-inodes`t1000`t$Used`t$(1000-$Used)`t1000`t$FreeInodes`t/", 'end'
         )
     }
     $sample = Join-Path $fixture ('health-samples/{0:D8}.ready' -f $Tick)
@@ -272,6 +275,52 @@ try {
         (Find-Element "Paused${dot}Root inodes used 100%${dot}Limit 100%") -and
         (Find-Element 'Resume SSH Health sampling' $button)
     } 20
+    $frozenTime = (Control @('ssh-health-history','--pane',"$remote")).sampled_at
+    $frozenProbes = [IO.File]::ReadAllText($trace)
+    Click-Spike 'Scan current inode use on /'
+    $null = Wait-Until 'empty timed-out scan offers a longer retry' {
+        (Find-Element 'Partial inode scan') -and (Find-Element 'Retry for up to 20 seconds' $button)
+    }
+    if ([IO.File]::ReadAllText($diskTrace).Trim() -notmatch '^inodes \S+ 1 / device=8:1$') {
+        throw 'Expected only the quick inode scan, pinned to the captured mount and device'
+    }
+    Click-Spike 'Retry for up to 20 seconds'
+    $null = Wait-Until 'extended inode scan on the captured root device' {
+        (Find-Element "Inode scan complete${dot}1024 inodes") -and
+            (Find-Element 'Scan directory var' $button) -and
+            (Find-Element "Live directory scan${dot}The spike reading stays paused")
+    }
+    $scans = [IO.File]::ReadAllLines($diskTrace)
+    if ($scans.Count -ne 2 -or $scans[1] -notmatch '^inodes extended \S+ 1 / device=8:1$' -or
+            (Find-Element 'Retry for up to 20 seconds' $button)) {
+        throw 'Expected a single longer retry that preserves the unit, mount and device'
+    }
+    Click-Spike 'Go back in active view'
+    $null = Wait-Until 'Back leaves the inode alert paused' {
+        (Find-Element 'Scan current inode use on /' $button) -and
+            (Find-Element "Paused${dot}Root inodes used 100%${dot}Limit 100%")
+    }
+    if ((Control @('ssh-health-history','--pane',"$remote")).sampled_at -ne $frozenTime -or
+        [IO.File]::ReadAllText($trace) -cne $frozenProbes) {throw 'Disk scan changed the frozen sample'}
+    Click-Spike 'Resume SSH Health sampling'
+    Invoke-NativeMenuAction 'SSH Health options' $watch
+    Select-NativeComboItem 'Health watch metric' 'Root disk used' -Close
+    Select-NativeComboItem 'Health watch threshold' "$atLeast 100%" -Close
+    Click-Spike 'Start health watch'
+    Write-SpikeReading 150 512 15 -FreeInodes 750 -Used 1000
+    $null = Wait-Until 'disk space exhaustion with spare inodes' {
+        Find-Element "Paused${dot}Root disk used 100%${dot}Limit 100%"
+    } 20
+    Click-Spike 'Scan current disk use on /'
+    $null = Wait-Until 'space alert scans by size' {
+        (Find-Element "Disk scan complete${dot}2.0 GiB allocated") -and (Find-Element 'Scan directory opt' $button)
+    }
+    $scans = [IO.File]::ReadAllLines($diskTrace)
+    if ($scans.Count -ne 3 -or $scans[2] -notmatch '^scan \S+ 1 / device=8:1$') {
+        throw 'Expected one additional space scan on the captured root device'
+    }
+    Click-Spike 'Go back in active view'
+    $null = Wait-Until 'Back returns to the held disk alert' { Find-Element 'Scan current disk use on /' $button }
     Click-Spike 'Resume SSH Health sampling'
     Invoke-NativeMenuAction 'SSH Health options' $watch
     Click-Spike 'Start health watch'
@@ -295,7 +344,7 @@ try {
     }
     $alerts = Control @('events','--pane',"$remote",'--kind','ssh-health-spike','--timeout','0')
     $hits = @($alerts.journal.events)
-    if ($hits.Count -ne 6 -or $hits[0].data.connection -ne $login.connection_generation -or
+    if ($hits.Count -ne 7 -or $hits[0].data.connection -ne $login.connection_generation -or
         $hits[0].data.metric -cne 'ram' -or $hits[0].data.percent -ne 75 -or $hits[0].data.limit -ne 75 -or
         $hits[1].data.metric -cne 'ram' -or $hits[1].data.percent -ne 75 -or $hits[1].data.limit -ne 75 -or
         $hits[2].data.metric -cne 'oom' -or $hits[2].data.count -ne 2 -or
@@ -303,6 +352,7 @@ try {
         $hits[4].data.metric -cne 'pressure' -or $hits[4].data.series -cne 'io_full' -or
         $hits[4].data.basis_points -ne 50 -or $hits[4].data.limit_basis_points -ne 50 -or
         $hits[5].data.metric -cne 'root-inodes' -or $hits[5].data.percent -ne 100 -or $hits[5].data.limit -ne 100 -or
+        $hits[6].data.metric -cne 'root' -or $hits[6].data.percent -ne 100 -or $hits[6].data.limit -ne 100 -or
         (($hits[2].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,count,metric') {
         throw 'Expected one alert per held reading and no events from focus changes, cancel or resume'
     }

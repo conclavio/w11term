@@ -51,11 +51,24 @@ else
     printf 'w11term-health-disk-v1\0'
     scan=(du -P -x -d 1 -B 1 -0 -- "$directory")
 fi
-timeout -k 1 3 "${scan[@]}" 2>/dev/null |
+seconds=3
+if [[ ${4:-} != files ]]; then
+    # du buffers NUL-delimited rows in a pipe. Keep finished directories
+    # available even when the timeout interrupts a much larger sibling.
+    if command -v stdbuf >/dev/null; then
+        scan=(stdbuf -o0 "${scan[@]}")
+    fi
+    if [[ ${5:-} == extended ]]; then
+        seconds=20
+    fi
+fi
+timeout -k 1 "$seconds" "${scan[@]}" 2>/dev/null |
     head -z -n 1025 | head -c 524288
 statuses=("${PIPESTATUS[@]}")
 if (( statuses[0] == 0 && statuses[1] == 0 && statuses[2] == 0 )); then
     printf '\0disk-end=complete\0'
+elif [[ ${4:-} != files ]] && (( statuses[0] == 124 || statuses[0] == 137 )); then
+    printf '\0disk-end=timeout\0'
 else
     printf '\0disk-end=partial\0'
 fi
