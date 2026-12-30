@@ -93,9 +93,20 @@ try {
     Wait-Activity '3 of 4' 'edge-after'
 
     $id = 'f' * 64
-    $die = '{"id":"' + $id + '","name":"edge-web","kind":"container","action":"die","time":1782864310,"time_nano":1782864310375000000}'
+    $die = '{"id":"' + $id + '","name":"edge-web","kind":"container","action":"die","exit_code":"137","time":1782864310,"time_nano":1782864310375000000}'
     [IO.File]::AppendAllText($output, $die + [Environment]::NewLine)
     Wait-Activity '4 of 5' 'edge-after'
+    $query = 'edge- type:container action:die exit:137'
+    (Find-Element 'Filter Docker activity').GetCurrentPattern($value).SetValue($query)
+    $onlyExit = {
+        $field = Find-Element 'Filter Docker activity'
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq $query -and
+            (Find-Element '1 of 5 captured events') -and (Find-Element "container${dot}edge-web") -and
+            !(Find-Element "network${dot}edge-first")
+    }
+    $null = Wait-Until 'the exit filter narrows the live feed without restarting it' {
+        (Find-Element 'Following Docker activity') -and (& $onlyExit)
+    }
     [IO.File]::WriteAllText($history, 'docker-windows')
     [IO.File]::WriteAllText((Join-Path $fixture 'log-history-docker-windows'),
         "LC_ALL=C docker container logs --timestamps --since=2026-07-01T00:02:40Z --until=2026-07-01T00:07:39.999999999Z -- $id")
@@ -109,6 +120,10 @@ try {
             (Find-Element 'Showing line 2') -and (Read-DisplayedHealthLog $window) -like '*exited*'
     }
     $null = Wait-ProfileControl 'Back to Docker activity' $button -Invoke
+    $null = Wait-Until 'Back restores the exact exit filter and selected evidence' {
+        (Find-Element 'Docker activity paused') -and (& $onlyExit)
+    }
+    (Find-Element 'Filter Docker activity').GetCurrentPattern($value).SetValue('edge-')
     Wait-Activity '4 of 5' 'edge-after' 'Docker activity paused'
     if ([IO.File]::ReadAllLines($logTrace).Length -ne 2) { throw 'Expected one query per selected event' }
     Remove-Item -LiteralPath $history

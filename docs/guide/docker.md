@@ -97,6 +97,12 @@ To investigate a restart, choose its numbered event above the timeline, then ope
 
 Choose **Activity** in the Docker container list to see recent events across the connected daemon. Filter by object type, action, name, ID, or scope. Open a container, network, or image by its event ID, or use a volume event to look up the current volume with that exact name. Back returns to the same event filter and page. The timestamps use your Windows time zone. **Refresh Docker activity** takes a new snapshot of the selected interval and keeps the previous result if the request fails. Docker returns at most its most recent 256 events, and local events come from the connected node. [Docker event retention and scope](https://docs.docker.com/reference/cli/docker/system/events/)
 
+In **Docker activity** and **Compose activity**, combine words and field filters in the same search. For example, `service:web exit:nonzero` finds failed exits for the web service. Try `action:oom`, `exit:137`, `signal:9`, or `health:unhealthy` to investigate a specific event. Missing exit codes never count as zero or nonzero. Health filters match status transitions recorded in the feed.
+
+- Use `type:`, `action:`, `scope:`, `health:`, and `signal:` for exact values ignoring case.
+- Use `name:`, `project:`, and `service:` for exact names including case, or `id:` for an ID prefix.
+- Plain words match parts of a value, including exit codes and signals. All terms must match the same event. Filtering searches the captured events locally and leaves a live stream running.
+
 Choose **Follow Docker activity** to replay Docker’s retained events for the selected interval and watch new events arrive on the same SSH tools channel. **Pause Docker activity** closes the stream and keeps its captured events searchable. Back navigation, opening a resource, refreshing, or changing the time window also stops the stream. Following again starts a fresh replay. The live view keeps up to 2,000 events within a 256 KiB stream buffer. [Docker event time bounds](https://docs.docker.com/reference/cli/docker/system/events/#limit-events-by-time---since---until)
 
 In **Docker activity** and **Compose activity**, use the log icon on a timestamped event to open five minutes of system or kernel messages around it. For a container event with a usable full ID, **Container logs** goes straight to that container’s output. A destroy event still offers the host journals. Opening a log pauses the live feed. **Back** restores the captured page and filter. Choose **Follow Docker activity** to start a new replay.
