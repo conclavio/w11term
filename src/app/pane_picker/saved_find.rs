@@ -12,6 +12,8 @@ pub enum Action {
 #[derive(Clone, Copy)]
 pub enum Choice {
     Name,
+    Edit(u64),
+    Replace(u64, bool),
     Save,
     Apply(u64),
     Review(u64),
@@ -21,7 +23,7 @@ pub enum Choice {
 #[derive(Clone, Copy, PartialEq)]
 enum PageState {
     Browse,
-    Name,
+    Name(Option<u64>),
     Review(u64),
 }
 
@@ -33,6 +35,7 @@ enum Source {
 pub(super) struct State {
     source: Source,
     current: Query,
+    replace: bool,
     items: Vec<Entry>,
     visible: Vec<usize>,
     page: PageState,
@@ -89,7 +92,63 @@ impl State {
     fn show(&mut self, page: PageState) {
         self.version = Arc::new(());
         self.page = page;
+        self.replace = false;
         self.notice = None;
+    }
+
+    fn original(&self) -> Option<&Entry> {
+        let PageState::Name(Some(id)) = self.page else {
+            return None;
+        };
+        self.items.iter().find(|e| e.id == id)
+    }
+
+    fn checked_search(&self, name: &str) -> anyhow::Result<&Query> {
+        let PageState::Name(original) = self.page else {
+            anyhow::bail!("Open the search editor first.")
+        };
+        saved::check_name(&self.items, original, name)?;
+        let search = if let Some(entry) = self.original() {
+            anyhow::ensure!(
+                entry.name != name.trim() || self.replace,
+                "Change the name or select a different query to save."
+            );
+            if self.replace {
+                &self.current
+            } else {
+                &entry.search
+            }
+        } else {
+            &self.current
+        };
+        search.check_text()?;
+        Ok(search)
+    }
+
+    fn replacement(&self, ctx: &ViewContext<TerminalApp>) -> View {
+        let Some(entry) = self.original() else {
+            return View::empty();
+        };
+        if self.current == entry.search || self.current.check_text().is_err() {
+            return View::empty();
+        }
+        let id = entry.id;
+        let token = self.version.clone();
+        let preview = caption(&self.current);
+        StackPanel::new().spacing(2.0).children((
+            CheckBox::new()
+                .automation_name("Use current Find query and options")
+                .is_enabled(!self.busy)
+                .is_checked(self.replace)
+                .on_is_checked_changed(ctx.callback(move |value| {
+                    Message::SavedFind(Action::Select(token.clone(), Choice::Replace(id, value)))
+                }))
+                .content("Use current Find query and options"),
+            TextBlock::new()
+                .text(&preview)
+                .text_trimming(TextTrimming::CharacterEllipsis)
+                .tooltip_with(title_tools::below(preview)),
+        ))
     }
 
     fn request(&mut self, change: Option<Change>, ctx: &ComponentContext<TerminalApp>) {
@@ -117,9 +176,10 @@ impl State {
     fn row(&self, e: &Entry, selected: bool, ctx: &ViewContext<TerminalApp>) -> KeyedView {
         let details = caption(&e.search);
         let remove = format!("Remove saved search {}", e.name);
+        let edit = format!("Edit saved search {}", e.name);
         let apply = format!("Use saved search {}", e.name);
         let row = Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .children((
                 Button::new()
                     .automation_name(&apply)
@@ -143,8 +203,13 @@ impl State {
                         )),
                     )
                     .tooltip_with(title_tools::below(details)),
-                title_tools::button(&remove)
+                title_tools::button(&edit)
                     .grid_column(1)
+                    .on_click(self.choice(ctx, Choice::Edit(e.id)))
+                    .content(FontIcon::new().glyph("\u{e70f}"))
+                    .tooltip_with(title_tools::below(edit)),
+                title_tools::button(&remove)
+                    .grid_column(2)
                     .on_click(self.choice(ctx, Choice::Review(e.id)))
                     .content(FontIcon::new().glyph("\u{e74d}"))
                     .tooltip_with(title_tools::below(remove)),
@@ -161,7 +226,7 @@ impl State {
         let page = page_size(app);
         let first = picker.selected / page * page;
         let last = (first + page).min(self.len());
-        let naming = self.page == PageState::Name;
+        let naming = matches!(self.page, PageState::Name(_));
         let reviewing = matches!(self.page, PageState::Review(_));
         let (title, label, choice, error, details) = match self.page {
             PageState::Browse => (
@@ -171,12 +236,23 @@ impl State {
                 self.current.check_text().err(),
                 None,
             ),
-            PageState::Name => (
-                "Name this search",
-                "Save search",
+            PageState::Name(id) => (
+                if id.is_some() {
+                    "Edit saved search"
+                } else {
+                    "Name this search"
+                },
+                if id.is_some() {
+                    "Save changes"
+                } else {
+                    "Save search"
+                },
                 Choice::Save,
-                saved::check_name(&self.items, &picker.query).err(),
-                Some(caption(&self.current)),
+                self.checked_search(&picker.query).err(),
+                Some(self.original().map_or_else(
+                    || caption(&self.current),
+                    |e| format!("Saved · {}", caption(&e.search)),
+                )),
             ),
             PageState::Review(id) => (
                 "Remove saved search?",
@@ -276,6 +352,7 @@ impl State {
                     .tooltip_with(title_tools::below(text))
             }),
             bar,
+            self.replacement(ctx),
             error.map_or_else(View::empty, |e| {
                 TextBlock::new()
                     .font_size(12.0)
@@ -357,6 +434,7 @@ impl TerminalApp {
         let mut state = State {
             source,
             current,
+            replace: false,
             items: vec![],
             visible: vec![],
             page: PageState::Browse,
@@ -396,7 +474,7 @@ impl TerminalApp {
             return false;
         }
         if !state.busy {
-            if state.page == PageState::Name {
+            if matches!(state.page, PageState::Name(_)) {
                 picker.query.clear();
                 picker.selected = 0;
                 state.visible = filter(&state.items, "");
@@ -413,7 +491,7 @@ impl TerminalApp {
             return;
         };
         let choice = match state.page {
-            PageState::Name => Choice::Save,
+            PageState::Name(_) => Choice::Save,
             PageState::Review(_) => return, // require an explicit click on Confirm removal
             PageState::Browse => {
                 let Some(&i) = state.visible.get(picker.selected) else {
@@ -446,7 +524,7 @@ impl TerminalApp {
                 if Arc::ptr_eq(&state.version, &token)
                     && text != picker.query
                     && (state.page == PageState::Browse
-                        || (state.page == PageState::Name && !state.busy)) =>
+                        || (matches!(state.page, PageState::Name(_)) && !state.busy)) =>
             {
                 Find::limit_query(&mut text, false);
                 picker.query = text;
@@ -467,7 +545,7 @@ impl TerminalApp {
                         state.items = items;
                         state.show(PageState::Browse);
                         match page {
-                            PageState::Name => {
+                            PageState::Name(_) => {
                                 picker.selected = state
                                     .items
                                     .iter()
@@ -491,29 +569,45 @@ impl TerminalApp {
                         if state.page == PageState::Browse
                             && state.current.check_text().is_ok() =>
                     {
-                        state.show(PageState::Name);
+                        state.show(PageState::Name(None));
                         picker.query.clear();
                         picker.selected = 0;
                     }
-                    Choice::Save
-                        if state.page == PageState::Name
-                            && saved::check_name(&state.items, &picker.query).is_ok() =>
-                    {
-                        state.request(
-                            Some(Change::Add(picker.query.clone(), state.current.clone())),
-                            ctx,
-                        );
+                    Choice::Save => {
+                        let PageState::Name(original) = state.page else {
+                            return;
+                        };
+                        let Ok(search) = state.checked_search(&picker.query) else {
+                            return;
+                        };
+                        let change = Change::Save {
+                            original,
+                            name: picker.query.clone(),
+                            search: search.clone(),
+                        };
+                        state.request(Some(change), ctx);
+                    }
+                    Choice::Replace(id, replace) if state.page == PageState::Name(Some(id)) => {
+                        state.replace = replace;
+                        state.notice = None;
+                        return;
                     }
                     Choice::Remove(id) if state.page == PageState::Review(id) => {
                         state.request(Some(Change::Remove(id)), ctx);
                     }
-                    Choice::Review(id) | Choice::Apply(id) if state.page == PageState::Browse => {
+                    Choice::Review(id) | Choice::Apply(id) | Choice::Edit(id)
+                        if state.page == PageState::Browse =>
+                    {
                         let Some(&i) = state.visible.iter().find(|&&i| state.items[i].id == id)
                         else {
                             return;
                         };
                         if matches!(choice, Choice::Review(_)) {
                             state.show(PageState::Review(id));
+                        } else if matches!(choice, Choice::Edit(_)) {
+                            state.show(PageState::Name(Some(id)));
+                            picker.query = state.items[i].name.clone();
+                            picker.selected = 0;
                         } else {
                             let query = state.items[i].search.clone();
                             let Source::Find(expected, epoch) = state.source else {
