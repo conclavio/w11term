@@ -339,7 +339,7 @@ impl Read {
 
 struct Reader {
     owner: Option<LocalSender<Message>>,
-    review: Option<std::rc::Rc<review::Link>>,
+    reviews: std::collections::VecDeque<std::rc::Rc<review::Link>>,
     keys: keys::Bindings,
     library: saved_searches::LogLibrary,
     source: Source,
@@ -364,6 +364,8 @@ struct Reader {
 
 enum Edit {
     Review(std::sync::Weak<()>),
+    Recall(u64, Box<Location>),
+    Recalled(Arc<()>, Box<Location>, Result<Arrival, String>),
     ReviewStatus(std::sync::Weak<()>, &'static str),
     Library(saved_searches::Action),
     BindNavigation,
@@ -422,7 +424,7 @@ impl Reader {
     fn new(source: Arc<Opening>) -> Self {
         Self {
             owner: None,
-            review: None,
+            reviews: Default::default(),
             keys: keys::Bindings::default(),
             library: saved_searches::LogLibrary::default(),
             page: source.page.clone(),
@@ -698,6 +700,14 @@ impl Component for Reader {
     }
 
     fn update(&mut self, edit: Edit, ctx: &ComponentContext<Self>) {
+        if let Edit::Recall(view, location) = edit {
+            self.recall(view, location, ctx);
+            return;
+        }
+        if let Edit::Recalled(ticket, location, result) = edit {
+            self.finish_recall(ticket, *location, result);
+            return;
+        }
         if let Edit::Review(token) = edit {
             self.review_entry(token, ctx);
             return;

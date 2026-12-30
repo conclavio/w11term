@@ -15,6 +15,7 @@ pub(in crate::app) struct Link {
     view: u64,
     window: std::rc::Weak<ReaderBinding>,
     notify: Box<dyn Fn(Weak<()>, &'static str)>,
+    recall: Box<dyn Fn(u64) -> bool>,
 }
 
 pub struct Request {
@@ -54,14 +55,20 @@ impl Link {
     pub(in crate::app) fn register(
         window: Option<&Rc<ReaderBinding>>,
         notify: impl Fn(Weak<()>, &'static str) + 'static,
+        recall: impl Fn(u64) -> bool + 'static,
     ) -> Rc<Self> {
         let link = Rc::new(Self {
             view: log_text::next_view_id(),
             window: window.map(Rc::downgrade).unwrap_or_default(),
             notify: Box::new(notify),
+            recall: Box::new(recall),
         });
         LINKS.with_borrow_mut(|links| links.insert(link.view, Rc::downgrade(&link)));
         link
+    }
+
+    pub(in crate::app) fn matches(&self, view: u64) -> bool {
+        self.view == view
     }
 
     fn get(view: u64) -> Option<Rc<Self>> {
@@ -76,19 +83,16 @@ impl Link {
         timestamps: TimestampFormat,
         shortened: bool,
         original: &str,
-    ) -> &'static str {
-        let text = match excerpt(number, timestamps, shortened, original) {
-            Ok(text) => text,
-            Err(reason) => return reason,
-        };
+    ) -> Result<(), &'static str> {
+        let text = excerpt(number, timestamps, shortened, original)?;
         if owner.send(message(Action::ReaderEntry(Request {
             view: self.view,
             entry,
             text,
         }))) {
-            "Opening an editable analysis…"
+            Ok(())
         } else {
-            "The original window is closed or unavailable."
+            Err("The original window is closed or unavailable.")
         }
     }
 }
@@ -99,7 +103,65 @@ impl Drop for Link {
     }
 }
 
+impl PageState {
+    fn reader_view(&self) -> Option<u64> {
+        let view = self.log_source?;
+        if self.task != Some(Task::LogEntry) || !self.conversation_visible() {
+            return None;
+        }
+        Link::get(view)?;
+        Some(view)
+    }
+
+    pub(in crate::app) fn reader_back(&self, id: TabId) -> Option<Message> {
+        Some(message(Action::ReturnReader(
+            id,
+            self.sequence,
+            self.reader_view()?,
+        )))
+    }
+
+    pub(super) fn reader_button(&self, id: TabId, ctx: &ViewContext<TerminalApp>) -> Option<View> {
+        let view = self.reader_view()?;
+        let sequence = self.sequence;
+        Some(
+            title_tools::button("Return to reviewed log entry")
+                .grid_column(1)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .on_click(ctx.callback(move |_| message(Action::ReturnReader(id, sequence, view))))
+                .content(FontIcon::new().glyph("\u{e8a5}"))
+                .tooltip_with(title_tools::below(
+                    "Return to the original log entry and search",
+                )),
+        )
+    }
+}
+
 impl TerminalApp {
+    pub(super) fn restore_reviewed_entry(&mut self, id: TabId, sequence: u64, view: u64) {
+        if self.tabs.active_id() != Some(id) || !self.can_start_analysis() {
+            return;
+        }
+        let Some(page) = self.openrouter_page(id).filter(|page| {
+            page.sequence == sequence
+                && page.log_source == Some(view)
+                && page.task == Some(Task::LogEntry)
+        }) else {
+            return;
+        };
+        let Some(link) = Link::get(view).filter(|link| (link.recall)(view)) else {
+            page.status = Some("The original reader or log capture is no longer available.".into());
+            return;
+        };
+        // Never activate over an unrelated window if focus changed while queued.
+        if let Some(owner) = self.keyboard.hwnd()
+            && owner == unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }
+            && let Some(hwnd) = link.window.upgrade().and_then(|reader| reader.hwnd())
+        {
+            tab_windows::foreground(hwnd);
+        }
+    }
+
     pub(super) fn review_reader_entry(&mut self, request: Request, ctx: &ComponentContext<Self>) {
         let Request { view, entry, text } = request;
         let Some(link) = Link::get(view).filter(|_| entry.upgrade().is_some()) else {
@@ -162,12 +224,20 @@ mod tests {
 
     #[test]
     fn detached_readers_are_independent_and_closed_captures_retire_their_routes() {
-        let first = Link::register(None, |_, _| {});
-        let second = Link::register(None, |_, _| {});
+        let first = Link::register(None, |_, _| {}, |_| true);
+        let second = Link::register(None, |_, _| {}, |_| false);
         let view = first.view;
+        let mut page = PageState::default();
+        page.task = Some(Task::LogEntry);
+        page.log_source = Some(view);
+        assert_eq!(page.reader_view(), Some(view));
+        page.log_source = Some(log_text::next_view_id());
+        assert_eq!(page.reader_view(), None);
+        page.log_source = Some(view);
         assert!(Rc::ptr_eq(&first, &Link::get(view).unwrap()));
         assert_ne!(view, second.view);
         drop(first);
+        assert_eq!(page.reader_view(), None);
         assert!(Link::get(view).is_none());
         assert!(Link::get(second.view).is_some());
     }

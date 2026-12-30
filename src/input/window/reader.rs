@@ -43,6 +43,10 @@ impl ReaderBinding {
         })
     }
 
+    pub(crate) fn hwnd(&self) -> Option<HWND> {
+        self.hwnd.get()
+    }
+
     fn detach(&self) {
         if let Some(hwnd) = self.hwnd.take() {
             READERS.with_borrow_mut(|readers| readers.remove(&(hwnd.0 as usize)));

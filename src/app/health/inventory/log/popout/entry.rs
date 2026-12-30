@@ -71,29 +71,46 @@ impl Reader {
         token: std::sync::Weak<()>,
         ctx: &ComponentContext<Self>,
     ) {
-        let (Some(owner), Some(entry)) = (&self.owner, &mut self.detail) else {
+        let (Some(owner), Some(entry)) = (&self.owner, &self.detail) else {
             return;
         };
         if self.pending.is_some() || !token.ptr_eq(&Arc::downgrade(&entry.token)) {
             return;
         }
-        let link = self.review.get_or_insert_with(|| {
-            let sender = ctx.sender();
-            review::Link::register(self.keys.navigation.as_ref(), move |token, status| {
+        let location = self.location();
+        let sender = ctx.sender();
+        let recall = sender.clone();
+        let link = review::Link::register(
+            self.keys.navigation.as_ref(),
+            move |token, status| {
                 sender.send(Edit::ReviewStatus(token, status));
-            })
-        });
-        entry.notice = Some(
-            link.request(
-                owner,
-                token,
-                entry.line + 1,
-                self.source.timestamps,
-                self.source.snapshot.shortened,
-                &entry.original.text,
-            )
-            .into(),
+            },
+            move |view| recall.send(Edit::Recall(view, Box::new(location.clone()))),
         );
+        let status = link.request(
+            owner,
+            token,
+            entry.line + 1,
+            self.source.timestamps,
+            self.source.snapshot.shortened,
+            &entry.original.text,
+        );
+        if status.is_ok() {
+            // Each analysis gets its own marker, even when two point to
+            // different matches or parts of the same original entry.
+            self.reviews.push_back(link);
+            if self.reviews.len() > 16 {
+                self.reviews.pop_front();
+            }
+        }
+        if let Some(entry) = &mut self.detail {
+            entry.status(
+                status
+                    .err()
+                    .unwrap_or("Opening an editable analysis…")
+                    .into(),
+            );
+        }
     }
 
     pub(super) fn active_line(&self) -> Option<usize> {
