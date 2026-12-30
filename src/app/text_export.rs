@@ -358,8 +358,10 @@ impl Subject {
             }
             Self::FindValues(origin, _, set) => {
                 let name = match set {
-                    w11term::search::ValueSet::All => "values",
-                    w11term::search::ValueSet::Unique => "unique-values",
+                    w11term::search::ValueSet::All(0) => "values".to_owned(),
+                    w11term::search::ValueSet::Unique(0) => "unique-values".to_owned(),
+                    w11term::search::ValueSet::All(group) => format!("group-{group}"),
+                    w11term::search::ValueSet::Unique(group) => format!("unique-group-{group}"),
                 };
                 file_picker::Purpose::FindValues(format!("pane-{}-{name}.txt", origin.pane))
             }
