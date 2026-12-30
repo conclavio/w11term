@@ -436,6 +436,8 @@ pub enum Shortcut {
     FindClosedPane,
     FindCommandHistory,
     FindAllPanes,
+    ToggleSelectionHighlight,
+    ClearPaneHighlights,
     PickerMove(isize),
     PickerPage(isize),
     PickerAccept,
@@ -2334,9 +2336,14 @@ impl State {
                                     previous: step == Action::FindPrevious,
                                 },
                             ));
-                        } else if action == Some(Action::SelectAll) {
+                        } else if let Some(
+                            action @ (Action::SelectAll
+                            | Action::ToggleSelectionHighlight
+                            | Action::ClearPaneHighlights),
+                        ) = action
+                        {
                             if !repeat {
-                                (self.shortcut)(Shortcut::SelectAll);
+                                (self.shortcut)(Shortcut::from(action));
                             }
                         } else if action == Some(Action::CopyOneLine) {
                             // Select All can still be reading retained rows. Queue
@@ -3480,6 +3487,8 @@ impl From<Action> for Shortcut {
             Action::FindNext => Self::FindNext,
             Action::FindPrevious => Self::FindPrevious,
             Action::FindAllPanes => Self::FindAllPanes,
+            Action::ToggleSelectionHighlight => Self::ToggleSelectionHighlight,
+            Action::ClearPaneHighlights => Self::ClearPaneHighlights,
             Action::KeyboardHints => Self::KeyboardHints,
             Action::CopyMode => Self::CopyMode,
             Action::SelectAll => Self::SelectAll,
@@ -5210,6 +5219,8 @@ mod tests {
             (Action::SelectAll, "F10"),
             (Action::CopyOneLine, "F6"),
             (Action::PasteOneLine, "F8"),
+            (Action::ToggleSelectionHighlight, "F14"),
+            (Action::ClearPaneHighlights, "F15"),
         ] {
             bindings.set(action, Some(chord.parse().unwrap())).unwrap();
         }
@@ -5221,7 +5232,7 @@ mod tests {
             }),
             ..State::new(move |action| observed.borrow_mut().push(action))
         };
-        for vk in [0x75, 0x77, 0x79, 0x75, 0x77] {
+        for vk in [0x75, 0x77, 0x7d, 0x7e, 0x79, 0x75, 0x77, 0x7d, 0x7e] {
             for (message, repeat) in [(WM_KEYDOWN, false), (WM_KEYDOWN, true), (WM_KEYUP, false)] {
                 assert!(state.handle(&MSG {
                     message,
@@ -5236,8 +5247,12 @@ mod tests {
             [
                 Shortcut::CopyOneLine,
                 Shortcut::PasteOneLine,
+                Shortcut::ToggleSelectionHighlight,
+                Shortcut::ClearPaneHighlights,
                 Shortcut::SelectAll,
-                Shortcut::CopyKey(w11term::copy_mode::CopyKey::CopyOneLine)
+                Shortcut::CopyKey(w11term::copy_mode::CopyKey::CopyOneLine),
+                Shortcut::ToggleSelectionHighlight,
+                Shortcut::ClearPaneHighlights,
             ]
         );
         assert!(input.try_recv().is_err());

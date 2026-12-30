@@ -6631,6 +6631,8 @@ impl Component for TerminalApp {
                 | Shortcut::FindPrevious
                 | Shortcut::FindEdge { .. }
                 | Shortcut::FindHistory { .. }
+                | Shortcut::ToggleSelectionHighlight
+                | Shortcut::ClearPaneHighlights
                 | Shortcut::FindClose => Message::PaneFind(paste_origin.get(), shortcut),
                 Shortcut::FindAllPanes if paste_origin.get().is_some() => {
                     Message::PaneFind(paste_origin.get(), shortcut)
@@ -9339,6 +9341,9 @@ impl Component for TerminalApp {
                 Shortcut::FindList { preview } => self.open_find_list(preview, context),
                 Shortcut::FindNext => self.find(false, Some(FindMove::Step(1)), context),
                 Shortcut::FindPrevious => self.find(false, Some(FindMove::Step(-1)), context),
+                Shortcut::ToggleSelectionHighlight | Shortcut::ClearPaneHighlights => {
+                    self.change_pane_highlights(shortcut, context)
+                }
                 Shortcut::FindEdge { newest } => {
                     self.find(false, Some(FindMove::Edge { newest }), context)
                 }

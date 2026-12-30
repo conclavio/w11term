@@ -2098,6 +2098,10 @@ impl TerminalApp {
                 Shortcut::Find | Shortcut::FindNext | Shortcut::FindPrevious => {
                     row.id = CommandId::PaneFind(origin, shortcut);
                 }
+                Shortcut::ToggleSelectionHighlight | Shortcut::ClearPaneHighlights => {
+                    row.id = CommandId::PaneFind(origin, shortcut);
+                    row.enabled = self.can_change_pane_highlights(shortcut);
+                }
                 Shortcut::DuplicateTabLayout
                 | Shortcut::DuplicateTabLayoutInNewWindow
                 | Shortcut::RenameTab
