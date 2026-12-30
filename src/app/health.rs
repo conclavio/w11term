@@ -2513,6 +2513,9 @@ fn health_resources(
         || format!("{} mountpoints", snapshot.mounts.len()),
         |used| format!("/ · {used}% used"),
     );
+    if let Some(inodes) = snapshot.root_inodes() {
+        disk.push_str(&format!(" · {}% inodes used", inodes.used_percent()));
+    }
     if disk::coverage_incomplete(snapshot) {
         disk.push_str(" · Incomplete coverage");
     }

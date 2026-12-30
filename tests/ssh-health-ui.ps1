@@ -61,7 +61,8 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced, [sw
         "memory${tick}SwapFree${tick}$swapFreeMemory",
         "mount${tick}21${tick}/${tick}ext4${tick}8:0", "mount${tick}22${tick}/data\040archive${tick}xfs${tick}259:0",
         "mount${tick}23${tick}/archive-bind${tick}xfs${tick}259:0", "mount${tick}42${tick}/net${tick}nfs4${tick}0:50",
-        "space${tick}10000000000${tick}2100000000${tick}7900000000${tick}/"
+        "space-inodes${tick}10000000000${tick}2100000000${tick}7900000000${tick}12000${tick}3000${tick}/",
+        "space-inodes${tick}4096${tick}1024${tick}3072${tick}1000${tick}0${tick}/data archive"
     )
     if ($PartialDisk) {
         $lines = @($lines | Where-Object { !($_.StartsWith("mount${tick}22${tick}")) })
@@ -592,6 +593,11 @@ try {
     $null = Wait-Until 'disk includes local and remote mountpoints' {
         (Find-Element '/data archive') -and (Find-Element '/net') -and (Find-Element 'nfs4')
     }
+    $null = Wait-Until 'inode exhaustion is visible despite free bytes' {
+        $labels = Get-NativeTextLabels
+        ($labels -like '*Inodes 75% used*3000 of 12000 free*') -and
+            ($labels -like '*Inodes exhausted*0 of 1000 free*')
+    }
     Set-NativeExpansion 'Disk' $false
     Set-NativeExpansion 'Disk I/O' $true
     $null = Wait-Until 'the previously selected disk still shows history after inspecting processes' {
@@ -630,6 +636,7 @@ try {
     $partial = (Control @('ssh-health-snapshot','--pane',"$remote")).snapshot
     $diskRoot = $partial.mounts | Where-Object path -eq '/'
     if ($partial.mount_coverage -ne 'partial' -or $partial.capacity_coverage -ne 'timed_out' -or
+        $diskRoot.inodes.total -ne 12000 -or $diskRoot.inodes.free -ne 3000 -or
         $diskRoot.space.available_bytes -ne 7900000000 -or $partial.memory.available_bytes -ne 5368709120 -or
         @($partial.cpu.logical_cpus).Count -ne 8) {
         throw 'The snapshot reply lost disk coverage or valid disk, CPU, or memory readings'
