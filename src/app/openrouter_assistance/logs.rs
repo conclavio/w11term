@@ -141,17 +141,22 @@ impl PageState {
         let Some(last) = self.turns.last() else {
             return Vec::new();
         };
-        let Some((view, retained)) = app.reviewed_log_range() else {
-            return Vec::new();
-        };
         // Only completed, reviewed log evidence qualifies. A pending excerpt,
         // question, pasted chat or model answer cannot add a source link.
-        let numbers = if self.linked_interval_log(app) || self.linked_comparison_log(app) {
-            self.cited_health_rows(&last.reply.text, view, retained)
-        } else if self.linked_log(view) {
-            cited_numbers(&last.reply.text, self.reviewed_log_excerpts(), retained)
+        let (view, numbers) = if let Some((view, link)) = self.reader_link() {
+            (view, self.cited_reader_rows(&last.reply.text, &link))
         } else {
-            return Vec::new();
+            let Some((view, retained)) = app.reviewed_log_range() else {
+                return Vec::new();
+            };
+            let numbers = if self.linked_interval_log(app) || self.linked_comparison_log(app) {
+                self.cited_health_rows(&last.reply.text, view, retained)
+            } else if self.linked_log(view) {
+                cited_numbers(&last.reply.text, self.reviewed_log_excerpts(), retained)
+            } else {
+                return Vec::new();
+            };
+            (view, numbers)
         };
         numbers
             .into_iter()
@@ -163,6 +168,59 @@ impl PageState {
                 number,
             })
             .collect()
+    }
+
+    // Each detached entry has exactly one possible line. Check its own
+    // reviewed text, so renumbering a row cannot link to a different entry.
+    fn reviewed_reader_lines<'a>(
+        &'a self,
+        link: &'a reader::Link,
+    ) -> impl DoubleEndedIterator<Item = &'a Arc<reader::Line>> {
+        let original = link
+            .original
+            .get()
+            .map(|line| (line, self.evidence.as_str()));
+        let attached = self.turns.iter().filter_map(|turn| {
+            let CapturedOutput::ReaderLine(line) = turn.output.as_ref()? else {
+                return None;
+            };
+            let Attachment::LogEntry { log_entry } = turn.attachment.as_ref()? else {
+                return None;
+            };
+            Some((line, log_entry.as_str()))
+        });
+        original
+            .into_iter()
+            .chain(attached)
+            .filter_map(|(line, text)| {
+                text.split(['\r', '\n'])
+                    .any(|row| {
+                        row_number(row) == Some(line.0) && !row.ends_with(": [withheld here]")
+                    })
+                    .then_some(line)
+            })
+    }
+
+    pub(super) fn reader_position<'a>(
+        &'a self,
+        link: &'a reader::Link,
+        number: Option<usize>,
+    ) -> Option<&'a Arc<reader::Line>> {
+        match number {
+            Some(n) => self.reviewed_reader_lines(link).rfind(|line| line.0 == n),
+            None => link.original.get(),
+        }
+    }
+
+    fn cited_reader_rows(&self, reply: &str, link: &reader::Link) -> Vec<usize> {
+        if !reply.contains("[log:") {
+            return Vec::new();
+        }
+        let rows = self
+            .reviewed_reader_lines(link)
+            .map(|line| line.0)
+            .collect();
+        resolve_rows(reply, None, rows)
     }
 
     fn reviewed_log_excerpts(&self) -> impl Iterator<Item = &str> {
@@ -324,7 +382,16 @@ impl TerminalApp {
             && let Some(Page::OpenRouter(page)) = self.tabs.active().map(|tab| &tab.page)
             && page.log_citations(citation.tab, self).contains(&citation)
         {
-            self.reveal_reviewed_log_line(citation.view, citation.number, ctx);
+            if page.reader_link().is_some() {
+                self.restore_reviewed_entry(
+                    citation.tab,
+                    citation.sequence,
+                    citation.view,
+                    Some(citation.number),
+                );
+            } else {
+                self.reveal_reviewed_log_line(citation.view, citation.number, ctx);
+            }
         }
     }
 
@@ -580,6 +647,63 @@ mod tests {
             cited_numbers(&reply, evidence.iter().map(String::as_str), 1..=12),
             [12, 11, 10, 9, 8, 7, 6, 5]
         );
+    }
+
+    #[test]
+    fn detached_citations_use_the_latest_reviewed_position_but_back_keeps_the_original() {
+        let link = reader::Link::register(None, |_, _| {}, || {});
+        let original = link.original.get_or_init(|| Arc::new(reader::Line(7)));
+        let later = Arc::new(reader::Line(7));
+        let mut page = PageState::default();
+        page.task = Some(Task::LogEntry);
+        page.evidence = "7: original".into();
+        answer(&mut page);
+        page.stage_reader_entry("7: original", 7, true);
+        page.staged_output = Some(CapturedOutput::ReaderLine(later.clone()));
+        assert!(Arc::ptr_eq(
+            page.reader_position(&link, Some(7)).unwrap(),
+            original
+        ));
+        answer(&mut page);
+        assert!(Arc::ptr_eq(
+            page.reader_position(&link, Some(7)).unwrap(),
+            &later
+        ));
+        assert!(Arc::ptr_eq(
+            page.reader_position(&link, None).unwrap(),
+            original
+        ));
+        page.turns.pop();
+        assert!(Arc::ptr_eq(
+            page.reader_position(&link, Some(7)).unwrap(),
+            original
+        ));
+    }
+
+    #[test]
+    fn detached_citations_are_bound_to_their_own_completed_and_retained_entries() {
+        let link = reader::Link::register(None, |_, _| {}, || {});
+        link.original.get_or_init(|| Arc::new(reader::Line(7)));
+        let mut page = PageState::default();
+        page.task = Some(Task::LogEntry);
+        page.evidence = "7: [redacted]\n8: invented\n9: invented".into();
+        let tags = "[log:8] [log:9] [log:10] [log:11] [log:7] [log:7]";
+        answer(&mut page);
+        for (n, edited) in [
+            (8, "9: renamed"),
+            (9, "9: [withheld here]"),
+            (10, "10: original"),
+        ] {
+            page.stage_reader_entry(edited, n, false);
+            page.staged_output = Some(CapturedOutput::ReaderLine(Arc::new(reader::Line(n))));
+            assert_eq!(page.cited_reader_rows(tags, &link), [7]);
+            answer(&mut page);
+        }
+        assert_eq!(page.cited_reader_rows(tags, &link), [10, 7]);
+        page.turns.pop();
+        assert_eq!(page.cited_reader_rows(tags, &link), [7]);
+        page.evidence.clear();
+        assert!(page.cited_reader_rows(tags, &link).is_empty());
     }
 
     #[test]

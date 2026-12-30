@@ -15,11 +15,21 @@ thread_local! {
     static LINKS: RefCell<HashMap<u64, std::rc::Weak<Link>>> = RefCell::default();
 }
 
+// Identity belongs to one submitted entry, even if the same line is
+// selected again from a different search or part of a long record.
+pub(super) struct Line(pub(super) usize);
+
+struct Place {
+    line: Weak<Line>,
+    recall: Box<dyn Fn(u64) -> bool>,
+}
+
 pub(in crate::app) struct Link {
     view: u64,
     window: std::rc::Weak<ReaderBinding>,
     notify: Box<dyn Fn(Weak<()>, &'static str)>,
-    recall: Box<dyn Fn(u64) -> bool>,
+    pub(super) original: std::cell::OnceCell<Arc<Line>>,
+    places: RefCell<Vec<Place>>,
     changed: Box<dyn Fn()>,
     target: std::cell::Cell<Option<Target>>,
     shared: RefCell<std::collections::BTreeSet<usize>>,
@@ -28,7 +38,7 @@ pub(in crate::app) struct Link {
 pub struct Request {
     view: u64,
     entry: Weak<()>,
-    number: usize,
+    line: Arc<Line>,
     target: Option<Target>,
     text: String,
 }
@@ -64,14 +74,14 @@ impl Link {
     pub(in crate::app) fn register(
         window: Option<&Rc<ReaderBinding>>,
         notify: impl Fn(Weak<()>, &'static str) + 'static,
-        recall: impl Fn(u64) -> bool + 'static,
         changed: impl Fn() + 'static,
     ) -> Rc<Self> {
         let link = Rc::new(Self {
             view: log_text::next_view_id(),
             window: window.map(Rc::downgrade).unwrap_or_default(),
             notify: Box::new(notify),
-            recall: Box::new(recall),
+            original: Default::default(),
+            places: Default::default(),
             changed: Box::new(changed),
             target: Default::default(),
             shared: Default::default(),
@@ -85,7 +95,29 @@ impl Link {
     }
 
     fn get(view: u64) -> Option<Rc<Self>> {
-        LINKS.with_borrow(|links| links.get(&view)?.upgrade())
+        LINKS
+            .try_with(|links| links.borrow().get(&view)?.upgrade())
+            .ok()
+            .flatten()
+    }
+
+    fn remember(&self, line: &Arc<Line>, recall: impl Fn(u64) -> bool + 'static) {
+        // A discarded draft or pruned turn releases its marker. Never
+        // keep a second copy of any log record in the reader's history.
+        let mut places = self.places.borrow_mut();
+        places.retain(|place| place.line.strong_count() > 0);
+        places.push(Place {
+            line: Arc::downgrade(line),
+            recall: Box::new(recall),
+        });
+    }
+
+    fn recall(&self, line: &Arc<Line>) -> bool {
+        let key = Arc::downgrade(line);
+        self.places
+            .borrow()
+            .iter()
+            .any(|place| place.line.ptr_eq(&key) && (place.recall)(self.view))
     }
 
     pub(in crate::app) fn request(
@@ -93,15 +125,20 @@ impl Link {
         owner: &LocalSender<Message>,
         entry: Weak<()>,
         target: Option<Target>,
-        number: usize,
+        (number, original): (usize, &str),
         capture: (TimestampFormat, bool),
-        original: &str,
+        recall: impl Fn(u64) -> bool + 'static,
     ) -> Result<(), &'static str> {
         let text = excerpt(number, capture.0, capture.1, original)?;
+        let line = Arc::new(Line(number));
+        if target.is_none() {
+            self.original.get_or_init(|| line.clone());
+        }
+        self.remember(&line, recall);
         if owner.send(message(Action::ReaderEntry(Request {
             view: self.view,
             entry,
-            number,
+            line,
             target,
             text,
         }))) {
@@ -119,13 +156,16 @@ impl Drop for Link {
 }
 
 impl PageState {
-    fn reader_view(&self) -> Option<u64> {
+    pub(super) fn reader_link(&self) -> Option<(u64, Rc<Link>)> {
         let view = self.log_source?;
         if self.task != Some(Task::LogEntry) || !self.conversation_visible() {
             return None;
         }
-        Link::get(view)?;
-        Some(view)
+        Some((view, Link::get(view)?))
+    }
+
+    fn reader_view(&self) -> Option<u64> {
+        Some(self.reader_link()?.0)
     }
 
     pub(in crate::app) fn reader_back(&self, id: TabId) -> Option<Message> {
@@ -153,7 +193,13 @@ impl PageState {
 }
 
 impl TerminalApp {
-    pub(super) fn restore_reviewed_entry(&mut self, id: TabId, sequence: u64, view: u64) {
+    pub(super) fn restore_reviewed_entry(
+        &mut self,
+        id: TabId,
+        sequence: u64,
+        view: u64,
+        number: Option<usize>,
+    ) {
         if self.tabs.active_id() != Some(id) || !self.can_start_analysis() {
             return;
         }
@@ -164,7 +210,10 @@ impl TerminalApp {
         }) else {
             return;
         };
-        let Some(link) = Link::get(view).filter(|link| (link.recall)(view)) else {
+        let Some(link) = Link::get(view).filter(|link| {
+            page.reader_position(link, number)
+                .is_some_and(|line| link.recall(line))
+        }) else {
             page.status = Some("The original reader or log capture is no longer available.".into());
             return;
         };
@@ -181,7 +230,7 @@ impl TerminalApp {
         let Request {
             view,
             entry,
-            number,
+            line,
             target,
             text,
         } = request;
@@ -195,8 +244,9 @@ impl TerminalApp {
             );
             return;
         }
+        let number = line.0;
         if let Some(target) = target {
-            if !self.attach_reader_entry(target, &link, number, text, ctx) {
+            if !self.attach_reader_entry(target, &link, line, text, ctx) {
                 (link.notify)(
                     entry,
                     "The follow-up changed or already has an attachment. Check the original window.",
@@ -255,9 +305,27 @@ mod tests {
     }
 
     #[test]
+    fn detached_recall_matches_the_exact_turn_and_releases_discarded_positions() {
+        let link = Link::register(None, |_, _| {}, || {});
+        let first = Arc::new(Line(42));
+        let second = Arc::new(Line(42));
+        let view = link.view;
+        link.remember(&first, move |id| id == view);
+        link.remember(&second, |_| false);
+        assert!(link.recall(&first));
+        assert!(!link.recall(&second));
+        assert!(!link.recall(&Arc::new(Line(42))));
+        drop(second);
+        let third = Arc::new(Line(43));
+        link.remember(&third, |_| true);
+        assert_eq!(link.places.borrow().len(), 2);
+        assert!(link.recall(&third));
+    }
+
+    #[test]
     fn detached_readers_are_independent_and_closed_captures_retire_their_routes() {
-        let first = Link::register(None, |_, _| {}, |_| true, || {});
-        let second = Link::register(None, |_, _| {}, |_| false, || {});
+        let first = Link::register(None, |_, _| {}, || {});
+        let second = Link::register(None, |_, _| {}, || {});
         let view = first.view;
         let mut page = PageState::default();
         page.task = Some(Task::LogEntry);

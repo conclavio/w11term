@@ -18,7 +18,10 @@ fn native_detached_log_entry_follow_up() {
     drive_approved_reviews(
         dir,
         "detached-log-follow-up-ui.ps1",
-        ["First entry received", "Follow-up received"],
+        [
+            "First entry received",
+            "Follow-up received\n\n[log:1003] [log:1002] [log:1004] [log:1003] [log:9999]",
+        ],
         move |index, request| {
             let messages = request["messages"].as_array().unwrap();
             assert_eq!(messages.len(), if index == 0 { 3 } else { 6 });

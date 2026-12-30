@@ -477,6 +477,7 @@ enum CapturedOutput {
     Interval(health_interval::Source),
     MemorySample(usize),
     HealthLog(logs::HealthLog),
+    ReaderLine(Arc<reader::Line>),
     Cpu(cpu::Rows),
     Syscall(syscalls::Source),
     LogChange(log_comparison::Source),
@@ -1765,7 +1766,7 @@ impl TerminalApp {
         }
         let id = match &action {
             Action::ReturnReader(id, sequence, view) => {
-                self.restore_reviewed_entry(*id, *sequence, *view);
+                self.restore_reviewed_entry(*id, *sequence, *view, None);
                 return;
             }
             Action::OpenDiagnosticText(id, target) => {

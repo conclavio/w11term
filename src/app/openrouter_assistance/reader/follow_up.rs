@@ -85,7 +85,7 @@ impl TerminalApp {
         &mut self,
         target: Target,
         link: &Link,
-        number: usize,
+        line: Arc<Line>,
         text: String,
         ctx: &ComponentContext<Self>,
     ) -> bool {
@@ -98,7 +98,8 @@ impl TerminalApp {
         else {
             return false;
         };
-        page.stage_reader_entry(&text, number, link.shared.borrow().contains(&number));
+        page.stage_reader_entry(&text, line.0, link.shared.borrow().contains(&line.0));
+        page.staged_output = Some(CapturedOutput::ReaderLine(line));
         self.show_follow_up(target.tab, ctx);
         true
     }
@@ -110,8 +111,8 @@ mod tests {
 
     #[test]
     fn detached_follow_up_retires_the_old_offer_and_never_fills_another_reader() {
-        let first = Link::register(None, |_, _| {}, |_| false, || {});
-        let second = Link::register(None, |_, _| {}, |_| false, || {});
+        let first = Link::register(None, |_, _| {}, || {});
+        let second = Link::register(None, |_, _| {}, || {});
         let mut slot = Slot::default();
         let t = Target {
             tab: 1,
