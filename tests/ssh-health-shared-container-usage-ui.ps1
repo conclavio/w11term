@@ -160,11 +160,13 @@ try {
     Wait-ContainerUsage 'Resume live usage'
     if (@(Get-UsageRequests).Count -ne $count) { throw 'Running checks restarted the paused monitor' }
 
+    Click-Docker 'Use inspection as baseline'
+    $null = Wait-Until 'Docker inspection pinned' { Find-Element 'Clear inspection baseline' $button }
     $fresh = @{ id=$container; name='/web'; status='restarting'; image='nginx:latest';
         restarts=4; memory=33554432; mounts=@(); networks=@() } | ConvertTo-Json -Compress
     [IO.File]::WriteAllText((Join-Path $fixture 'docker-inspect'), $fresh)
     Click-Docker 'Refresh container details'
-    Set-NativeExpansion 'Changes since last inspection' $true
+    Set-NativeExpansion 'Changes since pinned inspection' $true
     $arrow = ' ' + [char]0x2192 + ' '
     $null = Wait-Until 'updated state and newly available memory limit exclude live usage' {
         $rows = (Get-NativeTextLabels) -join ' '
@@ -181,7 +183,10 @@ try {
             (Find-Element '1 of 5 containers')
     }
     Click-Docker 'Inspect container web'
-    $null = Wait-Until 'a new inspection with no monitor' { Find-Element 'Start live usage' $button }
+    $null = Wait-Until 'a new inspection with no monitor or baseline' {
+        (Find-Element 'Start live usage' $button) -and (Find-Element 'Use inspection as baseline' $button)
+    }
+    if (Get-NativeExpander 'Changes since pinned inspection') { throw 'A new visit inherited the pin' }
     if (Get-NativeExpander 'Changes since last inspection') { throw 'A new visit inherited the previous comparison' }
     $separate = (Control @('open','--profile','palette-ssh','--activate')).pane
     $null = Control @('wait-ssh-connected','--pane',"$separate",'--timeout','15')

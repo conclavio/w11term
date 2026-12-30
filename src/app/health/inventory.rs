@@ -1029,6 +1029,7 @@ pub enum Action {
     InspectMainProcess(Arc<()>, ServiceMainProcess),
     BrowseMainProcessDirectory(Arc<()>),
     MonitorContainerUsage(Arc<()>, bool),
+    ToggleInspectionBaseline(Arc<()>),
     OpenContainerUsageLogs(Arc<()>, container_details::UsageMetric),
     OpenContainerHealthChecks(Arc<()>),
     SelectContainerHealthCheck(Arc<()>, usize),
@@ -4589,6 +4590,12 @@ impl TerminalApp {
                     }
                     browser.inspection = Some(inspection);
                 }
+            }
+            Action::ToggleInspectionBaseline(ticket)
+                if !matches!(&browser.pending, Some(p) if matches!(p.request, Request::Inspect(_)))
+                    && let Some(inspection) = &mut browser.inspection =>
+            {
+                inspection.toggle_baseline(&ticket);
             }
             Action::MonitorContainerUsage(visit, enabled)
                 if let Some(inspection) = &mut browser.inspection

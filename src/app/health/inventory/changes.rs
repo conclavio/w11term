@@ -1,5 +1,5 @@
-//! Compare only consecutive successful inspections. Keep formatted changes
-//! locally, without retaining another complete systemctl or Docker response.
+//! Keep the tracked fields of the current and optional pinned inspection in
+//! memory. Never retain a second complete systemctl or Docker response.
 use super::{inspection::Details, *};
 use chrono::{DateTime, Local};
 use w11term::{
@@ -7,10 +7,21 @@ use w11term::{
     ssh::health::MainExit,
 };
 
+const LAST: &str = "Changes since last inspection";
+const PINNED: &str = "Changes since pinned inspection";
+const STAMP: &str = "%Y-%m-%d %H:%M:%S %:z";
+
 #[derive(Default)]
 pub(super) struct History {
-    sampled: Option<DateTime<Local>>,
+    ticket: Arc<()>,
+    current: Option<Arc<Reading>>,
     comparison: Option<Comparison>,
+    baseline: Option<Baseline>,
+}
+
+struct Baseline {
+    reading: Arc<Reading>,
+    rows: Option<Vec<String>>,
 }
 
 enum Comparison {
@@ -22,57 +33,100 @@ enum Comparison {
 }
 
 impl History {
-    pub(super) fn record(&mut self, previous: Option<&Details>, current: &Details) {
-        let before = self.sampled.replace(Local::now());
-        self.comparison = match (before, previous, current) {
-            (Some(before), Some(Details::Service(old)), Details::Service(new)) => {
-                if old.unit == new.unit {
-                    Some(Comparison::SameTarget {
-                        before,
-                        rows: service_rows(old, new),
-                    })
-                } else {
-                    // The requested alias can stay the same across a unit replacement.
-                    Some(Comparison::ChangedUnit)
-                }
+    pub(super) fn record(&mut self, details: &Details) {
+        self.ticket = Arc::new(());
+        let current = Arc::new(Reading::new(details));
+        if let Some(previous) = self.current.replace(current.clone()) {
+            if previous.unit != current.unit {
+                // The requested alias can stay the same across a unit replacement.
+                self.baseline = None;
+                self.comparison = Some(Comparison::ChangedUnit);
+                return;
             }
-            (Some(before), Some(Details::Container(old)), Details::Container(new)) => {
-                // ContainerDetails is parsed against this inspection's immutable full ID.
-                Some(Comparison::SameTarget {
-                    before,
-                    rows: docker_rows(old, new),
-                })
+            self.comparison = Some(Comparison::SameTarget {
+                before: previous.at,
+                rows: previous.changes(&current),
+            });
+            if let Some(pin) = &mut self.baseline {
+                pin.rows = Some(pin.reading.changes(&current));
             }
-            _ => None,
+        }
+    }
+
+    pub(super) fn toggle_pin(&mut self, ticket: &Arc<()>) {
+        if !Arc::ptr_eq(ticket, &self.ticket) {
+            return;
+        }
+        self.ticket = Arc::new(());
+        if self.baseline.take().is_none() {
+            self.baseline = self.current.clone().map(|reading| Baseline {
+                reading,
+                rows: None,
+            });
+        }
+    }
+
+    pub(super) fn heading(&self, identity: View, ctx: &ViewContext<TerminalApp>) -> View {
+        let (label, glyph) = if self.baseline.is_some() {
+            ("Clear inspection baseline", "\u{e77a}")
+        } else {
+            ("Use inspection as baseline", "\u{e718}")
         };
+        let ticket = self.ticket.clone();
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(4.0)
+            .children((
+                identity,
+                saved::comparison_button(
+                    label,
+                    glyph,
+                    true,
+                    ctx.callback(move |_| {
+                        message(Action::ToggleInspectionBaseline(ticket.clone()))
+                    }),
+                ),
+            ))
     }
 
     pub(super) fn view(&self) -> Option<KeyedView> {
-        let (before, rows) = match self.comparison.as_ref()? {
-            Comparison::ChangedUnit => {
+        let (name, before, rows) = if let Some(pin) = &self.baseline {
+            let before = pin.reading.at;
+            let Some(rows) = &pin.rows else {
                 return Some(KeyedView::new(
-                    "changed-unit",
-                    caption("Canonical service changed · Comparison reset"),
+                    "baseline",
+                    caption(&format!("Pinned inspection · {}", before.format(STAMP))),
                 ));
+            };
+            (PINNED, before, rows)
+        } else {
+            match self.comparison.as_ref()? {
+                Comparison::ChangedUnit => {
+                    return Some(KeyedView::new(
+                        "changed-unit",
+                        caption("Canonical service changed · Comparison reset"),
+                    ));
+                }
+                Comparison::SameTarget { before, rows } => (LAST, *before, rows),
             }
-            Comparison::SameTarget { before, rows } => (before, rows),
         };
         if rows.is_empty() {
-            return Some(KeyedView::new(
-                "unchanged",
-                caption("No changes in tracked fields"),
-            ));
+            let label = if self.baseline.is_some() {
+                "No changes since pinned inspection"
+            } else {
+                "No changes in tracked fields"
+            };
+            return Some(KeyedView::new("unchanged", caption(label)));
         }
-        let stamp = "%Y-%m-%d %H:%M:%S %:z";
         let text = format!(
             "Before · {}\nAfter · {}\n\n{}",
-            before.format(stamp),
-            self.sampled?.format(stamp),
+            before.format(STAMP),
+            self.current.as_ref()?.at.format(STAMP),
             rows.join("\n")
         );
         Some(KeyedView::new(
-            "inspection-changes",
-            View::component::<ChangeList>((rows.len(), text)),
+            name,
+            View::component::<ChangeList>((name, rows.len(), text)),
         ))
     }
 }
@@ -83,7 +137,7 @@ struct ChangeList {
 }
 
 impl Component for ChangeList {
-    type Input = (usize, String);
+    type Input = (&'static str, usize, String);
     type Message = bool;
 
     fn create(_: &Self::Input, _: &ComponentContext<Self>) -> Self {
@@ -94,20 +148,19 @@ impl Component for ChangeList {
         self.expanded = expanded;
     }
 
-    fn view(&self, (count, text): &Self::Input, ctx: &mut ViewContext<Self>) -> View {
-        const NAME: &str = "Changes since last inspection";
+    fn view(&self, (name, count, text): &Self::Input, ctx: &mut ViewContext<Self>) -> View {
         let content = if self.expanded {
             View::from(caption(text).is_text_selection_enabled(true))
         } else {
             View::empty()
         };
         Expander::new()
-            .automation_name(NAME)
+            .automation_name(*name)
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .is_expanded(self.expanded)
             .on_is_expanded_changed(ctx.callback(std::convert::identity))
             .slots([
-                SlotView::new(ExpanderSlot::Header, caption(&format!("{NAME} · {count}"))),
+                SlotView::new(ExpanderSlot::Header, caption(&format!("{name} · {count}"))),
                 SlotView::new(ExpanderSlot::Content, content),
             ])
     }
@@ -157,123 +210,116 @@ impl Rows {
     }
 }
 
-fn service_rows(a: &ServiceDetails, b: &ServiceDetails) -> Vec<String> {
-    let mut rows = Rows::default();
-    for (label, before, after) in [
-        ("State", &a.active, &b.active),
-        ("Substate", &a.sub, &b.sub),
-        ("Last result", &a.result, &b.result),
-        ("Load state", &a.load, &b.load),
-        ("Unit file state", &a.unit_state, &b.unit_state),
-        ("Restart policy", &a.restart_policy, &b.restart_policy),
-    ] {
-        rows.field(label, before.clone(), after.clone());
+struct Reading {
+    at: DateTime<Local>,
+    // Docker readings are already checked against the inspection's immutable full ID.
+    unit: Option<ServiceUnit>,
+    fields: Vec<(&'static str, Value)>,
+}
+
+enum Value {
+    Text(Option<String>),
+    Restarts(Option<u64>),
+    Memory(Option<u64>),
+    Count(Option<u64>),
+    DockerLimit(Option<u64>),
+}
+
+impl Reading {
+    fn new(details: &Details) -> Self {
+        let (unit, fields) = match details {
+            Details::Service(d) => (Some(d.unit.clone()), service_fields(d)),
+            Details::Container(d) => (None, docker_fields(d)),
+        };
+        Self {
+            at: Local::now(),
+            unit,
+            fields,
+        }
     }
-    let exit = |e: &MainExit| match e {
+
+    fn changes(&self, current: &Self) -> Vec<String> {
+        use Value::*;
+        let mut rows = Rows::default();
+        // Each target kind always emits the same fields, including missing values.
+        debug_assert_eq!(self.fields.len(), current.fields.len());
+        for ((name, old), (label, new)) in self.fields.iter().zip(&current.fields) {
+            debug_assert_eq!(name, label);
+            match (old, new) {
+                (Text(a), Text(b)) => rows.field(name, a.clone(), b.clone()),
+                (Restarts(a), Restarts(b)) => rows.restarts(*a, *b),
+                (Count(a), Count(b)) => rows.numbers(name, *a, *b, |n| n.to_string()),
+                (DockerLimit(a), DockerLimit(b)) if *a == Some(0) || *b == Some(0) => {
+                    let limit = |n| if n == 0 { "Not set".into() } else { bytes(n) };
+                    rows.field(name, a.map(limit), b.map(limit));
+                }
+                (Memory(a), Memory(b)) | (DockerLimit(a), DockerLimit(b)) => {
+                    rows.numbers(name, *a, *b, bytes);
+                }
+                _ => unreachable!("inspection field types are fixed"),
+            }
+        }
+        rows.0
+    }
+}
+
+fn service_fields(d: &ServiceDetails) -> Vec<(&'static str, Value)> {
+    use Value::*;
+    let exit = d.main_exit.as_ref().map(|e| match e {
         MainExit::Exited(code) => format!("exit {code}"),
         MainExit::Killed(signal) => format!("signal {signal}"),
         MainExit::Dumped(signal) => format!("core dump, signal {signal}"),
-    };
-    rows.field(
-        "Main process exit",
-        a.main_exit.as_ref().map(exit),
-        b.main_exit.as_ref().map(exit),
-    );
-    rows.field(
-        "Main PID",
-        a.main_pid.map(|p| p.to_string()),
-        b.main_pid.map(|p| p.to_string()),
-    );
-    rows.restarts(a.restarts, b.restarts);
-    rows.field(
-        "Last started",
-        a.started.map(inspection::local_time),
-        b.started.map(inspection::local_time),
-    );
-    rows.field(
-        "Last exited",
-        a.finished.map(inspection::local_time),
-        b.finished.map(inspection::local_time),
-    );
-    for (name, before, after) in [
-        ("Memory", a.memory, b.memory),
-        ("Peak memory", a.memory_peak, b.memory_peak),
-        ("Memory high", a.memory_high, b.memory_high),
-        ("Memory limit", a.memory_max, b.memory_max),
-        (
-            "Effective memory high",
-            a.effective_memory_high,
-            b.effective_memory_high,
-        ),
-        (
-            "Effective memory limit",
-            a.effective_memory_max,
-            b.effective_memory_max,
-        ),
-        ("Swap", a.swap, b.swap),
-        ("Peak swap", a.swap_peak, b.swap_peak),
-        ("Swap limit", a.swap_max, b.swap_max),
-    ] {
-        rows.numbers(name, before, after, bytes);
-    }
-    for (name, before, after) in [
-        ("Tasks", a.tasks, b.tasks),
-        ("Task limit", a.tasks_max, b.tasks_max),
-        (
-            "Effective task limit",
-            a.effective_tasks_max,
-            b.effective_tasks_max,
-        ),
-    ] {
-        rows.numbers(name, before, after, |n| n.to_string());
-    }
-    rows.0
+    });
+    vec![
+        ("State", Text(d.active.clone())),
+        ("Substate", Text(d.sub.clone())),
+        ("Last result", Text(d.result.clone())),
+        ("Load state", Text(d.load.clone())),
+        ("Unit file state", Text(d.unit_state.clone())),
+        ("Restart policy", Text(d.restart_policy.clone())),
+        ("Main process exit", Text(exit)),
+        ("Main PID", Text(d.main_pid.map(|p| p.to_string()))),
+        ("Restarts", Restarts(d.restarts)),
+        ("Last started", Text(d.started.map(inspection::local_time))),
+        ("Last exited", Text(d.finished.map(inspection::local_time))),
+        ("Memory", Memory(d.memory)),
+        ("Peak memory", Memory(d.memory_peak)),
+        ("Memory high", Memory(d.memory_high)),
+        ("Memory limit", Memory(d.memory_max)),
+        ("Effective memory high", Memory(d.effective_memory_high)),
+        ("Effective memory limit", Memory(d.effective_memory_max)),
+        ("Swap", Memory(d.swap)),
+        ("Peak swap", Memory(d.swap_peak)),
+        ("Swap limit", Memory(d.swap_max)),
+        ("Tasks", Count(d.tasks)),
+        ("Task limit", Count(d.tasks_max)),
+        ("Effective task limit", Count(d.effective_tasks_max)),
+    ]
 }
 
-fn docker_rows(a: &ContainerDetails, b: &ContainerDetails) -> Vec<String> {
-    let mut rows = Rows::default();
-    rows.field("State", Some(a.status.clone()), Some(b.status.clone()));
-    rows.field("Health", a.health.clone(), b.health.clone());
-    rows.field(
-        "Exit code",
-        a.exit_code.map(|v| v.to_string()),
-        b.exit_code.map(|v| v.to_string()),
-    );
-    rows.field(
-        "OOM killed",
-        a.oom_killed.map(|v| v.to_string()),
-        b.oom_killed.map(|v| v.to_string()),
-    );
-    rows.restarts(a.restarts, b.restarts);
-    for (label, before, after) in [
-        ("Last started", &a.started, &b.started),
-        ("Last exited", &a.finished, &b.finished),
-    ] {
-        rows.field(
-            label,
-            before.as_deref().and_then(container_details::local_time),
-            after.as_deref().and_then(container_details::local_time),
-        );
-    }
-    let policy = |d: &ContainerDetails| {
-        d.restart_policy()
-            .map(|p| p.to_string())
-            .or_else(|| d.restart_policy_name().map(str::to_owned))
-    };
-    rows.field("Restart policy", policy(a), policy(b));
-    let cpus = |d: &ContainerDetails| {
-        d.cpu_limit()
-            .map(|v| format!("{v} cores"))
-            .or_else(|| d.reports_cpu_limit().then(|| "Not set".into()))
-    };
-    rows.field("CPU limit", cpus(a), cpus(b));
-    if a.memory == Some(0) || b.memory == Some(0) {
-        let limit = |n| if n == 0 { "Not set".into() } else { bytes(n) };
-        rows.field("Memory limit", a.memory.map(limit), b.memory.map(limit));
-    } else {
-        rows.numbers("Memory limit", a.memory, b.memory, bytes);
-    }
-    rows.0
+fn docker_fields(d: &ContainerDetails) -> Vec<(&'static str, Value)> {
+    use Value::*;
+    let policy = d
+        .restart_policy()
+        .map(|p| p.to_string())
+        .or_else(|| d.restart_policy_name().map(str::to_owned));
+    let cpus = d
+        .cpu_limit()
+        .map(|v| format!("{v} cores"))
+        .or_else(|| d.reports_cpu_limit().then(|| "Not set".into()));
+    let time = |s: &Option<String>| Text(s.as_deref().and_then(container_details::local_time));
+    vec![
+        ("State", Text(Some(d.status.clone()))),
+        ("Health", Text(d.health.clone())),
+        ("Exit code", Text(d.exit_code.map(|v| v.to_string()))),
+        ("OOM killed", Text(d.oom_killed.map(|v| v.to_string()))),
+        ("Restarts", Restarts(d.restarts)),
+        ("Last started", time(&d.started)),
+        ("Last exited", time(&d.finished)),
+        ("Restart policy", Text(policy)),
+        ("CPU limit", Text(cpus)),
+        ("Memory limit", DockerLimit(d.memory)),
+    ]
 }
 
 #[cfg(test)]
@@ -297,9 +343,9 @@ mod tests {
         let first = container(None, 10);
         let second = container(Some(0), 0);
         let third = container(Some(4096), 3);
-        history.record(None, &first);
+        history.record(&first);
         assert!(history.comparison.is_none());
-        history.record(Some(&first), &second);
+        history.record(&second);
         let Some(Comparison::SameTarget { rows, .. }) = &history.comparison else {
             panic!()
         };
@@ -310,7 +356,7 @@ mod tests {
                 "Memory limit · Unavailable → Not set"
             ]
         );
-        history.record(Some(&second), &third);
+        history.record(&third);
         let Some(Comparison::SameTarget { rows, .. }) = &history.comparison else {
             panic!()
         };
@@ -318,7 +364,7 @@ mod tests {
             rows,
             &["Restarts · 0 → 3 (+3)", "Memory limit · Not set → 4.0 KiB"]
         );
-        history.record(Some(&third), &third);
+        history.record(&third);
         assert!(
             matches!(history.comparison, Some(Comparison::SameTarget { rows, .. }) if rows.is_empty())
         );
@@ -349,5 +395,39 @@ mod tests {
             Some("running\nReset · fake".into()),
         );
         assert_eq!(rows.0[0].lines().count(), 1);
+    }
+
+    #[test]
+    fn pin_survives_several_samples_and_unpin_restores_the_latest_delta() {
+        let mut h = History::default();
+        h.record(&container(None, 1));
+        let first = h.ticket.clone();
+        h.toggle_pin(&first);
+        h.toggle_pin(&first); // Duplicate callback.
+        let clear = h.ticket.clone();
+        h.record(&container(None, 4));
+        h.record(&container(None, 6));
+        h.toggle_pin(&clear); // A delayed click for the old reading.
+        assert_eq!(
+            h.baseline.as_ref().unwrap().rows.as_ref().unwrap(),
+            &["Restarts · 1 → 6 (+5)"]
+        );
+        h.toggle_pin(&h.ticket.clone());
+        assert!(h.baseline.is_none());
+        let Some(Comparison::SameTarget { rows, .. }) = &h.comparison else {
+            panic!()
+        };
+        assert_eq!(rows, &["Restarts · 4 → 6 (+2)"]);
+        h.toggle_pin(&h.ticket.clone());
+        h.record(&container(None, 6));
+        assert!(
+            h.baseline
+                .as_ref()
+                .unwrap()
+                .rows
+                .as_ref()
+                .unwrap()
+                .is_empty()
+        );
     }
 }
