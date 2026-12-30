@@ -10449,7 +10449,9 @@ async fn native_keyboard_copy_reads_scrollback_and_keeps_mode_keys_off_the_wire(
     );
     history.push_str("01  731  running\r\n02  42   ready\r\n03  8    stopped\r\n");
     for row in 0..180 {
-        if row == 32 {
+        if row == 1 {
+            history.push_str("   first  and last   \r\n");
+        } else if row == 32 {
             history
                 .push_str("$ \x1b]133;C\x07start of output\r\nend of output\x1b]133;D;0\x07$ \r\n");
         } else if matches!(row, 85 | 150) {
