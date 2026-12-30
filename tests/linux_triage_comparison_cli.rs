@@ -1160,6 +1160,117 @@ fn named_disk_budgets_keep_their_peaks_when_the_busiest_disk_changes() {
 }
 
 #[test]
+fn disk_rate_budgets_keep_independent_peaks_and_round_trip_with_queue_depth() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][5]["stdout"]["text"] = json!(concat!(
+        "Device rkB/s wkB/s r/s w/s avgqu-sz\nsda 900 1 10 2 0.50\n",
+        "Device rkB/s wkB/s r/s w/s avgqu-sz\nsda 500 500 4 9 0.40\n",
+    ));
+    let mut after = fixture(true);
+    after["collection"]["samples"][5]["stdout"]["text"] = json!(concat!(
+        "Device r/s w/s rMB/s wMB/s aqu-sz\n",
+        "sda 12.25 1 0.25 0.75 0.75\n",
+        "sdb 50 20 1 2 3\n",
+        "Device wkB/s rkB/s w/s r/s aqu-sz\n",
+        "sda 0 950 9.75 6 0.25\n",
+    ));
+    reports(path, after);
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let throughput = "--max-disk-throughput-increase-kib-per-second";
+    let iops = "--max-disk-iops-increase";
+    let flags = [
+        "--max-disk-read-increase-kib-per-second",
+        "sda=50",
+        "--max-disk-write-increase-kib-per-second",
+        "sda=268",
+        throughput,
+        "sda=24",
+        "--max-disk-read-iops-increase",
+        "sda=2.25",
+        "--max-disk-write-iops-increase",
+        "sda=0.75",
+        iops,
+        "sda=2.75",
+        "--max-disk-queue-increase",
+        "sda=0.25",
+    ];
+    let passed = checked(path, &flags, 0);
+    let rows = passed["limits"].as_array().unwrap();
+    assert_eq!(rows.len(), 7);
+    for (row, amount) in rows.iter().zip([50., 268., 24., 2.25, 0.75, 2.75, 0.25]) {
+        assert_eq!(row["observed"], amount);
+        assert_eq!(row["device"], "sda");
+        assert_eq!(row["outcome"], "passed");
+    }
+    assert_eq!(rows[2]["unit"], "kibibytes_per_second");
+    assert_eq!(rows[2]["after"]["stdout_line"], 2);
+    assert_eq!(rows[5]["unit"], "operations_per_second");
+    assert_eq!(rows[5]["after"]["stdout_line"], 5);
+    let saved = save_budget_settings(path, &flags);
+    assert!(saved.status.success(), "{saved:?}");
+    fs::write(path.join("disks.json"), saved.stdout).unwrap();
+    assert_eq!(checked(path, &["--settings-file", "disks.json"], 0), passed);
+    let checks = checked(
+        path,
+        &[
+            throughput,
+            "23",
+            throughput,
+            "sda=23.99",
+            iops,
+            "sda=2.74",
+            iops,
+            "sdb=1",
+        ],
+        2,
+    );
+    assert_eq!(checks["limits"][0]["reason"], "different_subject");
+    assert_eq!(checks["limits"][1]["outcome"], "exceeded");
+    assert_eq!(checks["limits"][2]["outcome"], "exceeded");
+    assert_eq!(checks["limits"][3]["reason"], "device_not_observed");
+}
+
+#[test]
+fn disk_rate_budgets_require_both_directions_and_complete_reports() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let flags = [
+        "--max-disk-iops-increase",
+        "0",
+        "--max-disk-throughput-increase-kib-per-second",
+        "sda=0",
+    ];
+    let mut before = fixture(false);
+    before["collection"]["samples"][5]["stdout"]["text"] =
+        json!("Device rkB/s wkB/s r/s w/s\nsda 0 0 0 0\n");
+    for (text, limited, reason) in [
+        (
+            "Device r/s rkB/s\nsda 1 2\n",
+            false,
+            "measurement_unavailable",
+        ),
+        (
+            "Device rkB/s wkB/s r/s w/s\nsda 1 2 3 4\n",
+            true,
+            "incomplete_probe",
+        ),
+    ] {
+        let mut after = fixture(true);
+        after["collection"]["samples"][5]["stdout"] = json!({"text":text,"at_byte_limit":limited});
+        reports(path, after);
+        fs::write(path.join("before report.json"), before.to_string()).unwrap();
+        let report = checked(path, &flags, 1);
+        for row in report["limits"].as_array().unwrap() {
+            assert_eq!(row["reason"], reason);
+            assert_eq!(row["before"]["value"], 0.);
+            assert!(row["observed"].is_null());
+        }
+    }
+}
+
+#[test]
 fn named_disk_budgets_distinguish_missing_devices_and_unavailable_measurements() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
