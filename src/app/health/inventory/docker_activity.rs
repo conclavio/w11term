@@ -23,6 +23,7 @@ struct LiveTail {
 }
 
 struct Snapshot {
+    ticket: Arc<()>,
     window: ContainerEventsWindow,
     events: VecDeque<(usize, DockerEvent)>,
     tail: Option<LiveTail>,
@@ -31,6 +32,7 @@ struct Snapshot {
 impl Snapshot {
     fn live(window: ContainerEventsWindow) -> Self {
         Self {
+            ticket: Arc::new(()),
             window,
             events: VecDeque::new(),
             tail: Some(LiveTail::default()),
@@ -160,6 +162,7 @@ impl History {
         match result {
             Ok(Data::DockerActivity(events)) => {
                 self.snapshot = Some(Snapshot {
+                    ticket: Arc::new(()),
                     window: *window,
                     events: events.into_iter().enumerate().collect(),
                     tail: None,
@@ -230,9 +233,55 @@ impl History {
 
     fn pause_follow(&mut self) {
         self.poll_follow();
+        self.freeze();
+    }
+
+    fn freeze(&mut self) {
         if self.follow.take().is_some() {
             self.follow_status = Some("Docker activity paused".into());
         }
+    }
+
+    fn can_open_log(&self, snapshot: &Snapshot) -> bool {
+        !self.requested
+            && self.error.is_none()
+            && snapshot.window == self.window
+            && !self.follow.as_ref().is_some_and(|live| live.first_snapshot)
+    }
+
+    pub(super) fn open_log(&mut self, row: &Row, scope: Option<HostJournal>) -> Option<Browser> {
+        let snapshot = self.snapshot.as_ref()?;
+        if !self.can_open_log(snapshot)
+            || !Arc::ptr_eq(&row.visit, &self.visit)
+            || !Arc::ptr_eq(&row.ticket, &snapshot.ticket)
+        {
+            return None;
+        }
+        // Re-resolve the original source index on the visible page. New
+        // arrivals move a row but never retarget its menu to another object.
+        let (_, entry) = self
+            .matching()
+            .skip(self.page * PAGE)
+            .take(PAGE)
+            .find(|(index, _)| *index == row.index)?;
+        let event = LogEvent::new(entry.event.time?)?;
+        let back = self.inspection_back_label();
+        let log = match scope {
+            None => Browser::historical_container_log(
+                entry.container_id()?,
+                object(entry).to_owned(),
+                event,
+                back,
+            ),
+            Some(scope) => {
+                Browser::historical_host_journal(scope, event.range, back, JournalFilter::default())
+                    .with_event(Some(event.at))
+            }
+        };
+        // Preserve exactly the page the user clicked, without a final poll
+        // that might evict the row or shift it to another page.
+        self.freeze();
+        Some(log)
     }
 
     pub fn edit(
@@ -481,10 +530,79 @@ impl History {
                     } else {
                         ("text", details)
                     };
-                    KeyedView::new(format!("docker-event:{index}:{view_kind}"), content)
+                    let tools = if !pending
+                        && self.can_open_log(snapshot)
+                        && row.event.time.and_then(LogEvent::new).is_some()
+                    {
+                        View::component::<LogMenu>(MenuInput {
+                            row: Row {
+                                visit: self.visit.clone(),
+                                ticket: snapshot.ticket.clone(),
+                                index,
+                            },
+                            label: format!(
+                                "Logs around {title} · {}",
+                                diagnostics::safe_text(&row.event.action)
+                            ),
+                            container: row.container_id().is_some(),
+                            sender: ctx.sender(),
+                        })
+                    } else {
+                        View::empty()
+                    };
+                    KeyedView::new(
+                        format!("docker-event:{index}:{view_kind}"),
+                        Grid::new()
+                            .columns([GridLength::STAR, GridLength::Auto])
+                            .column_spacing(4.0)
+                            .children((content, Border::new().grid_column(1).content(tools))),
+                    )
                 }),
         );
         fields
+    }
+}
+
+#[derive(Clone)]
+pub struct Row {
+    visit: Arc<()>,
+    ticket: Arc<()>,
+    index: usize,
+}
+
+#[derive(Clone)]
+struct MenuInput {
+    row: Row,
+    label: String,
+    container: bool,
+    sender: LocalSender<Message>,
+}
+
+// Health redraws should not dismiss a menu for a retained event.
+impl PartialEq for MenuInput {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.row.visit, &other.row.visit)
+            && Arc::ptr_eq(&self.row.ticket, &other.row.ticket)
+            && self.row.index == other.row.index
+    }
+}
+
+struct LogMenu;
+
+impl Component for LogMenu {
+    type Input = MenuInput;
+    type Message = ();
+    fn create(_: &MenuInput, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+    fn view(&self, input: &MenuInput, _: &mut ViewContext<Self>) -> View {
+        let row = input.row.clone();
+        container_events::log_button(
+            title_tools::button(&input.label),
+            input.container,
+            &input.sender,
+            move |scope| Action::OpenActivityLog(row.clone(), scope),
+        )
     }
 }
 
@@ -502,6 +620,101 @@ mod tests {
             lines: lines.iter().map(|&line| Arc::<str>::from(line)).collect(),
             shortened,
         }
+    }
+
+    #[test]
+    fn activity_log_checks_snapshot_visit_page_and_exact_container_identity() {
+        let scope = ComposeActivityScope::new("edge", Some("web")).unwrap();
+        let mut history = History::new(Some(scope));
+        let request = history.next_request().unwrap();
+        let id = "d".repeat(64);
+        let record = |name: &str, action: &str, id: &str| {
+            DockerEvent::from_activity_line(
+                &serde_json::json!({
+                    "kind": "container", "name": name, "action": action, "id": id,
+                    "time": 1782864300, "time_nano": 1782864300250000000i64,
+                    "compose_project": "edge", "compose_service": "web"
+                })
+                .to_string(),
+            )
+            .unwrap()
+        };
+        let events = || {
+            Data::DockerActivity(
+                (0..PAGE)
+                    .map(|_| record("other", "die", &"e".repeat(64)))
+                    .chain([
+                        record("app", "die", &id),
+                        record("app", "destroy", &id),
+                        record("app", "die", "short"),
+                    ])
+                    .collect(),
+            )
+        };
+        history.finish(&request, Ok(events()));
+        let mut row = Row {
+            visit: history.visit.clone(),
+            ticket: history.snapshot.as_ref().unwrap().ticket.clone(),
+            index: PAGE,
+        };
+        assert!(history.open_log(&row, None).is_none());
+        history.set_page(1);
+        let log = history.open_log(&row, None).unwrap();
+        assert_eq!(log.return_label, "Back to Compose activity");
+        assert_eq!(log.history.event.unwrap().timestamp_millis(), 1782864300250);
+        assert!(
+            matches!(log.selected, Some((LogSource::Target(InventoryTarget::Container(actual), _), name))
+            if actual.full() == id && name == "app")
+        );
+        for index in [PAGE + 1, PAGE + 2] {
+            row.index = index;
+            assert!(history.open_log(&row, None).is_none());
+            assert!(history.open_log(&row, Some(HostJournal::Kernel)).is_some());
+        }
+        row.index = PAGE;
+        history.filter = "other".into();
+        assert!(history.open_log(&row, Some(HostJournal::System)).is_none());
+        history.filter.clear();
+        history.finish(&request, Ok(events()));
+        assert!(history.open_log(&row, None).is_none());
+        row.ticket = history.snapshot.as_ref().unwrap().ticket.clone();
+        assert!(history.open_log(&row, None).is_some());
+        assert!(history.prepare_for_sibling());
+        assert!(history.open_log(&row, None).is_none());
+        row.visit = history.visit.clone();
+        history.refresh();
+        assert!(history.open_log(&row, None).is_none());
+    }
+
+    #[test]
+    fn live_log_action_cannot_follow_an_evicted_row_or_reused_index() {
+        let event =
+            r#"{"id":"net","kind":"network","action":"connect","time_nano":1234567890,"time":1}"#;
+        let mut history = History::new(None);
+        history.requested = false;
+        let mut stream = Snapshot::live(history.window);
+        stream.accept(update(0, &[event], false), None);
+        let row = Row {
+            visit: history.visit.clone(),
+            ticket: stream.ticket.clone(),
+            index: 0,
+        };
+        history.snapshot = Some(stream);
+        assert!(history.open_log(&row, None).is_none());
+        assert!(history.open_log(&row, Some(HostJournal::Kernel)).is_some());
+        history
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .accept(update(1, &[event], true), None);
+        assert!(history.open_log(&row, Some(HostJournal::Kernel)).is_none());
+        history.snapshot = Some(Snapshot::live(history.window));
+        history
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .accept(update(0, &[event], false), None);
+        assert!(history.open_log(&row, Some(HostJournal::Kernel)).is_none());
     }
 
     #[test]

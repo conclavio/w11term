@@ -57,6 +57,28 @@ try {
     Wait-Focus $first
     Wait-Activity '2 of 3' 'edge-split' 'Docker activity paused'
 
+    $history = Join-Path $fixture 'log-history-mode'
+    $logTrace = Join-Path $fixture 'log-history-trace'
+    [IO.File]::WriteAllText($logTrace, '')
+    [IO.File]::WriteAllText($history, 'journal-windows')
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-windows'),
+        '--since=@1782864160 --until=@1782864459.999999 --system -- _TRANSPORT=kernel')
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-0'),
+        "2026-07-01T00:05:09Z kernel: network interface ready")
+    $networkMenu = "Logs around network${dot}edge-split${dot}connect"
+    $option = Get-ScrollableMenuAction $networkMenu 'Kernel journal' -VisibleItem
+    if (Find-Element 'Container logs' ([System.Windows.Automation.ControlType]::MenuItem) -Visible) {
+        throw 'A network event cannot supply a container ID'
+    }
+    Invoke-Button $option
+    $null = Wait-Until 'kernel journal anchored to the selected network event' {
+        (Find-Element 'Back to Docker activity' $button) -and (Find-Element '1 s before event') -and
+            (Read-DisplayedHealthLog $window) -like '*network interface ready*'
+    }
+    $null = Wait-ProfileControl 'Go back in active view' $button -Invoke
+    Wait-Activity '2 of 3' 'edge-split' 'Docker activity paused'
+    Remove-Item -LiteralPath $history
+
     $resumed = Start-ActivityFollow 2
     Wait-Activity '2 of 3' 'edge-split'
     $null = Control @('focus-pane','--pane',"$peer")
@@ -69,6 +91,29 @@ try {
     }
     [IO.File]::AppendAllText($output, $event.Replace('edge-split','edge-after') + [Environment]::NewLine)
     Wait-Activity '3 of 4' 'edge-after'
+
+    $id = 'f' * 64
+    $die = '{"id":"' + $id + '","name":"edge-web","kind":"container","action":"die","time":1782864310,"time_nano":1782864310375000000}'
+    [IO.File]::AppendAllText($output, $die + [Environment]::NewLine)
+    Wait-Activity '4 of 5' 'edge-after'
+    [IO.File]::WriteAllText($history, 'docker-windows')
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-docker-windows'),
+        "LC_ALL=C docker container logs --timestamps --since=2026-07-01T00:02:40Z --until=2026-07-01T00:07:39.999999999Z -- $id")
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-docker-0-stdout'),
+        "2026-07-01T00:05:10.250Z before exit`n2026-07-01T00:05:10.400Z exited")
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-docker-0-stderr'), '')
+    Invoke-Button (Get-ScrollableMenuAction "Logs around container${dot}edge-web${dot}die" 'Container logs' -VisibleItem)
+    Wait-LiveLogClose $trace $resumed
+    $null = Wait-Until 'a live container event pauses the feed and opens the exact container ID' {
+        (Find-Element 'Back to Docker activity' $button) -and (Find-Element '25 ms after event') -and
+            (Find-Element 'Showing line 2') -and (Read-DisplayedHealthLog $window) -like '*exited*'
+    }
+    $null = Wait-ProfileControl 'Back to Docker activity' $button -Invoke
+    Wait-Activity '4 of 5' 'edge-after' 'Docker activity paused'
+    if ([IO.File]::ReadAllLines($logTrace).Length -ne 2) { throw 'Expected one query per selected event' }
+    Remove-Item -LiteralPath $history
+    $resumed = Start-ActivityFollow 3
+    Wait-Activity '4 of 5' 'edge-after'
 
     $separate = (Control @('open','--profile','palette-ssh','--activate')).pane
     $null = Control @('wait-ssh-connected','--pane',"$separate",'--timeout','15')
