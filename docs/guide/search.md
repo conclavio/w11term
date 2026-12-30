@@ -86,6 +86,8 @@ Use the copy icon or **Ctrl+Shift+C** to copy just the bold match as plain text.
 
 To widen a search you already have open, choose the panes icon beside the arrows in the Find bar, use **More → Find → Find in all panes…**, or press your assigned shortcut. The wider search starts with the current text and the **Match case**, **Regex** and **Whole word** settings. Edit it freely and press Escape to return to the original search.
 
+The **star** in Find in all panes opens the same saved searches as the Find bar. Save a query here or reuse one in the current scope. Your pane filter and newest-first setting stay in place. A saved query never chooses a host for you. Press **Esc** in the library to return to the same results and selection without rescanning.
+
 With the Find bar closed, select a phrase and open **Find in all panes** to search for it literally. This works with mouse selections and keyboard copy mode and reads the text directly from the terminal. Soft wraps are fine. A selection with a hard line break, an oversized selection or no selection leaves the field empty. The wider search ignores options from a closed Find bar.
 
 Use the scope selector or press **F7** to cycle through **All windows**, **This window**, **This tab**, **This pane**, **This SSH login**, **This SSH address**, **This profile** and **This folder** when available. The search runs again with the same text and options. **This tab** includes every split, even when one pane is zoomed. **This pane** shows a list of occurrences in just the focused split. Starting **Find in all panes** normally selects **All windows**.

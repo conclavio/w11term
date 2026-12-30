@@ -767,7 +767,7 @@ pub(super) enum ProfileDetails {
     Changed(String),
 }
 
-// Temporarily move a settled search into the comparison dialog. Keeping the
+// Temporarily move a settled search into a comparison or the library. Keeping the
 // picker preserves the list page, occurrence and context size without a rescan.
 pub(super) struct TextReturn {
     active: Option<TabId>,

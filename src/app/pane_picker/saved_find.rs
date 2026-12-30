@@ -25,9 +25,13 @@ enum PageState {
     Review(u64),
 }
 
+enum Source {
+    Find(clipboard_paste::Origin, u64),
+    Panes(Box<TextReturn>),
+}
+
 pub(super) struct State {
-    origin: clipboard_paste::Origin,
-    epoch: u64,
+    source: Source,
     current: Query,
     items: Vec<Entry>,
     visible: Vec<usize>,
@@ -333,14 +337,25 @@ impl TerminalApp {
         if !tab.find_available() || !tab.find.open || tab.find.epoch != epoch {
             return;
         }
-        let current = tab.find.entry();
+        self.start_saved_find(Source::Find(origin, epoch), tab.find.entry(), ctx);
+    }
+
+    pub(super) fn open_saved_pane_search(
+        &mut self,
+        prior: TextReturn,
+        current: Query,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.start_saved_find(Source::Panes(Box::new(prior)), current, ctx);
+    }
+
+    fn start_saved_find(&mut self, source: Source, current: Query, ctx: &ComponentContext<Self>) {
         self.start_picker(Mode::SavedFind, ctx);
         let Some(picker) = &mut self.picker else {
             return;
         };
         let mut state = State {
-            origin,
-            epoch,
+            source,
             current,
             items: vec![],
             visible: vec![],
@@ -356,6 +371,16 @@ impl TerminalApp {
         self.restore_picker_focus_after_menu(ctx);
     }
 
+    fn return_to_saved_pane_search(&mut self, query: Option<Query>, ctx: &ComponentContext<Self>) {
+        if let Some(State {
+            source: Source::Panes(prior),
+            ..
+        }) = self.picker.take().and_then(|p| p.saved_find)
+        {
+            self.restore_saved_pane_search(*prior, query, ctx);
+        }
+    }
+
     pub(super) fn cancel_saved_find(&mut self, ctx: &ComponentContext<Self>) -> bool {
         let Some(picker) = &mut self.picker else {
             return false;
@@ -364,6 +389,10 @@ impl TerminalApp {
             return false;
         };
         if state.page == PageState::Browse {
+            if matches!(state.source, Source::Panes(_)) {
+                self.return_to_saved_pane_search(None, ctx);
+                return true;
+            }
             return false;
         }
         if !state.busy {
@@ -486,6 +515,12 @@ impl TerminalApp {
                         if matches!(choice, Choice::Review(_)) {
                             state.show(PageState::Review(id));
                         } else {
+                            let query = state.items[i].search.clone();
+                            let Source::Find(expected, epoch) = state.source else {
+                                let change = (query != state.current).then_some(query);
+                                self.return_to_saved_pane_search(change, ctx);
+                                return;
+                            };
                             let Some(id) = self.tabs.active_id() else {
                                 return;
                             };
@@ -496,17 +531,16 @@ impl TerminalApp {
                             else {
                                 return;
                             };
-                            if origin != Some(state.origin)
+                            if origin != Some(expected)
                                 || !tab.find_available()
                                 || !tab.find.open
-                                || tab.find.epoch != state.epoch
+                                || tab.find.epoch != epoch
                             {
                                 state.notice = Some(
                                     "Find changed. Reopen saved searches to try again.".into(),
                                 );
                                 return;
                             }
-                            let query = state.items[i].search.clone();
                             if query != state.current {
                                 tab.find.history.reset(true);
                                 tab.find.remember(tab.session.frames.load().search.as_ref());
