@@ -2422,7 +2422,10 @@ impl Registry {
             Request::RustmushTuiSnapshot {
                 pane,
                 connection_generation,
-            } => self.rustmush_tui_snapshot(pane, connection_generation).await,
+            } => {
+                self.rustmush_tui_snapshot(pane, connection_generation)
+                    .await
+            }
             Request::SshDockerUsageSnapshot {
                 pane,
                 connection_generation,
