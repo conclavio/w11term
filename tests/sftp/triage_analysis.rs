@@ -3,6 +3,35 @@ use super::*;
 mod triage_pair;
 
 #[test]
+#[ignore = "checks saved budgets against the complete pair behind a filtered triage bundle"]
+fn native_triage_checks_comparison_budgets() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    // The throughput peak moves to a different interval. The second disk hits
+    // its inclusive limit and the third disappears.
+    for (name, cpu, disks) in [
+        (
+            "before",
+            "1 0 10 2 88",
+            "Device rkB/s wkB/s\nsda 12 0\nsdb 2 3\nsdc 0 1\nDevice rkB/s wkB/s\nsda 10 4\n",
+        ),
+        (
+            "after",
+            "1 0 20 4 76",
+            "Device rkB/s wkB/s\nsdb 2 4\nsda 16 2\nDevice rkB/s wkB/s\nsda 1 16\n",
+        ),
+    ] {
+        let mut report = sample_report();
+        let samples = &mut report["collection"]["samples"];
+        samples[2]["stdout"]["text"] = json!(format!("r b us sy id\n0 0 0 0 100\n{cpu}\n"));
+        samples[5]["stdout"]["text"] = json!(disks);
+        fs::write(dir.join(format!("{name}.json")), report.to_string()).unwrap();
+    }
+    super::super::drive_gui("triage-budget-ui.ps1", dir);
+}
+
+#[test]
 #[ignore = "compares kernel reading pairs and previews just their matched rows"]
 fn native_triage_kernel_comparison_preserves_readings_on_swap() {
     let state = tempfile::tempdir().unwrap();

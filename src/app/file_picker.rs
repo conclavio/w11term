@@ -227,7 +227,8 @@ pub(super) enum Purpose {
     OpenTriageReport(PathBuf),
     CompareTriageReport(PathBuf),
     CompareTriageBatch(PathBuf),
-    CheckTriageBatchBudget(PathBuf),
+    CheckTriageBudget(Option<PathBuf>),
+    SaveTriageBudget(PathBuf),
     SaveTriageBatchBudget(PathBuf),
     SaveTriageReport(PathBuf),
     SaveCpuProfile(PathBuf),
@@ -534,7 +535,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::VerifyRawPerfData(_)
                 | Purpose::CompareTriageReport(_)
                 | Purpose::CompareTriageBatch(_)
-                | Purpose::CheckTriageBatchBudget(_)
+                | Purpose::CheckTriageBudget(_)
                 | Purpose::OpenPacketCapture(_)
                 | Purpose::PacketExcerptFolder { .. }
                 | Purpose::CaptureReport { save: false, .. }
@@ -614,7 +615,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         #[cfg(feature = "ui-smoke")]
         let fixture_start_folder = match &purpose {
             Purpose::CompareTriageBatch(_) => Some("W11TERM_TRIAGE_BATCH_PICKER_SMOKE_DIR"),
-            Purpose::CheckTriageBatchBudget(_) | Purpose::SaveTriageBatchBudget(_) => {
+            Purpose::CheckTriageBudget(_)
+            | Purpose::SaveTriageBudget(_)
+            | Purpose::SaveTriageBatchBudget(_) => {
                 Some("W11TERM_TRIAGE_FLEET_BUDGET_PICKER_SMOKE_DIR")
             }
             Purpose::GroupTriageParent(_) => Some("W11TERM_GROUP_TRIAGE_PICKER_SMOKE_DIR"),
@@ -1298,27 +1301,38 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 None
             }
-            Purpose::CheckTriageBatchBudget(ref current)
-            | Purpose::SaveTriageBatchBudget(ref current) => {
+            Purpose::CheckTriageBudget(_)
+            | Purpose::SaveTriageBudget(_)
+            | Purpose::SaveTriageBatchBudget(_) => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                 options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
-                let description = if matches!(&purpose, Purpose::SaveTriageBatchBudget(_)) {
-                    dialog.SetTitle(w!("Save fleet budget verdict"))?;
-                    generated = Some("fleet-budget-verdict.json".into());
-                    options &= !FOS_OVERWRITEPROMPT;
-                    options |= FOS_NOTESTFILECREATE;
-                    w!("Fleet budget verdicts")
-                } else {
+                let (description, current) = if let Purpose::CheckTriageBudget(current) = &purpose {
                     dialog.SetTitle(w!("Choose Linux triage budget settings"))?;
                     options |= FOS_FILEMUSTEXIST;
-                    w!("Linux triage budget settings")
+                    (w!("Linux triage budget settings"), current.as_deref())
+                } else {
+                    options &= !FOS_OVERWRITEPROMPT;
+                    options |= FOS_NOTESTFILECREATE;
+                    match &purpose {
+                        Purpose::SaveTriageBatchBudget(path) => {
+                            dialog.SetTitle(w!("Save fleet budget verdict"))?;
+                            generated = Some("fleet-budget-verdict.json".into());
+                            (w!("Fleet budget verdicts"), Some(path.as_path()))
+                        }
+                        Purpose::SaveTriageBudget(path) => {
+                            dialog.SetTitle(w!("Save triage budget verdict"))?;
+                            generated = Some("triage-budget-verdict.json".into());
+                            (w!("Triage budget verdicts"), Some(path.as_path()))
+                        }
+                        _ => unreachable!(),
+                    }
                 };
                 dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
                     pszName: description,
                     pszSpec: w!("*.json"),
                 }])?;
                 dialog.SetDefaultExtension(w!("json"))?;
-                if let Some(folder) = current.parent() {
+                if let Some(folder) = current.and_then(|p| p.parent()) {
                     local_folder(&dialog, folder);
                 }
                 None

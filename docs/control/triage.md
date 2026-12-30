@@ -237,6 +237,12 @@ With `--output-file`, the command saves a new file and returns its path at `resu
 
 ## Check regression budgets
 
+In a Linux triage comparison, choose **Check comparison budgets…** and open a saved settings JSON file. The check covers both reports in their displayed order, including measurements hidden by the current filter or **Changes only**. It works offline with two reports or a saved comparison bundle.
+
+The verdict shows each measured change and its limit in settings order. **Inconclusive** explains which evidence is missing. Use the document icon on a limit to inspect its source readings. For example, a throughput limit for `sda` opens **Disk devices** at that disk’s peak on each side. The two peaks can be in different intervals. **Back to budget results** restores your previous view, filter and selection.
+
+Choose **Save budget verdict…** for the JSON report produced by `check-linux-triage`. It includes the original evidence rows, which may contain host-specific names. **Swap reports** clears the verdict because the direction of each change reverses. Run the check again to compare in the new order.
+
 Run `check-linux-triage BEFORE AFTER` to set inclusive limits for a baseline and a new saved report from the same SSH endpoint. Use one or more of the following flags.
 
 - `--max-cpu-busy-increase-pp` measures peak user plus system CPU busy time, in percentage points.

@@ -12,6 +12,7 @@ use w11term::triage_comparison::{
     compact_local_window, coverage_summary,
 };
 
+pub(super) mod budget;
 pub(super) mod column_table;
 pub use column_table::ColumnTarget;
 pub(super) mod interval_chart;
@@ -78,6 +79,7 @@ pub struct Comparison {
     column_feedback: Option<(ColumnTarget, &'static str)>,
     selected_interval: Option<usize>,
     pub(super) inspection: Option<Inspection>,
+    budgets: Option<budget::Review>,
 }
 
 #[derive(Clone)]
@@ -252,6 +254,7 @@ impl Comparison {
             column_feedback: None,
             selected_interval: saved.and_then(|p| p.interval),
             inspection: None,
+            budgets: None,
         }
     }
 
@@ -388,6 +391,7 @@ impl Comparison {
             return;
         }
         let comparison = self.model.swapped();
+        self.budgets = None;
         self.selected = self
             .selected
             .and_then(|index| self.model.changes().get(index))
@@ -707,6 +711,12 @@ impl Comparison {
                             }),
                         ),
                         toolbar_button(
+                            "Check comparison budgets…",
+                            "\u{e9d5}",
+                            idle,
+                            budget::check(self.model.clone(), ctx),
+                        ),
+                        toolbar_button(
                             "Export comparison…",
                             "\u{e72d}",
                             idle && export_idle,
@@ -820,8 +830,14 @@ impl Comparison {
                 "compare-sources",
                 columns(self.source(0, shared), self.source(1, shared)),
             ),
-            KeyedView::new("compare-filter", self.filters(idle, width, ctx)),
         ];
+        if let Some(review) = &self.budgets {
+            fields.extend(review.fields(idle, ctx));
+        }
+        fields.push(KeyedView::new(
+            "compare-filter",
+            self.filters(idle, width, ctx),
+        ));
         if self.filtered.is_empty() {
             fields.push(detail("compare-empty", self.model.empty_result_message()));
             return fields;
