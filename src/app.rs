@@ -1496,6 +1496,9 @@ fn tab_menu_message(label: String) -> Message {
         tab_title::RENAME_PANE => Message::Shortcut(Shortcut::RenamePane),
         tab_title::RENAME_WINDOW => Message::Shortcut(Shortcut::RenameWindow),
         "Duplicate tab layout" => Message::Shortcut(Shortcut::DuplicateTabLayout),
+        "Duplicate tab layout in current folders" => {
+            Message::Shortcut(Shortcut::DuplicateTabLayoutInCurrentFolders)
+        }
         "Duplicate tab layout in new window" => {
             Message::Shortcut(Shortcut::DuplicateTabLayoutInNewWindow)
         }
@@ -1617,6 +1620,10 @@ fn bind_tab_action(message: Message, group: Option<TabId>) -> Message {
             .map_or(Message::ControlIdle, |group| {
                 Message::DuplicateTabLayout(group, DuplicateTabDestination::Tab)
             }),
+        Message::Shortcut(Shortcut::DuplicateTabLayoutInCurrentFolders) => group
+            .map_or(Message::ControlIdle, |group| {
+                Message::DuplicateTabLayout(group, DuplicateTabDestination::CurrentFolders)
+            }),
         Message::Shortcut(Shortcut::DuplicateTabLayoutInNewWindow) => group
             .map_or(Message::ControlIdle, |group| {
                 Message::DuplicateTabLayout(group, DuplicateTabDestination::Window)
@@ -1637,6 +1644,7 @@ fn bind_tab_action(message: Message, group: Option<TabId>) -> Message {
 #[derive(Clone, Copy)]
 pub enum DuplicateTabDestination {
     Tab,
+    CurrentFolders,
     Window,
 }
 
@@ -6178,12 +6186,15 @@ impl TerminalApp {
     ) -> MenuItem {
         let action = match destination {
             DuplicateTabDestination::Tab => KeyAction::DuplicateTabLayout,
+            DuplicateTabDestination::CurrentFolders => {
+                KeyAction::DuplicateTabLayoutInCurrentFolders
+            }
             DuplicateTabDestination::Window => KeyAction::DuplicateTabLayoutInNewWindow,
         };
         let binding = action.binding();
         match group
             .context("Select a terminal tab")
-            .and_then(|group| self.can_duplicate_tab_layout(group))
+            .and_then(|group| self.can_duplicate_tab_layout(group, destination))
         {
             Ok(()) => self.binding_menu(binding.id, binding.label, action),
             Err(reason) => MenuItem::disabled(binding.id, format!("{}: {reason}", binding.label)),
@@ -9429,6 +9440,7 @@ impl Component for TerminalApp {
                     context,
                 ),
                 Shortcut::DuplicateTabLayout
+                | Shortcut::DuplicateTabLayoutInCurrentFolders
                 | Shortcut::DuplicateTabLayoutInNewWindow
                 | Shortcut::RenameTab
                 | Shortcut::MoveTabToPosition
@@ -11871,6 +11883,15 @@ mod profile_ui_tests {
 
     #[test]
     fn duplicate_tab_actions_capture_the_group_at_invocation() {
+        for action in [
+            tab_menu_message("Duplicate tab layout in current folders    F8".into()),
+            Message::Shortcut(KeyAction::DuplicateTabLayoutInCurrentFolders.into()),
+        ] {
+            assert!(matches!(
+                bind_tab_action(action, Some(42)),
+                Message::DuplicateTabLayout(42, DuplicateTabDestination::CurrentFolders)
+            ));
+        }
         for action in [
             tab_menu_message("Duplicate tab layout    F8".into()),
             Message::Shortcut(KeyAction::DuplicateTabLayout.into()),

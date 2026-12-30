@@ -134,6 +134,7 @@ pub enum Action {
     MoveTabToPosition,
     NewTab,
     DuplicateTabLayout,
+    DuplicateTabLayoutInCurrentFolders,
     DuplicateTabLayoutInNewWindow,
     ReopenClosedTab,
     ReopenClosedPane,
@@ -847,6 +848,13 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        DuplicateTabLayoutInCurrentFolders,
+        "duplicate_tab_layout_in_current_folders",
+        "Duplicate tab layout in current folders",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         DuplicateTabLayoutInNewWindow,
         "duplicate_tab_layout_in_new_window",
         "Duplicate tab layout in new window",
@@ -936,6 +944,7 @@ impl Action {
                 | ToggleSelectionHighlight
                 | ClearPaneHighlights
                 | DuplicateTabLayout
+                | DuplicateTabLayoutInCurrentFolders
                 | DuplicateTabLayoutInNewWindow
                 | KeyboardHints
                 | CopyMode
@@ -1629,6 +1638,7 @@ mod tests {
     #[test]
     fn pane_and_ssh_launch_actions_are_individually_remappable_and_require_a_terminal() {
         let actions = [
+            DuplicateTabLayoutInCurrentFolders,
             SwapPaneLeft,
             SwapPaneRight,
             SwapPaneUp,

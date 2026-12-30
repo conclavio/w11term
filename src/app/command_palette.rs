@@ -854,7 +854,19 @@ fn rank_commands(
     let mut matches: Vec<_> = rows
         .into_iter()
         .filter_map(|row| {
-            let label = row.label.to_lowercase();
+            // A disabled layout action explains which pane is unavailable.
+            // Keep pane names and troubleshooting prose out of command matches.
+            let title = if !row.enabled
+                && row
+                    .label
+                    .starts_with(KeyAction::DuplicateTabLayout.binding().label)
+                && let Some((title, _)) = row.label.split_once(": ")
+            {
+                title
+            } else {
+                row.label.as_str()
+            };
+            let label = title.to_lowercase();
             let chord = row.chord.to_lowercase();
             let saved_name = row
                 .saved_item_name()
@@ -862,13 +874,10 @@ fn rank_commands(
             let fields = if let Some((name, folded)) = &saved_name {
                 [
                     (*name, folded.as_str(), true),
-                    (row.label.as_str(), label.as_str(), true),
+                    (title, label.as_str(), true),
                 ]
             } else {
-                [
-                    (row.label.as_str(), label.as_str(), true),
-                    ("", chord.as_str(), false),
-                ]
+                [(title, label.as_str(), true), ("", chord.as_str(), false)]
             };
             let rank = if let Some(info) = info {
                 pattern.rank_command(info.state(&row), fields)?
@@ -1431,7 +1440,13 @@ impl TerminalApp {
         let output_offer = self.output_offer();
         let recordings = self.recording_choices();
         menu_rows(
-            vec![MenuItem::item("inbox", "Attention inbox")],
+            vec![
+                MenuItem::item("inbox", "Attention inbox"),
+                self.duplicate_tab_item_for(
+                    self.tabs.active_group_id(),
+                    DuplicateTabDestination::CurrentFolders,
+                ),
+            ],
             false,
             &mut rows,
         );
@@ -2125,6 +2140,7 @@ impl TerminalApp {
                     row.enabled = self.can_change_pane_highlights(shortcut);
                 }
                 Shortcut::DuplicateTabLayout
+                | Shortcut::DuplicateTabLayoutInCurrentFolders
                 | Shortcut::DuplicateTabLayoutInNewWindow
                 | Shortcut::RenameTab
                 | Shortcut::MoveTabToPosition
@@ -5679,6 +5695,28 @@ mod tests {
         let label = format!("{} PowerShell", "a".repeat(1200));
         let query = format!("{}psh", "a".repeat(70));
         assert_eq!(filter_commands(vec![row(&label, true)], &query).len(), 1);
+    }
+
+    #[test]
+    fn layout_availability_explains_the_blocker_without_matching_it_as_a_command() {
+        let binding = KeyAction::DuplicateTabLayoutInCurrentFolders.binding();
+        let label = format!(
+            "{}: No current folder reported by palette-ssh. Check shell integration or use Duplicate tab layout.",
+            binding.label
+        );
+        let mut rows = Vec::new();
+        menu_rows(
+            vec![MenuItem::disabled(binding.id, label.clone())],
+            false,
+            &mut rows,
+        );
+        for query in ["status check", "palette-ssh", "shell integration"] {
+            assert!(filter_commands(rows.clone(), query).is_empty());
+        }
+        let found = filter_commands(rows, binding.label);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].label, label);
+        assert!(!found[0].enabled);
     }
 
     #[test]
