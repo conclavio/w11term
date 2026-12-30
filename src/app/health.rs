@@ -35,6 +35,7 @@ mod recent;
 mod recording;
 mod report;
 mod resource_history;
+pub(super) use resource_history::chart as history_chart;
 mod saved;
 mod saved_docker_usage;
 mod saved_logs;

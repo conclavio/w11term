@@ -756,7 +756,7 @@ fn percent_chart(
     )
 }
 
-pub(super) fn chart(
+pub(in crate::app) fn chart(
     name: &str,
     points: impl AsRef<[Option<u64>]>,
     scale: u64,

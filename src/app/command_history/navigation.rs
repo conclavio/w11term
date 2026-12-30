@@ -236,6 +236,7 @@ impl TerminalApp {
         if expected.is_some_and(|target| target != link)
             || page.stepping.is_some()
             || page.comparison.is_some()
+            || page.runs.is_some()
         {
             return;
         }

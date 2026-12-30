@@ -737,26 +737,38 @@ impl Snapshot {
             .find(|command| command.id == link.id)
     }
 
-    /// Resolve an earlier run by the original command and directory reports,
-    /// independent of any display truncation, history filters or sort order.
+    /// Retained runs through the selected capture, oldest first. Use the raw
+    /// command and directory, independent of display truncation and filters.
+    pub fn command_runs(
+        &self,
+        selected: crate::events::CommandLink,
+    ) -> impl DoubleEndedIterator<Item = &Arc<wezterm_term::CompletedCommand>> {
+        let current = self.command_for_link(selected).filter(|entry| {
+            entry
+                .command
+                .as_deref()
+                .is_some_and(|command| !command.trim().is_empty())
+        });
+        self.command_history.iter().filter(move |entry| {
+            current.is_some_and(|chosen| {
+                entry.id <= chosen.id
+                    && entry.reported_directory == chosen.reported_directory
+                    && entry.command == chosen.command
+            })
+        })
+    }
+
+    /// Resolve an earlier run using the same identity as the timing history.
     pub fn previous_command_run(
         &self,
         selected: crate::events::CommandLink,
         successful: bool,
     ) -> Option<&Arc<wezterm_term::CompletedCommand>> {
-        let current = self.command_for_link(selected)?;
-        let command = current
-            .command
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())?;
         // Resolve the run before checking output availability. An unavailable
         // previous capture must never silently advance to an older baseline.
-        self.command_history.iter().rev().find(|entry| {
-            entry.id < current.id
-                && (!successful || entry.exit_code == Some(0))
-                && entry.reported_directory == current.reported_directory
-                && entry.command.as_deref() == Some(command)
-        })
+        self.command_runs(selected)
+            .rev()
+            .find(|entry| entry.id < selected.id && (!successful || entry.exit_code == Some(0)))
     }
 
     /// Summarize the newest completed command and identify its retained history entry.

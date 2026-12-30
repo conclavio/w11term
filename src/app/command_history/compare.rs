@@ -12,10 +12,14 @@ fn no_output_changes(ignore_timestamps: bool) -> &'static str {
     }
 }
 const SAVED: &str = "Saved comparison…";
+const RUNS: &str = "Run history…";
 const TEXT_FILE: &str = "Local text file…";
 
 #[derive(Clone)]
 pub enum Request {
+    OpenRuns(CommandLink),
+    CloseRuns(Arc<CommandLink>),
+    CompareRun(Arc<CommandLink>, u64),
     SetReference(OutputCapture),
     ClearReference(OutputCapture),
     Saved(CommandLink, ReferenceFile),
@@ -36,14 +40,28 @@ pub enum Request {
     SaveArchive(Arc<()>),
 }
 
+#[derive(Clone, PartialEq)]
+pub(super) struct EarlierMenu {
+    pub previous: Option<u64>,
+    pub successful: Option<u64>,
+    pub has_runs: bool,
+    pub readable: bool,
+    pub available: bool,
+}
+
 pub(super) fn earlier_menu(
     pane: u64,
     selected: CommandLink,
-    previous: Option<u64>,
-    successful: Option<u64>,
-    available: bool,
+    menu: EarlierMenu,
     sender: LocalSender<Message>,
 ) -> View {
+    let EarlierMenu {
+        previous,
+        successful,
+        has_runs,
+        readable,
+        available,
+    } = menu;
     let choices = [
         ("Previous run", previous, false),
         ("Previous successful run", successful, true),
@@ -56,13 +74,13 @@ pub(super) fn earlier_menu(
             FontIcon::new()
                 .glyph("\u{e81c}")
                 .tooltip_with(title_tools::below(
-                    "Compare with a previous run, saved comparison or local text file",
+                    "View run history or compare with a previous run, saved comparison or local text file",
                 )),
         )
         .menu(Menu::new(
             choices
                 .map(|(label, id, _)| {
-                    if id.is_some() {
+                    if readable && id.is_some() {
                         MenuItem::item(label, label)
                     } else {
                         MenuItem::disabled(label, label)
@@ -70,10 +88,14 @@ pub(super) fn earlier_menu(
                 })
                 .into_iter()
                 .chain([
-                    MenuItem::item(SAVED, SAVED),
-                    MenuItem::item(TEXT_FILE, TEXT_FILE),
+                    if has_runs { MenuItem::item(RUNS, RUNS) } else { MenuItem::disabled(RUNS, RUNS) },
+                    if readable { MenuItem::item(SAVED, SAVED) } else { MenuItem::disabled(SAVED, SAVED) },
+                    if readable { MenuItem::item(TEXT_FILE, TEXT_FILE) } else { MenuItem::disabled(TEXT_FILE, TEXT_FILE) },
                 ]),
             sender.callback(move |choice: String| {
+                if choice == RUNS {
+                    return Message::History(Action::InPane(pane, HistoryAction::Compare(Request::OpenRuns(selected))));
+                }
                 if let Some(source) = match choice.as_str() {
                     SAVED => Some(ReferenceFile::Comparison),
                     TEXT_FILE => Some(ReferenceFile::Text),
@@ -189,6 +211,53 @@ impl TerminalApp {
             link: CommandLink { generation, id },
         });
         match request {
+            Request::OpenRuns(link)
+                if history.shows_command(pane, link)
+                    && history.setup_review.is_none()
+                    && history.save.is_none()
+                    && history.stepping.is_none() =>
+            {
+                if self
+                    .review_history_frame(pane)
+                    .is_some_and(|frame| frame.command_runs(link).next().is_some())
+                    && let Some(Page::CommandHistory(history)) =
+                        self.tabs.get_mut(page).map(|tab| &mut tab.page)
+                {
+                    history.runs = Some(Arc::new(link));
+                }
+            }
+            Request::CloseRuns(token) if history.current_runs(&token) => {
+                if let Some(Page::CommandHistory(history)) =
+                    self.tabs.get_mut(page).map(|tab| &mut tab.page)
+                {
+                    history.runs = None;
+                }
+            }
+            Request::CompareRun(token, id) if history.current_runs(&token) => {
+                if id >= token.id
+                    || !self.review_history_frame(pane).is_some_and(|frame| {
+                        frame
+                            .command_runs(*token)
+                            .any(|entry| entry.id == id && entry.output.is_ok())
+                    })
+                {
+                    return;
+                }
+                let reference = OutputCapture {
+                    pane,
+                    link: CommandLink {
+                        generation: token.generation,
+                        id,
+                    },
+                };
+                self.start_history_comparison(
+                    page,
+                    reference,
+                    OutputCapture { pane, link: *token },
+                    false,
+                    ctx,
+                );
+            }
             Request::SetReference(capture)
                 if history.comparison.is_none() && selected == Some(capture) =>
             {
@@ -650,7 +719,11 @@ impl TerminalApp {
                                         HistoryAction::Compare(Request::Back(Arc::clone(&request))),
                                     ))
                                 }))
-                                .content("Back to command history"),
+                                .content(if history.runs.is_some() {
+                                    "Back to run history"
+                                } else {
+                                    "Back to command history"
+                                }),
                             Button::new()
                                 .is_enabled(can_save)
                                 .on_click(ctx.callback(move |_| {

@@ -17,6 +17,7 @@ pub(super) use markdown::block as markdown_block;
 mod matching_lines;
 pub(super) mod navigation;
 pub(super) mod pages;
+mod runs;
 mod setup;
 mod visible;
 pub use compare::Request as CompareRequest;
@@ -55,6 +56,7 @@ pub(super) struct HistoryPage {
     save: Option<SaveDraft>,
     showing: Option<Arc<()>>,
     comparison: Option<compare::Panel>,
+    runs: Option<Arc<CommandLink>>,
 }
 
 impl HistoryPage {
@@ -75,6 +77,8 @@ impl HistoryPage {
             review.back()
         } else if let Some(panel) = &self.comparison {
             HistoryAction::Compare(CompareRequest::Back(panel.request.clone()))
+        } else if let Some(runs) = &self.runs {
+            HistoryAction::Compare(CompareRequest::CloseRuns(runs.clone()))
         } else if let Some(browser) = &self.browser {
             browser.back()
         } else if self.window_search.is_some() {
@@ -99,6 +103,7 @@ impl HistoryPage {
         self.pane == pane
             && self.selected == Some((link.generation, link.id))
             && self.comparison.is_none()
+            && self.runs.is_none()
     }
 }
 
@@ -107,11 +112,7 @@ enum MenuKind {
     Logs,
     Shell,
     MatchingLines(Option<Box<matching_lines::Offer>>),
-    Earlier {
-        previous: Option<u64>,
-        successful: Option<u64>,
-        available: bool,
-    },
+    Earlier(compare::EarlierMenu),
 }
 
 const SHELL_MENU: &str = "Open shell in command directory";
@@ -163,13 +164,8 @@ impl Component for CommandMenuButton {
         if let MenuKind::MatchingLines(offer) = kind {
             return matching_lines::menu(pane, link, offer, sender);
         }
-        if let MenuKind::Earlier {
-            previous,
-            successful,
-            available,
-        } = kind
-        {
-            return compare::earlier_menu(pane, link, previous, successful, available, sender);
+        if let MenuKind::Earlier(menu) = kind {
+            return compare::earlier_menu(pane, link, menu, sender);
         }
         if kind == MenuKind::Shell {
             return title_tools::button(SHELL_MENU)
@@ -1372,6 +1368,7 @@ impl TerminalApp {
             save: None,
             showing: None,
             comparison: None,
+            runs: None,
         });
         if let Some(id) = existing {
             *self.tabs.get_mut(id).unwrap() = AppTab { label, page };
@@ -1621,6 +1618,16 @@ impl TerminalApp {
             return;
         };
         if source != pane {
+            return;
+        }
+        if history.runs.is_some() && history.comparison.is_none() {
+            // Events from the hidden history list must not change the selection.
+            if let HistoryAction::Compare(
+                request @ (CompareRequest::CloseRuns(_) | CompareRequest::CompareRun(..)),
+            ) = action
+            {
+                self.history_compare(id, pane, request, ctx);
+            }
             return;
         }
         if let HistoryAction::Script(request) = action {
@@ -2013,7 +2020,7 @@ impl TerminalApp {
         Arc<CompletedCommand>,
         Option<Range<usize>>,
     )> {
-        if page.comparison.is_some() || page.stepping.is_some() {
+        if page.comparison.is_some() || page.runs.is_some() || page.stepping.is_some() {
             return None;
         }
         let (generation, id) = page.selected?;
@@ -2033,6 +2040,9 @@ impl TerminalApp {
         }
         if let Some(comparison) = &page.comparison {
             return self.history_comparison_view(page, comparison, ctx);
+        }
+        if let Some(runs) = &page.runs {
+            return runs::view(self, page.pane, runs, ctx);
         }
         let pane = page.pane;
         let action = move |request| Message::History(Action::InPane(pane, request));
@@ -2288,29 +2298,38 @@ impl TerminalApp {
                 })
             });
         let comparison = self.history_reference_view(pane, generation, selected, ctx);
-        let earlier =
-            selected
-                .filter(|entry| entry.output.is_ok())
-                .map_or_else(View::empty, |entry| {
-                    let link = CommandLink {
-                        generation,
-                        id: entry.id,
-                    };
-                    let previous = visible::previous_id(&frame, link, false);
-                    let successful = visible::previous_id(&frame, link, true);
-                    View::component::<CommandMenuButton>(CommandMenu {
-                        kind: MenuKind::Earlier {
-                            previous,
-                            successful,
-                            // WinUI can remove the dialog's controls before
-                            // Closed restores the window's ability to open a picker.
-                            available: self.can_open_window_dialog(),
-                        },
-                        pane,
-                        link,
-                        sender: ctx.sender(),
-                    })
-                });
+        let earlier = selected
+            .filter(|entry| {
+                entry.output.is_ok()
+                    || entry
+                        .command
+                        .as_ref()
+                        .is_some_and(|text| !text.trim().is_empty())
+            })
+            .map_or_else(View::empty, |entry| {
+                let link = CommandLink {
+                    generation,
+                    id: entry.id,
+                };
+                let previous = visible::previous_id(&frame, link, false);
+                let successful = visible::previous_id(&frame, link, true);
+                View::component::<CommandMenuButton>(CommandMenu {
+                    kind: MenuKind::Earlier(compare::EarlierMenu {
+                        previous,
+                        successful,
+                        has_runs: frame.command_runs(link).next().is_some(),
+                        readable: entry.output.is_ok(),
+                        // WinUI can remove the dialog's controls before
+                        // Closed restores the window's ability to open a picker.
+                        available: self.can_open_window_dialog()
+                            && page.save.is_none()
+                            && page.stepping.is_none(),
+                    }),
+                    pane,
+                    link,
+                    sender: ctx.sender(),
+                })
+            });
         let save = match (&page.save, single_line_target) {
             (Some(draft), Some(target)) if draft.target == target => saved_commands::name_form(
                 &draft.name,
@@ -2655,6 +2674,7 @@ mod tests {
             save: None,
             showing: None,
             comparison: None,
+            runs: None,
         }
     }
 
@@ -2742,6 +2762,26 @@ mod tests {
     }
 
     #[test]
+    fn command_run_history_back_tracks_the_current_visit() {
+        let mut page = history_page();
+        let link = CommandLink {
+            generation: 7,
+            id: 15,
+        };
+        let visit = Arc::new(link);
+        page.runs = Some(visit.clone());
+        assert!(page.current_runs(&visit));
+        assert!(!page.shows_command(4, link));
+        assert!(matches!(page.back_message(|_| false),
+            Some(Message::History(Action::InPane(4, HistoryAction::Compare(CompareRequest::CloseRuns(token))))) if Arc::ptr_eq(&visit, &token)));
+        page.runs = Some(Arc::new(link));
+        assert!(!page.current_runs(&visit));
+        page.runs = Some(visit.clone());
+        page.selected = Some((8, 15));
+        assert!(!page.current_runs(&visit));
+    }
+
+    #[test]
     fn shell_menu_requires_the_same_history_selection_and_connection() {
         let mut page = history_page();
         let offered = CommandLink {
@@ -2793,6 +2833,22 @@ mod tests {
             id: 7,
         };
         let prior = frame.previous_command_run(current, false).unwrap();
+        assert_eq!(
+            frame
+                .command_runs(current)
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>(),
+            [1, 2, 7]
+        );
+        assert_eq!(
+            frame
+                .command_runs(CommandLink {
+                    generation: current.generation + 1,
+                    ..current
+                })
+                .count(),
+            0
+        );
         assert_eq!(prior.id, 2);
         assert!(prior.output.is_err());
         assert_eq!(frame.previous_command_run(current, true).unwrap().id, 1);
