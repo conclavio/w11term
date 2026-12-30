@@ -3143,6 +3143,43 @@ fn disk_comparison_reports_paired_peaks_unchanged_rows_and_one_sided_devices() {
 }
 
 #[test]
+fn disk_throughput_compares_normalized_peaks_with_their_original_rows() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][5]["stdout"]["text"] = json!(concat!(
+        "Device rkB/s wkB/s\nsda 900 1\n",
+        "Device wkB/s rkB/s\nsda 600 400\nsdb 0 0\n",
+    ));
+    let mut after = fixture(true);
+    after["collection"]["samples"][5]["stdout"]["text"] =
+        json!("Device wMB/s rMB/s\nsda 0.75 0.25\n");
+    reports(path, after.clone());
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let disks = || {
+        let output = compare(path, &["--scope", "disks"]);
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let result = disks();
+    let row = change(&result, "sda · Peak disk throughput");
+    assert_eq!(row["disk"]["metric"], "disk_throughput");
+    assert_eq!(row["before"]["value"], "1000.00 KiB/s");
+    assert_eq!(row["before"]["evidence"]["stdout_line"], 4);
+    assert_eq!(row["after"]["value"], "1024.00 KiB/s");
+    assert_eq!(row["delta"]["amount"], 24.);
+    assert_eq!(row["delta"]["unit"], "kibibytes_per_second");
+    let gap = change(&result, "sdb · Peak disk throughput");
+    assert_eq!(gap["before"]["value"], "0.00 KiB/s");
+    assert!(gap["delta"].is_null());
+    assert_eq!(gap["disk"]["comparable"], false);
+    after["target"]["host_key_fingerprint"] = json!("SHA256:other");
+    fs::write(path.join("after report.json"), after.to_string()).unwrap();
+    let result = disks();
+    assert!(change(&result, "sda · Peak disk throughput")["delta"].is_null());
+}
+
+#[test]
 fn interface_comparison_pairs_interval_peaks_without_combining_separate_times() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

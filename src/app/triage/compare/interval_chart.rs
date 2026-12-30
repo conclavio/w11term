@@ -136,7 +136,12 @@ pub(super) fn view(pair: &IntervalPair<'_>, selected: Option<usize>, pick: Optio
                 | TriageMetric::SystemSteal
                 | TriageMetric::SwapIn
                 | TriageMetric::SwapOut => "Excludes the since-boot row",
-                TriageMetric::DeviceBusy | TriageMetric::DiskQueue | TriageMetric::IoLatency => {
+                TriageMetric::DeviceBusy
+                | TriageMetric::DiskQueue
+                | TriageMetric::IoLatency
+                | TriageMetric::DiskRead
+                | TriageMetric::DiskWrite
+                | TriageMetric::DiskThroughput => {
                     "An empty interval has no recorded device reading"
                 }
                 _ => "Aligned by reported interval number",

@@ -373,6 +373,9 @@ impl LineIndex {
             Metric::RunnableTasks | Metric::BlockedTasks => "tasks",
             Metric::SwapIn
             | Metric::SwapOut
+            | Metric::DiskRead
+            | Metric::DiskWrite
+            | Metric::DiskThroughput
             | Metric::InterfaceReceive
             | Metric::InterfaceTransmit
             | Metric::InterfaceTraffic => "KiB/s",

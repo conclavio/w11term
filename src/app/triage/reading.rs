@@ -387,6 +387,12 @@ mod tests {
             interval_summary(7, TriageMetric::IoLatency, &fields).unwrap(),
             "Interval 7 · I/O latency = max(await, w_await) (ms) · await=5.42 · w_await=0"
         );
+        let fields = [("Device", "private"), ("wMB/s", "2"), ("rkB/s", "6")];
+        assert_eq!(
+            interval_summary(3, TriageMetric::DiskThroughput, &fields).unwrap(),
+            "Interval 3 · Disk throughput (KiB/s) = rkB/s + wMB/s × 1024 · rkB/s=6 · wMB/s=2"
+        );
+        assert!(interval_summary(3, TriageMetric::DiskThroughput, &fields[..2]).is_none());
     }
 
     #[test]
