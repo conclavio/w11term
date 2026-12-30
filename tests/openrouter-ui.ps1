@@ -303,13 +303,17 @@ function Review-CommandOutput {
     Set-Field 'Search command history' 'retry'
     $null = Wait-Until 'the retry is selected for comparison' { Find-Element $entry $button }
     Click 'Compare with reference'
+    $timing = Wait-Until 'one elapsed line for the reference and retry' {
+        $labels = @((Get-NativeTextLabels) -clike "Elapsed $([char]0xb7) * $([char]0x2192) *")
+        if ($labels.Count -eq 1) { $labels[0] }
+    }
     $review = 'Review command differences with OpenRouter' + [char]0x2026
     Click $review
-    $null = Wait-Until 'draft keeps only the changed rows with line numbers and statuses' {
+    $null = Wait-Until 'draft keeps timing, statuses and only the changed rows with line numbers' {
         $field = Find-Element $preview $edit
         if ($field -and $field.Current.IsEnabled) {
             $text = $field.GetCurrentPattern($value).Current.Value
-            $text.Contains('Reference line 1') -and $text.Contains('Selected line 1') -and
+            $text.Contains($timing) -and $text.Contains('Reference line 1') -and $text.Contains('Selected line 1') -and
                 $text.Contains('probe ready') -and $text.Contains('probe failed') -and
                 $text -notmatch 'private|secret42|shared context|palette-ssh|ssh-offscreen-archive' -and
                 !(Find-Element 'Send reviewed request' $button)
@@ -319,6 +323,7 @@ function Review-CommandOutput {
     Click 'Review OpenRouter request'
     $null = Wait-Until 'comparison review is ready' { Find-Element 'Send reviewed request' $button }
     Confirm-NoRequest 12
+    [IO.File]::WriteAllText((Join-Path $State 'approved-command-timing'), $timing)
     Click 'Send reviewed request'
     $null = Wait-Until 'command comparison explanation links to both sides' {
         (Find-Element 'Cited evidence') -and (Find-Element 'Ask a follow-up' $edit)
@@ -346,7 +351,8 @@ function Review-CommandOutput {
     }
     Click $review
     $null = Wait-Until 'the new comparison draft needs fresh approval' {
-        (Find-Element 'Review command output differences') -and !(Find-Element 'Send reviewed request' $button)
+        (Find-Element 'Review command output differences') -and !(Find-Element 'Send reviewed request' $button) -and
+            (Read-AnalysisField $preview).Contains($timing)
     }
 }
 

@@ -561,6 +561,19 @@ fn native_packet_interval_review_stays_bound_to_one_recording() {
     );
 }
 
+fn reviewed_command_changes<'a>(directory: &Path, text: &'a str) -> &'a str {
+    let timing = fs::read_to_string(directory.join("approved-command-timing")).unwrap();
+    assert!(timing.starts_with("Elapsed · ") && timing.contains(" → "));
+    assert!(!timing.contains("unavailable"));
+    let header =
+        format!("Command output comparison\nReference · exit 0\nSelected · exit 17\n{timing}\n");
+    let changes = text
+        .strip_prefix(&header)
+        .expect("reviewed comparison header");
+    assert!(!changes.lines().any(|line| line.starts_with("Elapsed · ")));
+    changes
+}
+
 fn serve(listener: TcpListener, directory: &Path) {
     listener.set_nonblocking(true).unwrap();
     let answer = "## Result\n\n**Exit status**\n\n| PID | RSS |\n|---|---|\n| 22 | 3 MiB |\n\n~~~text\nprobe failed\n~~~\n\n~~~bash\nfirst\n  second\n~~~";
@@ -773,12 +786,21 @@ fn serve(listener: TcpListener, directory: &Path) {
                 assert!(prompt.contains("quoted terminal evidence"));
             } else if index == 12 {
                 assert_eq!(
-                    text,
-                    concat!(
-                        "Command output comparison\nReference · exit 0\nSelected · exit 17\n",
-                        "Reference line 1 · probe ready\nSelected line 1 · probe failed         end\n",
-                    )
+                    reviewed_command_changes(directory, text),
+                    "Reference line 1 · probe ready\nSelected line 1 · probe failed         end\n"
                 );
+                let payload = request.to_string();
+                for hidden in [
+                    "private baseline",
+                    "private retry",
+                    "private-location",
+                    "secret42",
+                    "shared context",
+                    "palette-ssh",
+                    "ssh-offscreen-archive",
+                ] {
+                    assert!(!payload.contains(hidden), "{hidden}");
+                }
                 let prompt = request["messages"][0]["content"].as_str().unwrap();
                 assert!(prompt.contains("quoted terminal evidence"));
                 assert!(prompt.contains("original line number"));
