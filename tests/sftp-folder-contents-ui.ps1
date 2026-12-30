@@ -42,16 +42,49 @@ try {
     Wait-Row 'files' 'Regular files 2'
     Wait-Row 'folders' 'Folders visited 2'
     Wait-Row 'links' 'Symbolic links skipped 1'
+    Wait-Row 'largest-1' 'payload.bin Size 4 KiB (4096 bytes)'
+    Wait-Row 'largest-2' 'sub/extra.bin Size 1 KiB (1024 bytes)'
+
+    $sub = Join-Path $fixture 'shell directory/sub'
+    Rename-Item -LiteralPath (Join-Path $sub 'extra.bin') -NewName 'moved.bin'
+    Click 'Show remote entry sub/extra.bin'
+    Wait-Row 'reveal-status' 'The remote entry is no longer available'
+    Wait-Row 'folder' '/shell directory'
+    Rename-Item -LiteralPath (Join-Path $sub 'moved.bin') -NewName 'extra.bin'
+    Click 'Show remote entry sub/extra.bin'
+    $null = Wait-Until 'Show in drawer selects the measured file in its containing folder' {
+        $actions = Find-Element 'Selected entry actions' $button
+        !(Find-Element 'Close contents report' $button) -and (Find-Element '/shell directory/sub') -and
+            (Find-Element 'extra.bin' $button) -and $actions -and $actions.Current.IsEnabled
+    }
+    Click 'Back'
+    $null = Wait-Until 'Back returns to the measured folder' {
+        (Find-Element '/shell directory') -and (Find-Element 'payload.bin' $button)
+    }
+    Invoke-SftpFolderAction $contents
+    Wait-Row 'largest-2' 'sub/extra.bin'
 
     [IO.File]::WriteAllText($gate, '/shell directory/sub')
     Click 'Measure again'
-    $null = Wait-Until 'second scan blocks in the child folder' { [IO.File]::Exists($paused) }
+    $null = Wait-Until 'the new scan blocks in the child folder' { [IO.File]::Exists($paused) }
     Click 'Stop scan'
     $null = Wait-Until 'the scan reports that it is stopping' { Find-Element ('Stopping folder scan' + [char]0x2026) }
     [IO.File]::Delete($gate)
     Wait-Row 'partial' 'Partial results. Scan stopped.'
     Wait-Row 'logical-bytes' '4 KiB (4096 bytes)'
     Wait-Row 'files' 'Regular files 1'
+    Wait-Row 'largest-1' 'payload.bin Size 4 KiB (4096 bytes)'
+    if (Find-Element 'Show remote entry sub/extra.bin' $button) {
+        throw 'A stopped scan retained a file from a previous scan'
+    }
+    Click 'Show remote entry payload.bin'
+    $null = Wait-Until 'a stopped scan can reveal a measured file in the same folder' {
+        $item = Find-Element 'Selected entry actions' $button
+        !(Find-Element 'Close contents report' $button) -and (Find-Element '/shell directory') -and
+            $item -and $item.Current.IsEnabled
+    }
+    Invoke-SftpFolderAction $contents
+    Wait-Row 'largest-2' 'sub/extra.bin'
     Click 'Close contents report'
     $null = Wait-Until 'the selected file stays active after closing' {
         $item = Find-Element 'Selected entry actions' $button

@@ -90,7 +90,7 @@ mod image_preview;
 pub(crate) use find::MAX_PATH_BYTES as MAX_SEARCH_PATH_BYTES;
 pub use find::{
     ContentMatch, ContentScan, FileSizeRange, FileTextMatch, FilenameFilter, FilenameMatch,
-    FilenameSearch, FilenameSort, FolderContents, ModifiedDateRange, SearchProgress,
+    FilenameSearch, FilenameSort, FolderContents, MeasuredFile, ModifiedDateRange, SearchProgress,
     valid_filename_query,
 };
 pub use image_preview::image_preview_name;
@@ -1072,7 +1072,7 @@ pub(crate) async fn run(
                     Some("Missing SSH connection for folder comparison")
                 }
                 Operation::RevealComparedEntry { .. } => {
-                    Some("Missing SSH connection for the compared entry")
+                    Some("Missing SSH connection for the remote entry")
                 }
                 Operation::VerifyComparedFile { .. }
                 | Operation::VerifySavedComparedFile { .. } => {
@@ -1283,7 +1283,7 @@ pub(crate) async fn run(
                     JobStage::Checking("Folder reference hashing did not finish")
                 }
                 Operation::RevealComparedEntry { .. } => {
-                    JobStage::Checking("Compared entry lookup did not finish")
+                    JobStage::Checking("Remote entry lookup did not finish")
                 }
                 Operation::VerifyComparedFile { .. }
                 | Operation::VerifySavedComparedFile { .. } => {
