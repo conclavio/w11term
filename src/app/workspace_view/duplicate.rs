@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::directory_split::Directory;
 use anyhow::{Result, bail, ensure};
 use w11term::tabs::{TabLayoutRecipe, TabTitle};
 
@@ -73,6 +74,15 @@ fn eligible_pane(tab: &AppTab) -> Result<&LiveTab> {
         live.startup.as_deref(),
     )?;
     Ok(live)
+}
+
+fn current_folder(tab: &AppTab, live: &LiveTab) -> Result<Directory> {
+    let frame = live.session.frames.load();
+    live.shell_at_report(frame.connection_generation, frame.reported_directory.as_deref())
+        .with_context(|| {
+            let name = live.pane_name.as_ref().map_or(tab.label.as_str(), TabTitle::as_str);
+            format!("No current folder reported by {name}. Check shell integration or use Duplicate tab layout.")
+        })
 }
 
 pub(in crate::app) struct ClosedTab {
@@ -211,7 +221,10 @@ impl NewShell {
     }
 
     fn capture(tab: &AppTab) -> Result<Self> {
-        let live = eligible_pane(tab)?;
+        Self::capture_shell(tab, eligible_pane(tab)?)
+    }
+
+    fn capture_shell(tab: &AppTab, live: &LiveTab) -> Result<Self> {
         let mut source = live.source.clone();
         if let Source::Ssh(ssh) = &mut source {
             ssh.player = live.session.player.read().unwrap().clone();
@@ -232,14 +245,33 @@ impl NewShell {
         })
     }
 
-    fn prepare(mut self, catalog: Option<&Profiles>) -> Result<Self> {
+    fn prepare(self, catalog: Option<&Profiles>) -> Result<Self> {
+        self.prepare_in(catalog, None)
+    }
+
+    fn prepare_in(mut self, catalog: Option<&Profiles>, folder: Option<Directory>) -> Result<Self> {
+        // Check the captured profile before applying a per-launch override.
+        // Only the final local working directory has to exist.
+        self.profile =
+            catalog.and_then(|c| matching_profile(c, self.profile.as_deref(), &self.source));
+        if let Some(folder) = folder {
+            match (&mut self.source, folder) {
+                (Source::Ssh(options), Directory::Ssh(path)) => {
+                    self.startup = Some(Box::new(SshStartup::new(options, path, String::new())?));
+                }
+                (Source::Local(shell), folder) => {
+                    *shell = folder
+                        .into_local_shell(shell)
+                        .context("Incompatible local folder")?;
+                }
+                _ => bail!("The folder does not belong to this shell"),
+            }
+        }
         if let Source::Local(shell) = &self.source {
             shell
                 .check_launch_paths()
                 .with_context(|| format!("Cannot open {}", self.label))?;
         }
-        self.profile =
-            catalog.and_then(|c| matching_profile(c, self.profile.as_deref(), &self.source));
         self.label = self
             .profile
             .clone()
@@ -496,7 +528,11 @@ impl TerminalApp {
         }
     }
 
-    pub(in crate::app) fn can_duplicate_tab_layout(&self, group: TabId) -> Result<()> {
+    pub(in crate::app) fn can_duplicate_tab_layout(
+        &self,
+        group: TabId,
+        destination: DuplicateTabDestination,
+    ) -> Result<()> {
         let layout = self
             .tabs
             .group_layout(group)
@@ -509,6 +545,9 @@ impl TerminalApp {
             {
                 bail!("This tab contains a RustMUSH player session");
             }
+            if matches!(destination, DuplicateTabDestination::CurrentFolders) {
+                current_folder(tab, live)?;
+            }
         }
         Ok(())
     }
@@ -519,13 +558,22 @@ impl TerminalApp {
         destination: DuplicateTabDestination,
         context: &ComponentContext<Self>,
     ) -> Result<()> {
-        self.can_duplicate_tab_layout(group)?;
+        self.can_duplicate_tab_layout(group, destination)?;
         // Only keep a profile association if the on-disk catalog still agrees.
         // A moved/deleted catalog cannot change a live pane's launch recipe.
         let catalog = self.store.catalog().ok();
-        let prepare = |tab: &AppTab| NewShell::capture(tab)?.prepare(catalog.as_ref());
+        let prepare = |tab: &AppTab| {
+            let live = eligible_pane(tab)?;
+            let shell = NewShell::capture_shell(tab, live)?;
+            if matches!(destination, DuplicateTabDestination::CurrentFolders) {
+                let folder = current_folder(tab, live)?;
+                shell.prepare_in(catalog.as_ref(), Some(folder))
+            } else {
+                shell.prepare(catalog.as_ref())
+            }
+        };
         match destination {
-            DuplicateTabDestination::Tab => {
+            DuplicateTabDestination::Tab | DuplicateTabDestination::CurrentFolders => {
                 let preferences = self.appearance.read().unwrap().pane_preferences();
                 self.tabs
                     .duplicate_group(group, prepare, |recipe| recipe.launch(preferences))?;
@@ -792,6 +840,87 @@ mod tests {
         assert!(recipe.clone().prepare(None).is_err());
         std::fs::create_dir(folder.path().join("build")).unwrap();
         assert!(recipe.prepare(None).is_ok());
+    }
+
+    #[test]
+    fn current_folders_override_configured_paths_only_for_the_fresh_shell() {
+        let mut catalog = Profiles::default();
+        let mut options = ssh();
+        options.remote_starting_directory = "/configured".into();
+        catalog.profiles.insert("build".into(), options.clone());
+        let mut recipe = NewShell {
+            source: Source::Ssh(options.clone()),
+            profile: Some("build".into()),
+            label: "build".into(),
+            pane_name: None,
+            size: TerminalSize::default(),
+            pane_font_size: None,
+            read_only: false,
+            startup: Some(Box::new(
+                SshStartup::new(&options, "/previous".into(), String::new()).unwrap(),
+            )),
+        };
+        let dir = "/srv/Dev's $(project) 雪";
+        let copy = recipe
+            .clone()
+            .prepare_in(Some(&catalog), Some(Directory::Ssh(dir.into())))
+            .unwrap();
+        assert_eq!(copy.profile.as_deref(), Some("build"));
+        let launch = copy.startup.unwrap();
+        launch.check_target(&options).unwrap();
+        assert_eq!(launch.directory, dir);
+        assert!(!launch.has_command());
+        assert!(!launch.exec_request().contains(dir));
+        assert_eq!(recipe.startup.as_ref().unwrap().directory, "/previous");
+        assert_eq!(
+            catalog.profiles["build"].remote_starting_directory,
+            "/configured"
+        );
+        assert!(
+            recipe
+                .clone()
+                .prepare_in(None, Some(Directory::Ssh("relative".into())))
+                .is_err()
+        );
+        assert!(
+            recipe
+                .clone()
+                .prepare_in(None, Some(Directory::Wsl("/tmp".into())))
+                .is_err()
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        let Source::Local(mut ps) = local("pwsh.exe", &["-NoProfile"]) else {
+            unreachable!()
+        };
+        ps.cwd = Some(root.path().join("old"));
+        catalog.local.insert("build".into(), ps.clone());
+        recipe.source = Source::Local(ps.clone());
+        recipe.startup = None;
+        assert!(recipe.clone().prepare(Some(&catalog)).is_err());
+        let cwd = root.path().to_path_buf();
+        let copy = recipe
+            .clone()
+            .prepare_in(Some(&catalog), Some(Directory::Local(cwd.clone())))
+            .unwrap();
+        assert_eq!(copy.profile.as_deref(), Some("build"));
+        assert!(matches!(copy.source, Source::Local(shell) if shell.cwd.as_ref() == Some(&cwd)));
+        assert_eq!(catalog.local["build"].cwd, ps.cwd);
+        assert!(
+            recipe
+                .clone()
+                .prepare_in(None, Some(Directory::Local(cwd.join("missing"))))
+                .is_err()
+        );
+
+        recipe.source = local("wsl.exe", &["-d", "Ubuntu", "-u", "dev", "--cd", "/old"]);
+        let copy = recipe
+            .prepare_in(None, Some(Directory::Wsl(dir.into())))
+            .unwrap();
+        let Source::Local(wsl) = copy.source else {
+            unreachable!()
+        };
+        assert_eq!(wsl.args, ["-d", "Ubuntu", "-u", "dev", "--cd", dir]);
     }
 
     #[test]

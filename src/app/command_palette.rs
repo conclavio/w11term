@@ -1431,7 +1431,13 @@ impl TerminalApp {
         let output_offer = self.output_offer();
         let recordings = self.recording_choices();
         menu_rows(
-            vec![MenuItem::item("inbox", "Attention inbox")],
+            vec![
+                MenuItem::item("inbox", "Attention inbox"),
+                self.duplicate_tab_item_for(
+                    self.tabs.active_group_id(),
+                    DuplicateTabDestination::CurrentFolders,
+                ),
+            ],
             false,
             &mut rows,
         );
@@ -2125,6 +2131,7 @@ impl TerminalApp {
                     row.enabled = self.can_change_pane_highlights(shortcut);
                 }
                 Shortcut::DuplicateTabLayout
+                | Shortcut::DuplicateTabLayoutInCurrentFolders
                 | Shortcut::DuplicateTabLayoutInNewWindow
                 | Shortcut::RenameTab
                 | Shortcut::MoveTabToPosition

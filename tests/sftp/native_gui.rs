@@ -7612,6 +7612,51 @@ async fn native_duplicate_tab_layout_starts_independent_ssh_and_powershell() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "duplicates a zoomed SSH and PowerShell tab only when both live folders are available"]
+async fn native_duplicate_tab_layout_in_current_folders() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, channels, server) =
+        fixture_counting_accepts(false, 4, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    let mut shell = json!({"executable":"powershell.exe","args":["-NoProfile","-NoLogo"],
+        "powershell_integration":true,"cwd":state.path()});
+    write_mixed_tab_layout(state.path(), shell.clone());
+    shell["backend"] = json!("local");
+    let profiles = state.path().join("profiles.json");
+    let catalog = json!({"profiles":{"palette-ssh":ssh,"Palette PowerShell":shell}});
+    fs::write(&profiles, serde_json::to_vec(&catalog).unwrap()).unwrap();
+
+    // The split fixture translates report-current into an OSC 7 response.
+    // All other shell input is recorded separately from SSH exec requests.
+    fs::create_dir(remote.path().join("split-inputs")).unwrap();
+    let input = remote.path().join("keyboard-input.bin");
+    let exec = remote.path().join("workspace-exec.bin");
+    fs::write(&input, []).unwrap();
+    fs::write(&exec, []).unwrap();
+    drive_gui("duplicate-tab-folders-ui.ps1", state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 2, "SSH logins");
+    assert_eq!(channels.load(Ordering::Relaxed), 2, "SSH shell channels");
+    let expected =
+        w11term::workspace::SshStartup::new(&ssh, "/srv/Pilot's Work".into(), String::new())
+            .unwrap()
+            .exec_request();
+    assert_eq!(fs::read_to_string(exec).unwrap(), expected);
+    assert_eq!(
+        fs::read(input).unwrap(),
+        b"source-before/copy-live/source-after/"
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(profiles).unwrap()).unwrap(),
+        catalog,
+        "duplicating in current folders changed a saved profile"
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "reopens a named, closed tab layout with new SSH and PowerShell sessions beside a live tab"]
 async fn native_reopen_closed_tab_layout_restores_position_focus_and_input_lock() {
     check_mixed_tab_layout(
@@ -7669,24 +7714,12 @@ async fn check_mixed_tab_layout(script: &str, expected_input: &[u8], ssh_logins:
         unreachable!()
     };
     let state = tempfile::tempdir().unwrap();
-    let data = state.path().join("data");
-    fs::create_dir(&data).unwrap();
     let trace = remote.path().join("keyboard-input.bin");
     fs::write(&trace, []).unwrap();
-    let leaf = |slot, source: Value| json!({"type":"leaf","slot":slot,"source":source});
-    let local = json!({"kind":"local","value":{"name":"Palette PowerShell",
-        "shell":{"executable":"powershell.exe","args":["-NoProfile","-NoLogo"]}}});
-    let workspace = json!({"active_tab":0,"tabs":[{
-        "title":"Operations", "focused":2, "layout":{
-            "type":"split", "axis":"columns", "ratio":0.375,
-            "first":leaf(1,json!({"kind":"saved_profile","value":"palette-ssh"})), "second":leaf(2,local)
-        }
-    }]});
-    fs::write(
-        data.join("workspaces.json"),
-        serde_json::to_vec(&json!({"version":1,"workspaces":{"duplicate":workspace}})).unwrap(),
-    )
-    .unwrap();
+    write_mixed_tab_layout(
+        state.path(),
+        json!({"executable":"powershell.exe","args":["-NoProfile","-NoLogo"]}),
+    );
     drive_mixed_gui(script, &ssh, state.path());
     assert_eq!(accepted.load(Ordering::Relaxed), ssh_logins, "SSH logins");
     assert_eq!(
@@ -7700,6 +7733,24 @@ async fn check_mixed_tab_layout(script: &str, expected_input: &[u8], ssh_logins:
         "SSH input seen by the loopback server"
     );
     server.abort();
+}
+
+fn write_mixed_tab_layout(state: &Path, shell: Value) {
+    let data = state.join("data");
+    fs::create_dir(&data).unwrap();
+    let leaf = |slot, source: Value| json!({"type":"leaf","slot":slot,"source":source});
+    let local = json!({"kind":"local","value":{"name":"Palette PowerShell","shell":shell}});
+    let workspace = json!({"active_tab":0,"tabs":[{
+        "title":"Operations", "focused":2, "layout":{
+            "type":"split", "axis":"columns", "ratio":0.375,
+            "first":leaf(1,json!({"kind":"saved_profile","value":"palette-ssh"})), "second":leaf(2,local)
+        }
+    }]});
+    fs::write(
+        data.join("workspaces.json"),
+        serde_json::to_vec(&json!({"version":1,"workspaces":{"duplicate":workspace}})).unwrap(),
+    )
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
