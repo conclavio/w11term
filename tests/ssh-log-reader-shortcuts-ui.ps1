@@ -325,6 +325,10 @@ try {
         $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     }
 
+    $word = Wait-Until 'whole words in the original log' {
+        Find-Element 'Whole word' ([System.Windows.Automation.ControlType]::CheckBox)
+    }
+    $word.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     $field = Wait-Until 'source snapshot search' { Find-Element 'Find in ssh log snapshot' }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('needle')
     Submit-LogField 'Find in ssh log snapshot'
@@ -339,6 +343,10 @@ try {
     try {
         $readerWindow = [IntPtr]$reader.Current.NativeWindowHandle
         $null = Wait-ReaderPage "Match 2 of 2${dot}Line 6" '3,4,5,6,7'
+        $word = Find-ReaderItem 'Whole word'
+        if ($word.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne 'On') {
+            throw 'Detached reader lost the whole word option'
+        }
         Assert-ReaderContrast $reader -CheckSearchHighlight
         Press-ReaderKey 0x72
         $null = Wait-ReaderPage "Match 1 of 2${dot}Line 3" '1,2,3,4,5,6,7'

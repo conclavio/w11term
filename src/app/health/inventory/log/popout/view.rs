@@ -316,7 +316,7 @@ impl Reader {
                 StackPanel::new()
                     .grid_column(1)
                     .orientation(Orientation::Horizontal)
-                    .spacing(14.0)
+                    .spacing(8.0)
                     .children((
                         self.gap_menu(ctx),
                         CheckBox::new()
@@ -329,6 +329,11 @@ impl Reader {
                             .is_checked(self.query.regex)
                             .on_is_checked_changed(ctx.callback(Edit::Regex))
                             .content("Regex"),
+                        CheckBox::new()
+                            .min_width(0.0)
+                            .is_checked(self.query.whole_word)
+                            .on_is_checked_changed(ctx.callback(Edit::WholeWord))
+                            .content("Whole word"),
                         CheckBox::new()
                             .min_width(0.0)
                             .is_checked(self.wrap)

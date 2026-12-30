@@ -270,6 +270,7 @@ impl WaitForSshLog {
             text: self.pattern.clone(),
             regex: self.regex,
             match_case: self.match_case,
+            whole_word: false,
         };
         Ok((
             self.source.new_entries_command()?,

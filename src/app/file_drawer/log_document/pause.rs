@@ -74,6 +74,7 @@ impl Watch {
             "text",
             TextBox::new()
                 .automation_name("Find in log snapshot")
+                .min_width(0.0)
                 .automation_id(crate::input::FILE_LOG_QUERY_TAG)
                 .placeholder_text("Find in log snapshot")
                 .text(query)
@@ -99,8 +100,16 @@ impl Watch {
                     .content(label),
             ));
         }
+        controls.push(KeyedView::new(
+            "find",
+            Button::new()
+                .grid_column(2)
+                .is_enabled(ready && !query.is_empty())
+                .on_click(context.callback(move |_| dispatch(Action::Find { previous: false })))
+                .content("Find"),
+        ));
         Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .column_spacing(4.0)
             .keyed_children(controls)
     }

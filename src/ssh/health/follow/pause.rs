@@ -178,6 +178,7 @@ mod tests {
             text: r"warn\s+雪\d+$".into(),
             regex: true,
             match_case: true,
+            whole_word: false,
         }
     }
 
@@ -283,6 +284,28 @@ mod tests {
         assert!(stream.take_pause().is_none());
         output.tail.push("x [OK]".into(), false);
         assert_eq!(stream.take_pause().unwrap().1, 2);
+    }
+
+    #[test]
+    fn whole_word_pause_waits_for_a_complete_standalone_value() {
+        let (mut stream, _cancel, mut output) = Output::channel();
+        let mut buffer = LineBuffer::default();
+        let query = Query {
+            text: "status=5".into(),
+            whole_word: true,
+            ..Query::default()
+        };
+        stream
+            .pause_on_match(&query, TimestampFormat::Server)
+            .unwrap();
+        buffer.input(b"status=5", &mut output.tail);
+        assert!(stream.take_pause().is_none());
+        buffer.input(b"02\nold_status=5\n", &mut output.tail);
+        assert!(stream.take_pause().is_none());
+        buffer.input(b"new STATUS=5, done\n", &mut output.tail);
+        let (capture, byte) = stream.take_pause().unwrap();
+        assert_eq!(byte, 4);
+        assert_eq!(&**capture.lines.last().unwrap(), "new STATUS=5, done");
     }
 
     #[test]

@@ -350,6 +350,7 @@ enum Edit {
     Filter(String),
     Regex(bool),
     MatchCase(bool),
+    WholeWord(bool),
     Wrap(bool),
     Page(usize),
     ToggleContext,
@@ -741,6 +742,12 @@ impl Component for Reader {
             }
             Edit::MatchCase(value) if self.query.match_case != value => {
                 self.query.match_case = value;
+                if !self.query.text.is_empty() {
+                    self.refresh(ctx);
+                }
+            }
+            Edit::WholeWord(value) if self.query.whole_word != value => {
+                self.query.whole_word = value;
                 if !self.query.text.is_empty() {
                     self.refresh(ctx);
                 }

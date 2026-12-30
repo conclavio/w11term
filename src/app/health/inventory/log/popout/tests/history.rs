@@ -26,6 +26,7 @@ fn matching_line_jumps_cross_index_anchors_and_reuse_the_search_during_travel() 
             text: "^界 hit".into(),
             regex: true,
             match_case: true,
+            whole_word: false,
         };
         reader.query = query.clone();
         complete(&mut reader, Read::Search(query.clone()));
@@ -135,6 +136,7 @@ fn detached_search_keeps_the_selected_match_and_original_page_in_memory_and_on_d
             text: "^Worker [0-9]+$".into(),
             regex: true,
             match_case: true,
+            whole_word: false,
         };
         doc.query = query.clone();
         let cancel = TransferCancel::default();
@@ -221,6 +223,7 @@ fn back_rebuilds_the_filter_and_returns_to_the_exact_context_and_tail() {
         text: "^hit [0-9]+$".into(),
         regex: true,
         match_case: true,
+        whole_word: false,
     };
     reader.query = query.clone();
     complete(&mut reader, Read::Search(query.clone()));

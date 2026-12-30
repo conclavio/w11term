@@ -1021,6 +1021,7 @@ impl Browser {
                     text: self.filter_text().into(),
                     regex: self.draft.regex,
                     match_case: self.draft.match_case,
+                    whole_word: false,
                 };
                 false
             }

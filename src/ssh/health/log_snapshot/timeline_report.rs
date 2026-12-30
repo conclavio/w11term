@@ -69,6 +69,7 @@ impl SavedSearch {
             text: text.to_owned(),
             regex: self.regex,
             match_case: self.match_case,
+            whole_word: false,
         }
     }
 

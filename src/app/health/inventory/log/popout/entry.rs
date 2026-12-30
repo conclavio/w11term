@@ -322,6 +322,7 @@ impl Entry {
         find.searchable().then(|| Query {
             text: find.query.clone(),
             match_case: true,
+            whole_word: false,
             regex: false,
         })
     }

@@ -145,36 +145,39 @@ impl SearchOptions {
         if !self.whole_word {
             return compile_regex(query, self.sensitive).map(Some);
         }
-        // Parse first so a malformed group cannot close the wrapper. A final
-        // extended-mode comment would otherwise eat its closing parenthesis.
-        let parsed = regex_syntax::ast::parse::Parser::new()
-            .parse_with_comments(query)
-            .map_err(|error| {
-                error
-                    .kind()
-                    .to_string()
-                    .chars()
-                    .take(160)
-                    .collect::<String>()
-            })?;
-        let newline = if parsed
-            .comments
-            .last()
-            .is_some_and(|c| c.span.end.offset == query.len())
-        {
-            "\n"
-        } else {
-            ""
-        };
-        // Half boundaries test only the outside characters, so CLI flags
-        // and paths can start or end with punctuation. Keep both assertions
-        // inside the regex engine so it can try a longer alternative.
-        compile_regex(
-            &format!(r"\b{{start-half}}(?:{query}{newline})\b{{end-half}}"),
-            self.sensitive,
-        )
-        .map(Some)
+        compile_regex(&whole_word_pattern(query)?, self.sensitive).map(Some)
     }
+}
+
+/// Wrap regex source (including escaped literals) for terminal and log searches.
+pub(crate) fn whole_word_pattern(query: &str) -> Result<String, String> {
+    // Parse first so a malformed group cannot close the wrapper. A final
+    // extended-mode comment would otherwise eat its closing parenthesis.
+    let parsed = regex_syntax::ast::parse::Parser::new()
+        .parse_with_comments(query)
+        .map_err(|error| {
+            error
+                .kind()
+                .to_string()
+                .chars()
+                .take(160)
+                .collect::<String>()
+        })?;
+    let newline = if parsed
+        .comments
+        .last()
+        .is_some_and(|c| c.span.end.offset == query.len())
+    {
+        "\n"
+    } else {
+        ""
+    };
+    // Half boundaries test only the outside characters, so CLI flags
+    // and paths can start or end with punctuation. Keep both assertions
+    // inside the regex engine so it can try a longer alternative.
+    Ok(format!(
+        r"\b{{start-half}}(?:{query}{newline})\b{{end-half}}"
+    ))
 }
 
 impl Search {

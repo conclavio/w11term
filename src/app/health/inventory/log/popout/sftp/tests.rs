@@ -25,6 +25,7 @@ fn input(focus: Option<usize>, start: usize) -> anyhow::Result<Input> {
             text: "^hit ".into(),
             regex: true,
             match_case: true,
+            whole_word: false,
         }),
     };
     cancel.cancel();
