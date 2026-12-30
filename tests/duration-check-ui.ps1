@@ -9,6 +9,59 @@ $profiles = Join-Path $State 'profiles.json'
 $peer = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $gate = Join-Path $peer 'hold-shell-output'
 
+# Check the exact fields as well as values. The history query must omit command
+# text, working directories, output and any other identifying metadata.
+function Assert-RunFields($Record, [hashtable]$Expected) {
+    $names = @($Record.PSObject.Properties.Name)
+    # The baseline has a field named count which shadows Hashtable.Count.
+    if ($names.Count -ne $Expected.Keys.Count) { throw "Unexpected command-runs fields: $names" }
+    foreach ($key in $Expected.Keys) {
+        $value = $Record.$key
+        $wanted = $Expected[$key]
+        if ($names -cnotcontains $key -or $value -ne $wanted -or
+            ($wanted -is [bool] -and $value -isnot [bool]) -or
+            ($null -ne $wanted -and $wanted -isnot [bool] -and
+                $value -isnot [long] -and $value -isnot [int] -and $value -isnot [double])) {
+            throw "Expected command-runs field '$key' to be '$wanted' with its JSON type"
+        }
+    }
+}
+
+function Assert-RunHistory($Selected, [array]$ExpectedRuns, [hashtable]$Baseline) {
+    $result = Control @('command-runs','--pane',"$pane",'--connection-generation',"$generation",'--id',"$($Selected.id)")
+    if ($result.PSObject.Properties.Name -cnotcontains 'runs' -or $result.runs -isnot [array] -or
+        $result.runs.Count -ne $ExpectedRuns.Count -or
+        ($result | ConvertTo-Json -Depth 5) -match 'timing run|timing-started|timing-held|palette-ssh') {
+        throw 'Expected a content-free array of retained runs through the selected capture'
+    }
+    Assert-RunFields ($result | Select-Object -Property * -ExcludeProperty runs,baseline) @{
+        pane = $pane
+        connection_generation = $generation
+        id = $Selected.id
+    }
+    Assert-RunFields $result.baseline $Baseline
+    for ($i = 0; $i -lt $ExpectedRuns.Count; $i++) {
+        $entry = $ExpectedRuns[$i]
+        Assert-RunFields $result.runs[$i] @{
+            id = $entry.id
+            finished_unix_ms = $entry.finished_unix_ms
+            duration_ms = $entry.duration_ms
+            exit_code = 0
+            output_available = $true
+        }
+    }
+}
+
+function Assert-RunError($Id, $Generation, [string]$Reason) {
+    $raw = & $Cli --pid $app.Id command-runs --pane $pane --connection-generation $Generation --id $Id
+    $code = $LASTEXITCODE
+    $reply = $raw | ConvertFrom-Json
+    if ($code -ne 1 -or $reply.ok -or $reply.error -notmatch $Reason -or
+        $raw -match 'timing run|timing-started|timing-held|palette-ssh') {
+        throw "Expected a content-free command-runs error matching '$Reason' for ID $Id"
+    }
+}
+
 function Assert-DurationComparison([string[]]$Arguments, [int]$ExitCode, $Delta, $Limit, [string]$Outcome) {
     if ($null -ne $Limit) { $Arguments += @('--max-duration-increase-ms', "$Limit") }
     $raw = & $Cli @Arguments
@@ -52,6 +105,26 @@ try {
         throw "Unexpected capture timing: $($history.commands | ConvertTo-Json -Compress)"
     }
     $delta = $slow.duration_ms - $quick.duration_ms
+    $generation = $history.connection_generation
+    Assert-RunHistory $slow @($quick, $slow) @{
+        count = 1
+        median_ms = $quick.duration_ms
+        delta_ms = $delta
+        nearest_id = $quick.id
+        fastest_id = $quick.id
+        slowest_id = $quick.id
+    }
+    Assert-RunHistory $quick @($quick) @{
+        count = 0
+        median_ms = $null
+        delta_ms = $null
+        nearest_id = $null
+        fastest_id = $null
+        slowest_id = $null
+    }
+    Assert-RunError $unknown.id $generation 'command|anonymous|unnamed'
+    Assert-RunError $slow.id ($generation + 1) 'connection generation changed'
+
     $live = @('--pid',"$($app.Id)",'compare-command-output','--pane',"$pane",
         '--connection-generation',"$($history.connection_generation)",'--id')
     $selected = $live + "$($slow.id)"

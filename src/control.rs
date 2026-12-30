@@ -1241,6 +1241,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "CommandStatus::is_all")]
         status: CommandStatus,
     },
+    CommandRuns {
+        pane: NonZeroU64,
+        connection_generation: u64,
+        id: NonZeroU64,
+    },
     FindCommandOutput(FindCommandOutput),
     CompareCommandOutput(CommandOutputComparison),
     GetCommand {
@@ -3954,6 +3959,14 @@ impl Registry {
                     .await
             }
             Request::ListCommands { pane, status } => self.list_commands(pane, status).await,
+            Request::CommandRuns {
+                pane,
+                connection_generation,
+                id,
+            } => {
+                self.command_runs(pane.get(), connection_generation, id.get())
+                    .await
+            }
             Request::FindCommandOutput(query) => self.find_command_output(query).await,
             Request::CompareCommandOutput(query) => self.compare_command_output(query).await,
             Request::GetRunningOutput { pane, start_token } => {

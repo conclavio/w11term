@@ -758,6 +758,17 @@ impl Snapshot {
         })
     }
 
+    pub fn command_run_baseline(
+        &self,
+        selected: crate::events::CommandLink,
+    ) -> Option<crate::command_timing::RunBaseline> {
+        crate::command_timing::RunBaseline::from_earlier(
+            self.command_runs(selected)
+                .filter(|entry| entry.id < selected.id)
+                .map(|entry| (entry.id, entry.exit_code, entry.timing.duration_ms)),
+        )
+    }
+
     /// Resolve an earlier run using the same identity as the timing history.
     pub fn previous_command_run(
         &self,

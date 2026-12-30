@@ -108,6 +108,39 @@ if ($history.commands.Count -gt 0) {
 }
 ```
 
+### Inspect repeated runs
+
+`command-runs --pane ID --id ID --connection-generation N` returns the timing
+history for one retained capture. It uses the same full command line and
+reported directory as [Run history](../guide/history.md). Case and whitespace
+matter. Two absent directory reports match. Results stop at the selected run.
+
+```powershell
+$history = & $ctl --pid 12345 list-commands --pane 42 | ConvertFrom-Json
+if (!$history.ok) { throw $history.error }
+$latest = $history.result.commands[0]
+if (!$latest) { throw 'No retained commands' }
+$runs = & $ctl --pid 12345 command-runs --pane 42 --id $latest.id --connection-generation $history.result.connection_generation | ConvertFrom-Json
+if (!$runs.ok) { throw $runs.error }
+$runs.result.runs | Format-Table id, exit_code, duration_ms
+$runs.result.baseline
+```
+
+The pipe verb `command-runs` requires `pane`, `id` and `connection_generation`.
+It returns those fields and the following two values, omitting command lines,
+paths and output. A missing command line, expired capture or changed connection
+returns an error.
+
+- `runs` lists `id`, `finished_unix_ms`, `duration_ms`, `exit_code` and
+  `output_available` from oldest to newest. A missing duration is null.
+- `baseline.count` counts **earlier** timed runs with exit code zero.
+  `median_ms` is their median. `delta_ms` is the selected duration minus
+  that median, positive for a slowdown. Both can include half a millisecond.
+  `nearest_id`, `fastest_id` and `slowest_id` identify real captures from
+  those samples. The most recent capture wins ties. With no samples, the count
+  is zero and all other baseline fields are null. An untimed selection leaves
+  the delta null even if there is a baseline.
+
 ### Compare retained command output
 
 `compare-command-output` compares completed captures without running a command.

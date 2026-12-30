@@ -176,6 +176,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "copy-tab-layout"
             | "resize-split"
             | "list-commands"
+            | "command-runs"
             | "find-command-output"
             | "get-command"
             | "get-running-output"
@@ -227,6 +228,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 if matches!(
                     arg.as_str(),
                     "check-diagnostic-tools"
+                        | "command-runs"
                         | "arrange-panes"
                         | "undo-pane-layout"
                         | "redo-pane-layout"
@@ -642,6 +644,7 @@ async fn main() -> ExitCode {
         println!("{}", triage::MANY_HELP);
         println!("{}", pane_text::HELP);
         println!("{}", compare_command_output::HELP);
+        println!("{}", automation::RUNS_HELP);
         println!("{}", text_files::COMPARE_HELP);
         println!("{}", text_files::CHECK_HELP);
         println!(
@@ -823,6 +826,10 @@ async fn main() -> ExitCode {
             workspace_file::INSPECT_HELP,
             workspace_file::IMPORT_HELP
         );
+        return ExitCode::SUCCESS;
+    }
+    if args == ["command-runs", "--help"] || args == ["command-runs", "-h"] {
+        println!("{}", automation::RUNS_HELP);
         return ExitCode::SUCCESS;
     }
     if args == ["fetch-tool-bundle", "--help"] || args == ["fetch-tool-bundle", "-h"] {
@@ -3981,6 +3988,34 @@ mod tests {
             "wait-pane-exit --pane 7 --after-generation 1",
             "wait-pane-exit --pane 7 --timeout 3601",
             "wait-ssh-connected --pane 7 --after-exit-token 1",
+        ] {
+            assert!(parse_line(line).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn command_runs_requires_one_positive_capture_and_connection() {
+        let parse_line = |line: &str| parse(line.split_ascii_whitespace().map(str::to_owned));
+        let (pid, request) =
+            parse_line("--pane 2 command-runs --id 5 --pid 7 --connection-generation 0").unwrap();
+        assert_eq!(pid, Some(7));
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({
+                "verb":"command-runs","pane":2,"id":5,"connection_generation":0
+            })
+        );
+        for line in [
+            "command-runs --id 1 --connection-generation 0",
+            "command-runs --pane 0 --id 1 --connection-generation 0",
+            "command-runs --pane 1 --id 0 --connection-generation 0",
+            "command-runs --pane 1 --connection-generation 0",
+            "command-runs --pane 1 --id 1",
+            "command-runs --pane 1 --id 1 --connection-generation 0 --connection-generation 1",
+            "command-runs --pane 1 --id 1 --connection-generation 0 --id 2",
+            "command-runs --pane 1 --id 1 --connection-generation 0 --status failed",
+            "command-runs --pane 1 --id 1 --connection-generation 0 --output-file x",
+            "--pid 1 command-runs --pane 1 --id 1 --connection-generation 0 --pid 2",
         ] {
             assert!(parse_line(line).is_err(), "{line}");
         }

@@ -28,9 +28,107 @@ pub fn apply_limit(result: &mut serde_json::Value, times: [Option<u64>; 2], maxi
     }
 }
 
+/// Successful, timed runs strictly before the selected command. The nearest
+/// sample is an actual capture, even when the median falls between two times.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunBaseline {
+    pub count: usize,
+    pub twice_median_ms: u128,
+    pub nearest_id: u64,
+    pub fastest_id: u64,
+    pub slowest_id: u64,
+}
+
+impl RunBaseline {
+    pub fn from_earlier(
+        samples: impl Iterator<Item = (u64, Option<i32>, Option<u64>)>,
+    ) -> Option<Self> {
+        let mut timed: Vec<_> = samples
+            .filter_map(|(id, status, elapsed)| match (status, elapsed) {
+                (Some(0), Some(ms)) => Some((ms, id)),
+                _ => None,
+            })
+            .collect();
+        let count = timed.len();
+        if count == 0 {
+            return None;
+        }
+        timed.sort_unstable();
+        let twice_median_ms = u128::from(timed[(count - 1) / 2].0) + u128::from(timed[count / 2].0);
+        // Break every tie by newest capture. A zero measurement is real.
+        let nearest_id = timed
+            .iter()
+            .min_by_key(|&&(ms, id)| {
+                (
+                    (u128::from(ms) * 2).abs_diff(twice_median_ms),
+                    std::cmp::Reverse(id),
+                )
+            })?
+            .1;
+        let fastest_id = timed
+            .iter()
+            .min_by_key(|&&(ms, id)| (ms, std::cmp::Reverse(id)))?
+            .1;
+        let slowest_id = timed.last()?.1;
+        Some(Self {
+            count,
+            twice_median_ms,
+            nearest_id,
+            fastest_id,
+            slowest_id,
+        })
+    }
+
+    pub fn twice_delta_ms(self, selected_ms: u64) -> i128 {
+        // The sum of two u64 samples always fits in i128.
+        i128::from(selected_ms) * 2 - self.twice_median_ms as i128
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_run_baseline_prefers_the_newest_real_sample_when_distances_tie() {
+        let samples = [
+            (8, Some(0), Some(0)),
+            (6, Some(0), Some(3)),
+            (4, Some(0), Some(0)),
+            (9, Some(1), Some(10)),
+            (7, Some(0), Some(3)),
+            (10, None, Some(2)),
+            (11, Some(0), None),
+        ];
+        let b = RunBaseline::from_earlier(samples.into_iter()).unwrap();
+        assert_eq!(
+            b,
+            RunBaseline {
+                count: 4,
+                twice_median_ms: 3,
+                nearest_id: 8,
+                fastest_id: 8,
+                slowest_id: 7
+            }
+        );
+        assert_eq!(b.twice_delta_ms(0), -3);
+        assert_eq!(b.twice_delta_ms(2), 1);
+        let odd = RunBaseline::from_earlier(
+            [
+                (3, Some(0), Some(100)),
+                (1, Some(0), Some(7)),
+                (2, Some(0), Some(6)),
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+        assert_eq!(odd.nearest_id, 1);
+        assert_eq!(odd.twice_median_ms, 14);
+        assert!(
+            RunBaseline::from_earlier([(1, Some(2), Some(2)), (2, Some(0), None)].into_iter())
+                .is_none()
+        );
+    }
 
     #[test]
     fn command_duration_delta_is_signed_and_requires_both_readings() {

@@ -1,5 +1,6 @@
 //! Command timings through one selected capture, independent of list filters.
 use super::*;
+use w11term::command_timing::RunBaseline;
 
 impl HistoryPage {
     pub(super) fn current_runs(&self, token: &Arc<CommandLink>) -> bool {
@@ -22,32 +23,20 @@ fn half_ms(twice: u128) -> String {
     format!("{}{fraction} ms", twice / 2)
 }
 
-fn baseline(
-    samples: impl Iterator<Item = (Option<i32>, Option<u64>)>,
-    selected: Option<u64>,
-) -> String {
-    let mut successes: Vec<_> = samples
-        .filter_map(
-            |(status, duration)| {
-                if status == Some(0) { duration } else { None }
-            },
-        )
-        .collect();
-    let count = successes.len();
-    if count == 0 {
+fn baseline(baseline: Option<RunBaseline>, selected: Option<u64>) -> String {
+    let Some(baseline) = baseline else {
         return "Earlier successful runs · No timed samples".into();
-    }
-    successes.sort_unstable();
-    let median = u128::from(successes[(count - 1) / 2]) + u128::from(successes[count / 2]);
-    let change = match selected.map(|ms| u128::from(ms) * 2) {
-        Some(ms) if ms > median => format!("{} slower", half_ms(ms - median)),
-        Some(ms) if ms < median => format!("{} faster", half_ms(median - ms)),
+    };
+    let change = match selected.map(|ms| baseline.twice_delta_ms(ms)) {
+        Some(ms) if ms > 0 => format!("{} slower", half_ms(ms.unsigned_abs())),
+        Some(ms) if ms < 0 => format!("{} faster", half_ms(ms.unsigned_abs())),
         Some(_) => "At the median".into(),
         None => "Duration unavailable".into(),
     };
     format!(
-        "Earlier successful runs · Median {} · {count} timed · Selected · {change}",
-        half_ms(median)
+        "Earlier successful runs · Median {} · {} timed · Selected · {change}",
+        half_ms(baseline.twice_median_ms),
+        baseline.count
     )
 }
 
@@ -105,7 +94,7 @@ pub(super) fn view(
             .text(text)
             .text_wrapping(TextWrapping::Wrap)
     };
-    let Some((current, earlier)) = runs.split_last() else {
+    let Some(current) = runs.last() else {
         return StackPanel::new().margin(16.).spacing(10.).children((
             header,
             line("This capture is no longer available in the original connection.".into()),
@@ -115,12 +104,10 @@ pub(super) fn view(
     let peak = points.iter().flatten().copied().max().unwrap_or(0);
     let chart = crate::app::health::history_chart("Elapsed", &points, peak, 24., elapsed_label)
         .unwrap_or_else(|| line("No durations recorded.".into()).into());
-    let summary = baseline(
-        earlier
-            .iter()
-            .map(|entry| (entry.exit_code, entry.timing.duration_ms)),
-        current.timing.duration_ms,
-    );
+    let stats = frame
+        .as_ref()
+        .and_then(|frame| frame.command_run_baseline(**token));
+    let summary = baseline(stats, current.timing.duration_ms);
     let count = if runs.len() == 1 {
         "1 retained run".into()
     } else {
@@ -192,22 +179,27 @@ mod tests {
 
     #[test]
     fn command_run_baseline_uses_only_timed_successes_and_keeps_midpoints() {
-        let rows = [
-            (Some(0), Some(3)),
-            (Some(2), Some(10)),
-            (Some(0), None),
-            (None, Some(8)),
-            (Some(0), Some(0)),
-        ];
-        let label = baseline(rows.into_iter(), Some(2));
+        let stats = RunBaseline::from_earlier(
+            [
+                (1, Some(0), Some(3)),
+                (2, Some(2), Some(10)),
+                (3, Some(0), None),
+                (4, None, Some(8)),
+                (5, Some(0), Some(0)),
+            ]
+            .into_iter(),
+        );
         assert_eq!(
-            label,
+            baseline(stats, Some(2)),
             "Earlier successful runs · Median 1.5 ms · 2 timed · Selected · 0.5 ms slower"
         );
-        assert!(baseline(rows.into_iter(), Some(0)).ends_with("1.5 ms faster"));
-        assert!(baseline(rows.into_iter(), None).ends_with("Duration unavailable"));
-        let rows = [u64::MAX, 7, u64::MAX].map(|value| (Some(0), Some(value)));
-        assert!(baseline(rows.into_iter(), Some(u64::MAX)).ends_with("At the median"));
-        assert!(baseline(std::iter::empty(), Some(0)).ends_with("No timed samples"));
+        assert!(baseline(stats, Some(0)).ends_with("1.5 ms faster"));
+        assert!(baseline(stats, None).ends_with("Duration unavailable"));
+        let rows = [u64::MAX, 7, u64::MAX].map(|value| (value, Some(0), Some(value)));
+        assert!(
+            baseline(RunBaseline::from_earlier(rows.into_iter()), Some(u64::MAX))
+                .ends_with("At the median")
+        );
+        assert!(baseline(None, Some(0)).ends_with("No timed samples"));
     }
 }
