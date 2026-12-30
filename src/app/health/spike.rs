@@ -49,6 +49,8 @@ fn label(metric: Metric) -> String {
         Metric::Swap => "Swap used",
         Metric::Root => "Root disk used",
         Metric::RootInodes => "Root inodes used",
+        Metric::Mount(w11term::ssh::health::DiskUnit::Space, _) => "Mount disk used",
+        Metric::Mount(w11term::ssh::health::DiskUnit::Inodes, _) => "Mount inodes used",
         Metric::Oom => "New OOM kill",
         Metric::Pressure(series) => return format!("PSI · {}", series.label()),
     }

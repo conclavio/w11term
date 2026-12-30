@@ -6,6 +6,7 @@ use super::{
 use crate::events::HealthSpike as Hit;
 use anyhow::{Result, bail};
 use chrono::{DateTime, FixedOffset, Local};
+use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tokio::time::{self, Instant};
 
@@ -17,8 +18,63 @@ pub enum Metric {
     Swap,
     Root,
     RootInodes,
+    Mount(DiskUnit, Option<MountKey>),
     Oom,
     Pressure(PressureSeries),
+}
+
+/// Compact, connection-local identity for a selected mount. A path can be
+/// reused, and the kernel can recycle a mount ID. Keep the raw path (including
+/// non-UTF-8 bytes), boot and device in the comparison, out of event payloads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MountKey {
+    id: u32,
+    identity: [u8; 32],
+}
+
+impl MountKey {
+    pub fn new(snapshot: &Snapshot, mount: &Mount) -> Self {
+        let mut hash = Sha256::new();
+        hash.update(snapshot.boot_id.as_deref().unwrap_or_default().as_bytes());
+        hash.update([0]);
+        hash.update(mount.filesystem.as_bytes());
+        hash.update([0]);
+        if let Some((major, minor)) = mount.device_number {
+            hash.update([1]);
+            hash.update(major.to_le_bytes());
+            hash.update(minor.to_le_bytes());
+        } else {
+            hash.update([0]);
+        }
+        hash.update(mount.path.as_bytes());
+        Self {
+            id: mount.id,
+            identity: hash.finalize().into(),
+        }
+    }
+
+    pub fn id(self) -> u32 {
+        self.id
+    }
+
+    pub fn resolve(self, snapshot: &Snapshot) -> Option<&Mount> {
+        let mount = snapshot.mounts.iter().find(|item| item.id == self.id)?;
+        (snapshot.visible_at(mount.path.as_bytes())?.id == self.id
+            && Self::new(snapshot, mount) == self)
+            .then_some(mount)
+    }
+}
+
+impl Mount {
+    pub fn watch_percent(&self, unit: DiskUnit) -> Option<u8> {
+        match unit {
+            DiskUnit::Space => self
+                .space
+                .filter(super::Space::is_consistent)?
+                .used_percent(),
+            DiskUnit::Inodes => Some(self.inodes?.used_percent()),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -99,6 +155,17 @@ impl Streak {
 }
 
 impl Rule {
+    // The control client supplies only a literal mount point. Bind it once
+    // when observed, even if this sample lacks its capacity measurements.
+    fn bind_mount(&mut self, snapshot: &Snapshot, path: Option<&str>) {
+        if let Metric::Mount(_, key @ None) = &mut self.metric
+            && let Some(path) = path
+            && let Some(mount) = snapshot.visible_at(path.as_bytes())
+        {
+            *key = Some(MountKey::new(snapshot, mount));
+        }
+    }
+
     pub fn check(
         self,
         current: &Snapshot,
@@ -128,6 +195,7 @@ impl Rule {
             Metric::Swap => MemoryUsage::new(&current.memory).swap,
             Metric::Root => current.root_used_percent(),
             Metric::RootInodes => current.root_inodes().map(|counts| counts.used_percent()),
+            Metric::Mount(unit, Some(key)) => key.resolve(current)?.watch_percent(unit),
             _ => None,
         }
     }
@@ -183,12 +251,29 @@ impl Rule {
             Metric::Swap => Hit::Swap { percent, limit },
             Metric::Root => Hit::Root { percent, limit },
             Metric::RootInodes => Hit::RootInodes { percent, limit },
-            Metric::Oom | Metric::Pressure(_) => return None,
+            Metric::Mount(DiskUnit::Space, Some(key)) => Hit::Mount {
+                mount_id: key.id,
+                percent,
+                limit,
+            },
+            Metric::Mount(DiskUnit::Inodes, Some(key)) => Hit::MountInodes {
+                mount_id: key.id,
+                percent,
+                limit,
+            },
+            Metric::Oom | Metric::Pressure(_) | Metric::Mount(_, None) => return None,
         })
     }
 }
 
 impl Snapshot {
+    fn visible_at(&self, path: &[u8]) -> Option<&Mount> {
+        self.mounts
+            .iter()
+            .rev()
+            .find(|mount| mount.path.as_bytes() == path)
+    }
+
     pub fn root_used_percent(&self) -> Option<u8> {
         self.root_space()?.used_percent()
     }
@@ -244,10 +329,11 @@ pub(crate) struct Match {
 impl Target {
     pub(crate) async fn wait_for_spike(
         &self,
-        rule: Rule,
+        mut rule: Rule,
         mut streak: Streak,
         timeout: Duration,
         processes: ProcessScope,
+        mount_path: Option<&str>,
     ) -> Result<Match> {
         let mut lease = self.lease.clone();
         let observe = async {
@@ -262,6 +348,7 @@ impl Target {
                 };
                 samples += 1;
                 let before = previous.as_ref().map(|s| s.snapshot.as_ref());
+                rule.bind_mount(&current.snapshot, mount_path);
                 let cpu = current.snapshot.cpu_usage(before);
                 if let Some(hit) =
                     streak.observe(rule, &current.snapshot, before, cpu.total, &cpu.cores)
@@ -446,6 +533,115 @@ mod tests {
         super::super::parse(format!(
             "w11term-health-v1\nuptime\t{seconds}\nload\t0\t0\t0\ncpu\tcpu\t1\t0\t0\t5\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\nend\n"
         ).as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn selected_mount_waits_for_the_literal_visible_mount_and_keeps_its_identity() {
+        let sample =
+            |seconds, id, device: &str| {
+                super::super::parse(format!(
+                "w11term-health-v1\nuptime\t{seconds}\nload\t0\t0\t0\ncpu\tcpu\t1\t0\t0\t5\n\
+                 memory\tMemTotal\t8192\nmemory\tMemFree\t4096\n\
+                 mount\t1\t/\text4\t8:1\nmount\t2\t/data\\040archive\text4\t8:2\n\
+                 mount\t{id}\t/data\\040archive\txfs\t{device}\n\
+                 space-inodes\t100\t100\t0\t100\t0\t/\n\
+                 space-inodes\t100\t70\t10\t1000\t149\t/data archive\nend\n"
+            ).as_bytes()).unwrap()
+            };
+        let selected = sample(10, 3, "8:3");
+        let mut rule = Rule {
+            metric: Metric::Mount(DiskUnit::Space, None),
+            limit_bp: 8800,
+        };
+        for missing in [
+            "/data",
+            "/data archive/logs",
+            "/Data archive",
+            r"/data\040archive",
+        ] {
+            rule.bind_mount(&selected, Some(missing));
+            assert!(rule.check(&selected, None, None, &[]).is_none());
+            assert!(!rule.below_limit(&selected, None, &[]));
+        }
+        rule.bind_mount(&selected, Some("/data archive"));
+        let hit = Hit::Mount {
+            mount_id: 3,
+            percent: 88,
+            limit: 88,
+        };
+        assert_eq!(rule.check(&selected, None, None, &[]), Some(hit));
+        let mut renamed = sample(15, 3, "8:3");
+        renamed.mounts[2].path = super::super::RemotePath::from_utf8("/renamed").unwrap();
+        let mut rebooted = sample(15, 3, "8:3");
+        rebooted.boot_id = Some("different".into());
+        for replacement in [
+            sample(15, 4, "8:3"),
+            sample(15, 3, "8:4"),
+            renamed,
+            rebooted,
+        ] {
+            rule.bind_mount(&replacement, Some("/data archive"));
+            assert!(
+                rule.check(&replacement, Some(&selected), None, &[])
+                    .is_none()
+            );
+            rule.limit_bp = 9500;
+            assert!(!rule.below_limit(&replacement, None, &[]));
+            rule.limit_bp = 8800;
+        }
+        let mut streak = Streak::new(2).unwrap();
+        let changed = sample(15, 4, "8:3");
+        let restored = sample(20, 3, "8:3");
+        assert!(streak.observe(rule, &selected, None, None, &[]).is_none());
+        assert!(
+            streak
+                .observe(rule, &changed, Some(&selected), None, &[])
+                .is_none()
+        );
+        assert_eq!(streak.matched(), 0);
+        assert!(
+            streak
+                .observe(rule, &restored, Some(&changed), None, &[])
+                .is_none()
+        );
+        assert_eq!(
+            streak.observe(rule, &sample(25, 3, "8:3"), Some(&restored), None, &[]),
+            Some(hit)
+        );
+    }
+
+    #[test]
+    fn selected_inode_watch_binds_before_capacity_arrives_and_needs_measured_recovery() {
+        let mut current = sample_at(10);
+        current.mounts.push(Mount {
+            id: 42,
+            path: super::super::RemotePath::from_utf8("/var").unwrap(),
+            filesystem: "xfs".to_string(),
+            device_number: Some((8, 1)),
+            space: None,
+            inodes: None,
+        });
+        let mut rule = Rule {
+            metric: Metric::Mount(DiskUnit::Inodes, None),
+            limit_bp: 10000,
+        };
+        rule.bind_mount(&current, Some("/var"));
+        assert!(!rule.below_limit(&current, None, &[]));
+        current.mounts[0].id = 43;
+        current.mounts[0].inodes = super::super::Inodes::new(1001, 0);
+        rule.bind_mount(&current, Some("/var"));
+        assert!(rule.check(&current, None, None, &[]).is_none());
+        current.mounts[0].id = 42;
+        assert_eq!(
+            rule.check(&current, None, None, &[]),
+            Some(Hit::MountInodes {
+                mount_id: 42,
+                percent: 100,
+                limit: 100
+            })
+        );
+        current.mounts[0].inodes = super::super::Inodes::new(1001, 1);
+        assert!(rule.below_limit(&current, None, &[]));
     }
 
     #[test]

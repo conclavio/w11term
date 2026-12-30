@@ -129,6 +129,8 @@ pub struct WaitForSshHealth {
     pub connection_generation: Option<NonZeroU64>,
     pub metric: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_basis_points: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consecutive: Option<u16>,
@@ -144,7 +146,9 @@ pub struct WaitForSshHealth {
 
 impl WaitForSshHealth {
     fn prepare(&self) -> Result<(HealthRule, Streak)> {
-        use crate::ssh::health::{HISTORY_INTERVAL, PressureSeries, spike::Metric};
+        use crate::ssh::health::{
+            DiskUnit, HISTORY_INTERVAL, PressureSeries, RemotePath, spike::Metric,
+        };
         ensure!(self.pane != 0, "Provide a positive pane ID");
         ensure!(
             (1..=3600).contains(&self.timeout_seconds),
@@ -161,6 +165,8 @@ impl WaitForSshHealth {
             "swap" => Metric::Swap,
             "root" => Metric::Root,
             "root-inodes" => Metric::RootInodes,
+            "mount" => Metric::Mount(DiskUnit::Space, None),
+            "mount-inodes" => Metric::Mount(DiskUnit::Inodes, None),
             "oom" => Metric::Oom,
             "cpu-some" => Metric::Pressure(PressureSeries::CpuSome),
             "memory-some" => Metric::Pressure(PressureSeries::MemorySome),
@@ -169,6 +175,18 @@ impl WaitForSshHealth {
             "io-full" => Metric::Pressure(PressureSeries::IoFull),
             _ => anyhow::bail!("Unknown SSH Health metric"),
         };
+        if matches!(metric, Metric::Mount(..)) {
+            let path = self
+                .mount
+                .as_deref()
+                .context("Provide --mount with the exact Linux mount path")?;
+            RemotePath::from_utf8(path).context("Invalid --mount path")?;
+        } else {
+            ensure!(
+                self.mount.is_none(),
+                "--mount requires --metric mount or mount-inodes"
+            );
+        }
         let limit_bp = match (metric, self.limit_basis_points) {
             (Metric::Oom, None) => 0,
             (Metric::Oom, Some(_)) => anyhow::bail!("A new OOM kill does not take a threshold"),
@@ -907,6 +925,7 @@ impl Registry {
                 streak,
                 Duration::from_secs(request.timeout_seconds),
                 processes,
+                request.mount.as_deref(),
             )
             .await?;
         let mut result = json!({

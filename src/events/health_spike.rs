@@ -32,6 +32,17 @@ pub enum HealthSpike {
         percent: u8,
         limit: u8,
     },
+    Mount {
+        mount_id: u32,
+        percent: u8,
+        limit: u8,
+    },
+    #[serde(rename = "mount-inodes")]
+    MountInodes {
+        mount_id: u32,
+        percent: u8,
+        limit: u8,
+    },
     Oom {
         count: u64,
     },
@@ -55,6 +66,16 @@ impl HealthSpike {
             Self::Swap { percent, limit } => ("Swap used".into(), percent, limit),
             Self::Root { percent, limit } => ("Root disk used".into(), percent, limit),
             Self::RootInodes { percent, limit } => ("Root inodes used".into(), percent, limit),
+            Self::Mount {
+                mount_id,
+                percent,
+                limit,
+            } => (format!("Mount {mount_id} disk used"), percent, limit),
+            Self::MountInodes {
+                mount_id,
+                percent,
+                limit,
+            } => (format!("Mount {mount_id} inodes used"), percent, limit),
             Self::Oom { count: 1 } => return "1 new OOM kill".into(),
             Self::Oom { count } => return format!("{count} new OOM kills"),
             Self::Pressure {

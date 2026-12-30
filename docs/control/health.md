@@ -41,7 +41,7 @@ With either process flag, each process entry also includes `major_millifaults_pe
 
 ## Wait for an SSH Health threshold
 
-`w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] --metric METRIC [--at-least PERCENT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]`
+`w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] --metric METRIC [--mount PATH] [--at-least PERCENT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]`
 
 Wait for Linux to report that all non-idle tasks stalled on I/O for at least 0.50% of the last ten seconds. Save the first matching sample for comparison with a healthy snapshot.
 
@@ -56,12 +56,21 @@ if ($reply.ok) { $reply.result.hit }
 | `cpu`, `core` | Total CPU or any single logical CPU, 1–100 whole percent |
 | `ram`, `swap`, `root` | Used RAM, swap or root filesystem, 1–100 whole percent |
 | `root-inodes` | Inodes in use on `/`, 1–100 whole percent, rounded down. 100 means no free inodes. |
+| `mount`, `mount-inodes` | Space or inodes in use at `--mount PATH`, 1–100 whole percent. Space rounds up like `df`. Inodes round down. |
 | `cpu-some`, `memory-some`, `memory-full`, `io-some`, `io-full` | Linux pressure stall average over 10 seconds, 0.01–100 percent with up to two decimal places |
 | `oom` | Omit `--at-least`. Wait for an increase in the kill count on the same boot |
 
 The command uses the [Health watch rules](../guide/health.md#pause-on-a-spike) on its own SSH tool channel. It samples immediately and then about every five seconds without opening Health, changing focus, pausing graphs or creating inbox alerts. A matching first reading counts. CPU and OOM require two comparable readings. Missing data never matches. A short spike can fall between samples.
 
 Use `w11term-cli wait-for-ssh-health --pane 4 --metric root-inodes --at-least 95 --timeout 120` to detect inode pressure even when the root filesystem has space for more data. A match returns `hit.metric` of `root-inodes` with `percent` and `limit`. The separate `root` metric measures disk space.
+
+For a separate volume, look up its exact mount point in `ssh-health-snapshot`. For example, wait for the volume mounted at `/data archive` to reach 90% usage on two consecutive readings.
+
+```powershell
+w11term-cli wait-for-ssh-health --pane 4 --metric mount --mount "/data archive" --at-least 90 --consecutive 2 --timeout 120
+```
+
+Only `mount` and `mount-inodes` accept `--mount` (pipe field `mount`). Use an absolute UTF-8 Linux path with no trailing slash except for `/`. The path is matched literally against the sampled mount table. A subdirectory or a path with different capitalization won’t match. The first visible match pins the mount ID, path, filesystem type, device and available boot identity for that wait. Missing readings or a different mount at the same path break the consecutive count. If the volume was replaced, start a new wait. The hit includes `mount_id`, `metric`, `percent` and `limit`. A saved snapshot includes the mount paths.
 
 To ignore isolated spikes, use `--consecutive` with a positive whole number of readings. For example, wait for three high RAM readings in a row and capture the processes present at the third.
 

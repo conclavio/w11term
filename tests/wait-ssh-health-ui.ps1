@@ -16,7 +16,10 @@ function Set-Reading([int]$Tick, [int]$Kills, [string]$Pressure = '0.50') {
         "memory`tMemFree`t6144",
         "oom-kill`t$Kills",
         "mount`t1`t/`text4`t8:1",
+        "mount`t21`t/data\040archive`text4`t8:2",
+        "mount`t22`t/data\040archive`txfs`t259:0",
         "space-inodes`t1000`t1`t999`t2000`t100`t/",
+        "space-inodes`t1000`t850`t150`t2000`t400`t/data archive",
         "pressure`tio`tfull avg10=$Pressure avg60=3.00 avg300=2.00 total=550",
         'end'
     )
@@ -73,6 +76,27 @@ try {
         $rootMount.inodes.free -ne 100) {
         throw 'Expected high inode usage on the first sample even while disk space is available'
     }
+    # Only the visible mount at this exact path owns the capacity reading.
+    $archive = $wait + @('--mount','/data archive','--at-least','80','--timeout','8')
+    $spaceHit = Control ($archive + @('--metric','mount'))
+    $archivePath = Join-Path $State 'archive inode snapshot.json'
+    $archiveHit = Control ($archive + @('--metric','mount-inodes','--output-file',$archivePath))
+    foreach ($result in @($spaceHit, $archiveHit)) {
+        if ($result.samples -ne 1 -or $result.hit.mount_id -ne 22 -or $result.hit.limit -ne 80 -or
+            ($result.hit.PSObject.Properties.Name | Sort-Object) -join ',' -cne 'limit,metric,mount_id,percent') {
+            throw 'Expected only the visible mount ID, metric, percentage and limit in the hit'
+        }
+    }
+    $archiveReport = [IO.File]::ReadAllText($archivePath) | ConvertFrom-Json
+    $selected = $archiveReport.mounts | Where-Object id -eq 22
+    if ($spaceHit.hit.metric -cne 'mount' -or $spaceHit.hit.percent -ne 85 -or
+        $archiveHit.hit.metric -cne 'mount-inodes' -or $archiveHit.hit.percent -ne 80 -or
+        $archiveReport.sampled_at -ne $archiveHit.sampled_at -or $selected.path -cne '/data archive' -or
+        $selected.space.used_bytes -ne 850 -or $selected.inodes.free -ne 400) {
+        throw 'Expected separate space and inode readings from the selected mount and its exact snapshot'
+    }
+    # Both / and /data archive exceed this limit, neither matches /data.
+    Expect-WaitFailure ($wait + @('--metric','mount-inodes','--mount','/data','--at-least','75','--timeout','1')) 'timed out'
     Expect-WaitFailure ($base + @('--metric','oom','--connection-generation',"$($generation+1)")) 'connection|generation'
     $missing = Join-Path $State 'missing.json'
     Expect-WaitFailure ($wait + @('--metric','ram','--at-least','26','--timeout','1','--output-file',$missing)) 'timed out'
