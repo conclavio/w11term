@@ -77,6 +77,7 @@ pub enum CopyKey {
     SelectWord { field: bool },
     MatchBracket,
     SelectPair { around: bool },
+    SelectQuote { around: bool },
     FindMatch { previous: bool },
     Jump { mark: Mark, previous: bool },
     Character,
@@ -145,6 +146,7 @@ impl CopyKey {
             0x35 if shift => MatchBracket,
             0x54 if !shift => MatchBracket,
             0x55 => SelectPair { around: shift },
+            0x51 => SelectQuote { around: shift },
             0x4e => FindMatch { previous: shift },
             0xdb | 0xdd => Jump {
                 mark: if shift { Mark::Failure } else { Mark::Output },
@@ -186,6 +188,7 @@ impl CopyKey {
                 | Self::SelectWord { .. }
                 | Self::MatchBracket
                 | Self::SelectPair { .. }
+                | Self::SelectQuote { .. }
                 | Self::ToggleBookmark
                 | Self::Analyze
                 | Self::FollowUp
@@ -516,6 +519,7 @@ impl CopyMode {
             | SelectWord { .. }
             | MatchBracket
             | SelectPair { .. }
+            | SelectQuote { .. }
             | FindMatch { .. }
             | SelectOutput
             | ToggleBookmark
@@ -1769,6 +1773,65 @@ mod tests {
             assert!(!key.repeats());
         }
         assert_eq!(CopyKey::from_vk(0x55, Mods::CTRL), None);
+    }
+
+    #[test]
+    fn quoted_text_under_cursor_handles_escapes_fields_and_soft_wraps() {
+        for (text, row, col, around, expected) in [
+            (r#"a="log file" b"#, 0, 2, false, "log file"),
+            (r#"a="log file" b"#, 1, 3, true, r#""log file""#),
+            (r#""a" "b""#, 0, 5, false, "b"),
+            (r#""a\"b""#, 0, 3, false, r#"a\"b"#),
+            (r#""a\\" "b""#, 0, 2, true, r#""a\\""#),
+            (r#"12345"x\"b""#, 1, 0, false, r#"x\"b"#),
+            ("don't 'use me'", 1, 1, false, "use me"),
+            ("'x\"y'", 0, 2, true, "'x\"y'"),
+            ("`界`", 0, 2, false, "界"),
+            ("\"x\x1b[8m\"\x1b[28my\"", 0, 1, false, "x y"),
+            ("''", 0, 0, true, "''"),
+        ] {
+            let t = terminal(text);
+            let frame = view(&t, 0);
+            let mut mode = CopyMode::new(&frame);
+            let target = WordAction::SelectQuote { around }
+                .resolve(&t, 0, mode.screen, Point { row, col }, 1, "")
+                .unwrap();
+            mode.apply_word_target(target, &frame);
+            let result =
+                selected_text(&t, 0, mode.screen, mode.selection().unwrap(), true).unwrap();
+            assert_eq!(result, expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn quoted_text_requires_a_visible_pair_on_one_logical_line() {
+        for (text, col) in [
+            ("''", 0),
+            ("'a' 'b'", 3),
+            ("'abc", 2),
+            ("'a\r\nb'", 1),
+            ("\\\"word\"", 2),
+            ("'a\x1b[8m'", 1),
+            ("'  '", 2),
+        ] {
+            let t = terminal(text);
+            let frame = view(&t, 0);
+            let mut mode = CopyMode::new(&frame);
+            mode.navigate(Character, &frame);
+            let target = WordAction::SelectQuote { around: false }
+                .resolve(&t, 0, mode.screen, Point { row: 0, col }, 1, "")
+                .unwrap();
+            assert!(matches!(target, WordTarget::NoSelection(_)), "{text:?}");
+            mode.apply_word_target(target, &frame);
+            assert!(mode.selection().is_none());
+        }
+        for (mods, around) in [(Mods::NONE, false), (Mods::SHIFT, true)] {
+            let key = CopyKey::from_vk(0x51, mods).unwrap();
+            assert_eq!(key, SelectQuote { around });
+            assert!(!key.repeats());
+        }
+        assert_eq!(CopyKey::from_vk(0x51, Mods::CTRL), None);
+        assert_eq!(CopyKey::from_vk(0x51, Mods::ALT), None);
     }
 
     #[test]

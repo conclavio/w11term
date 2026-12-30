@@ -131,8 +131,16 @@ try {
     foreach ($key in 0x39,0x55) { Press-Key $key } # 9u
     Wait-Selection '' 'an unavailable enclosing level clears the old selection'
     if (!(Copy-ModeOpen)) { throw 'An unavailable enclosing level closed copy mode' }
+    # Home 30l q starts on the space inside the quoted path.
+    foreach ($key in 0x24,0x33,0x30,0x4c,0x51) { Press-Key $key }
+    Wait-Selection '/srv/my app' 'select a complete quoted path without the quotes'
+    if ($verifyClipboard -and $env:W11TERM_VERIFY_HOSTED_PASTE -ceq '1') {
+        if ([FixtureMessages]::GetForegroundWindow() -ne $window) { throw 'Fixture lost keyboard input' }
+        [Windows.Forms.SendKeys]::SendWait('+q')
+        Wait-Selection '"/srv/my app"' 'include both quotes with Shift+Q'
+    }
     Press-Key 0x1b
-    $null = Wait-Until 'bracket navigation closed' { !(Copy-ModeOpen) }
+    $null = Wait-Until 'bracket and quote selection closed' { !(Copy-ModeOpen) }
 
     Press-Key 0x77
     $null = Wait-Until 'copy mode for command jumps' { Copy-ModeOpen }

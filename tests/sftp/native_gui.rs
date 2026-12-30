@@ -10508,7 +10508,7 @@ async fn native_keyboard_copy_reads_scrollback_and_keeps_mode_keys_off_the_wire(
         if row == 1 {
             history.push_str("   first  and last   \r\n");
         } else if row == 2 {
-            history.push_str("({x:[a,(b)]}) trailer\r\n");
+            history.push_str("({x:[a,(b)]}) trailer \"/srv/my app\"\r\n");
         } else if row == 32 {
             history
                 .push_str("$ \x1b]133;C\x07start of output\r\nend of output\x1b]133;D;0\x07$ \r\n");

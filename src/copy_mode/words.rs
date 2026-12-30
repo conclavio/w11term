@@ -15,6 +15,7 @@ pub enum WordAction {
     Select,
     MatchBracket,
     SelectPair { around: bool },
+    SelectQuote { around: bool },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -49,6 +50,7 @@ impl WordAction {
             Self::Select => select_run(terminal, id.cols, cursor, count, delimiters),
             Self::MatchBracket => super::brackets::jump(terminal, cursor),
             Self::SelectPair { around } => super::brackets::select(terminal, cursor, count, around),
+            Self::SelectQuote { around } => super::brackets::select_quote(terminal, cursor, around),
         }
     }
 }

@@ -98,13 +98,95 @@ pub(super) fn select(
             "No enclosing pair at that depth within the scan limits",
         ));
     };
-    if around {
-        return Some(WordTarget::Select { start, end });
+    Some(selection(terminal, start, end, around))
+}
+
+/// Quotes are paired left to right within one retained logical line.
+/// A backslash escapes the next grapheme. Ignore apostrophes following
+/// letters and digits when looking for the start of a quoted value.
+pub(super) fn select_quote(
+    terminal: &TerminalState,
+    cursor: Point,
+    around: bool,
+) -> Option<WordTarget> {
+    let screen = terminal.screen();
+    let origin = screen.stable_row_to_phys(cursor.row)?;
+    if cursor.col >= columns(screen.physical_lines().nth(origin)?, screen.physical_cols) {
+        return None;
     }
-    Some(
-        contents(terminal, start, end)
-            .unwrap_or(WordTarget::NoSelection("No visible text inside the pair")),
-    )
+    let Some((start, end)) = quoted_pair(terminal, cursor, origin) else {
+        return Some(WordTarget::NoSelection(
+            "No matching quotes here within the line scan limits",
+        ));
+    };
+    Some(selection(terminal, start, end, around))
+}
+
+fn quoted_pair(terminal: &TerminalState, cursor: Point, origin: usize) -> Option<(Point, Point)> {
+    let screen = terminal.screen();
+    let prefix = screen
+        .physical_lines()
+        .take(origin)
+        .rev()
+        .take(MAX_ROWS)
+        .take_while(|line| line.last_cell_was_wrapped())
+        .count();
+    if prefix == MAX_ROWS {
+        return None;
+    }
+    let mut remaining = MAX_CELLS;
+    let mut active = None;
+    let mut escaped = false;
+    let mut after_word = false;
+    for (physical, line) in screen
+        .physical_lines()
+        .enumerate()
+        .skip(origin - prefix)
+        .take(MAX_ROWS)
+    {
+        let row = screen.phys_to_stable_row_index(physical);
+        let limit = columns(line, screen.physical_cols);
+        remaining = remaining.checked_sub(line.len().min(limit))?;
+        for cell in line.visible_cells().take_while(|c| c.cell_index() < limit) {
+            let point = Point {
+                row,
+                col: cell.cell_index(),
+            };
+            let text = visible_cell_text(&cell);
+            if escaped {
+                escaped = false;
+            } else if text == "\\" {
+                escaped = true;
+            } else if let [quote @ (b'"' | b'\'' | b'`')] = *text.as_bytes() {
+                match active {
+                    None if quote != b'\'' || !after_word => active = Some((quote, point)),
+                    Some((kind, start)) if kind == quote => {
+                        if start <= cursor && cursor <= point {
+                            return Some((start, point));
+                        }
+                        active = None;
+                    }
+                    _ => {}
+                }
+            }
+            after_word = text.chars().next().is_some_and(char::is_alphanumeric);
+            if point >= cursor && active.is_none() {
+                return None;
+            }
+        }
+        if !line.last_cell_was_wrapped() {
+            break;
+        }
+    }
+    None
+}
+
+fn selection(terminal: &TerminalState, start: Point, end: Point, around: bool) -> WordTarget {
+    if around {
+        return WordTarget::Select { start, end };
+    }
+    contents(terminal, start, end)
+        .unwrap_or(WordTarget::NoSelection("No visible text inside the pair"))
 }
 
 // Both endpoints come from a bounded, validated pair. Use grapheme spans
