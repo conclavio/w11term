@@ -14,13 +14,14 @@ pub enum WordAction {
     Move(WordMotion),
     Select,
     MatchBracket,
+    SelectPair { around: bool },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WordTarget {
     Move(Point),
     Select { start: Point, end: Point },
-    Blank,
+    NoSelection(&'static str),
     Unavailable(&'static str),
 }
 
@@ -47,6 +48,7 @@ impl WordAction {
             }
             Self::Select => select_run(terminal, id.cols, cursor, count, delimiters),
             Self::MatchBracket => super::brackets::jump(terminal, cursor),
+            Self::SelectPair { around } => super::brackets::select(terminal, cursor, count, around),
         }
     }
 }
@@ -60,7 +62,7 @@ impl super::CopyMode {
                 self.cursor = end;
                 self.reveal_cursor(frame);
             }
-            WordTarget::Blank => self.anchor = None,
+            WordTarget::NoSelection(_) => self.anchor = None,
             WordTarget::Unavailable(_) => {}
         }
     }
@@ -76,6 +78,7 @@ fn select_run(
     count: u16,
     delimiters: &str,
 ) -> Option<WordTarget> {
+    const BLANK: WordTarget = WordTarget::NoSelection("No word here · Move to text and try again");
     let screen = terminal.screen();
     let origin = screen.stable_row_to_phys(cursor.row)?;
     let prefix = screen
@@ -119,7 +122,7 @@ fn select_run(
             }
             if last >= cursor {
                 if end.is_none() && (point > cursor || class == WordClass::Whitespace) {
-                    return Some(WordTarget::Blank);
+                    return Some(BLANK);
                 }
                 if class != WordClass::Whitespace {
                     end = Some(last);
@@ -127,7 +130,7 @@ fn select_run(
             }
         }
         if physical == origin && end.is_none() {
-            return Some(WordTarget::Blank);
+            return Some(BLANK);
         }
         if !line.last_cell_was_wrapped() {
             if remaining == 1 {

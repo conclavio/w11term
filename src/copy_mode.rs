@@ -76,6 +76,7 @@ pub enum CopyKey {
     Field(WordMotion),
     SelectWord { field: bool },
     MatchBracket,
+    SelectPair { around: bool },
     FindMatch { previous: bool },
     Jump { mark: Mark, previous: bool },
     Character,
@@ -143,6 +144,7 @@ impl CopyKey {
             0x49 => SelectWord { field: shift },
             0x35 if shift => MatchBracket,
             0x54 if !shift => MatchBracket,
+            0x55 => SelectPair { around: shift },
             0x4e => FindMatch { previous: shift },
             0xdb | 0xdd => Jump {
                 mark: if shift { Mark::Failure } else { Mark::Output },
@@ -183,6 +185,7 @@ impl CopyKey {
                 | Self::SelectOutput
                 | Self::SelectWord { .. }
                 | Self::MatchBracket
+                | Self::SelectPair { .. }
                 | Self::ToggleBookmark
                 | Self::Analyze
                 | Self::FollowUp
@@ -512,6 +515,7 @@ impl CopyMode {
             | Field(_)
             | SelectWord { .. }
             | MatchBracket
+            | SelectPair { .. }
             | FindMatch { .. }
             | SelectOutput
             | ToggleBookmark
@@ -1583,7 +1587,7 @@ mod tests {
         for col in [1, 2, 3, 7] {
             mode.navigate(Block, &frame);
             let blank = select(&t, 0, col).unwrap();
-            assert_eq!(blank, WordTarget::Blank);
+            assert!(matches!(blank, WordTarget::NoSelection(_)));
             mode.apply_word_target(blank, &frame);
             assert!(mode.selection().is_none());
         }
@@ -1696,6 +1700,75 @@ mod tests {
             assert_eq!(CopyKey::from_vk(0x35, Mods::SHIFT | extra), None);
             assert_eq!(CopyKey::from_vk(0x54, extra), None);
         }
+    }
+
+    #[test]
+    fn select_enclosing_pair_from_either_edge_or_inside_and_count_outward() {
+        for (text, row, col, depth, around, expected) in [
+            ("{[a](b)}", 0, 4, 1, false, "b"),
+            ("{[a](b)}", 0, 5, 1, true, "(b)"),
+            ("{[a](b)}", 0, 6, 1, false, "b"),
+            ("{[a](b)}", 0, 5, 2, false, "[a](b)"),
+            ("{[a](b)}", 0, 6, 2, true, "{[a](b)}"),
+            ("1234567(界界)", 1, 1, 1, false, "界界"),
+            ("a[  雪  ]", 0, 4, 1, false, "雪"),
+            ("a[  雪  ]", 0, 4, 1, true, "[  雪  ]"),
+            ("[a\x1b[8m)\x1b[28mb]", 0, 1, 1, false, "a b"),
+            ("{\r\n one\r\n  two\r\n}", 2, 3, 1, false, "one\r\n  two"),
+            (
+                "{\r\n one\r\n  two\r\n}",
+                1,
+                1,
+                1,
+                true,
+                "{\r\n one\r\n  two\r\n}",
+            ),
+            ("[]", 0, 1, 1, true, "[]"),
+        ] {
+            let t = terminal(text);
+            let frame = view(&t, 0);
+            let mut mode = CopyMode::new(&frame);
+            let target = WordAction::SelectPair { around }
+                .resolve(&t, 0, mode.screen, Point { row, col }, depth, "")
+                .unwrap();
+            mode.apply_word_target(target, &frame);
+            let result =
+                selected_text(&t, 0, mode.screen, mode.selection().unwrap(), true).unwrap();
+            assert_eq!(result, expected, "{text:?}, column {col}");
+        }
+    }
+
+    #[test]
+    fn failed_pair_selection_clears_previous_range_without_moving_cursor() {
+        for (text, col, depth) in [
+            ("(a)", 1, 2),
+            ("(a) xyz", 4, 1),
+            ("([a)]", 2, 1),
+            ("[]", 0, 1),
+            ("[  ]", 3, 1),
+            ("(\x1b[8mx\x1b[28m)", 1, 1),
+            ("[a\x1b[8m]", 1, 1),
+        ] {
+            let t = terminal(text);
+            let frame = view(&t, 0);
+            let mut mode = CopyMode::new(&frame);
+            let point = Point { row: 0, col };
+            mode.move_to(point, &frame);
+            mode.navigate(Character, &frame);
+            let target = WordAction::SelectPair { around: false }
+                .resolve(&t, 0, mode.screen, point, depth, "")
+                .unwrap();
+            assert!(matches!(target, WordTarget::NoSelection(_)), "{text:?}");
+            mode.apply_word_target(target, &frame);
+            assert!(mode.selection().is_none());
+            assert_eq!(mode.cursor, point);
+        }
+        for (mods, around) in [(Mods::NONE, false), (Mods::SHIFT, true)] {
+            let key = CopyKey::from_vk(0x55, mods).unwrap();
+            assert_eq!(key, SelectPair { around });
+            assert!(!key.repeats());
+        }
+        assert_eq!(CopyKey::from_vk(0x55, Mods::CTRL), None);
     }
 
     #[test]
