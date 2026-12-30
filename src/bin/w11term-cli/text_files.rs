@@ -116,6 +116,12 @@ fn report(pair: ComparisonArchive, options: Options, out: &mut dyn Write) -> Res
         result["before"]["exit_code"] = json!(left);
         result["after"]["exit_code"] = json!(right);
     }
+    if codes.is_some() || pair.command_durations_ms().is_some() {
+        let times = pair.command_durations_ms().unwrap_or([None; 2]);
+        result["before"]["duration_ms"] = json!(times[0]);
+        result["after"]["duration_ms"] = json!(times[1]);
+        result["duration_delta_ms"] = json!(w11term::command_timing::delta_ms(times));
+    }
     if let Some(path) = options.save {
         pair.save_new(&path)?;
         result["saved_comparison"] = json!(path);

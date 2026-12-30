@@ -46,6 +46,22 @@ function Search-Control {
     Wait-Until 'command history search field' { Find-Element 'Search command history' $edit }
 }
 
+function Assert-CommandTiming($Result, $ReferenceMs, $SelectedMs) {
+    $delta = if ($null -ne $ReferenceMs) { $SelectedMs - $ReferenceMs }
+    if ($Result.before.PSObject.Properties.Name -notcontains 'duration_ms' -or
+        $Result.after.PSObject.Properties.Name -notcontains 'duration_ms' -or
+        $Result.PSObject.Properties.Name -notcontains 'duration_delta_ms' -or
+        $Result.before.duration_ms -ne $ReferenceMs -or $Result.after.duration_ms -ne $SelectedMs -or
+        $Result.duration_delta_ms -ne $delta) {
+        throw "Expected durations $ReferenceMs and $SelectedMs with signed delta $delta"
+    }
+}
+
+function Get-ComparisonTiming {
+    $labels = @((Get-NativeTextLabels) -like "Elapsed${dot}* $([char]0x2192) *")
+    if ($labels.Count -eq 1) { $labels[0] }
+}
+
 function Wait-ForHistoryText([string]$Description, [scriptblock]$Condition) {
     try { $null = Wait-Until $Description $Condition } catch {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
@@ -83,6 +99,9 @@ try {
     $null = Control @('wait-for-text','--pane',"$after",'--timeout','15','capture-ready')
     $secondHistory = Control @('list-commands','--pane',"$after")
     $afterCommand = $secondHistory.commands[0].id
+    $beforeMs = $firstHistory.commands[0].duration_ms
+    $afterMs = $secondHistory.commands[0].duration_ms
+    if ($null -eq $beforeMs -or $null -eq $afterMs) { throw 'The OSC 133 captures are missing elapsed times' }
     $compare = @('compare-command-output','--pane',"$after",'--id',"$afterCommand",
         '--connection-generation',"$($secondHistory.connection_generation)")
     $previous = Control ($compare + '--previous')
@@ -102,6 +121,12 @@ try {
     }
     if ($reply.result.saved_comparison -ne $cliPair -or ![IO.File]::Exists($cliPair)) {
         throw 'The mismatch did not publish its comparison archive'
+    }
+    Assert-CommandTiming $reply.result $beforeMs $afterMs
+    $archive = [IO.File]::ReadAllText($cliPair) | ConvertFrom-Json
+    if ($archive.version -ne 1 -or $archive.command_durations_ms.Count -ne 2 -or
+        $archive.command_durations_ms[0] -ne $beforeMs -or $archive.command_durations_ms[1] -ne $afterMs) {
+        throw 'The command archive did not retain both original elapsed times'
     }
     Wait-Focus $after
     foreach ($choice in 'previous run','previous successful run') {
@@ -365,6 +390,7 @@ try {
         (Find-Element 'Command output differences') -and (Find-Element $referenceHeading) -and
             (Find-Element $selectedHeading) -and (Find-Element $removed) -and (Find-Element $added)
     }
+    $liveTiming = Wait-Until 'one elapsed line for the two live captures' { Get-ComparisonTiming }
     Click "Save full differences$ellipsis"
     $dialog = Wait-Until 'owned command differences save dialog' { Find-OwnedDialog 'Save command output differences' }
     $path = Join-Path $State "command-diff-$before-$beforeCommand-to-$after-$afterCommand.txt"
@@ -372,8 +398,8 @@ try {
     $null = Wait-Until 'publish the full diff' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'published diff file' { [IO.File]::Exists($path) }
     $lines = [IO.File]::ReadAllLines($path)
-    if ($lines.Count -ne 4 -or $lines[0] -cne $referenceHeading -or $lines[1] -cne $selectedHeading -or
-        $lines[2] -cne $removed -or $lines[3] -cne $added) {
+    if ($lines.Count -ne 5 -or $lines[0] -cne $referenceHeading -or $lines[1] -cne $selectedHeading -or
+        $lines[2] -cne $liveTiming -or $lines[3] -cne $removed -or $lines[4] -cne $added) {
         throw "Unexpected exported differences: $($lines -join ' | ')"
     }
 
@@ -413,18 +439,33 @@ try {
         $offline.result.kind -ne 'pane' -or $offline.result.first_difference.line -ne 2) {
         throw 'The offline comparison lost the difference after closing the reference pane'
     }
+    Assert-CommandTiming $offline.result $beforeMs $afterMs
+
+    # OSC 133 start and end can arrive together. Give the test copy distinct
+    # durations so a wrong-side lookup cannot pass just because both were zero.
+    $archive.command_durations_ms = @(($afterMs + 75), ($afterMs + 17))
+    [IO.File]::WriteAllText($guiPair, ($archive | ConvertTo-Json -Depth 5 -Compress))
     $saved = $compare + @('--against-comparison',$guiPair,'--require-match')
-    $same = Control ($saved + @('--side','after'))
+    $reused = Join-Path $State 'reused.w11diff'
+    $same = Control ($saved + @('--side','after','--save-comparison',$reused))
     if (!$same.matches -or !$same.exit_codes_compared -or $same.before.kind -ne 'comparison' -or
         $same.before.side -ne 'after' -or $same.before.exit_code -ne 0) {
         throw 'Could not reuse the saved current run as a reference'
     }
+    Assert-CommandTiming $same ($afterMs + 17) $afterMs
+    $recheck = & $Cli check-file-comparison $reused --require-match | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$recheck.result.matches -or !$recheck.result.exit_codes_match -or
+        !$recheck.result.output_matches -or ($recheck.result | ConvertTo-Json -Depth 5) -match 'new result|check result|unchanged') {
+        throw 'A timing-only difference changed the offline result or exposed command text'
+    }
+    Assert-CommandTiming $recheck.result ($afterMs + 17) $afterMs
     $changed = & $Cli --pid $app.Id @saved --side before | ConvertFrom-Json
     if ($LASTEXITCODE -ne 2 -or !$changed.ok -or $changed.result.matches -or
         $changed.result.before.exit_code -ne 5 -or $changed.result.first_difference.line -ne 2 -or
         ($changed.result | ConvertTo-Json -Depth 5) -match 'w11diff|old result|new result|check result|unchanged') {
         throw 'The saved reference was not available after closing its source SSH pane'
     }
+    Assert-CommandTiming $changed.result ($afterMs + 75) $afterMs
     $expired = Find-Element 'Compare with reference' $button
     if ($expired.Current.IsEnabled) { throw 'An expired reference was still comparable' }
     Click 'Clear reference'
@@ -442,6 +483,7 @@ try {
     if (!$exact.matches -or !$exact.exit_codes_compared -or $exact.before.kind -ne 'file') {
         throw 'The local reference and expected status did not match'
     }
+    Assert-CommandTiming $exact $null $afterMs
     $mismatch = & $Cli --pid $app.Id @againstFile --expect-exit-code 7 | ConvertFrom-Json
     if ($LASTEXITCODE -ne 2 -or !$mismatch.ok -or !$mismatch.result.output_matches -or
         $mismatch.result.exit_codes_match -or ($mismatch.result | ConvertTo-Json -Depth 5) -match 'private expected|new result') {
@@ -465,7 +507,8 @@ try {
     $null = Wait-Until 'load the command archive' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-ForHistoryText 'the second saved capture matches by default' {
         (Find-Element 'Compare with saved command') -and (Find-Element 'The captured text is identical.') -and
-            (Find-Element "Reference$($dot)Second saved capture$($dot)exit 0")
+            (Find-Element "Reference$($dot)Second saved capture$($dot)exit 0") -and
+            (Get-ComparisonTiming) -like '*17 ms faster'
     }
     # The two sides should come from one immutable read.
     [IO.File]::WriteAllText($guiPair, 'replaced after opening')
@@ -475,11 +518,19 @@ try {
         if (!$diff) { return }
         $text = $diff.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
         (Find-Element 'Exit code changed from 5 to 0.') -and
-            $text.Contains('old result') -and $text.Contains('new result')
+            $text.Contains('old result') -and $text.Contains('new result') -and (Get-ComparisonTiming) -like '*75 ms faster'
     }
+    $savedTiming = Get-ComparisonTiming
+    $report = Join-Path $State 'saved command differences.txt'
+    Click "Save full differences$ellipsis"
+    Save-ComparisonDialog 'Save pane comparison as text' $report
+    $null = Wait-Until 'full report for the first saved capture' { [IO.File]::Exists($report) }
+    $timing = @([IO.File]::ReadAllLines($report) -like "Elapsed${dot}*")
+    if ($timing.Count -ne 1 -or $timing[0] -cne $savedTiming) { throw 'Saved comparison exported a different timing' }
     Click 'Use second saved capture'
     Wait-ForHistoryText 'restoring the second capture clears the previous status' {
-        (Find-Element 'The captured text is identical.') -and !(Find-Element 'Exit code changed from 5 to 0.')
+        (Find-Element 'The captured text is identical.') -and !(Find-Element 'Exit code changed from 5 to 0.') -and
+            (Get-ComparisonTiming) -like '*17 ms faster'
     }
     Click 'Close comparison'
     Wait-ForHistoryText 'return to the same command without a new live pin' {

@@ -861,6 +861,23 @@ pub(super) fn elapsed_label(ms: u64) -> String {
     }
 }
 
+pub(super) fn comparison_timing(times: [Option<u64>; 2]) -> String {
+    // The compact history list drops fractional seconds for long commands.
+    // Keep those digits here so runs a few milliseconds apart remain distinct.
+    let precise = |ms: u64| match ms {
+        0..=59_999 => elapsed_label(ms),
+        _ => format!("{}m {:02}.{:03}s", ms / 60_000, ms / 1000 % 60, ms % 1000),
+    };
+    let [before, after] = times.map(|ms| ms.map_or_else(|| "unavailable".into(), precise));
+    let change = match w11term::command_timing::delta_ms(times) {
+        Some(0) => "No change".into(),
+        Some(ms) if ms > 0 => format!("{} slower", precise(ms as u64)),
+        Some(ms) => format!("{} faster", precise(ms.unsigned_abs())),
+        None => "Change unavailable".into(),
+    };
+    format!("Elapsed · {before} → {after} · {change}")
+}
+
 pub(super) fn timestamp_label(ms: u64) -> Option<String> {
     let time = chrono::DateTime::from_timestamp_millis(i64::try_from(ms).ok()?)?;
     Some(
@@ -2595,6 +2612,26 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_comparison_labels_elapsed_in_capture_order() {
+        assert_eq!(
+            comparison_timing([Some(0); 2]),
+            "Elapsed · <1 ms → <1 ms · No change"
+        );
+        assert_eq!(
+            comparison_timing([Some(50), Some(1300)]),
+            "Elapsed · 50 ms → 1.300 s · 1.250 s slower"
+        );
+        assert_eq!(
+            comparison_timing([Some(60009), Some(60007)]),
+            "Elapsed · 1m 00.009s → 1m 00.007s · 2 ms faster"
+        );
+        assert_eq!(
+            comparison_timing([Some(0), None]),
+            "Elapsed · <1 ms → unavailable · Change unavailable"
+        );
+    }
 
     fn history_page() -> HistoryPage {
         HistoryPage {

@@ -84,16 +84,17 @@ fn compare(
     save: Option<PathBuf>,
 ) -> Result<Value> {
     let right = after.output()?;
-    let (left, details, same_exit) = match &before {
+    let (left, details, same_exit, elapsed) = match &before {
         Reference::File(text, code) => {
             let details = json!({
-                "kind": "file", "exit_code": code,
+                "kind": "file", "exit_code": code, "duration_ms": null,
                 "bytes": text.len(), "lines": comparison_lines(text).count(),
             });
             (
                 text.as_str(),
                 details,
                 code.map(|expected| Some(expected) == after.entry.exit_code),
+                None,
             )
         }
         Reference::Live(capture) => {
@@ -102,6 +103,7 @@ fn compare(
                 text,
                 capture.summary(text),
                 Some(capture.entry.exit_code == after.entry.exit_code),
+                capture.entry.timing.duration_ms,
             )
         }
         Reference::Saved(pair, side) => {
@@ -113,19 +115,22 @@ fn compare(
                 output_only || same_exit.is_some(),
                 "This comparison has no recorded exit codes. Use --output-only to compare text alone"
             );
+            let elapsed = pair.command_duration_ms(*side);
             let details = json!({
-                "kind": "comparison", "side": side, "exit_code": code,
+                "kind": "comparison", "side": side, "exit_code": code, "duration_ms": elapsed,
                 "bytes": text.len(), "lines": comparison_lines(text).count(),
             });
-            (text, details, same_exit)
+            (text, details, same_exit, elapsed)
         }
     };
     let first = options.first_difference(left, right);
+    let durations = [elapsed, after.entry.timing.duration_ms];
     let mut report = json!({
         "matches": first.is_none() && (output_only || same_exit == Some(true)),
         "output_matches": first.is_none(),
         "exit_codes_match": same_exit,
         "exit_codes_compared": !output_only,
+        "duration_delta_ms": crate::command_timing::delta_ms(durations),
         "first_difference": first,
         "ignore_line_endings": options.ignore_line_endings,
         "ignore_timestamps": options.ignore_timestamps,

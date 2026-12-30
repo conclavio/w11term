@@ -214,6 +214,11 @@ impl Review {
         let sources = StackPanel::new().spacing(6.0).children((
             source(self.archive.before().0, Side::Before),
             source(self.archive.after().0, Side::After),
+            self.archive
+                .command_durations_ms()
+                .map_or_else(View::empty, |times| {
+                    label(&crate::app::command_history::comparison_timing(times)).into()
+                }),
             match self.exit_change() {
                 Some(change) => label(&change).into(),
                 None if self.saved_run.is_some() && self.archive.command_exit_codes().is_none() => {

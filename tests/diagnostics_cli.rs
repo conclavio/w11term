@@ -688,6 +688,92 @@ fn offline_comparison_checks_command_status_without_parsing_labels() {
 }
 
 #[test]
+fn offline_command_comparison_keeps_signed_durations_out_of_match_status() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let path = dir.join("runs.w11diff");
+    let check = ["check-file-comparison", "runs.w11diff", "--require-match"];
+    let mut pair = json!({
+        "format": "w11term-pane-comparison",
+        "version": 1,
+        "before": {"label":"private 123 ms", "text":"private output"},
+        "after": {"label":"private 456 ms", "text":"private output"},
+        "command_exit_codes": [0, 0]
+    });
+    // A legacy command pair has statuses but no elapsed times. Labels are not evidence.
+    fs::write(&path, pair.to_string()).unwrap();
+    let legacy = comparison(dir, &check, 0);
+    for side in ["before", "after"] {
+        assert_eq!(legacy[side].get("duration_ms"), Some(&Value::Null));
+    }
+    assert_eq!(legacy.get("duration_delta_ms"), Some(&Value::Null));
+
+    for (times, delta) in [
+        (json!([0, 0]), json!(0)),
+        (json!([500, 500]), json!(0)),
+        (json!([0, 15]), json!(15)),
+        (json!([86, 12]), json!(-74)),
+        (json!([0, i64::MAX]), json!(i64::MAX)),
+        (json!([i64::MAX, 0]), json!(-i64::MAX)),
+        (json!([null, 0]), Value::Null),
+        (json!([0, null]), Value::Null),
+        (json!([null, null]), Value::Null),
+    ] {
+        pair["command_durations_ms"] = times.clone();
+        fs::write(&path, pair.to_string()).unwrap();
+        let result = comparison(dir, &check, 0);
+        assert_eq!(result["matches"], true);
+        assert_eq!(result["output_matches"], true);
+        assert_eq!(result["exit_codes_match"], true);
+        assert!(result["first_difference"].is_null());
+        assert_eq!(result["before"].get("duration_ms"), Some(&times[0]));
+        assert_eq!(result["after"].get("duration_ms"), Some(&times[1]));
+        assert_eq!(result.get("duration_delta_ms"), Some(&delta));
+    }
+
+    pair["command_exit_codes"] = json!([0, 5]);
+    pair["command_durations_ms"] = json!([42, 0]);
+    fs::write(&path, pair.to_string()).unwrap();
+    let different = comparison(dir, &check, 2);
+    assert_eq!(different["duration_delta_ms"], -42);
+    assert_eq!(different["exit_codes_match"], false);
+    let output = comparison(dir, &[&check[..], &["--output-only"]].concat(), 0);
+    assert_eq!(output["matches"], true);
+    assert_eq!(output["duration_delta_ms"], -42);
+}
+
+#[test]
+fn offline_command_comparison_rejects_invalid_durations() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let path = dir.join("runs.w11diff");
+    let check = ["check-file-comparison", "runs.w11diff"];
+    let mut pair = json!({
+        "format": "w11term-pane-comparison",
+        "version": 1,
+        "before": {"label":"before", "text":"private"},
+        "after": {"label":"after", "text":"private"}
+    });
+    for times in [json!([-1, 0]), json!([1]), json!([1, 2, 3])] {
+        pair["command_durations_ms"] = times;
+        fs::write(&path, pair.to_string()).unwrap();
+        assert_failure(text_command(dir, &check), "Invalid saved file comparison");
+    }
+    for times in [json!([i64::MAX as u64 + 1, 0]), json!([null, u64::MAX])] {
+        pair["command_durations_ms"] = times;
+        fs::write(&path, pair.to_string()).unwrap();
+        assert_failure(text_command(dir, &check), "duration exceeds");
+    }
+    pair["format"] = json!("w11term-file-comparison");
+    pair["command_durations_ms"] = json!([0, 1]);
+    fs::write(&path, pair.to_string()).unwrap();
+    assert_failure(
+        text_command(dir, &check),
+        "cannot contain command durations",
+    );
+}
+
+#[test]
 fn checks_pane_archives_without_using_their_labels_and_rejects_bad_inputs() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();

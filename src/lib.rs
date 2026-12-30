@@ -3,6 +3,7 @@ pub mod assets;
 mod byte_count;
 pub mod clipboard;
 pub mod command_reference;
+pub mod command_timing;
 pub mod conpty;
 pub mod control;
 pub mod copy_mode;

@@ -153,6 +153,13 @@ status checks and the saved output unchanged.
 `matches` normally requires both `output_matches` and `exit_codes_match`. Two missing
 exit codes compare equal and provide no evidence of success.
 
+The reply includes `before.duration_ms` and `after.duration_ms`. The signed
+`duration_delta_ms` is the selected duration minus the reference duration.
+A positive value means the selected run took longer. A zero is a measured
+result. A missing start marker, a local text file or an older archive can
+leave a duration unavailable. If either side is missing, the delta is JSON
+`null`. By default timing has no effect on `matches`.
+
 Use `--output-only` to ignore exit codes. The reply still reports any
 known status difference and sets `exit_codes_compared` to false. Older
 command archives and plain pane comparisons have no structured exit codes.
@@ -187,6 +194,9 @@ The file omits separate command, directory and host fields. Open it with
 `w11term --open-file-comparison run.w11diff` or recheck it offline
 with `w11term-cli check-file-comparison run.w11diff --require-match`.
 The offline check uses the saved `command_exit_codes` pair, never the labels.
+New command archives also retain `command_durations_ms` in reference and
+selected order. Offline checks use the recorded durations, including when
+the two outputs are identical.
 It reports `output_matches`, `exit_codes_match` and each side's `exit_code`.
 Two unknown statuses match each other. An unknown status differs from any
 known status. A status-only difference leaves `first_difference` null.
