@@ -3390,6 +3390,7 @@ impl PageState {
             Task::ProcessMemoryHistory => "Review process memory recording",
             Task::ProcessPage => "Review process page",
             Task::ServiceSnapshot => "Review systemd service snapshot",
+            Task::ContainerSnapshot => "Review Docker container snapshot",
             Task::ProcessStorage => "Review process storage I/O",
             Task::ProcessStorageComparison => "Compare process storage I/O",
             Task::CommandOutput => "Explain completed command output",

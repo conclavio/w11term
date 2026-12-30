@@ -65,6 +65,19 @@ try {
 
     $checks = 'Review container checks in SSH scratchpad'
     $container = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
+    Click-Docker ('Review container snapshot with OpenRouter' + [char]0x2026)
+    $draft = Read-AnalysisField 'OpenRouter request preview'
+    # The last paused sample belongs to the sibling, not the earlier peak.
+    if (!$draft.Contains('Status=running') -or !$draft.Contains('CPU=23.75%') -or
+            $draft.Contains('218.75%') -or !$draft.Contains('Processes and threads=7') -or
+            !$draft.Contains('Memory usage=12.50%') -or $draft.Contains($container) -or
+            $draft -match 'nginx|/web|palette-ssh' -or (Find-Element 'Attach latest command output' $button)) {
+        throw 'The review omitted paused measurements or included container identifiers or a terminal'
+    }
+    Click 'Go back in active view'
+    Wait-Focus $first
+    Wait-ContainerUsage 'Resume live usage'
+    if (@(Get-UsageRequests).Count -ne $count) { throw 'Opening a review restarted the paused poll' }
     Click-Docker $checks
     $null = Wait-Until 'the two command drafts are scoped to the full container ID' {
         $stateCheck = Read-AnalysisField 'Scratchpad command'

@@ -1,3 +1,5 @@
+mod review;
+
 use super::{
     ContainerId, ContainerRestartPolicy, DEADLINE, DockerImageId, DockerNetworkId,
     DockerVolumeName, Target, inspect_command,

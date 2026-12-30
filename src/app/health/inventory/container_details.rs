@@ -30,6 +30,36 @@ pub(super) struct Usage {
 }
 
 impl Usage {
+    // Never copy raw docker stats strings or silently reuse a stale reading
+    // after a failed poll. Only an explicitly paused sample is stable.
+    pub(super) fn paused_excerpt(&self) -> Option<String> {
+        if self.poll.enabled() || self.error.is_some() {
+            return None;
+        }
+        let (time, sample) = self.sample.as_ref()?;
+        let usage = sample.as_deref()?;
+        let mut lines = Vec::new();
+        if let Some(cpu) = usage.cpu_basis_points() {
+            lines.push(format!("CPU={}", format_percent(cpu)));
+        }
+        if let Some(bytes) = usage.memory_used_bytes() {
+            lines.push(format!("Memory used (approximate)={bytes} bytes"));
+        }
+        if let Some(memory) = usage.memory_basis_points() {
+            lines.push(format!("Memory usage={}", format_percent(memory)));
+        }
+        if let Some(tasks) = usage.tasks() {
+            lines.push(format!("Processes and threads={tasks}"));
+        }
+        (!lines.is_empty()).then(|| {
+            format!(
+                "Separate paused usage sample · {}\n{}",
+                time.format("%Y-%m-%d %H:%M:%S %:z"),
+                lines.join("\n")
+            )
+        })
+    }
+
     pub fn due(&self) -> bool {
         self.poll.due(Instant::now())
     }
@@ -473,6 +503,29 @@ fn local_time(value: &str) -> Option<String> {
 #[cfg(test)]
 mod usage_history_tests {
     use super::*;
+
+    #[test]
+    fn review_uses_only_paused_numeric_measurements_and_skips_failed_refreshes() {
+        let mut usage = Usage::default();
+        let reading = serde_json::from_value(serde_json::json!({
+            "ID": "private", "CPUPerc": "218.75%", "MemUsage": "1MiB / 8MiB",
+            "MemPerc": "12.50%", "NetIO": "private", "BlockIO": "private", "PIDs": "private"
+        }))
+        .unwrap();
+        usage.monitor(true);
+        usage.finish(Ok(Some(Box::new(reading))));
+        assert!(usage.paused_excerpt().is_none());
+        usage.monitor(false);
+        let text = usage.paused_excerpt().unwrap();
+        assert!(text.contains("CPU=218.75%"));
+        assert!(text.contains("Memory used (approximate)=1048576 bytes"));
+        assert!(text.contains("Memory usage=12.50%"));
+        assert!(!text.contains("private"));
+        usage.finish(Err("private".into()));
+        assert!(usage.paused_excerpt().is_none());
+        usage.finish(Ok(None));
+        assert!(usage.paused_excerpt().is_none());
+    }
 
     #[test]
     fn shows_multicore_percentages_without_clamping() {
