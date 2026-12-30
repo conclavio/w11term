@@ -5,6 +5,159 @@ fn preview(path: &str) -> Operation {
     Operation::PreviewText { path: path.into() }
 }
 
+fn byte_search(size: usize, start: usize, forward: bool, needle: &[u8]) -> Operation {
+    Operation::SearchBytes {
+        path: "/entry".into(),
+        start: start as u64,
+        forward,
+        needle: needle.to_vec(),
+        expected_size: size as u64,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn byte_search_finds_nearest_exact_and_overlapping_hits_across_reads() {
+    use w11term::sftp::ByteSearch;
+    let (pane, _, remote, opens, server) = fixture(false).await;
+    let generation = Some(pane.frames.load().connection_generation);
+    let root = remote.path();
+    let trace = root.join("transfer-trace");
+    let mut data = vec![0; CHUNK * 2];
+    let size = data.len();
+    let needle = [0xff, 0, 0xff];
+    data[CHUNK - 1..CHUNK + 2].copy_from_slice(&needle);
+    fs::write(root.join("entry"), &data).unwrap();
+    for (start, forward) in [(0, true), (size - 1, false)] {
+        fs::write(&trace, []).unwrap();
+        let op = byte_search(size, start, forward, &needle);
+        let reply = guarded_job(&pane, generation, op).await.unwrap();
+        let result: ByteSearch = serde_json::from_value(reply).unwrap();
+        assert_eq!(result.next, None);
+        let page = result.page.unwrap();
+        assert_eq!(page.offset, CHUNK as u64 - 1);
+        assert_eq!(page.bytes, data[CHUNK - 1..CHUNK + 255]);
+        let log = fs::read_to_string(&trace).unwrap();
+        let (first, second) = if forward { (0, CHUNK) } else { (CHUNK, 0) };
+        assert_eq!(
+            log.lines().collect::<Vec<_>>(),
+            [
+                "OPEN /entry",
+                &format!("READ {first}"),
+                &format!("READ {second}"),
+                &format!("READ {}", CHUNK - 1),
+                "CLOSE"
+            ]
+        );
+    }
+    data[0..5].copy_from_slice(&[0xff, 0, 0xff, 0, 0xff]);
+    data[size - 3..].copy_from_slice(&needle);
+    fs::write(root.join("entry"), &data).unwrap();
+    for (start, forward, expected) in [
+        (0, true, 0),
+        (1, true, 2),
+        (2, false, 2),
+        (1, false, 0),
+        (size - 1, false, size - 3),
+    ] {
+        fs::write(&trace, []).unwrap();
+        let op = byte_search(size, start, forward, &needle);
+        let reply = guarded_job(&pane, generation, op).await.unwrap();
+        let result: ByteSearch = serde_json::from_value(reply).unwrap();
+        let page = result.page.unwrap();
+        assert_eq!(page.offset, expected as u64);
+        assert!(page.bytes.starts_with(&needle));
+        let log = fs::read_to_string(&trace).unwrap();
+        assert_eq!(
+            log.lines().filter(|line| line.starts_with("READ ")).count(),
+            2
+        );
+    }
+    assert_eq!(opens.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn byte_search_keeps_cross_window_matches_and_resumes_only_on_a_bounded_miss() {
+    use w11term::sftp::ByteSearch;
+    let (pane, _, remote, _, server) = fixture(false).await;
+    let generation = Some(pane.frames.load().connection_generation);
+    let n = 1024 * 1024;
+    let mut data = vec![0; n + 3];
+    data[..3].copy_from_slice(&[1, 2, 3]);
+    data[n..].copy_from_slice(&[4, 5, 6]);
+    fs::write(remote.path().join("entry"), &data).unwrap();
+    fs::write(remote.path().join("no-read-delay"), []).unwrap();
+    let search = |start, forward, needle: &[u8]| {
+        guarded_job(
+            &pane,
+            generation,
+            byte_search(data.len(), start, forward, needle),
+        )
+    };
+    for (forward, first, last, edge, crossing) in [
+        (true, 0, n, n - 1, [0, 4, 5]),
+        (false, n + 2, 0, 1, [2, 3, 0]),
+    ] {
+        let reply = search(first, forward, &crossing).await.unwrap();
+        let result: ByteSearch = serde_json::from_value(reply).unwrap();
+        assert_eq!(result.page.unwrap().offset, edge as u64);
+        let needle = &data[last..last + 3];
+        let reply = search(first, forward, needle).await.unwrap();
+        let result: ByteSearch = serde_json::from_value(reply).unwrap();
+        assert!(result.page.is_none());
+        assert_eq!(result.next, Some(last as u64));
+        let reply = search(last, forward, needle).await.unwrap();
+        let result: ByteSearch = serde_json::from_value(reply).unwrap();
+        assert_eq!(result.page.unwrap().offset, last as u64);
+        let reply = search(last, forward, &[0xaa; 3]).await.unwrap();
+        assert_eq!(reply, json!({"page":null, "next":null}));
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn byte_search_rejects_invalid_patterns_and_a_changed_file_size_before_reading() {
+    let (pane, _, remote, _, server) = fixture(false).await;
+    let generation = pane.frames.load().connection_generation;
+    let root = remote.path();
+    let trace = root.join("transfer-trace");
+    fs::write(root.join("entry"), [0; 2]).unwrap();
+    fs::write(&trace, []).unwrap();
+    assert!(
+        serde_json::from_value::<Operation>(json!({
+            "op":"search-bytes", "path":"/entry", "start":0, "forward":true,
+            "needle":[0], "expected_size":2
+        }))
+        .is_err()
+    );
+    for denied in [None, Some(generation + 1)] {
+        assert!(
+            guarded_job(&pane, denied, byte_search(2, 0, true, &[0]))
+                .await
+                .is_err()
+        );
+    }
+    for needle in [&[][..], &[0; 65]] {
+        let error = guarded_job(&pane, Some(generation), byte_search(2, 0, true, needle))
+            .await
+            .unwrap_err();
+        assert!(error.contains("1 to 64"), "{error}");
+    }
+    assert!(fs::read(&trace).unwrap().is_empty());
+    let error = guarded_job(&pane, Some(generation), byte_search(3, 0, true, &[0]))
+        .await
+        .unwrap_err();
+    assert!(error.contains("changed size"), "{error}");
+    assert_eq!(
+        fs::read_to_string(&trace)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["OPEN /entry", "CLOSE"]
+    );
+    server.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn byte_preview_reads_only_the_requested_page_on_the_selected_connection() {
     let (pane, _, remote, opens, server) = fixture(false).await;
@@ -387,6 +540,11 @@ async fn cancelled_byte_preview_closes_the_remote_file_and_keeps_the_subsystem()
         offset: Some(CHUNK as u64),
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_byte_search_closes_the_remote_file_and_keeps_the_subsystem() {
+    check_cancelled_preview(byte_search(CHUNK * 3, CHUNK, true, &[0xaa])).await;
 }
 
 async fn check_cancelled_preview(operation: Operation) {

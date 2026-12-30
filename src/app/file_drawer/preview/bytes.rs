@@ -4,10 +4,15 @@ use super::*;
 use w11term::sftp::{BYTE_PAGE, BytePreview};
 use windows_reactor::{RichText, RichTextBlock, RichTextInline, RichTextRun};
 
+mod search;
+
 #[derive(Clone)]
 pub enum Action {
     Input(String),
-    Go,
+    Submit(bool),
+    ShowFind(bool),
+    Query(String),
+    Text(bool),
     First,
     Previous,
     Next,
@@ -18,7 +23,8 @@ pub enum Action {
 pub(super) struct Viewer {
     page: BytePreview,
     input: String,
-    pub(super) loading: bool,
+    loading: bool,
+    find: search::Find,
 }
 
 const INVALID: &str = "Enter a decimal or 0x hexadecimal offset within this file.";
@@ -74,10 +80,27 @@ impl Viewer {
             return Err("The file size and byte range disagree.".into());
         }
         Ok(Self {
+            find: Default::default(),
             input: String::new(),
             page,
             loading: false,
         })
+    }
+
+    pub(super) fn finish(&mut self, reply: Result<Value, String>) -> Option<String> {
+        self.loading = false;
+        if self.find.pending.is_some() {
+            return self.find.take_result(&mut self.page, reply);
+        }
+        match reply.and_then(Self::read) {
+            Ok(fresh) => {
+                self.find.reset();
+                self.input.clear();
+                self.page = fresh.page;
+                None
+            }
+            Err(error) => Some(format!("Still showing the previous bytes. {error}")),
+        }
     }
 
     fn summary(&self) -> String {
@@ -116,8 +139,21 @@ impl Viewer {
                 is_bold: true,
                 ..Default::default()
             }));
+            let row = dump_row(bytes);
+            let matched = self.find.matched.saturating_sub(index * 8).min(bytes.len());
+            // The match starts at the page's first byte. Include the extra
+            // space between groups of four only when the fifth byte matches.
+            let prefix = (3 * matched + usize::from(matched > 4)).saturating_sub(1);
+            if prefix > 0 {
+                lines.push(RichTextInline::Run(RichTextRun {
+                    text: row[..prefix].to_owned(),
+                    is_bold: true,
+                    foreground: Some(windows_reactor::Color::rgb(145, 207, 255)),
+                    ..Default::default()
+                }));
+            }
             lines.push(RichTextInline::Run(RichTextRun {
-                text: dump_row(bytes),
+                text: row[prefix..].to_owned(),
                 ..Default::default()
             }));
         }
@@ -171,21 +207,33 @@ impl Viewer {
                     .children((
                         title_tools::button("Go to byte offset")
                             .is_enabled(!self.loading && !self.input.is_empty())
-                            .on_click(ctx.callback(move |_| request(Action::Go)))
+                            .on_click(ctx.callback(move |_| request(Action::Submit(true))))
                             .content("Go"),
                         button("First byte page", "\u{e892}", previous, Action::First),
                         button("Previous byte page", "\u{e76b}", previous, Action::Previous),
                         button("Next byte page", "\u{e76c}", next, Action::Next),
                         button("Last byte page", "\u{e893}", next, Action::Last),
                         button("Refresh byte page", "\u{e72c}", true, Action::Refresh),
+                        button(
+                            "Search file bytes",
+                            "\u{e721}",
+                            !self.page.bytes.is_empty(),
+                            Action::ShowFind(true),
+                        ),
                     )),
             ));
         let mut fields = vec![
-            KeyedView::new("tools", toolbar),
+            if self.find.visible {
+                KeyedView::new("search", self.find_bar(pane, generation, serial, ctx))
+            } else {
+                KeyedView::new("tools", toolbar)
+            },
             KeyedView::new(
                 "range",
                 TextBlock::new().text(if self.loading {
                     format!("{} · Reading…", self.summary())
+                } else if self.find.matched > 0 {
+                    format!("{} · Match at 0x{:X}", self.summary(), self.page.offset)
                 } else {
                     self.summary()
                 }),
@@ -234,7 +282,45 @@ impl FileDrawer {
                 }
                 return None;
             }
-            Action::Go => {
+            Action::ShowFind(show) => {
+                viewer.find.visible = show;
+                preview.status = None;
+                preview.view.take();
+                return None;
+            }
+            Action::Query(query) => {
+                if viewer.find.visible && viewer.find.query != query {
+                    viewer.find.query = query;
+                    viewer.find.reset();
+                    preview.status = None;
+                    preview.view.take();
+                }
+                return None;
+            }
+            Action::Text(text) => {
+                if viewer.find.visible && viewer.find.text != text {
+                    viewer.find.text = text;
+                    viewer.find.reset();
+                    preview.status = None;
+                    preview.view.take();
+                }
+                return None;
+            }
+            Action::Submit(forward) if viewer.find.visible => {
+                preview.view.take();
+                match viewer.find.begin(path, &viewer.page, forward) {
+                    Ok(operation) => {
+                        viewer.loading = true;
+                        preview.status = None;
+                        return Some(operation);
+                    }
+                    Err(reason) => {
+                        preview.status = Some(reason.to_owned());
+                        return None;
+                    }
+                }
+            }
+            Action::Submit(_) => {
                 let parsed = parse_offset(&viewer.input).filter(|n| *n < viewer.page.file_size);
                 if parsed.is_none() {
                     preview.status = Some(INVALID.to_owned());

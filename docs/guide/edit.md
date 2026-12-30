@@ -52,6 +52,10 @@ Select a regular file in Files or Find files and choose **Preview bytes…**. Th
 
 Use the arrows to page through the file. Enter a zero-based decimal or hexadecimal offset such as `509` or `0x1FD` and press **Enter** to put that exact byte first. **Last byte page** starts at the final 256-byte boundary. **Refresh byte page** rereads the current offset. Each request opens the file again, so a changing file can give different results between pages. If a read fails, the previous page stays visible.
 
+Choose the magnifying glass to search from the displayed offset. Type hex pairs such as `7F 45 4C 46` or `7f454c46`, or check **UTF-8** for exact, case-sensitive text. **Enter** finds the next match and **Shift+Enter** searches backward. From offset zero, a first backward search starts at the end. The first byte of the match becomes the first byte on the page. Use **Back to byte offsets** to return to paging.
+
+Each step checks up to 1 MiB of starting positions, including matches across page boundaries. If the viewer reports more data, step again to continue. A search pattern can be up to 64 bytes. If the size changes, refresh the page before continuing.
+
 ## Preview images
 
 Choose **Preview image…** on a PNG, JPEG or GIF in the SFTP listing or search results to see the image and its original dimensions. The preview reads a regular file over the pane’s existing connection and displays a scaled still image, including the first frame of an animated GIF. It accepts files up to 8 MiB with dimensions up to 4096 pixels per side and up to 8,388,608 pixels in total.
