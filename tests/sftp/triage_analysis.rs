@@ -69,9 +69,9 @@ fn native_triage_inspects_each_recorded_resource() {
     }
     // Keep the disk's idle third interval absent, and change units mid-report.
     samples[5]["stdout"]["text"] = json!(concat!(
-        "Device %util rkB/s wkB/s\nsda 0 0 0\nsdb 75 800 2\n\n",
-        "Device %util wMB/s rMB/s\nsdb 60 0.75 0.25\n\n",
-        "Device %util rkB/s wkB/s\nsda 80 4 2\n",
+        "Device %util rkB/s wkB/s r/s w/s\nsda 0 0 0 0 0\nsdb 75 800 2 100 2\n\n",
+        "Device %util wMB/s rMB/s w/s r/s\nsdb 60 0.75 0.25 12 8\n\n",
+        "Device %util rkB/s wkB/s r/s w/s\nsda 80 4 2 1 2\n",
     ));
     // The process sampler's first active interval is mpstat's second.
     // PID 56 is below the overall top five, and its own peak is later.

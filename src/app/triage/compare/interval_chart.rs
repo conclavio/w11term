@@ -141,9 +141,10 @@ pub(super) fn view(pair: &IntervalPair<'_>, selected: Option<usize>, pick: Optio
                 | TriageMetric::IoLatency
                 | TriageMetric::DiskRead
                 | TriageMetric::DiskWrite
-                | TriageMetric::DiskThroughput => {
-                    "An empty interval has no recorded device reading"
-                }
+                | TriageMetric::DiskThroughput
+                | TriageMetric::DiskReadIops
+                | TriageMetric::DiskWriteIops
+                | TriageMetric::DiskIops => "An empty interval has no recorded device reading",
                 _ => "Aligned by reported interval number",
             };
             format!("Shared scale 0–{} · {note}", series.value_label(plot.scale))

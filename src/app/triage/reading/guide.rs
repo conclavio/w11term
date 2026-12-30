@@ -35,6 +35,9 @@ pub(super) fn guide(metric: TriageMetric, fields: &[(&str, &str)]) -> Option<Gui
             &["available", "total"],
         ),
         DeviceBusy => ("%util = time with I/O in progress", &["%util"]),
+        DiskReadIops => ("r/s = read operations per second", &["r/s"]),
+        DiskWriteIops => ("w/s = write operations per second", &["w/s"]),
+        DiskIops => ("Disk IOPS = r/s + w/s", &["r/s", "w/s"]),
         DiskRead | DiskWrite | DiskThroughput => {
             let mut inputs = Vec::new();
             let mut terms = Vec::new();

@@ -380,6 +380,7 @@ impl LineIndex {
             | Metric::InterfaceTransmit
             | Metric::InterfaceTraffic => "KiB/s",
             Metric::DiskQueue => "requests",
+            Metric::DiskReadIops | Metric::DiskWriteIops | Metric::DiskIops => "IOPS",
             Metric::IoLatency => "ms",
             Metric::TcpRetransmits | Metric::TcpInputErrors => "/s",
             Metric::ProcessCpu
