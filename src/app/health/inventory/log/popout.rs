@@ -322,6 +322,7 @@ impl Read {
 
 struct Reader {
     keys: keys::Bindings,
+    library: saved_searches::LogLibrary,
     source: Source,
     live: live::Live,
     detail: Option<Box<entry::Entry>>,
@@ -343,6 +344,7 @@ struct Reader {
 }
 
 enum Edit {
+    Library(saved_searches::Action),
     BindNavigation,
     SetFollow(bool),
     Poll,
@@ -399,6 +401,7 @@ impl Reader {
     fn new(source: Arc<Opening>) -> Self {
         Self {
             keys: keys::Bindings::default(),
+            library: saved_searches::LogLibrary::default(),
             page: source.page.clone(),
             position: source.position,
             focus: source.focus,
@@ -670,6 +673,24 @@ impl Component for Reader {
     }
 
     fn update(&mut self, edit: Edit, ctx: &ComponentContext<Self>) {
+        if let Edit::Library(action) = edit {
+            if self.detail.is_none() {
+                let was_open = self.library.is_open();
+                let chosen = self.library.update(action, &self.query, ctx, Edit::Library);
+                if let Some(query) = chosen
+                    && (query != self.query || self.error.is_some())
+                {
+                    // Treat a saved search like a jump. Commit the navigation only
+                    // on success so Back restores the full previous match context.
+                    self.begin(Some(Travel::Visit));
+                    self.load(Read::Search(query), ctx);
+                }
+                if was_open && !self.library.is_open() {
+                    let _ = self.keys.filter.request_focus();
+                }
+            }
+            return;
+        }
         if let Some(entry) = &mut self.detail {
             match edit {
                 Edit::Poll | Edit::BindNavigation | Edit::Loaded(..) => (),
@@ -807,6 +828,9 @@ impl Component for Reader {
             }
             Edit::Wrap(value) => self.wrap = value,
             _ => (),
+        }
+        if self.detail.is_some() && self.library.is_open() {
+            self.library.close();
         }
     }
 

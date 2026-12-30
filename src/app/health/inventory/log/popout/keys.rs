@@ -63,7 +63,7 @@ impl Bindings {
 }
 
 impl Reader {
-    pub(super) fn shortcut(&self, action: Action) -> Option<Edit> {
+    pub(super) fn shortcut(&mut self, action: Action) -> Option<Edit> {
         match action {
             Action::Filter => {
                 let _ = self.keys.filter.request_focus();
@@ -90,6 +90,19 @@ impl Reader {
                 } else {
                     (rank + 1) % count
                 }))
+            }
+            Action::Escape if self.library.is_open() => {
+                self.library.close();
+                let _ = self.keys.filter.request_focus();
+                None
+            }
+            Action::Escape
+                if matches!(self.travel, Some(Travel::Visit)) && self.jump.is_empty() =>
+            {
+                // A saved query can be pending with no jump text to clear.
+                self.pending = None;
+                self.travel = None;
+                None
             }
             Action::Escape if matches!(self.travel, Some(Travel::Visit)) => {
                 Some(Edit::Destination(String::new()))

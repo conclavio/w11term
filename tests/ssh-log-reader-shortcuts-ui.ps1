@@ -357,6 +357,34 @@ try {
         if ((Read-DisplayedHealthLog $window) -cne $selected -or !(Find-Element "Match 2 of 2${dot}line 6")) {
             throw 'The reader changed the original search or selected line'
         }
+
+        # A saved search is a navigation step, unlike typing into the live filter.
+        Set-ReaderFilter 'needle'
+        $null = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+        Invoke-ReaderAction 'Saved searches'
+        Invoke-ReaderAction ('Save current' + [char]0x2026)
+        $name = Wait-Until 'name this reader query' { Find-ReaderItem 'Saved search name' }
+        $name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Needles')
+        Invoke-ReaderAction 'Save search'
+        $null = Wait-Until 'reader saved current filter' { Find-ReaderItem 'Use saved search Needles' }
+        Press-ReaderKey 0x1b 'Filter saved searches'
+        $null = Wait-Until 'Escape closed only the saved library' { !(Find-ReaderItem 'Filter saved searches') }
+        $null = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+        Set-ReaderFilter 'running'
+        $null = Wait-ReaderPage 'Match 1 of 1' '5' 'running'
+        Press-ReaderKey 0x72
+        $null = Wait-Until 'previous search in context' { Find-ReaderItem "Match 1 of 1${dot}Line 5" }
+        Invoke-ReaderAction 'Saved searches'
+        Invoke-ReaderAction 'Use saved search Needles'
+        $null = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+        Send-NavigationButton Back -Target $readerWindow
+        $null = Wait-Until 'Back restored earlier search and exact context' {
+            (Find-ReaderItem "Match 1 of 1${dot}Line 5") -and
+            (Find-ReaderItem 'Filter log snapshot').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'running'
+        }
+        Send-NavigationButton Forward -Target $readerWindow
+        $null = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+        if ((Read-DisplayedHealthLog $window) -cne $selected) { throw 'Library navigation affected the original viewer' }
     } finally {
         $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     }
