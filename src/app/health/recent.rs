@@ -98,6 +98,7 @@ impl Panel {
     ) {
         // Remove the destination before evicting anything, so switching to
         // the oldest of four connected hosts still restores its history.
+        self.spike = Default::default();
         let mut saved = self.recent.take(transport);
         if let Some(watch) = self.recent.active.take()
             && connected(&watch)

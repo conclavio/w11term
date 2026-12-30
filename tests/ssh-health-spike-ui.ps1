@@ -1,0 +1,97 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+$dot = ' ' + [char]0xb7 + ' '
+$atLeast = [char]0x2265
+$watch = 'Pause on health spike' + [char]0x2026
+
+function Write-SpikeReading([int]$Tick, [int]$Free, [int]$Kills) {
+    $records = @(
+        'w11term-health-v1',
+        'boot-id 9bad41f7-3825-4cc5-b7e9-28eba53a1615',
+        "uptime $Tick",
+        'load 0 0 0',
+        "cpu cpu $Tick 0 0 800",
+        'memory MemTotal 8192',
+        "memory MemAvailable $Free",
+        "memory MemFree $Free",
+        "oom-kill $Kills",
+        'end'
+    ) | ForEach-Object { $_.Replace(' ', [string][char]9) }
+    $sample = Join-Path $fixture 'health-sample'
+    [IO.File]::WriteAllText("$sample.tmp", (($records -join [char]10) + [char]10))
+    if ([IO.File]::Exists($sample)) {
+        [IO.File]::Replace("$sample.tmp", $sample, [NullString]::Value)
+    } else {
+        [IO.File]::Move("$sample.tmp", $sample)
+    }
+}
+
+function Click-Spike([string]$Name) {
+    Invoke-Button (Wait-Until "enabled $Name" {
+        $item = Find-Element $Name $button
+        if ($item -and $item.Current.IsEnabled) { $item }
+    })
+}
+
+Write-SpikeReading 100 6144 8
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $remote = ((Control @('list')).sessions | Select-Object -First 1).id
+    $login = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
+    Run-Palette 'SSH Health'
+    $null = Wait-Until 'first reading' { Find-Element 'Pause SSH Health sampling' $button }
+    Invoke-NativeMenuAction 'SSH Health options' $watch
+    Select-NativeComboItem 'Health watch metric' 'RAM used' -Close
+    Select-NativeComboItem 'Health watch threshold' "$atLeast 75%" -Close
+    Click-Spike 'Start health watch'
+    $watching = "Watching${dot}RAM used $atLeast 75%"
+    $null = Wait-Until 'watching the selected threshold' { Find-Element $watching }
+    Write-SpikeReading 105 4096 8
+    Click-Spike 'Refresh SSH Health'
+    $null = Wait-Until 'a lower sample leaves the watch armed' {
+        $recent = (Control @('ssh-health-history','--pane',"$remote")).history
+        $recent.buckets[-1].peaks.memory.ram_used_percent -eq 50 -and (Find-Element $watching)
+    }
+    Write-SpikeReading 110 2048 9
+    $held = "Paused${dot}RAM used 75%${dot}Limit 75%"
+    $null = Wait-Until 'a normal poll holds the first matching reading, including equality' {
+        (Find-Element $held) -and (Find-Element 'Resume SSH Health sampling' $button)
+    } 20
+    $null = Control @('send-text','--pane',"$remote",'--no-paste','shell-during-spike')
+    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','5','shell-during-spike')
+    Write-SpikeReading 115 1024 9
+    Click-Spike 'Resume SSH Health sampling'
+    $null = Wait-Until 'a higher reading after resume does not rearm the watch' {
+        $recent = (Control @('ssh-health-history','--pane',"$remote")).history
+        $recent.buckets[-1].peaks.memory.ram_used_percent -eq 88 -and
+            (Find-Element 'Pause SSH Health sampling' $button) -and !(Find-Element $held)
+    }
+    Invoke-NativeMenuAction 'SSH Health options' $watch
+    Select-NativeComboItem 'Health watch metric' 'New OOM kill' -Close
+    $null = Wait-Until 'incident watches have no percent threshold' { !(Find-Element 'Health watch threshold') }
+    Click-Spike 'Start health watch'
+    Write-SpikeReading 120 512 9
+    Click-Spike 'Refresh SSH Health'
+    $null = Wait-Until 'old increases in history are ignored' {
+        $recent = (Control @('ssh-health-history','--pane',"$remote")).history
+        $recent.buckets[-1].peaks.memory.ram_used_percent -eq 94 -and
+            (Find-Element "Watching${dot}New OOM kill")
+    }
+    Write-SpikeReading 125 512 11
+    $null = Wait-Until 'a fresh incident pauses the overview' {
+        (Find-Element "Paused${dot}2 new OOM kills") -and (Find-Element 'Resume SSH Health sampling' $button)
+    } 20
+    Click-Spike 'Resume SSH Health sampling'
+    Invoke-NativeMenuAction 'SSH Health options' $watch
+    Click-Spike 'Start health watch'
+    Click-Spike 'Cancel health watch'
+    $null = Wait-Until 'cancel keeps sampling' {
+        !(Find-Element 'Cancel health watch') -and (Find-Element 'Pause SSH Health sampling' $button)
+    }
+} catch {
+    throw "$_ at $($_.ScriptStackTrace)"
+} finally { Close-FixtureApp $app }

@@ -39,6 +39,7 @@ mod saved;
 mod saved_docker_usage;
 mod saved_logs;
 mod selection;
+mod spike;
 mod width;
 pub(super) use inventory::LogDestination;
 pub(super) use inventory::snapshot;
@@ -130,6 +131,7 @@ pub enum Action {
     Poll,
     Refresh(flame_graph::Connection),
     PauseSampling(flame_graph::Connection, bool),
+    Spike(flame_graph::Connection, spike::Edit),
     Expanded(usize, bool),
     CorePage(usize),
     Sample(Arc<()>, Result<Box<Snapshot>, String>),
@@ -364,6 +366,7 @@ pub(super) struct Panel {
     timer: Option<crate::ui_timer::RetryTimer>,
     pending: Option<Pending>,
     sampling: live_sampling::Schedule,
+    spike: spike::Watch,
     history: resource_history::History,
     recording: recording::State,
     network_history: Option<network::InterfaceId>,
@@ -836,6 +839,9 @@ impl Panel {
                         .is_none_or(|rows| !rows.contains(id))
                 }) {
                     self.disk_history = None;
+                }
+                if self.section() == Some(Section::Overview) && self.spike.observe(&reading) {
+                    self.set_sampling_paused(true);
                 }
                 self.reading = Some(reading);
                 if let Some(browser) = &mut self.processes {
@@ -1481,17 +1487,22 @@ impl TerminalApp {
                 if self.health.can_control_sampling(source) && self.health.pending.is_none() =>
             {
                 self.health.sampling.request_reading();
+                self.health.spike.release();
                 if let Some(browser) = &mut self.health.processes {
                     browser.unlink_review();
                     browser.release_match();
                 }
             }
             Action::PauseSampling(source, paused) if self.health.can_control_sampling(source) => {
+                self.health.spike = Default::default();
                 if let Some(browser) = &mut self.health.processes {
                     browser.clear_watch();
                     browser.unlink_review();
                 }
                 self.health.set_sampling_paused(paused);
+            }
+            Action::Spike(source, edit) if self.health.spike_source() == Some(source) => {
+                self.health.spike.edit(edit);
             }
             Action::Expanded(index, open) => self.health.set_expanded(index, open),
             Action::CorePage(page) => self.health.core_page = page,
@@ -1835,6 +1846,9 @@ impl TerminalApp {
     }
 
     pub(super) fn reconcile_health(&mut self, ctx: &ComponentContext<Self>) {
+        if self.health.section() != Some(Section::Overview) {
+            self.health.spike.cancel_wait();
+        }
         self.reconcile_scratchpad_visit(ctx);
         self.release_stale_capture();
         // Closing or moving the source pane can bypass Files' close action.
@@ -2133,6 +2147,7 @@ impl TerminalApp {
             ));
         } else {
             body.extend(sampling_label(health, can_export, true, ctx));
+            body.extend(health.spike_view(ctx));
             body.extend(self.interruption_journals(ctx));
             if let Some(reading) = &health.reading {
                 body.extend(health_resources(
@@ -2256,6 +2271,7 @@ impl TerminalApp {
                                 self.workspace_width(),
                                 self.appearance.read().unwrap().ssh_health_width,
                                 self.health_triage_source(),
+                                health.spike_source(),
                                 ctx,
                             )
                         },
@@ -2429,17 +2445,10 @@ fn health_resources(
         )
     };
     let memory = &snapshot.memory;
-    let mut disk = snapshot
-        .mounts
-        .iter()
-        .rev()
-        .find(|item| item.path.is_root())
-        .and_then(|item| item.space.as_ref())
-        .and_then(|space| space.used_percent())
-        .map_or_else(
-            || format!("{} mountpoints", snapshot.mounts.len()),
-            |used| format!("/ · {used}% used"),
-        );
+    let mut disk = reading.root_used_percent().map_or_else(
+        || format!("{} mountpoints", snapshot.mounts.len()),
+        |used| format!("/ · {used}% used"),
+    );
     if disk::coverage_incomplete(snapshot) {
         disk.push_str(" · Incomplete coverage");
     }
