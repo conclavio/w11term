@@ -1,6 +1,56 @@
 use super::*;
 
 #[test]
+#[ignore = "attaches a detached log entry to a reviewed conversation with a loopback provider"]
+fn native_detached_log_entry_follow_up() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    let second = format!("completed {} retained tail", "x".repeat(2500));
+    fs::write(
+        dir.join("private-reader.txt"),
+        format!(
+            "w11term SSH log snapshot\nSSH private-user@example:2222\nSystem journal\n\
+             Retained live output\nOriginal log timestamps\n1000 earlier live lines dropped\n\n\
+             private-neighbor before\nstarted private-id\n{second}\nprivate-neighbor after\n"
+        ),
+    )
+    .unwrap();
+    drive_approved_reviews(
+        dir,
+        "detached-log-follow-up-ui.ps1",
+        ["First entry received", "Follow-up received"],
+        move |index, request| {
+            let messages = request["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), if index == 0 { 3 } else { 6 });
+            let first = messages[1]["content"].as_str().unwrap();
+            assert!(first.contains("Detached log snapshot\nSelected log line 1002"));
+            assert!(first.ends_with("Page excerpt, line 1002.\n\n1002: started [redacted]"));
+            assert_eq!(messages[2]["content"], "What started?");
+            let wire = request.to_string();
+            for hidden in ["private-", "example:2222", "System journal"] {
+                assert!(!wire.contains(hidden));
+            }
+            if index == 0 {
+                assert!(!first.contains("retained tail"));
+            } else {
+                assert_eq!(
+                    messages[3],
+                    json!({"role":"assistant","content":"First entry received"})
+                );
+                let follow_up = messages[4]["content"].as_str().unwrap();
+                assert!(follow_up.contains("same log capture"));
+                assert!(follow_up.contains("Detached log snapshot\nSelected log line 1003"));
+                assert!(
+                    follow_up.ends_with(&format!("Page excerpt, line 1003.\n\n1003: {second}"))
+                );
+                assert!(!follow_up.contains("1002:"));
+                assert_eq!(messages[5]["content"], "Did it finish?");
+            }
+        },
+    );
+}
+
+#[test]
 #[ignore = "reviews a saved SSH Health log entry against a loopback provider"]
 fn native_health_log_analysis() {
     let state = tempfile::tempdir().unwrap();

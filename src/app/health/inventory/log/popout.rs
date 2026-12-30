@@ -363,7 +363,8 @@ struct Reader {
 }
 
 enum Edit {
-    Review(std::sync::Weak<()>),
+    Review(std::sync::Weak<()>, Option<review::Target>),
+    RefreshReview,
     Recall(u64, Box<Location>),
     Recalled(Arc<()>, Box<Location>, Result<Arrival, String>),
     ReviewStatus(std::sync::Weak<()>, &'static str),
@@ -708,8 +709,11 @@ impl Component for Reader {
             self.finish_recall(ticket, *location, result);
             return;
         }
-        if let Edit::Review(token) = edit {
-            self.review_entry(token, ctx);
+        if let Edit::Review(token, target) = edit {
+            self.review_entry(token, target, ctx);
+            return;
+        }
+        if matches!(edit, Edit::RefreshReview) {
             return;
         }
         if let Edit::Library(action) = edit {

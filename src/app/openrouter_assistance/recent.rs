@@ -276,6 +276,7 @@ impl PageState {
         self.watch_source = None;
         self.packet_source = None;
         self.cpu_source = None;
+        self.reader_slot.clear();
         self.log_source = None;
         self.output_source = None;
         self.scrollback = None;

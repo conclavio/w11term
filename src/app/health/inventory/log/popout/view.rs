@@ -191,7 +191,8 @@ impl Reader {
                 }),
         );
         if let Some(entry) = &self.detail {
-            return entry.view(&self.keys, self.reference, ctx);
+            let target = self.reviews.iter().find_map(|link| link.follow_up());
+            return entry.view(&self.keys, self.reference, target, ctx);
         }
         let context = self.page.context.is_some();
         let toggle =

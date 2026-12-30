@@ -5,6 +5,10 @@ use crate::input::ReaderBinding;
 use log_text::TimestampFormat;
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Weak};
 
+mod follow_up;
+pub(super) use follow_up::Slot;
+pub(in crate::app) use follow_up::Target;
+
 thread_local! {
     // UI callbacks are local to this thread. Only the opaque capture ID,
     // weak entry token and reviewed text travel through the message queue.
@@ -16,11 +20,16 @@ pub(in crate::app) struct Link {
     window: std::rc::Weak<ReaderBinding>,
     notify: Box<dyn Fn(Weak<()>, &'static str)>,
     recall: Box<dyn Fn(u64) -> bool>,
+    changed: Box<dyn Fn()>,
+    target: std::cell::Cell<Option<Target>>,
+    shared: RefCell<std::collections::BTreeSet<usize>>,
 }
 
 pub struct Request {
     view: u64,
     entry: Weak<()>,
+    number: usize,
+    target: Option<Target>,
     text: String,
 }
 
@@ -56,12 +65,16 @@ impl Link {
         window: Option<&Rc<ReaderBinding>>,
         notify: impl Fn(Weak<()>, &'static str) + 'static,
         recall: impl Fn(u64) -> bool + 'static,
+        changed: impl Fn() + 'static,
     ) -> Rc<Self> {
         let link = Rc::new(Self {
             view: log_text::next_view_id(),
             window: window.map(Rc::downgrade).unwrap_or_default(),
             notify: Box::new(notify),
             recall: Box::new(recall),
+            changed: Box::new(changed),
+            target: Default::default(),
+            shared: Default::default(),
         });
         LINKS.with_borrow_mut(|links| links.insert(link.view, Rc::downgrade(&link)));
         link
@@ -79,15 +92,17 @@ impl Link {
         &self,
         owner: &LocalSender<Message>,
         entry: Weak<()>,
+        target: Option<Target>,
         number: usize,
-        timestamps: TimestampFormat,
-        shortened: bool,
+        capture: (TimestampFormat, bool),
         original: &str,
     ) -> Result<(), &'static str> {
-        let text = excerpt(number, timestamps, shortened, original)?;
+        let text = excerpt(number, capture.0, capture.1, original)?;
         if owner.send(message(Action::ReaderEntry(Request {
             view: self.view,
             entry,
+            number,
+            target,
             text,
         }))) {
             Ok(())
@@ -163,7 +178,13 @@ impl TerminalApp {
     }
 
     pub(super) fn review_reader_entry(&mut self, request: Request, ctx: &ComponentContext<Self>) {
-        let Request { view, entry, text } = request;
+        let Request {
+            view,
+            entry,
+            number,
+            target,
+            text,
+        } = request;
         let Some(link) = Link::get(view).filter(|_| entry.upgrade().is_some()) else {
             return;
         };
@@ -174,7 +195,18 @@ impl TerminalApp {
             );
             return;
         }
-        self.review_log_entry_with_openrouter(view, None, text, ctx);
+        if let Some(target) = target {
+            if !self.attach_reader_entry(target, &link, number, text, ctx) {
+                (link.notify)(
+                    entry,
+                    "The follow-up changed or already has an attachment. Check the original window.",
+                );
+                return;
+            }
+        } else {
+            self.review_log_entry_with_openrouter(view, None, text, ctx);
+        }
+        link.shared.borrow_mut().insert(number);
         (link.notify)(
             entry,
             "Review the draft in the original window. Nothing has been sent.",
@@ -224,8 +256,8 @@ mod tests {
 
     #[test]
     fn detached_readers_are_independent_and_closed_captures_retire_their_routes() {
-        let first = Link::register(None, |_, _| {}, |_| true);
-        let second = Link::register(None, |_, _| {}, |_| false);
+        let first = Link::register(None, |_, _| {}, |_| true, || {});
+        let second = Link::register(None, |_, _| {}, |_| false, || {});
         let view = first.view;
         let mut page = PageState::default();
         page.task = Some(Task::LogEntry);

@@ -177,6 +177,21 @@ impl PageState {
     fn linked_log(&self, view: u64) -> bool {
         self.task == Some(Task::LogEntry) && self.log_source == Some(view)
     }
+
+    pub(super) fn stage_reader_entry(&mut self, text: &str, number: usize, repeated: bool) {
+        let mut log_entry = protect_overlap(text, self.reviewed_log_excerpts());
+        // A detached draft can lose both the numbered row and its header
+        // during manual editing. Never use the reader to undo that edit.
+        if repeated
+            && let Some((header, row)) = text.rsplit_once('\n')
+            && !self
+                .reviewed_log_excerpts()
+                .any(|part| part.split(['\r', '\n']).any(|line| line == row))
+        {
+            log_entry = format!("{header}\n{number}: [withheld here]");
+        }
+        self.stage_excerpt(Attachment::LogEntry { log_entry });
+    }
 }
 
 #[derive(Clone)]
