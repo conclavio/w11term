@@ -217,6 +217,28 @@ struct ProbeRows<'a> {
 }
 
 impl Comparison {
+    /// Session-local identity of a pair of validated reports. Hash the complete
+    /// deserialized captures, including observations outside the budget.
+    pub fn report_fingerprint(&self) -> serde_json::Result<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        struct Sink(Sha256);
+        impl Write for Sink {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.update(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut sink = Sink(Sha256::new());
+        serde_json::to_writer(
+            &mut sink,
+            &self.reports.each_ref().map(std::sync::Arc::as_ref),
+        )?;
+        Ok(sink.0.finalize().into())
+    }
+
     /// Evaluate one target without building the lists used by verdict navigation.
     pub fn observed_limit(&self, target: &Budget) -> Result<String, &'static str> {
         self.check(std::slice::from_ref(target)).limits[0].observed_limit()

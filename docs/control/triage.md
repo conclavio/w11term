@@ -444,7 +444,9 @@ Valid summaries produce a matrix and exit `0` even when collection failed. An am
 
 `check-linux-triage-batches` applies the same limits and settings files as `check-linux-triage` to every endpoint in either saved batch. Supply inline limit flags or a file from `save-linux-triage-budget-settings`. [Linux triage limits and settings](#collect-linux-performance-triage)
 
-In a saved batch comparison in Diagnostics, use **Batch budget actions → Check budgets…** and choose the settings JSON. The comparison shows the fleet verdict and the result for each endpoint. **Compare reports** still opens the original evidence for a host. Use **Batch budget actions → Save verdict…** to save the completed check as the same JSON report the CLI writes.
+In a saved batch comparison in Diagnostics, use **Batch budget actions → Check budgets…** and choose the settings JSON. The comparison shows the fleet verdict and the result for each endpoint. Use **Batch budget actions → Save verdict…** to save the completed check as the same JSON report the CLI writes.
+
+Choose **Compare reports** on a checked host to see all its limits, including the ones that passed. Inspect any measured limit to compare the original readings. The host view uses the limits from the fleet check even if the settings file has changed. If either report has changed, run **Check budgets…** again before opening that host. **Back to batch comparison** restores the original fleet verdict. Changes to limits in a host view apply only to that view.
 
 ```powershell
 & $ctl check-linux-triage-batches '.\before\summary.json' '.\after\summary.json' `
