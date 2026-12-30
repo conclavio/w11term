@@ -440,6 +440,15 @@ try {
             !(Find-Element 'Compare capture 3 with capture 4' $button)
     }
     Wait-ForHistoryText 'run history excludes the unrelated command and counts only the earlier success in the median' $runHistory
+    # The only successful baseline is capture 1. The shortcut should open
+    # that capture directly, even if the more recent failure took less time.
+    Click 'Compare with a successful run'
+    Wait-ForHistoryText 'the direct shortcut selects the one timed success' {
+        (Find-Element 'Command output differences') -and (Find-Element $selectedHeading) -and
+            (Find-Element "Removed line 1$($dot)healthy") -and (Find-Element 'Back to run history' $button)
+    }
+    Click 'Back to run history'
+    Wait-ForHistoryText 'Back from the successful run restores the table' $runHistory
     foreach ($run in @(
         @{ Capture = $previous.before; Output = 'flaky'; Back = 'Back to run history' },
         @{ Capture = $green.before; Output = 'healthy'; Back = 'Go back in active view' }

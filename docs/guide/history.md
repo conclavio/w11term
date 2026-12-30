@@ -66,6 +66,8 @@ Choose **Compare earlier runs → Run history…** to see the selected command a
 
 The bars show elapsed time from oldest to newest. A dot marks a missing duration. The median uses earlier, timed runs that exited successfully. Failures remain visible in the table. Select **Compare** on an earlier row to compare its output with the selected run. A run whose output was dropped still contributes its timing. Go back once to revisit the chart and again to restore your search, selection and pinned reference.
 
+Use **Compare with…** beside the median to jump to the closest, fastest or slowest earlier timed success. The menu shows the exact capture number. Ties go to the most recent run. If all three choices point to one capture, the button opens it directly. The comparison uses that run’s measured time and retained output. If its output was lost, the choice is unavailable. Scripts can [select the same reference](../control/commands.md#compare-retained-command-output).
+
 The **Elapsed** line compares the reference and selected run. It shows how much faster or slower the selected command was, even if both outputs match. Times come from the shell markers observed by w11term. A missing start marker leaves the elapsed time unavailable. Saved command comparisons and full difference reports include these times.
 
 Choose **Save both command outputs…** in the comparison toolbar to keep both sides in a `.w11diff` file. Reopen it with `w11term --open-file-comparison run.w11diff` after the sessions close. The archive contains the full output, including any sensitive text, and supports up to 256 KiB per side. For larger captures, use **Save full differences…** or save each output separately.

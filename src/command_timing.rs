@@ -39,7 +39,24 @@ pub struct RunBaseline {
     pub slowest_id: u64,
 }
 
+/// Which actual capture to use when comparing with earlier timed successes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RunChoice {
+    NearestMedian,
+    Fastest,
+    Slowest,
+}
+
 impl RunBaseline {
+    pub fn capture_id(self, choice: RunChoice) -> u64 {
+        match choice {
+            RunChoice::NearestMedian => self.nearest_id,
+            RunChoice::Fastest => self.fastest_id,
+            RunChoice::Slowest => self.slowest_id,
+        }
+    }
+
     pub fn from_earlier(
         samples: impl Iterator<Item = (u64, Option<i32>, Option<u64>)>,
     ) -> Option<Self> {
@@ -122,7 +139,9 @@ mod tests {
             .into_iter(),
         )
         .unwrap();
-        assert_eq!(odd.nearest_id, 1);
+        assert_eq!(odd.capture_id(RunChoice::NearestMedian), 1);
+        assert_eq!(odd.capture_id(RunChoice::Fastest), 2);
+        assert_eq!(odd.capture_id(RunChoice::Slowest), 3);
         assert_eq!(odd.twice_median_ms, 14);
         assert!(
             RunBaseline::from_earlier([(1, Some(2), Some(2)), (2, Some(0), None)].into_iter())

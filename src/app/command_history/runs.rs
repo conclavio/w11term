@@ -1,6 +1,6 @@
 //! Command timings through one selected capture, independent of list filters.
 use super::*;
-use w11term::command_timing::RunBaseline;
+use w11term::command_timing::{RunBaseline, RunChoice};
 
 impl HistoryPage {
     pub(super) fn current_runs(&self, token: &Arc<CommandLink>) -> bool {
@@ -66,6 +66,77 @@ fn columns([id, finished, status, elapsed, action]: [String; 5]) -> View {
         ))
 }
 
+// Keep the flyout stable across unrelated repaints. It records only the
+// capture IDs offered on this visit, never the command or output.
+#[derive(Clone)]
+struct RunMenu {
+    pane: u64,
+    visit: Arc<CommandLink>,
+    choices: [(String, u64, bool); 3],
+    sender: LocalSender<Message>,
+}
+
+impl PartialEq for RunMenu {
+    fn eq(&self, other: &Self) -> bool {
+        self.pane == other.pane
+            && Arc::ptr_eq(&self.visit, &other.visit)
+            && self.choices == other.choices
+    }
+}
+
+struct RunButton;
+
+impl Component for RunButton {
+    type Input = RunMenu;
+    type Message = ();
+
+    fn create(_: &Self::Input, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &Self::Input, _: &mut ViewContext<Self>) -> View {
+        let RunMenu {
+            pane,
+            visit,
+            choices,
+            sender,
+        } = input.clone();
+        let compare = move |id| {
+            Message::History(Action::InPane(
+                pane,
+                HistoryAction::Compare(CompareRequest::CompareRun(visit.clone(), id)),
+            ))
+        };
+        let button = Button::new().automation_name("Compare with a successful run");
+        let (_, id, readable) = choices[0];
+        if choices.iter().all(|choice| choice.1 == id) {
+            return button
+                .is_enabled(readable)
+                .on_click(sender.callback(move |_| compare(id)))
+                .content(format!("Compare with capture {id}"));
+        }
+        let items = choices
+            .iter()
+            .map(|(label, _, readable)| {
+                if *readable {
+                    MenuItem::item(label.clone(), label.clone())
+                } else {
+                    MenuItem::disabled(label.clone(), label.clone())
+                }
+            })
+            .collect::<Vec<_>>();
+        button.content("Compare with…").menu(Menu::new(
+            items,
+            sender.callback(move |label: String| {
+                let Some((_, id, true)) = choices.iter().find(|(name, _, _)| *name == label) else {
+                    return Message::ControlIdle;
+                };
+                compare(*id)
+            }),
+        ))
+    }
+}
+
 pub(super) fn view(
     app: &TerminalApp,
     pane: u64,
@@ -108,6 +179,37 @@ pub(super) fn view(
         .as_ref()
         .and_then(|frame| frame.command_run_baseline(**token));
     let summary = baseline(stats, current.timing.duration_ms);
+    let summary: View = if let Some(stats) = stats.filter(|_| current.output.is_ok()) {
+        let choices = [
+            ("Closest to median", RunChoice::NearestMedian),
+            ("Fastest", RunChoice::Fastest),
+            ("Slowest", RunChoice::Slowest),
+        ]
+        .map(|(label, choice)| {
+            let id = stats.capture_id(choice);
+            let readable = runs
+                .iter()
+                .any(|entry| entry.id == id && entry.output.is_ok());
+            let suffix = if readable { "" } else { " · No output" };
+            (format!("{label} · Capture {id}{suffix}"), id, readable)
+        });
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(8.)
+            .children((
+                line(summary).vertical_alignment(VerticalAlignment::Center),
+                Border::new()
+                    .grid_column(1)
+                    .content(View::component::<RunButton>(RunMenu {
+                        pane,
+                        visit: token.clone(),
+                        choices,
+                        sender: ctx.sender(),
+                    })),
+            ))
+    } else {
+        line(summary).into()
+    };
     let count = if runs.len() == 1 {
         "1 retained run".into()
     } else {
@@ -164,7 +266,7 @@ pub(super) fn view(
                     line(command_name(current)),
                     line(format!("{count} · Oldest to newest")),
                     chart,
-                    line(summary),
+                    summary,
                     Border::new().padding(8.).content(columns(
                         ["Capture", "Finished (local)", "Status", "Elapsed", ""].map(String::from),
                     )),

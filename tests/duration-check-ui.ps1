@@ -5,9 +5,11 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7"}}')
 $profiles = Join-Path $State 'profiles.json'
 $peer = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $gate = Join-Path $peer 'hold-shell-output'
+$laterGate = Join-Path $peer 'hold-shell-output-start'
 
 # Check the exact fields as well as values. The history query must omit command
 # text, working directories, output and any other identifying metadata.
@@ -46,7 +48,7 @@ function Assert-RunHistory($Selected, [array]$ExpectedRuns, [hashtable]$Baseline
             id = $entry.id
             finished_unix_ms = $entry.finished_unix_ms
             duration_ms = $entry.duration_ms
-            exit_code = 0
+            exit_code = $entry.exit_code
             output_available = $true
         }
     }
@@ -62,7 +64,7 @@ function Assert-RunError($Id, $Generation, [string]$Reason) {
     }
 }
 
-function Assert-DurationComparison([string[]]$Arguments, [int]$ExitCode, $Delta, $Limit, [string]$Outcome) {
+function Assert-DurationComparison([string[]]$Arguments, [int]$ExitCode, $Delta, $Limit, [string]$Outcome, $Reference) {
     if ($null -ne $Limit) { $Arguments += @('--max-duration-increase-ms', "$Limit") }
     $raw = & $Cli @Arguments
     $actualExit = $LASTEXITCODE
@@ -71,6 +73,10 @@ function Assert-DurationComparison([string[]]$Arguments, [int]$ExitCode, $Delta,
     }
     $reply = $raw | ConvertFrom-Json
     $result = $reply.result
+    if ($null -ne $Reference -and ($result.before.id -ne $Reference.id -or
+        $result.before.duration_ms -ne $Reference.duration_ms)) {
+        throw "Expected the measured time and ID of capture $($Reference.id)"
+    }
     if ($actualExit -ne $ExitCode -or !$reply.ok -or $result.matches -ne ($ExitCode -eq 0) -or
         !$result.output_matches -or !$result.exit_codes_match -or
         $result.PSObject.Properties.Name -notcontains 'duration_delta_ms' -or $result.duration_delta_ms -ne $Delta) {
@@ -132,6 +138,16 @@ try {
     $pair = Join-Path $State 'timed commands.w11diff'
     Assert-DurationComparison $previous 0 $delta
     Assert-DurationComparison $previous 0 $delta $delta 'passed'
+    $choices = 'nearest-median','fastest','slowest'
+    foreach ($choice in $choices) {
+        $against = $selected + @('--against-run',$choice)
+        Assert-DurationComparison $against 0 $delta $delta 'passed' $quick
+        Assert-DurationComparison $against 2 $delta ($delta - 1) 'exceeded' $quick
+        $missing = & $Cli @live $quick.id --against-run $choice | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 1 -or $missing.ok -or $missing.error -notmatch 'earlier timed successful run') {
+            throw "Expected $choice to reject a selection with no earlier timed success"
+        }
+    }
     Assert-DurationComparison ($previous + @('--save-comparison',$pair)) 2 $delta ($delta - 1) 'exceeded'
     $faster = $live + @("$($quick.id)",'--against-id',"$($slow.id)")
     Assert-DurationComparison $faster 0 (-$delta) 0 'passed'
@@ -153,7 +169,49 @@ try {
     Assert-DurationComparison $reference 0 $null
     Assert-DurationComparison $reference 1 $null $delta 'inconclusive'
     Assert-DurationComparison @('check-file-comparison',$missing) 1 $null $delta 'inconclusive'
+
+    # The earlier successes are equally far from the median. Prefer the newer
+    # success on a tie, skipping the more recent failure of the same command.
+    [IO.File]::Delete($laterGate)
+    $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15','timing-latest')
+    $latest, $failed = (Control @('list-commands','--pane',"$pane")).commands[0,1]
+    if ($latest.id -ne 5 -or $latest.exit_code -ne 0 -or $null -eq $latest.duration_ms -or
+        $failed.id -ne 4 -or $failed.exit_code -ne 9 -or $null -eq $failed.duration_ms) {
+        throw 'Expected a timed failure followed by a timed success'
+    }
+    $median = ($quick.duration_ms + $slow.duration_ms) / 2
+    Assert-RunHistory $latest @($quick, $slow, $failed, $latest) @{
+        count = 2
+        median_ms = $median
+        delta_ms = $latest.duration_ms - $median
+        nearest_id = $slow.id
+        fastest_id = $quick.id
+        slowest_id = $slow.id
+    }
+    foreach ($choice in $choices) {
+        $expected = if ($choice -eq 'fastest') { $quick } else { $slow }
+        $against = $live + @("$($latest.id)",'--against-run',$choice,'--require-match')
+        $actualDelta = $latest.duration_ms - $expected.duration_ms
+        Assert-DurationComparison $against 0 $actualDelta $null '' $expected
+    }
+
+    $button = [System.Windows.Automation.ControlType]::Button
+    Run-Palette 'Command history'
+    $null = Wait-Until 'command history' { (Find-Element 'Compare earlier runs' $button).Current.IsEnabled }
+    Invoke-NativeMenuAction 'Compare earlier runs' ('Run history' + [char]0x2026)
+    foreach ($name in 'Closest to median','Fastest','Slowest') {
+        $capture = if ($name -eq 'Fastest') { $quick.id } else { $slow.id }
+        $null = Wait-Until 'successful runs menu' { (Find-Element 'Compare with a successful run' $button).Current.IsEnabled }
+        Invoke-NativeMenuAction 'Compare with a successful run' ($name + ' ' + [char]0xb7 + ' Capture ' + $capture)
+        $null = Wait-Until "$name selects capture $capture" {
+            ((Get-NativeTextLabels) -like "Reference *Capture $capture *") -and
+                (Find-Element 'No output changes.') -and (Find-Element 'Back to run history' $button).Current.IsEnabled
+        }
+        Invoke-Button (Find-Element 'Back to run history' $button)
+    }
+    $null = Wait-Until 'run table restored' { (Find-Element 'Compare with a successful run' $button).Current.IsEnabled }
 } finally {
+    [IO.File]::Delete($laterGate)
     [IO.File]::Delete($gate)
     Close-FixtureApp $app
 }
