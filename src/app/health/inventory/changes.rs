@@ -33,6 +33,23 @@ enum Comparison {
     },
 }
 
+pub(super) fn reading_window(
+    before: DateTime<chrono::Utc>,
+    after: DateTime<chrono::Utc>,
+) -> Option<(LogRange, log::Anchors)> {
+    if after < before {
+        return None;
+    }
+    // The journal bounds include both displayed seconds. Keep the exact
+    // receipt times for local navigation, even within the same second.
+    let range = LogRange::new(
+        DateTime::from_timestamp(before.timestamp(), 0)?,
+        DateTime::from_timestamp(after.timestamp().checked_add(1)?, 0)?,
+    )
+    .ok()?;
+    Some((range, log::Anchors::Inspections { before, after }))
+}
+
 impl History {
     pub(super) fn record(&mut self, details: &Details) {
         self.ticket = Arc::new(());
@@ -103,23 +120,7 @@ impl History {
         }
         let (first, _) = self.comparison()?;
         let last = self.current.as_ref()?.at;
-        if last < first {
-            return None;
-        }
-        // Match the displayed seconds, including both endpoints, even for
-        // rapid refreshes. LogRange itself has an exclusive upper bound.
-        let range = LogRange::new(
-            DateTime::from_timestamp(first.timestamp(), 0)?,
-            DateTime::from_timestamp(last.timestamp().checked_add(1)?, 0)?,
-        )
-        .ok()?;
-        Some((
-            range,
-            log::Anchors::Inspections {
-                before: first.to_utc(),
-                after: last.to_utc(),
-            },
-        ))
+        reading_window(first.to_utc(), last.to_utc())
     }
 
     pub(super) fn heading(
@@ -155,15 +156,17 @@ impl History {
             .column_spacing(4.0)
             .children((
                 identity,
-                open_logs,
-                saved::comparison_button(
-                    label,
-                    glyph,
-                    true,
-                    ctx.callback(move |_| {
-                        message(Action::ToggleInspectionBaseline(ticket.clone()))
-                    }),
-                ),
+                Border::new().grid_column(1).content(open_logs),
+                Border::new()
+                    .grid_column(2)
+                    .content(saved::comparison_button(
+                        label,
+                        glyph,
+                        true,
+                        ctx.callback(move |_| {
+                            message(Action::ToggleInspectionBaseline(ticket.clone()))
+                        }),
+                    )),
             ))
     }
 

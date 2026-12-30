@@ -94,7 +94,11 @@ impl TerminalApp {
         if let Some(times) = self.interval_log_times() {
             return Some(Anchors::Samples(times));
         }
-        Some(self.health.inventory.as_ref()?.inspection_log()?.1)
+        let browser = self.health.inventory.as_ref()?;
+        browser
+            .inspection_log()
+            .map(|(_, anchors)| anchors)
+            .or_else(|| browser.service_list_anchors())
     }
 }
 

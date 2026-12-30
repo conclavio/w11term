@@ -734,7 +734,11 @@ async fn native_ssh_health_compares_service_inventories() {
     capture_process_fixture(root);
     fs::write(root.join("services-mode"), "ok").unwrap();
     fs::write(root.join("services-trace"), []).unwrap();
-    let initial = SERVICE_FILTER_FIXTURE.replace("end\n", "steady.service enabled enabled\nend\n");
+    fs::write(root.join("log-history-mode"), "presets").unwrap();
+    fs::write(root.join("log-history-trace"), []).unwrap();
+    let initial = SERVICE_FILTER_FIXTURE
+        .replace("a-once.service", "worker@demo.service")
+        .replace("end\n", "steady.service enabled enabled\nend\n");
     fs::write(root.join("services-output"), initial).unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
@@ -753,10 +757,12 @@ async fn native_ssh_health_compares_service_inventories() {
     .unwrap();
     drive_mixed_gui("ssh-health-service-changes-ui.ps1", &ssh, state.path());
     let requests = fs::read_to_string(root.join("services-trace")).unwrap();
-    // Initial list, new revision, rejected refresh, restored list. Filtering
-    // and changing the pin must stay local and never open a journal.
+    // Initial list, new revision, rejected refresh, restored list. Back from
+    // the bounded journal must not reread the inventory or load recent logs.
     assert_eq!(requests.lines().count(), 4, "{requests}");
     assert!(requests.lines().all(|line| line.starts_with("services ")));
+    let history = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    assert_eq!(history.lines().count(), 1, "{history}");
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
     server.abort();
 }

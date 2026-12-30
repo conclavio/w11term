@@ -1057,6 +1057,7 @@ pub enum Action {
     ServiceListing(Arc<()>, bool),
     ServiceStatus(Arc<()>, ServiceStatus),
     ServiceComparison(Arc<()>, Arc<()>, service_changes::Edit),
+    ServiceInterval(Arc<()>, Arc<()>, ServiceUnit),
     ServiceOrder(Arc<()>, ServiceOrder),
     HostJournal(Arc<()>, HostJournal),
     OpenTimers(Arc<()>),
@@ -1924,7 +1925,9 @@ impl Browser {
     }
 
     fn set_rows(&mut self, rows: Vec<Row>) {
-        if self.live_services() {
+        // Service actions can refresh the underlying inventory while its
+        // journal is still open. Keep the comparison on the same reading.
+        if self.kind == Kind::Systemd && self.interval_services.is_none() && !self.direct {
             self.service_diff.loaded(&rows);
         }
         self.rows = rows;
@@ -2448,6 +2451,17 @@ impl Browser {
         let Some((LogSource::Target(InventoryTarget::Service(unit), _), _)) = &self.selected else {
             return false;
         };
+        if self.comparison_ticket.is_some()
+            && self.return_browser.as_ref().is_some_and(|parent| {
+                parent
+                    .service_diff
+                    .missing
+                    .iter()
+                    .any(|row| row.target.id() == unit.name())
+            })
+        {
+            return true;
+        }
         self.return_browser
             .as_ref()
             .and_then(|parent| parent.inspection.as_ref())
@@ -3755,6 +3769,7 @@ impl Browser {
                     } else {
                         item
                     };
+                    let item = self.with_service_interval(item, row, &name, ctx);
                     KeyedView::new(row.target.id(), item)
                 }),
         );
@@ -4106,6 +4121,14 @@ impl TerminalApp {
                 && browser.can_open_inspection_logs()
                 && let Some(inspection) = &browser.inspection
                 && let Some(log) = inspection.event_log(choice, *scope)
+            {
+                self.open_log_from_inspection(log);
+            }
+            return;
+        }
+        if let Action::ServiceInterval(visit, ticket, unit) = &action {
+            if let Some(parent) = self.health.inventory.as_ref()
+                && let Some(log) = parent.service_interval(visit, ticket, unit)
             {
                 self.open_log_from_inspection(log);
             }

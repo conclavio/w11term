@@ -75,6 +75,15 @@ fn change(before: State<'_>, after: State<'_>) -> Option<String> {
 }
 
 impl Comparison {
+    fn window(&self, ticket: &Arc<()>) -> Option<(LogRange, log::Anchors)> {
+        let before = self.settings.pinned.as_ref()?.at;
+        let after = self.at?;
+        if !Arc::ptr_eq(ticket, &self.ticket) || after <= before {
+            return None;
+        }
+        changes::reading_window(before, after)
+    }
+
     pub(super) fn loaded(&mut self, rows: &[Row]) {
         self.at = Some(Utc::now());
         self.compare(rows);
@@ -137,6 +146,99 @@ impl Comparison {
 }
 
 impl Browser {
+    pub(super) fn with_service_interval(
+        &self,
+        item: View,
+        row: &Row,
+        name: &str,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let InventoryTarget::Service(unit) = &row.target else {
+            return item;
+        };
+        let diff = &self.service_diff;
+        if !self.live_services() || !unit.has_journal() || diff.window(&diff.ticket).is_none() {
+            return item;
+        }
+        let visit = self.visit.clone();
+        let ticket = diff.ticket.clone();
+        let unit = unit.clone();
+        let button = saved::comparison_button(
+            &format!("Journal between service lists for {name}"),
+            "\u{e8a5}",
+            !self.pending(),
+            ctx.callback(move |_| {
+                message(Action::ServiceInterval(
+                    visit.clone(),
+                    ticket.clone(),
+                    unit.clone(),
+                ))
+            }),
+        );
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(4.0)
+            .children((
+                item,
+                Border::new()
+                    .grid_column(1)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .content(button),
+            ))
+    }
+
+    pub(super) fn service_interval(
+        &self,
+        visit: &Arc<()>,
+        ticket: &Arc<()>,
+        unit: &ServiceUnit,
+    ) -> Option<Browser> {
+        if !self.live_services()
+            || self.pending()
+            || self.action_review.is_some()
+            || !Arc::ptr_eq(visit, &self.visit)
+            || !unit.has_journal()
+        {
+            return None;
+        }
+        let (range, _) = self.service_diff.window(ticket)?;
+        // Removed units are eligible for this read-only historical query only.
+        // Require the exact unit from the current page of the same comparison.
+        let target = InventoryTarget::Service(unit.clone());
+        if !self
+            .matches
+            .iter()
+            .skip(self.page * PAGE)
+            .take(PAGE)
+            .any(|&i| self.service_diff.display_row(&self.rows, i).target == target)
+        {
+            return None;
+        }
+        let mut log = Browser {
+            return_label: "Back to services",
+            start_range: Some(range),
+            comparison_ticket: Some(ticket.clone()),
+            direct: true,
+            ..Browser::new(Kind::Systemd)
+        };
+        log.select_target_log(target, unit.name().to_owned());
+        Some(log)
+    }
+
+    pub(super) fn service_list_anchors(&self) -> Option<log::Anchors> {
+        let original = if self.host_journal().is_some() {
+            self.return_browser.as_deref()?
+        } else {
+            self
+        };
+        let parent = original.return_browser.as_ref()?;
+        let (expected, anchors) = parent
+            .service_diff
+            .window(original.comparison_ticket.as_ref()?)?;
+        (self.history.loaded == Some(expected) && original.history.loaded == Some(expected))
+            .then_some(anchors)
+    }
+
     pub(super) fn live_services(&self) -> bool {
         self.section() == Some(Section::Services) && self.interval_services.is_none()
     }
@@ -191,6 +293,7 @@ impl Browser {
             let visit = self.visit.clone();
             let ticket = diff.ticket.clone();
             CheckBox::new()
+                .grid_column(1)
                 .automation_name("Changes only")
                 .is_checked(diff.settings.changes_only)
                 .is_enabled(!self.pending())
@@ -230,7 +333,7 @@ impl Browser {
             .children((
                 count.vertical_alignment(VerticalAlignment::Center),
                 toggle,
-                pin,
+                Border::new().grid_column(2).content(pin),
             ))
     }
 
@@ -393,6 +496,94 @@ mod tests {
         assert_eq!(next.matches, [0]);
         next.set_rows(vec![service("app.service", "enabled")]);
         assert!(next.matches.is_empty());
+    }
+
+    #[test]
+    fn refresh_behind_a_service_journal_updates_the_comparison_before_back() {
+        let mut prefs = Preferences::default();
+        let mut list = prefs.open(Kind::Systemd);
+        let name = "worker.service";
+        list.set_rows(vec![service(name, "disabled")]);
+        edit(&mut list, &mut prefs, Edit::Pin);
+        let ticket = list.service_diff.ticket.clone();
+        list.select_target_log(list.rows[0].target.clone(), name.into());
+        assert!(matches!(list.next_request(), Some(Request::Log(..))));
+        list.refresh_inventory_state(Kind::Systemd);
+        assert!(matches!(
+            list.next_request(),
+            Some(Request::Inventory(Kind::Systemd))
+        ));
+        list.set_rows(vec![service(name, "enabled")]);
+        list.return_to_listing();
+        edit(&mut list, &mut prefs, Edit::ChangesOnly(true));
+        assert!(!Arc::ptr_eq(&ticket, &list.service_diff.ticket));
+        assert_eq!(list.matches, [0]);
+        assert_eq!(
+            list.service_diff.note(&list.rows[0]),
+            Some("Previously disabled")
+        );
+    }
+
+    #[test]
+    fn service_journals_use_the_pinned_receipt_and_exact_current_unit() {
+        let mut prefs = Preferences::default();
+        let mut list = prefs.open(Kind::Systemd);
+        let unit = ServiceUnit::parse_instance("gone.service").unwrap();
+        let unknown = ServiceUnit::parse_instance("other.service").unwrap();
+        let before = DateTime::from_timestamp(1_800_000_000, 420_000_000).unwrap();
+        let after = DateTime::from_timestamp(1_800_000_040, 210_000_000).unwrap();
+        list.set_rows(vec![service(unit.name(), "enabled")]);
+        list.service_diff.at = Some(before);
+        edit(&mut list, &mut prefs, Edit::Pin);
+        let stale = list.service_diff.ticket.clone();
+        assert!(list.service_interval(&list.visit, &stale, &unit).is_none());
+        list.set_rows(vec![service("new.service", "static")]);
+        list.service_diff.at = Some(after);
+        let ticket = list.service_diff.ticket.clone();
+        assert!(list.service_interval(&list.visit, &stale, &unit).is_none());
+        assert!(
+            list.service_interval(&list.visit, &ticket, &unknown)
+                .is_none()
+        );
+        assert!(
+            list.service_interval(&Arc::new(()), &ticket, &unit)
+                .is_none()
+        );
+        let mut journal = list.service_interval(&list.visit, &ticket, &unit).unwrap();
+        list.filter_selection("unit:new.service".into());
+        assert!(list.service_interval(&list.visit, &ticket, &unit).is_none());
+        let Some(Request::Log(
+            LogSource::Target(InventoryTarget::Service(target), _),
+            Some(range),
+            None,
+        )) = journal.next_request()
+        else {
+            panic!("missing bounded service journal");
+        };
+        assert_eq!(target, unit);
+        let (from, until) = range.bounds();
+        assert_eq!(from.timestamp(), before.timestamp());
+        assert_eq!(until.timestamp(), after.timestamp() + 1);
+        journal.return_browser = Some(Box::new(list));
+        assert!(journal.service_list_anchors().is_none());
+        journal.history.loaded = Some(range);
+        let anchors = log::Anchors::Inspections { before, after };
+        assert!(journal.service_list_anchors() == Some(anchors));
+        assert!(journal.inspection_log().is_none());
+        let mut host = Browser::historical_host_journal(
+            HostJournal::System,
+            range,
+            "Back",
+            JournalFilter::default(),
+        );
+        host.history.loaded = Some(range);
+        host.return_browser = Some(Box::new(journal));
+        assert!(host.service_list_anchors() == Some(anchors));
+        host.history.loaded = LogRange::around_sample(before);
+        assert!(host.service_list_anchors().is_none());
+        let original = host.return_browser.as_mut().unwrap();
+        original.comparison_ticket = Some(Arc::new(()));
+        assert!(original.service_list_anchors().is_none());
     }
 
     #[test]

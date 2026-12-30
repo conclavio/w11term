@@ -15,6 +15,8 @@ Before a deployment, choose **Use service list as baseline** beside the count. T
 
 Each row shows changes to load, activity, substate or unit file state. **Start time changed** means both readings reported different start or activation timestamps. A missing timestamp does not count as a restart. The pin stays on this SSH connection across successful refreshes and sibling shells. A failed refresh leaves the previous result in place. **Clear service list baseline** returns to the current list.
 
+After a refresh, use **Journal between service lists** beside a service to read its journal for the comparison window. This works even for a unit that disappeared. **Find nearest log entry…** offers **Before** and **After** at the exact Windows receipt times. The query includes both boundary seconds. Adjust the range if the server clock differs. **Back to services** restores the filtered comparison.
+
 When you inspect a service from the list, switching to another shell on the same SSH connection keeps the loaded details and any dependency lists you followed. **Back to dependencies** restores the filter and page. **Back to services** reloads the list with your filters. A separate login starts with its own service list.
 
 If a recent journal exceeds the 256 KiB snapshot budget, the viewer keeps the newest complete lines that fit. The viewer and saved snapshots identify omitted lines, and search results keep their original line numbers.
