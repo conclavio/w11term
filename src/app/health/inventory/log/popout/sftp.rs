@@ -33,7 +33,7 @@ impl ReaderCapture {
         ctx: &ComponentContext<TerminalApp>,
     ) -> bool {
         self.reader_input(endpoint)
-            .is_some_and(|input| ctx.open_window(View::component::<Reader>(input)))
+            .is_some_and(|input| input.open(ctx))
     }
 }
 

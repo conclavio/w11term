@@ -383,8 +383,49 @@ try {
             (Find-ReaderItem 'Filter log snapshot').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'running'
         }
         Send-NavigationButton Forward -Target $readerWindow
-        $null = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+        $filtered = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
         if ((Read-DisplayedHealthLog $window) -cne $selected) { throw 'Library navigation affected the original viewer' }
+
+        Invoke-ReaderAction '6'
+        Invoke-ReaderAction 'Next part'
+        $tail = Wait-Until 'the reader is on the second part of the matching entry' {
+            $body = Read-DisplayedHealthLog $readerWindow
+            if ((Find-ReaderItem 'Part 2 of 2') -and $body -like '*needle at end of full entry*') { $body }
+        }
+        Invoke-ReaderAction ('Explain full log entry' + [char]0x2026)
+        # Only the original window may host the draft. Find-Element also searches sibling windows.
+        $preview = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::NameProperty, 'OpenRouter request preview')
+        $draft = Wait-Until 'an editable analysis draft in the original window' {
+            try {
+                $opener = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+                $field = $opener.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $preview)
+                $pattern = $null
+                if ($field -and $field.Current.IsEnabled -and
+                    $field.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern) -and
+                    !$pattern.Current.IsReadOnly -and $pattern.Current.Value) {
+                    $pattern.Current.Value -replace '\r\n?', [char]10
+                }
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+            }
+        }
+        $header, $evidence = $draft -split "`n`n", 2
+        if (!$header.StartsWith("Detached log snapshot`nSelected log line 6`n") -or
+            !$header.Contains('Page excerpt, line 6.') -or $evidence -cne "6: $longEntry") {
+            throw 'The draft did not contain exactly the complete numbered entry from both parts'
+        }
+        if ($header.Contains($State) -or $header -match 'offline-journal|test@example|System journal' -or
+            (Find-Element 'Send reviewed request') -or (Control @('list')).sessions.Count -ne 0) {
+            throw 'The detached review included private source details, skipped approval or opened a terminal'
+        }
+        $null = Wait-Until 'the review keeps the reader on the original part' {
+            (Find-ReaderItem 'Part 2 of 2') -and (Read-DisplayedHealthLog $readerWindow) -ceq $tail
+        }
+        Invoke-ReaderAction 'Back to log'
+        if ((Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6') -cne $filtered) {
+            throw 'Returning from the reviewed entry lost the original filtered page'
+        }
     } finally {
         $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     }

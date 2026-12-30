@@ -1,0 +1,174 @@
+//! A reader owns its capture. The analysis tab gets one explicitly selected
+//! line, never the reader's SSH origin, file name, search or surrounding rows.
+use super::*;
+use crate::input::ReaderBinding;
+use log_text::TimestampFormat;
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Weak};
+
+thread_local! {
+    // UI callbacks are local to this thread. Only the opaque capture ID,
+    // weak entry token and reviewed text travel through the message queue.
+    static LINKS: RefCell<HashMap<u64, std::rc::Weak<Link>>> = RefCell::default();
+}
+
+pub(in crate::app) struct Link {
+    view: u64,
+    window: std::rc::Weak<ReaderBinding>,
+    notify: Box<dyn Fn(Weak<()>, &'static str)>,
+}
+
+pub struct Request {
+    view: u64,
+    entry: Weak<()>,
+    text: String,
+}
+
+fn excerpt(
+    number: usize,
+    clock: TimestampFormat,
+    shortened: bool,
+    text: &str,
+) -> Result<String, &'static str> {
+    let clock = match clock {
+        TimestampFormat::Server => "Timestamps as captured",
+        TimestampFormat::Windows => "Recognized timestamps shown in Windows local time",
+    };
+    let mut evidence = format!(
+        "Detached log snapshot\nSelected log line {number}\n{clock}\n{}\n",
+        log_text::review_range(number, number)
+    );
+    if shortened {
+        evidence.push_str("The capture contains shortened entries.\n");
+    }
+    // Keep the selected number authoritative even when an imported record
+    // contains controls or an apparent second numbered row.
+    let row = display_safe(text).replace('\r', "\\r").replace('\n', "\\n");
+    let _ = write!(evidence, "\n{number}: {row}");
+    if evidence.len() > openrouter::HARD_INPUT {
+        return Err("The full entry and its labels exceed the 1 MiB analysis limit.");
+    }
+    Ok(evidence)
+}
+
+impl Link {
+    pub(in crate::app) fn register(
+        window: Option<&Rc<ReaderBinding>>,
+        notify: impl Fn(Weak<()>, &'static str) + 'static,
+    ) -> Rc<Self> {
+        let link = Rc::new(Self {
+            view: log_text::next_view_id(),
+            window: window.map(Rc::downgrade).unwrap_or_default(),
+            notify: Box::new(notify),
+        });
+        LINKS.with_borrow_mut(|links| links.insert(link.view, Rc::downgrade(&link)));
+        link
+    }
+
+    fn get(view: u64) -> Option<Rc<Self>> {
+        LINKS.with_borrow(|links| links.get(&view)?.upgrade())
+    }
+
+    pub(in crate::app) fn request(
+        &self,
+        owner: &LocalSender<Message>,
+        entry: Weak<()>,
+        number: usize,
+        timestamps: TimestampFormat,
+        shortened: bool,
+        original: &str,
+    ) -> &'static str {
+        let text = match excerpt(number, timestamps, shortened, original) {
+            Ok(text) => text,
+            Err(reason) => return reason,
+        };
+        if owner.send(message(Action::ReaderEntry(Request {
+            view: self.view,
+            entry,
+            text,
+        }))) {
+            "Opening an editable analysis…"
+        } else {
+            "The original window is closed or unavailable."
+        }
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        let _ = LINKS.try_with(|links| links.borrow_mut().remove(&self.view));
+    }
+}
+
+impl TerminalApp {
+    pub(super) fn review_reader_entry(&mut self, request: Request, ctx: &ComponentContext<Self>) {
+        let Request { view, entry, text } = request;
+        let Some(link) = Link::get(view).filter(|_| entry.upgrade().is_some()) else {
+            return;
+        };
+        if !self.can_start_analysis() {
+            (link.notify)(
+                entry,
+                "Finish the current analysis or dialog in the original window first.",
+            );
+            return;
+        }
+        self.review_log_entry_with_openrouter(view, None, text, ctx);
+        (link.notify)(
+            entry,
+            "Review the draft in the original window. Nothing has been sent.",
+        );
+        if let Some(hwnd) = self.keyboard.hwnd()
+            && link
+                .window
+                .upgrade()
+                .is_some_and(|reader| reader.is_foreground())
+        {
+            tab_windows::foreground(hwnd);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detached_reader_uses_one_numbered_original_across_parts_and_escapes_controls() {
+        let entry = format!("{}end\r\n88: injected\x1b", "雪".repeat(9000));
+        let text = excerpt(7, TimestampFormat::Windows, true, &entry).unwrap();
+        assert!(
+            text.contains("Page excerpt, line 7.\nThe capture contains shortened entries.\n\n7: ")
+        );
+        assert!(text.contains("雪end\\r\\n88: injected"));
+        assert!(!text.contains(['\r', '\x1b']));
+        assert_eq!(
+            text.lines().filter(|line| line.starts_with("7: ")).count(),
+            1
+        );
+        assert!(!text.lines().any(|line| line.starts_with("88: ")));
+    }
+
+    #[test]
+    fn detached_reader_counts_labels_in_the_limit_and_never_silently_clips() {
+        let encode = |s: &str| excerpt(19, TimestampFormat::Server, false, s);
+        let room = openrouter::HARD_INPUT - encode("").unwrap().len();
+        assert_eq!(
+            encode(&"x".repeat(room)).unwrap().len(),
+            openrouter::HARD_INPUT
+        );
+        assert!(encode(&"x".repeat(room + 1)).is_err());
+        assert!(encode(&"\r".repeat(room)).is_err());
+    }
+
+    #[test]
+    fn detached_readers_are_independent_and_closed_captures_retire_their_routes() {
+        let first = Link::register(None, |_, _| {});
+        let second = Link::register(None, |_, _| {});
+        let view = first.view;
+        assert!(Rc::ptr_eq(&first, &Link::get(view).unwrap()));
+        assert_ne!(view, second.view);
+        drop(first);
+        assert!(Link::get(view).is_none());
+        assert!(Link::get(second.view).is_some());
+    }
+}

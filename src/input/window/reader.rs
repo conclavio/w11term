@@ -37,6 +37,12 @@ impl ReaderBinding {
         self.enabled.set((back, forward));
     }
 
+    pub(crate) fn is_foreground(&self) -> bool {
+        self.hwnd.get().is_some_and(|hwnd| {
+            hwnd == unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }
+        })
+    }
+
     fn detach(&self) {
         if let Some(hwnd) = self.hwnd.take() {
             READERS.with_borrow_mut(|readers| readers.remove(&(hwnd.0 as usize)));

@@ -42,6 +42,7 @@ mod passage;
 mod performance;
 mod processes;
 mod provider;
+pub(super) mod reader;
 mod recent;
 mod redaction;
 mod reply_export;
@@ -118,6 +119,7 @@ pub enum Section {
 }
 
 pub enum Action {
+    ReaderEntry(reader::Request),
     Jump(TabId, Arc<()>, String),
     RevealEarlier(TabId, Arc<()>, Arc<()>),
     ShowReport(TabId, u64, usize),
@@ -1694,6 +1696,10 @@ impl TerminalApp {
     }
 
     pub(super) fn openrouter_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        if let Action::ReaderEntry(request) = action {
+            self.review_reader_entry(request, ctx);
+            return;
+        }
         if let Action::Scratchpad(id, edit) = action {
             self.scratchpad_action(id, edit, ctx);
             return;
@@ -1931,7 +1937,10 @@ impl TerminalApp {
                 self.triage_match(target, ctx);
                 return;
             }
-            Action::Suggestion(..) | Action::Find(..) | Action::Scratchpad(..) => unreachable!(),
+            Action::Suggestion(..)
+            | Action::Find(..)
+            | Action::Scratchpad(..)
+            | Action::ReaderEntry(_) => unreachable!(),
             Action::OpenSaved => {
                 self.show_openrouter(Task::Draft, Evidence::Saved, ctx);
                 return;
