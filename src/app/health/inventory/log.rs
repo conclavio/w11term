@@ -15,7 +15,7 @@ mod bookmarks;
 mod disk;
 mod export;
 mod interval;
-use crate::app::health::resource_history::saved_view::LogTimes;
+pub(super) use interval::Anchors;
 mod live_filter;
 mod navigation;
 mod occurrences;
@@ -1282,7 +1282,7 @@ impl Document {
         empty: &str,
         save_allowed: bool,
         live_tools: Option<&TerminalApp>,
-        times: Option<LogTimes>,
+        times: Option<Anchors>,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let dispatch = || {
@@ -1670,7 +1670,7 @@ impl Document {
             ctx.callback(move |_| jump_time(Action::GoToTime)),
         );
         let navigation = match times {
-            Some(times) => self.with_sample_times(navigation, times, ctx),
+            Some(times) => self.with_anchors(navigation, times, ctx),
             None => navigation,
         };
         body.push(KeyedView::new("log-time", navigation));
@@ -1686,7 +1686,7 @@ impl Document {
                 caption(&format!("Showing line {}", self.snapshot.first + line + 1)),
             ));
             if let Some(offset) = times
-                .and_then(|times| self.sample_offset(line, times))
+                .and_then(|times| self.anchor_offset(line, times))
                 .or_else(|| self.event_offset(line))
             {
                 body.push(KeyedView::new("log-sample-offset", caption(&offset)));

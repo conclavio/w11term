@@ -29,6 +29,8 @@ Before changing a service, select the pin beside its name (**Use inspection as b
 
 Use **Service journal between inspections** beside the pin to read the canonical unit’s journal across runs. The window includes the whole second of each reading on the Windows clock. A pin sets the start of the window until you clear it. **Back to service details** restores the comparison. If the Windows and server clocks differ, adjust the range in the viewer.
 
+In **Find nearest log entry…**, choose **Before** or **After** to jump to the entry closest to that reading. The offsets use the exact Windows receipt times, including fractions of a second. The same jumps work in **Other journals for this time window** while the original range is displayed. They search the downloaded log locally.
+
 Expand the changes and choose **Review comparison…** to draft a question about both readings. **Before** uses your pinned inspection or the previous successful one. **After** is the current inspection. The draft includes recognized states, exit data and resource counters. It excludes unit names, PIDs, paths, service messages and the journal. Review and edit the text before sending.
 
 **Return to comparison review** reopens edits for the same pair. After a reply, refresh and expand the new changes. **Review updated comparison** can attach the new pair to a follow-up or start a new comparison. Each send requires a separate review. Single-snapshot conversations stay separate.

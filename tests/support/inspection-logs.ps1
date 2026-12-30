@@ -28,13 +28,13 @@ function Test-InspectionLog([string]$Kind, [string]$Target) {
         $windowFlags = "--since=@$($from.ToUnixTimeSeconds()) --until=@$($last.ToUnixTimeSeconds()).999999 --unit='$Target'"
         [IO.File]::WriteAllText($modeFile, 'journal-windows')
         [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-windows'), $windowFlags)
-        [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-0'), "$start worker: $marker")
+        [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-0'), "$start worker: $marker`n${end}.999Z worker: latest entry")
     } else {
         $label = 'Container logs between inspections'
         $command = "LC_ALL=C docker container logs --timestamps --since=$start --until=$end.999999999Z -- $Target"
         [IO.File]::WriteAllText($modeFile, 'docker-windows')
         [IO.File]::WriteAllText((Join-Path $fixture 'log-history-docker-windows'), $command)
-        [IO.File]::WriteAllText((Join-Path $fixture 'log-history-docker-0-stdout'), "$start $marker")
+        [IO.File]::WriteAllText((Join-Path $fixture 'log-history-docker-0-stdout'), "$start $marker`n${end}.999Z latest entry")
         [IO.File]::WriteAllText((Join-Path $fixture 'log-history-docker-0-stderr'), '')
     }
     Click $label
@@ -46,6 +46,18 @@ function Test-InspectionLog([string]$Kind, [string]$Target) {
         $log = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)
         $log -and ([string](Read-NativeDocumentText $log)).Contains($marker) -and
             (Find-Element $span.Caption) -and (Find-Element $back $button)
+    }
+    $nearest = 'Find nearest log entry' + [char]0x2026
+    foreach ($side in 'After','Before') {
+        $time = if ($side -eq 'Before') { $from } else { $last }
+        $line = if ($side -eq 'Before') { 1 } else { 2 }
+        $choice = "$side$dot" + $time.ToString('yyyy-MM-dd HH:mm:ss zzz', $culture)
+        Invoke-Button (Get-ScrollableMenuAction $nearest $choice -VisibleItem)
+        $null = Wait-Until "local seek to the $side inspection in $Kind logs" {
+            # For two readings within one second either entry may be nearest.
+            (($last -eq $from) -or (Find-Element "Showing line $line")) -and
+                (Get-NativeTextLabels | Where-Object { $_ -like '*first reading*second reading*' })
+        }
     }
     if ([IO.File]::ReadAllLines($traceFile).Length -ne 1) { throw 'Expected one bounded log request' }
     Click $back

@@ -1,14 +1,101 @@
 //! Local jumps within an SSH Health interval capture.
 use super::*;
+use crate::app::health::resource_history::saved_view::LogTimes;
 use w11term::ssh::health::log_snapshot::text::leading_timestamp;
 
 const NEAREST: &str = "Find nearest log entry…";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app::health::inventory) enum Anchors {
+    Samples(LogTimes),
+    Inspections {
+        before: DateTime<Utc>,
+        after: DateTime<Utc>,
+    },
+}
+
+impl Anchors {
+    fn choices(self) -> Vec<(String, DateTime<Utc>)> {
+        let choice = |label, instant: DateTime<Utc>, format: &str| {
+            let local = instant.with_timezone(&chrono::Local);
+            (format!("{label} · {}", local.format(format)), instant)
+        };
+        match self {
+            Self::Samples(times) => {
+                const FORMAT: &str = "%Y-%m-%d %H:%M:%S%.f %:z";
+                let mut choices = vec![choice("Selected sample", times.selected, FORMAT)];
+                if let Some(baseline) = times.baseline {
+                    choices.push(choice("Pinned baseline", baseline, FORMAT));
+                }
+                choices
+            }
+            Self::Inspections { before, after } => {
+                // Match the comparison labels, but seek to the exact receipt times.
+                const FORMAT: &str = "%Y-%m-%d %H:%M:%S %:z";
+                vec![
+                    choice("Before", before, FORMAT),
+                    choice("After", after, FORMAT),
+                ]
+            }
+        }
+    }
+
+    fn offset(self, event: DateTime<Utc>) -> String {
+        match self {
+            Self::Samples(times) => {
+                let mut label = distance(event - times.selected, "sample");
+                if let Some(baseline) = times.baseline {
+                    label.push_str(" · ");
+                    label.push_str(&distance(event - baseline, "baseline"));
+                }
+                label
+            }
+            Self::Inspections { before, after } => format!(
+                "{} · {}",
+                distance(event - before, "first reading"),
+                distance(event - after, "second reading")
+            ),
+        }
+    }
+}
+
+impl Browser {
+    pub(in crate::app::health::inventory) fn inspection_log(
+        &self,
+    ) -> Option<(&inspection::Inspection, Anchors)> {
+        // Only the original bounded log and its single related journal can
+        // refer to the pair. A failed edit still displays the loaded bounds.
+        let range = self.history.loaded?;
+        let original = if self.host_journal().is_some() {
+            self.return_browser.as_deref()?
+        } else {
+            self
+        };
+        let ticket = original.comparison_ticket.as_ref()?;
+        let inspection = original.return_browser.as_ref()?.inspection.as_ref()?;
+        let (expected, anchors) = inspection.changes.log_window(ticket)?;
+        (range == expected && original.history.loaded == Some(expected))
+            .then_some((inspection, anchors))
+    }
+}
+
+impl TerminalApp {
+    pub(in crate::app::health::inventory) fn log_anchors(&self) -> Option<Anchors> {
+        if self.health.saved.is_some() || self.health.sftp_review.is_some() {
+            return None;
+        }
+        if let Some(times) = self.interval_log_times() {
+            return Some(Anchors::Samples(times));
+        }
+        Some(self.health.inventory.as_ref()?.inspection_log()?.1)
+    }
+}
+
 impl Document {
-    pub(super) fn with_sample_times(
+    pub(super) fn with_anchors(
         &self,
         navigation: View,
-        times: LogTimes,
+        times: Anchors,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         Grid::new()
@@ -35,14 +122,9 @@ impl Document {
         Some(distance(time - at, "event"))
     }
 
-    pub(super) fn sample_offset(&self, line: usize, times: LogTimes) -> Option<String> {
+    pub(super) fn anchor_offset(&self, line: usize, times: Anchors) -> Option<String> {
         let event = leading_timestamp(self.line(line)?.as_bytes())?.to_utc();
-        let mut label = distance(event - times.selected, "sample");
-        if let Some(baseline) = times.baseline {
-            label.push_str(" · ");
-            label.push_str(&distance(event - baseline, "baseline"));
-        }
-        Some(label)
+        Some(times.offset(event))
     }
 }
 
@@ -69,7 +151,7 @@ fn distance(delta: chrono::TimeDelta, anchor: &str) -> String {
 
 #[derive(Clone)]
 struct Input {
-    times: LogTimes,
+    times: Anchors,
     visit: Arc<()>,
     enabled: bool,
     sender: LocalSender<Message>,
@@ -95,16 +177,7 @@ impl Component for TimeMenu {
 
     fn view(&self, input: &Input, _: &mut ViewContext<Self>) -> View {
         let visit = input.visit.clone();
-        let choice = |label, instant: DateTime<Utc>| {
-            let local = instant
-                .with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M:%S%.f %:z");
-            (format!("{label} · {local}"), instant)
-        };
-        let mut choices = vec![choice("Selected sample", input.times.selected)];
-        if let Some(baseline) = input.times.baseline {
-            choices.push(choice("Pinned baseline", baseline));
-        }
+        let choices = input.times.choices();
         let items: Vec<_> = choices
             .iter()
             .enumerate()
@@ -136,6 +209,21 @@ impl Component for TimeMenu {
 mod tests {
     use super::*;
     use chrono::TimeDelta;
+
+    #[test]
+    fn same_second_inspections_seek_and_measure_from_distinct_instants() {
+        let before = DateTime::UNIX_EPOCH + TimeDelta::milliseconds(150);
+        let after = before + TimeDelta::milliseconds(600);
+        let anchors = Anchors::Inspections { before, after };
+        let choices = anchors.choices();
+        assert_eq!(choices.len(), 2);
+        assert_ne!(choices[0].0, choices[1].0);
+        assert_eq!((choices[0].1, choices[1].1), (before, after));
+        assert_eq!(
+            anchors.offset(before + TimeDelta::milliseconds(80)),
+            "80 ms after first reading · 520 ms before second reading"
+        );
+    }
 
     #[test]
     fn offsets_keep_direction_and_subsecond_differences() {

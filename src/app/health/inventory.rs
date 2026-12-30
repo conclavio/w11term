@@ -1546,6 +1546,7 @@ pub(super) struct Browser {
     resume_follow_on_load: bool,
     deferred_follow: Option<Arc<()>>,
     start_range: Option<LogRange>,
+    comparison_ticket: Option<Arc<()>>,
     start_event: Option<chrono::DateTime<chrono::Utc>>,
     start_boot: Option<JournalBootId>,
     interval_services: Option<IntervalServices>,
@@ -1752,6 +1753,7 @@ impl Browser {
             resume_follow_on_load: false,
             deferred_follow: None,
             start_range: None,
+            comparison_ticket: None,
             start_event: None,
             start_boot: None,
             interval_services: None,
@@ -3063,7 +3065,7 @@ impl Browser {
                     empty,
                     can_save,
                     Some(app),
-                    app.interval_log_times(),
+                    app.log_anchors(),
                     ctx,
                 ));
             }
