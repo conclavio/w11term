@@ -1,6 +1,7 @@
 use super::{
     CommandLink, Event, GroupTranscriptLine, PendingSshAttempt, SavedDownload, SshAttemptOutcome,
 };
+use serde::Deserialize;
 use std::{
     collections::VecDeque,
     fmt,
@@ -233,6 +234,15 @@ impl Inbox {
         let mut exit_code = None;
         let (category, message) = match event.kind.as_str() {
             "bell" => (NoticeCategory::Bell, "Bell".to_owned()),
+            "ssh-health-spike" => {
+                let Ok(spike) = super::HealthSpike::deserialize(&event.data) else {
+                    return;
+                };
+                (
+                    NoticeCategory::Ssh,
+                    format!("SSH Health paused · {}", spike.description()),
+                )
+            }
             "ssh-log-match" => {
                 let Some(line) = event.data["line"].as_u64().filter(|&n| n != 0) else {
                     return;
@@ -377,6 +387,7 @@ impl Inbox {
                         | "pane-match"
                         | "pane-program"
                         | "ssh-process-match"
+                        | "ssh-health-spike"
                         | "ssh-log-match"
                         | "ssh-docker-activity-match",
                     ) => Effect::FlashTaskbar,

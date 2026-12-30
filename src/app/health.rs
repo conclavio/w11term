@@ -231,6 +231,11 @@ pub enum Action {
     Resize(u64, width::Action),
 }
 
+enum SampleMatch {
+    Processes(usize),
+    Spike(spike::Hit),
+}
+
 struct Pending {
     source: Connection,
     ticket: Arc<()>,
@@ -792,7 +797,7 @@ impl Panel {
         result: Result<Box<Snapshot>, String>,
         pending: Pending,
         ctx: &ComponentContext<TerminalApp>,
-    ) -> Option<(Connection, usize)> {
+    ) -> Option<(Connection, SampleMatch)> {
         let connection = self.connection?;
         let mut matched = None;
         let now = Instant::now();
@@ -840,14 +845,17 @@ impl Panel {
                 }) {
                     self.disk_history = None;
                 }
-                if self.section() == Some(Section::Overview) && self.spike.observe(&reading) {
+                if self.section() == Some(Section::Overview)
+                    && let Some(hit) = self.spike.observe(&reading)
+                {
+                    matched = Some((connection, SampleMatch::Spike(hit)));
                     self.set_sampling_paused(true);
                 }
                 self.reading = Some(reading);
                 if let Some(browser) = &mut self.processes {
                     browser.replace(self.reading.as_ref());
                     if let Some(count) = browser.hold_match() {
-                        matched = Some((connection, count));
+                        matched = Some((connection, SampleMatch::Processes(count)));
                         self.set_sampling_paused(true);
                     }
                 }
@@ -1786,14 +1794,19 @@ impl TerminalApp {
                     .is_some_and(|pending| Arc::ptr_eq(&pending.ticket, &ticket)) =>
             {
                 let pending = self.health.pending.take().unwrap();
-                if let Some((source, count)) = self.health.finish(result, pending, ctx)
+                if let Some((source, matched)) = self.health.finish(result, pending, ctx)
                     && let Some(session) = self.triage_session()
                     && session.pane_id == source.pane
                     && session.health_connection_generation() == Some(source.generation)
                 {
-                    session
-                        .events
-                        .record_process_match(source.generation, count);
+                    match matched {
+                        SampleMatch::Processes(count) => session
+                            .events
+                            .record_process_match(source.generation, count),
+                        SampleMatch::Spike(hit) => {
+                            session.events.record_health_spike(source.generation, hit)
+                        }
+                    }
                 }
             }
             _ => {}

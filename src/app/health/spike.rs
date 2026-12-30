@@ -1,4 +1,5 @@
 use super::*;
+pub(super) use w11term::events::HealthSpike as Hit;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Metric {
@@ -62,7 +63,7 @@ impl Rule {
             Metric::Oom => {
                 let before = reading.previous_snapshot.as_ref()?;
                 let kills = reading.snapshot.oom_kill_delta(before)?;
-                return (kills > 0).then_some(Hit::Oom(kills));
+                return (kills > 0).then_some(Hit::Oom { count: kills });
             }
         };
         self.percentage(percentage, None)
@@ -77,11 +78,19 @@ impl Rule {
     }
 
     fn percentage(self, percentage: Option<u8>, core: Option<u32>) -> Option<Hit> {
-        let value = percentage?;
-        (value >= self.limit).then_some(Hit::Percent {
-            rule: self,
-            value,
-            core,
+        let limit = self.limit;
+        let percent = percentage.filter(|&value| value >= limit)?;
+        Some(match self.metric {
+            Metric::Cpu => Hit::Cpu { percent, limit },
+            Metric::Core => Hit::Core {
+                core: core?,
+                percent,
+                limit,
+            },
+            Metric::Ram => Hit::Ram { percent, limit },
+            Metric::Swap => Hit::Swap { percent, limit },
+            Metric::Root => Hit::Root { percent, limit },
+            Metric::Oom => return None,
         })
     }
 }
@@ -95,30 +104,6 @@ impl Reading {
             .find(|item| item.path.is_root())
             .and_then(|item| item.space.as_ref())
             .and_then(|space| space.used_percent())
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Hit {
-    Percent {
-        rule: Rule,
-        value: u8,
-        core: Option<u32>,
-    },
-    Oom(u64),
-}
-
-impl Hit {
-    fn description(self) -> String {
-        match self {
-            Self::Percent { rule, value, core } => {
-                let name =
-                    core.map_or_else(|| rule.metric.label().to_owned(), |id| format!("CPU {id}"));
-                format!("{name} {value}% · Limit {}%", rule.limit)
-            }
-            Self::Oom(1) => "1 new OOM kill".into(),
-            Self::Oom(n) => format!("{n} new OOM kills"),
-        }
     }
 }
 
@@ -172,15 +157,13 @@ impl Watch {
         }
     }
 
-    pub(super) fn observe(&mut self, reading: &Reading) -> bool {
-        if let Self::Waiting(rule) = self
-            && let Some(hit) = rule.check(reading)
-        {
-            *self = Self::Held(hit);
-            true
-        } else {
-            false
-        }
+    pub(super) fn observe(&mut self, reading: &Reading) -> Option<Hit> {
+        let Self::Waiting(rule) = self else {
+            return None;
+        };
+        let hit = rule.check(reading)?;
+        *self = Self::Held(hit);
+        Some(hit)
     }
 }
 
@@ -339,7 +322,7 @@ mod tests {
         watch.edit(Edit::Cancel);
         watch.edit(Edit::Arm);
         assert!(matches!(watch, Watch::Off));
-        watch = Watch::Held(Hit::Oom(1));
+        watch = Watch::Held(Hit::Oom { count: 1 });
         watch.cancel_wait();
         assert!(matches!(watch, Watch::Held(_)));
         watch.release();

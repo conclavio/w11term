@@ -22,6 +22,7 @@ struct Measurements {
     sampling: live_sampling::Schedule,
     reading: Option<Box<Reading>>,
     paused_list: Option<Box<process_list::Browser>>,
+    spike: Option<spike::Hit>,
     network: Option<network::InterfaceId>,
     disk: Option<disk::Device>,
     lists: inventory::Preferences,
@@ -40,9 +41,9 @@ impl Connections {
             if !connected(watch) {
                 return false;
             }
-            // A match or review is explicitly paused. Only show that older
-            // reading alongside its frozen list, never as a fresh sample.
-            if state.paused_list.is_none() && !state.history.fresh_at(now) {
+            // Keep a frozen reading only alongside its paused list or spike.
+            if state.paused_list.is_none() && state.spike.is_none() && !state.history.fresh_at(now)
+            {
                 state.reading = None;
             }
             true
@@ -98,8 +99,8 @@ impl Panel {
     ) {
         // Remove the destination before evicting anything, so switching to
         // the oldest of four connected hosts still restores its history.
-        self.spike = Default::default();
         let mut saved = self.recent.take(transport);
+        let previous_watch = mem::take(&mut self.spike);
         if let Some(watch) = self.recent.active.take()
             && connected(&watch)
             && Some(watch.borrow().id) == self.transport
@@ -109,6 +110,12 @@ impl Panel {
                 _ => self.take_paused_list(),
             };
             let previous = Measurements {
+                spike: match previous_watch {
+                    spike::Watch::Held(hit) if self.sampling.paused() && paused_list.is_none() => {
+                        Some(hit)
+                    }
+                    _ => None,
+                },
                 paused_list,
                 history: mem::take(&mut self.history),
                 sampling: mem::take(&mut self.sampling),
@@ -132,13 +139,22 @@ impl Panel {
         let paused_list = saved.paused_list.take().filter(|_| {
             self.processes.is_some() && self.inventory.is_none() && connection.is_some()
         });
-        if paused_list.is_none() && !saved.history.fresh_at(Instant::now()) {
+        let spike = saved.spike.filter(|_| {
+            self.section() == Some(Section::Overview)
+                && connection.is_some()
+                && saved.reading.is_some()
+        });
+        let held = paused_list.is_some() || spike.is_some();
+        if !held && !saved.history.fresh_at(Instant::now()) {
             saved.reading = None;
         }
         self.reading = saved.reading.map(|reading| *reading);
         self.history = saved.history;
         self.sampling = saved.sampling;
-        if paused_list.is_none() {
+        if let Some(hit) = spike {
+            self.spike = spike::Watch::Held(hit);
+        }
+        if !held {
             self.sampling.resume();
         }
         self.network_history = saved.network;

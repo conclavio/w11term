@@ -61,7 +61,9 @@ On the live **Overview**, open **SSH Health options → Pause on health spike…
 
 You can also watch total CPU, RAM, swap or root filesystem usage. The limits use the same whole percentages as the display. **New OOM kill** checks for an increase in the Linux counter on the same boot. Missing measurements and old peaks in history cannot trigger a watch. It uses regular Health samples, including manual refreshes, and can miss a spike between samples.
 
-Keep the overview open. **Cancel health watch**, pausing manually, leaving the overview or changing SSH connections cancels a pending watch. Shells sharing the same connection keep it. A hit runs once. Inspect **Last sampled** for the preceding two minutes, or choose **Resume SSH Health sampling** to collect new readings.
+Keep the overview open. **Cancel health watch**, pausing manually, leaving the overview or changing SSH connections cancels a pending watch. Shells sharing the same connection keep it. A hit runs once and sends an [Attention alert](alerts.md). Inspect **Last sampled** for the preceding two minutes, or choose **Resume SSH Health sampling** to collect new readings.
+
+After a hit, you can switch to PowerShell or another host. Leave **Overview** selected and choose the alert to return to the frozen reading on the original connection. Health keeps up to three inactive connections. Closing Health, disconnecting, resuming or refreshing releases the captured result. The alert remains in the inbox.
 
 ## Resize SSH Health
 

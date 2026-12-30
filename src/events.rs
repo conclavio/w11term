@@ -18,6 +18,7 @@ pub mod activity;
 mod dotfile_sync;
 mod group_command;
 mod group_transcript;
+mod health_spike;
 mod inbox;
 mod kitty_notification;
 mod output_watch;
@@ -36,6 +37,7 @@ pub use group_transcript::{
     GroupTranscriptLine, GroupTranscriptOutput, GroupTranscriptRecording, GroupTranscriptSnapshot,
     GroupTranscriptStream, GroupWriteReceipt,
 };
+pub use health_spike::HealthSpike;
 pub(crate) use inbox::display_field;
 pub use inbox::{
     Inbox, InboxWake, Notice, NoticeCategory, NoticeSource, NoticeTarget, SshLoginResult,

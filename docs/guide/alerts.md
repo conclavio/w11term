@@ -8,6 +8,8 @@
 
 ## Find and manage alerts
 
+When [a Health spike watch](health.md#pause-on-a-spike) pauses the overview, the SSH alert identifies the measured value and limit, the busiest core for a per-core watch, or the number of new OOM kills. Choose the alert to return to its pane. The reader keeps the paused sample while the connection remains in the overview’s recent history.
+
 If you choose **Pause on next process match** in [SSH Health](processes.md#find-linux-processes), the inbox gets one SSH alert when a new reading matches. Select it to acknowledge the alert and return to the source pane. The captured rows stay available while Health retains that result. Resuming sampling leaves the alert in the inbox and releases the paused rows.
 
 Use **Pause on next matching Docker event** while [following Docker or Compose activity](docker.md#container-details-and-activity). SSH Health pauses at the first new match and sends one SSH alert. The alert omits the event and filter text.
