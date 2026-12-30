@@ -80,6 +80,13 @@ impl Browser {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn inspection_log_times(&self) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+        let Anchors::Inspections { before, after } = self.log_anchors()? else {
+            return None;
+        };
+        Some((before, after))
+    }
+
     pub(in crate::app::health::inventory) fn log_anchors(&self) -> Option<Anchors> {
         if self.health.saved.is_some() || self.health.sftp_review.is_some() {
             return None;

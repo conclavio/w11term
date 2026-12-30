@@ -21,6 +21,7 @@ async fn native_service_snapshot_follow_up_rechecks_the_inspected_unit() {
     let gate = dir.to_owned();
     let service = std::thread::spawn(move || {
         let mut previous = Vec::new();
+        let date = regex::Regex::new(r"\d{4}-\d{2}-\d{2}").unwrap();
         for (index, reply) in [
             "Initial service received",
             "Service comparison received",
@@ -111,7 +112,11 @@ async fn native_service_snapshot_follow_up_rechecks_the_inspected_unit() {
                 assert_eq!(messages[6]["content"], "Updated pair received");
                 let attachment = messages[7]["content"].as_str().unwrap();
                 assert!(attachment.contains("Health log 1 · Systemd unit journal"));
-                assert!(attachment.contains("inspection interval entry"));
+                assert!(attachment.contains("Before and After Windows receipt times"));
+                assert!(attachment.contains("1: [Before ") && attachment.contains(", After "));
+                assert!(attachment.contains("[redacted]: inspection interval entry"));
+                assert!(!attachment.contains("worker"));
+                assert!(!date.is_match(attachment));
                 assert!(attachment.contains("[log:K:N]"));
                 assert!(!attachment.contains("latest entry"));
                 assert_eq!(
