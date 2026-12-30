@@ -689,7 +689,7 @@ pub(super) struct PageState {
     loaded: bool,
     task: Option<Task>,
     source_tab: Option<TabId>,
-    inspection_origin: Option<(u64, u64)>,
+    inspection_review: Option<(clipboard_paste::Origin, std::sync::Weak<str>)>,
     prefs: Preferences,
     web_model: Option<Box<provider::WebModel>>,
     default_provider: Arc<Option<openrouter::webui::Startup>>,
@@ -1182,26 +1182,51 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn existing_snapshot_review(
+        &self,
+        origin: clipboard_paste::Origin,
+        snapshot: &Arc<str>,
+    ) -> Option<(TabId, u64)> {
+        self.tabs.entries().iter().find_map(|tab| {
+            let Page::OpenRouter(page) = &tab.value.page else {
+                return None;
+            };
+            let (owner, reading) = page.inspection_review.as_ref()?;
+            (*owner == origin && Arc::ptr_eq(&reading.upgrade()?, snapshot))
+                .then_some((tab.id, page.sequence))
+        })
+    }
+
     pub(super) fn review_health_snapshot(
         &mut self,
         origin: clipboard_paste::Origin,
         task: Task,
-        text: String,
+        snapshot: &Arc<str>,
+        resume: Option<(TabId, u64)>,
         ctx: &ComponentContext<Self>,
     ) {
-        if self.review_detached_text(task, text, ctx)
+        if !self.can_start_analysis() || self.existing_snapshot_review(origin, snapshot) != resume {
+            return;
+        }
+        if let Some((id, _)) = resume {
+            self.tabs.select(id);
+            self.sync_selection(ctx);
+            self.activate(ctx);
+            self.preserve_health_for_capture(health::Capture::Inspection(id));
+        } else if self.review_detached_text(task, snapshot.to_string(), ctx)
             && let Some(id) = self.tabs.active_id()
             && let Some(page) = self.openrouter_page(id)
         {
             // A local Back destination only. Keep the analysis detached from the shell.
-            page.inspection_origin = Some((origin.pane, origin.connection));
+            page.inspection_review = Some((origin, Arc::downgrade(snapshot)));
             self.preserve_health_for_capture(health::Capture::Inspection(id));
         }
     }
 
     pub(super) fn live_inspection_return(&self, id: TabId, pane: u64, generation: u64) -> bool {
         matches!(self.tabs.get(id).map(|t| &t.page),
-            Some(Page::OpenRouter(page)) if page.inspection_origin == Some((pane, generation)))
+            Some(Page::OpenRouter(page)) if page.inspection_review.as_ref().is_some_and(|(origin, reading)|
+                (origin.pane, origin.connection) == (pane, generation) && reading.upgrade().is_some()))
             && self.history_log_session(pane, generation).is_some()
     }
 

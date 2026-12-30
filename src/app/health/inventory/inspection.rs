@@ -13,6 +13,9 @@ pub(super) struct Inspection {
     pub visit: Arc<()>,
     requested: bool,
     details: Option<Details>,
+    // The allocation identifies this exact reading, even when a later refresh
+    // returns the same values. It never holds edits made in the analysis tab.
+    snapshot: std::sync::OnceLock<Option<Arc<str>>>,
     error: Option<String>,
     usage: container_details::Usage,
     view: Section,
@@ -49,6 +52,7 @@ impl Inspection {
             visit: Arc::new(()),
             requested: true,
             details: None,
+            snapshot: Default::default(),
             error: None,
             usage: container_details::Usage::default(),
             view: Section::Details,
@@ -315,21 +319,27 @@ impl Inspection {
         Some(details)
     }
 
-    pub(super) fn analysis_snapshot(&self) -> Option<(InventoryTarget, String)> {
+    pub(super) fn analysis_snapshot(&self) -> Option<(InventoryTarget, Arc<str>)> {
         if self.showing_details()
             && let Some((id, details)) = self.current_container()
         {
-            let mut text = details.analysis_excerpt()?;
-            if let Some(sample) = self.usage.paused_excerpt() {
-                text.push_str("\n\n");
-                text.push_str(&sample);
-            }
-            return Some((InventoryTarget::Container(id.clone()), text));
+            let text = self.snapshot.get_or_init(|| {
+                let mut text = details.analysis_excerpt()?;
+                if let Some(sample) = self.usage.paused_excerpt() {
+                    text.push_str("\n\n");
+                    text.push_str(&sample);
+                }
+                Some(text.into())
+            });
+            return Some((InventoryTarget::Container(id.clone()), text.clone()?));
         }
         let service = self.current_service()?;
+        let text = self
+            .snapshot
+            .get_or_init(|| service.analysis_excerpt().map(Arc::from));
         Some((
             InventoryTarget::Service(service.unit.clone()),
-            service.analysis_excerpt()?,
+            text.clone()?,
         ))
     }
 
@@ -345,7 +355,7 @@ impl Inspection {
             return View::empty();
         };
         let visit = self.visit.clone();
-        let expected: Arc<str> = text.into();
+        let resume = app.existing_snapshot_review(origin, &text);
         let (name, hint) = match &target {
             InventoryTarget::Service(_) => (
                 "Review service snapshot with OpenRouter…",
@@ -356,17 +366,27 @@ impl Inspection {
                 "Review Docker state and limits · Pause live usage to include the last reading",
             ),
         };
+        let (name, glyph, hint) = if resume.is_some() {
+            (
+                "Return to snapshot review",
+                "\u{e8a7}",
+                "Reopen the draft or conversation for this reading",
+            )
+        } else {
+            (name, "\u{e8f2}", hint)
+        };
         title_tools::button(name)
             .is_enabled(enabled && app.can_start_analysis())
             .on_click(ctx.callback(move |_| {
-                message(Action::ReviewSnapshot(
-                    visit.clone(),
+                message(Action::ReviewSnapshot {
+                    visit: visit.clone(),
                     origin,
-                    target.clone(),
-                    expected.clone(),
-                ))
+                    target: target.clone(),
+                    expected: text.clone(),
+                    resume,
+                })
             }))
-            .content(FontIcon::new().glyph("\u{e8f2}"))
+            .content(FontIcon::new().glyph(glyph))
             .tooltip_with(title_tools::below(hint))
     }
 
@@ -772,6 +792,7 @@ impl Inspection {
     }
 
     pub fn monitor_usage(&mut self, enabled: bool) {
+        self.snapshot.take();
         self.usage.monitor(enabled);
     }
 
@@ -800,6 +821,9 @@ impl Inspection {
     }
 
     pub fn finish(&mut self, request: &Request, result: Result<Data, String>) {
+        if matches!(request, Request::Inspect(_) | Request::ContainerUsage(_)) {
+            self.snapshot.take();
+        }
         match (request, result) {
             (Request::Inspect(_), Ok(Data::Details(details))) => {
                 self.details = Some(details);

@@ -78,6 +78,15 @@ try {
     $null = Wait-Until 'Back from a snapshot restores the same inspection' {
         (Find-Element $canonical) -and (Find-Element $checks $button).Current.IsEnabled
     }
+    Click 'Return to snapshot review'
+    if ((Read-AnalysisField 'OpenRouter request preview') -cne 'Edited service snapshot') {
+        throw 'Returning to the same service snapshot overwrote the draft'
+    }
+    Click 'Go back in active view'
+    Wait-Focus $first
+    $null = Wait-Until 'the inspection still has a return path after the second Back' {
+        (Find-Element $canonical) -and (Find-Element 'Return to snapshot review' $button)
+    }
     if (@(Read-LiveLogTrace $services).Count -ne $before) {
         throw 'Reviewing an existing snapshot repeated the service lookup'
     }
@@ -115,6 +124,9 @@ try {
     Wait-Focus $first
     $null = Wait-Until 'Back restores the service inspection' {
         (Find-Element $canonical) -and (Find-Element $checks $button).Current.IsEnabled
+    }
+    if (Find-Element 'Return to snapshot review' $button) {
+        throw 'The old snapshot still points to the analysis tab after a scratchpad replaced it'
     }
     if (@(Read-LiveLogTrace $services).Count -ne $before) {
         throw 'Opening or canceling a service check repeated the service lookup'

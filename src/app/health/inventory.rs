@@ -1053,7 +1053,13 @@ pub enum Action {
     OpenTimers(Arc<()>),
     OpenServiceTimers(Arc<()>),
     ReviewChecks(Arc<()>, clipboard_paste::Origin, CheckSubject),
-    ReviewSnapshot(Arc<()>, clipboard_paste::Origin, InventoryTarget, Arc<str>),
+    ReviewSnapshot {
+        visit: Arc<()>,
+        origin: clipboard_paste::Origin,
+        target: InventoryTarget,
+        expected: Arc<str>,
+        resume: Option<(TabId, u64)>,
+    },
     OpenTimerUnitJournal(Arc<()>),
     TimerList(Arc<()>, timers::Action),
     TimerCalendar(Arc<()>, timers::CalendarAction),
@@ -4081,7 +4087,14 @@ impl TerminalApp {
         {
             return self.open_timer_journal(&visit, &timer, unit, trigger);
         }
-        if let Action::ReviewSnapshot(visit, origin, target, expected) = &action {
+        if let Action::ReviewSnapshot {
+            visit,
+            origin,
+            target,
+            expected,
+            resume,
+        } = &action
+        {
             // A refresh can replace the inspected measurements within the same visit.
             if self.inspection_checks_origin() == Some(*origin)
                 && let Some((current, text)) = self
@@ -4093,14 +4106,14 @@ impl TerminalApp {
                     .filter(|inspection| Arc::ptr_eq(&inspection.visit, visit))
                     .and_then(inspection::Inspection::analysis_snapshot)
                 && current == *target
-                && text == expected.as_ref()
+                && Arc::ptr_eq(&text, expected)
             {
                 use w11term::openrouter::Task;
                 let task = match target {
                     InventoryTarget::Service(_) => Task::ServiceSnapshot,
                     InventoryTarget::Container(_) => Task::ContainerSnapshot,
                 };
-                self.review_health_snapshot(*origin, task, text, ctx);
+                self.review_health_snapshot(*origin, task, &text, *resume, ctx);
             }
             return;
         }
