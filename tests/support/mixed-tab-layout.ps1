@@ -146,6 +146,16 @@ function Wait-Zoom([int]$PowerShellPane, [int]$SshPane) {
         $local.active -and $local.visible -and $local.cols -gt $sourceShell.cols -and $ssh -and !$ssh.visible
     }
 }
+function Wait-MixedSplit {
+    Wait-Until 'asymmetric SSH and PowerShell split' {
+        $rows = @(Sessions)
+        $a = $rows | Where-Object label -eq 'palette-ssh'
+        $b = $rows | Where-Object label -eq 'Palette PowerShell'
+        if ($rows.Count -eq 2 -and $a.visible -and $b.active -and $a.tab_id -eq $b.tab_id -and
+            $a.rows -eq $b.rows -and $b.cols -gt $a.cols -and
+            [Math]::Abs($a.cols / ($a.cols + $b.cols) - 0.375) -lt 0.03) { $rows }
+    }
+}
 function Wait-Split([int]$PowerShellPane, [int]$SshPane) {
     $null = Wait-Until 'both split panes to take the exact original cell boxes' {
         $all = @(Sessions)

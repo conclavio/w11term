@@ -2958,7 +2958,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "'logs matches a literal substring. 'logs' matches a whole word.",
                 "^ops matches the start of a name. :2222$ matches the SSH port.",
                 "!scratch excludes a term. build | logs matches either term.",
-                "Combine a pane name with a tab title, profile or SSH address.",
+                "Search by name, profile, SSH address or last folder. Shift+Enter reopens there.",
             ],
         ),
         Search::RecentAddresses => (
@@ -2998,7 +2998,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "'oper matches a literal substring. 'build' matches a whole word.",
                 r"^oper matches the start of a name. ^tab\ 1$ matches the former position.",
                 "!scratch excludes a term. operations | build matches either term.",
-                "Combine a name with a profile or SSH address. :2222$ matches the SSH port.",
+                "Search by name, profile, SSH address or last folder. Shift+Enter restores folders.",
             ],
         ),
         Search::PaneLayouts => (
@@ -4404,6 +4404,28 @@ pub(super) fn view(
                     item.map_or(Message::ControlIdle, Message::PickerReopenSeparately)
                 }))
                 .content(format!("{label}  Ctrl+Enter"));
+            let (paths, ready) = item
+                .and_then(|selected| app.closed_folders(selected))
+                .unwrap_or_default();
+            let folder_label = if mode == Search::ClosedPanes {
+                "Reopen in last folder"
+            } else {
+                "Reopen in last folders"
+            };
+            let caption = paths.join("  •  ");
+            let instruction = if ready {
+                format!("{folder_label} · Shift+Enter")
+            } else {
+                "Each shell needs a folder report before it closes.".to_owned()
+            };
+            let hint = format!("{instruction}\n{}", paths.join("\n"));
+            let restore = title_tools::button(folder_label)
+                .is_enabled(ready)
+                .on_click(ctx.callback(move |_| {
+                    item.map_or(Message::ControlIdle, Message::PickerReopenInFolders)
+                }))
+                .content(FontIcon::new().glyph("\u{e8b7}"))
+                .tooltip_with(title_tools::below(hint.clone()));
             let forget = title_tools::button("Remove from history")
                 .is_enabled(item.is_some())
                 .on_click(ctx.callback(move |_| {
@@ -4416,10 +4438,21 @@ pub(super) fn view(
                             "Remove from history · Ctrl+Shift+Delete",
                         )),
                 );
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(6.0)
-                .children((reopen, forget))
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::STAR])
+                .column_spacing(8.0)
+                .children((
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(6.0)
+                        .children((reopen, restore, forget)),
+                    TextBlock::new()
+                        .grid_column(1)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .text_trimming(TextTrimming::CharacterEllipsis)
+                        .text(caption)
+                        .tooltip_with(title_tools::below(hint)),
+                ))
         } else {
             View::empty()
         };

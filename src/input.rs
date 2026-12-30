@@ -477,6 +477,7 @@ pub enum Shortcut {
     PickerResumeFile,
     PickerFolderShell(Option<Axis>),
     PickerReopenSeparately,
+    PickerReopenInFolders,
     PickerForgetClosedItem,
     PickerCancel,
     PickerHistoryOption(HistoryPickerOption),
@@ -2561,6 +2562,9 @@ impl State {
                     (PickerStage::ClosedHistory, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerReopenSeparately
                     }
+                    (PickerStage::ClosedHistory, 0x0d) if modifiers() == KeyModifiers::SHIFT => {
+                        Shortcut::PickerReopenInFolders
+                    }
                     (PickerStage::ClosedHistory, 0x2e)
                         if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
                     {
@@ -4374,8 +4378,13 @@ mod tests {
     }
 
     #[test]
-    fn closed_history_ctrl_enter_reopens_separately_and_suppresses_held_enter() {
+    fn closed_history_modified_enter_suppresses_held_enter() {
         assert_picker_ctrl_enter(PickerStage::ClosedHistory, Shortcut::PickerReopenSeparately);
+        assert_picker_modified_enter(
+            PickerStage::ClosedHistory,
+            VK_SHIFT.0,
+            Shortcut::PickerReopenInFolders,
+        );
     }
 
     #[test]

@@ -7614,6 +7614,26 @@ async fn native_duplicate_tab_layout_starts_independent_ssh_and_powershell() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "duplicates a zoomed SSH and PowerShell tab only when both live folders are available"]
 async fn native_duplicate_tab_layout_in_current_folders() {
+    check_mixed_shell_folders(
+        "duplicate-tab-folders-ui.ps1",
+        b"source-before/copy-live/source-after/",
+        &["/srv/Pilot's Work"],
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reopens a closed SSH pane and a mixed tab in their last folders, retrying a missing local folder"]
+async fn native_reopen_closed_tab_and_pane_in_last_folders() {
+    check_mixed_shell_folders(
+        "reopen-last-folders-ui.ps1",
+        b"before-close/pane-restored/tab-restored/",
+        &["/srv/Pilot's Work", "/srv/Pilot's 100%2F;#雪"],
+    )
+    .await;
+}
+
+async fn check_mixed_shell_folders(script: &str, expected_input: &[u8], folders: &[&str]) {
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, channels, server) =
         fixture_counting_accepts(false, 4, accepted.clone()).await
@@ -7636,22 +7656,28 @@ async fn native_duplicate_tab_layout_in_current_folders() {
     let exec = remote.path().join("workspace-exec.bin");
     fs::write(&input, []).unwrap();
     fs::write(&exec, []).unwrap();
-    drive_gui("duplicate-tab-folders-ui.ps1", state.path());
-    assert_eq!(accepted.load(Ordering::Relaxed), 2, "SSH logins");
-    assert_eq!(channels.load(Ordering::Relaxed), 2, "SSH shell channels");
-    let expected =
-        w11term::workspace::SshStartup::new(&ssh, "/srv/Pilot's Work".into(), String::new())
-            .unwrap()
-            .exec_request();
-    assert_eq!(fs::read_to_string(exec).unwrap(), expected);
+    drive_gui(script, state.path());
+    let logins = 1 + folders.len();
+    assert_eq!(accepted.load(Ordering::Relaxed), logins, "SSH logins");
     assert_eq!(
-        fs::read(input).unwrap(),
-        b"source-before/copy-live/source-after/"
+        channels.load(Ordering::Relaxed),
+        logins,
+        "SSH shell channels"
     );
+    let expected: String = folders
+        .iter()
+        .map(|&folder| {
+            w11term::workspace::SshStartup::new(&ssh, folder.into(), String::new())
+                .unwrap()
+                .exec_request()
+        })
+        .collect();
+    assert_eq!(fs::read_to_string(exec).unwrap(), expected);
+    assert_eq!(fs::read(input).unwrap(), expected_input);
     assert_eq!(
         serde_json::from_slice::<Value>(&fs::read(profiles).unwrap()).unwrap(),
         catalog,
-        "duplicating in current folders changed a saved profile"
+        "opening in reported folders changed a saved profile"
     );
     server.abort();
 }

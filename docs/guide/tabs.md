@@ -176,7 +176,11 @@ To pick an older pane, run **Recently closed panes…** from the command palette
 
 Choose **Reopen in new tab** or press **Ctrl+Enter** to give the selected pane its own tab and leave the current splits alone. A **New tab** marker in the results means the original split is unavailable, so plain **Enter** will also open a new tab.
 
-In either **Recently closed panes…** or **Recently closed tabs…**, select an entry and choose **Remove from history** (trash icon) or press **Ctrl+Shift+Delete**. This removes just that entry from the window's reopen history. Live shells, saved profiles and workspaces stay unchanged. Plain **Delete** still edits the search text.
+In either history, search for part of a folder path and check the selected entry’s folder preview. Hover over the preview to see each pane. Choose the folder icon or press **Shift+Enter** to reopen in the last folders reported before closing. This starts fresh shells and requires a usable folder report from every pane. Plain **Enter** keeps the original launch settings.
+
+If a Windows folder is missing, the entry stays in history so you can retry. SSH and WSL check their folders during startup. SSH launches with an explicit directory skip login-time dotfile and tool sync.
+
+Folder reports stay in this window’s in-memory history. In either **Recently closed panes…** or **Recently closed tabs…**, select an entry and choose **Remove from history** (trash icon) or press **Ctrl+Shift+Delete**. This removes just that entry from the window's reopen history. Live shells, saved profiles and workspaces stay unchanged. Plain **Delete** still edits the search text.
 
 ## Move tabs and arrange panes
 
