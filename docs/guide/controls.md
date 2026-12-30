@@ -20,7 +20,7 @@
 | Drag / double-click / triple-click | Select text / a word / a line; selection is copied automatically |
 | Alt+drag | Rectangular selection |
 | Right-click | Paste; with auto-copy disabled, copy an existing selection first |
-| Ctrl+V / Ctrl+Shift+V / Shift+Insert | Normal paste, using negotiated bracketed-paste mode |
+| Ctrl+V (by default) / Ctrl+Shift+V / Shift+Insert | Normal paste, using negotiated bracketed-paste mode |
 | Ctrl+Alt+V / Clipboard → Paste raw | UTF-8 clipboard bytes, without bracket markers, trimming, newline conversion, or key encoding |
 | Ctrl+Shift+A | Select all retained text in the focused pane |
 | Ctrl+Shift+C / Ctrl+Insert | Copy the selection as plain Unicode text |
@@ -91,6 +91,8 @@ If another action uses the key, the editor names it as you type. For example, **
 | Close focused pane | Ctrl+Alt+Shift+W |
 
 ## Clipboard and selection
+
+Turn on **Settings → Send Ctrl+V to the terminal** (`interaction.sendCtrlVToTerminal`) to use **Ctrl+V** in a terminal program, for example to enter visual block mode in Vim. The setting applies immediately to terminal panes. **Ctrl+Shift+V** and **Shift+Insert** still paste normally, and **Ctrl+Alt+V** still pastes raw text. In copy mode **Ctrl+V** still selects a rectangle. Windows text fields keep their usual paste shortcut.
 
 Open **Tab menu → Clipboard** for **Paste**, **Paste as one line…**, **Paste raw**, **Copy selection**, and **Select all terminal text**. Press **Ctrl+Shift+A** to select the focused pane’s retained text, including lines above the viewport. Press **Ctrl+Shift+C** to copy it as plain text, or **Esc** to cancel. Selecting leaves the clipboard untouched even when copy-on-select is on. In a full-screen application using the alternate screen, the selection covers that application’s text. For output larger than the 1 MiB clipboard limit, use **Pane layout → Save scrollback as text…**.
 

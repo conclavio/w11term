@@ -1520,6 +1520,16 @@ impl TerminalApp {
                 row.id = CommandId::BroadcastTyping(action.clone());
             }
             if let CommandId::Shortcut(shortcut @ (Shortcut::Paste | Shortcut::PasteRaw)) = row.id {
+                if shortcut == Shortcut::Paste
+                    && self
+                        .appearance
+                        .read()
+                        .unwrap()
+                        .interaction
+                        .send_ctrl_v_to_terminal
+                {
+                    row.chord = "Ctrl+Shift+V".into();
+                }
                 row.id = CommandId::Clipboard(
                     origin,
                     clipboard_paste::Mode::standard(shortcut == Shortcut::PasteRaw),

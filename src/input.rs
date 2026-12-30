@@ -3102,7 +3102,15 @@ impl State {
                 {
                     return false;
                 }
-                let local = if mods.contains(KeyModifiers::CTRL | KeyModifiers::ALT)
+                // Once the terminal owns V, changing modifiers while it repeats
+                // must never turn the held key into a clipboard read.
+                let terminal_v = vk == 0x56
+                    && (self.pressed.contains_key(&slot)
+                        || (self.preferences.send_ctrl_v_to_terminal
+                            && (mods == KeyModifiers::CTRL || message.lParam.0 & (1 << 30) != 0)));
+                let local = if terminal_v {
+                    None
+                } else if mods.contains(KeyModifiers::CTRL | KeyModifiers::ALT)
                     && vk == 0x56
                     && unsafe { GetKeyState(VK_RMENU.0 as i32) >= 0 }
                 {
@@ -5222,6 +5230,111 @@ mod tests {
         assert_eq!(
             *actions.borrow(),
             [Shortcut::MoveTabLeft, Shortcut::MoveTabRight]
+        );
+        assert!(input.try_recv().is_err());
+    }
+
+    #[test]
+    fn ctrl_v_uses_the_negotiated_keyboard_only_when_enabled_in_a_terminal() {
+        use w11term::terminal::{self, TransportInput};
+        let _keys = unmodified_keyboard();
+        let _scope = WindowScope::default().enter();
+        let lab = Session::start(Source::Demo);
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let observed = actions.clone();
+        let mut state = State {
+            target: Some(Target {
+                sender,
+                frames: lab.frames.clone(),
+            }),
+            ..State::new(move |action| observed.borrow_mut().push(action))
+        };
+        let modifiers = |keys: &[VIRTUAL_KEY]| {
+            let mut keyboard = [0; 256];
+            for key in keys {
+                keyboard[key.0 as usize] = 0x80;
+            }
+            unsafe { SetKeyboardState(&keyboard).unwrap() };
+        };
+        let v = |message, repeat| find_key(message, 0x56, 0x2f, repeat);
+        modifiers(&[VK_CONTROL]);
+        assert!(state.handle(&v(WM_KEYDOWN, false)));
+        assert!(state.handle(&v(WM_KEYUP, false)));
+        assert_eq!(actions.take(), [Shortcut::Paste]);
+        state.preferences.send_ctrl_v_to_terminal = true;
+        state.search = true;
+        assert!(!state.handle(&v(WM_KEYDOWN, false)));
+        assert!(!state.handle(&v(WM_KEYUP, false)));
+        state.search = false;
+        state.read_only = Some(std::rc::Rc::new(std::cell::Cell::new(true)));
+        assert!(state.handle(&v(WM_KEYDOWN, false)));
+        assert!(state.handle(&v(WM_KEYUP, false)));
+        state.read_only = None;
+        assert!(actions.borrow().is_empty());
+        assert!(input.try_recv().is_err());
+
+        for (flags, expected) in [(0, &b"\x16"[..]), (3, &b"\x1b[118;5u"[..])] {
+            let (writer, mut output) = mpsc::unbounded_channel();
+            let mut term = terminal::create(Default::default(), writer.clone());
+            if flags != 0 {
+                term.advance_bytes(format!("\x1b[>{flags}u"));
+            }
+            assert!(state.handle(&v(WM_KEYDOWN, false)));
+            let Command::DetailedKey {
+                key,
+                details,
+                modifiers: mods,
+                down,
+                repeat,
+            } = input.try_recv().unwrap()
+            else {
+                panic!("expected terminal key");
+            };
+            assert!(down && !repeat);
+            terminal::send_key_event_detailed(
+                &mut term, &writer, key, mods, down, repeat, &details,
+            )
+            .unwrap();
+            assert!(
+                matches!(output.try_recv(), Ok(TransportInput::Data(bytes)) if bytes == expected)
+            );
+            modifiers(&[VK_CONTROL, VK_SHIFT]);
+            assert!(state.handle(&v(WM_KEYDOWN, true)));
+            assert!(matches!(
+                input.try_recv(),
+                Ok(Command::DetailedKey {
+                    down: true,
+                    repeat: true,
+                    ..
+                })
+            ));
+            modifiers(&[VK_CONTROL]);
+            assert!(state.handle(&v(WM_KEYUP, false)));
+            assert!(matches!(
+                input.try_recv(),
+                Ok(Command::DetailedKey { down: false, .. })
+            ));
+            assert_eq!(actions.take(), [Shortcut::ClearSelection]);
+        }
+        for (keys, vk, scan, expected) in [
+            (&[VK_CONTROL, VK_SHIFT][..], 0x56, 0x2f, Shortcut::Paste),
+            (&[VK_CONTROL, VK_MENU][..], 0x56, 0x2f, Shortcut::PasteRaw),
+            (&[VK_SHIFT][..], 0x2d, 0x52, Shortcut::Paste),
+        ] {
+            modifiers(keys);
+            for message in [WM_KEYDOWN, WM_KEYUP] {
+                assert!(state.handle(&find_key(message, vk, scan, false)));
+            }
+            assert_eq!(actions.take(), [expected]);
+        }
+        modifiers(&[VK_CONTROL]);
+        state.local_mode = Some(LocalMode::Copy);
+        assert!(state.handle(&v(WM_KEYDOWN, false)));
+        assert!(state.handle(&v(WM_KEYUP, false)));
+        assert_eq!(
+            actions.take(),
+            [Shortcut::CopyKey(w11term::copy_mode::CopyKey::Block)]
         );
         assert!(input.try_recv().is_err());
     }
