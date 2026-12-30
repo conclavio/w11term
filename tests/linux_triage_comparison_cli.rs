@@ -736,8 +736,12 @@ fn triage_batch_selected_report_pair_exports_and_reopens_without_its_inputs() {
     assert_eq!(text.stdout, direct_text.stdout);
 
     let saved_name = "selected report pair.w11triage";
+    let settings = save_budget_settings(path, &["--max-cpu-busy-increase-pp", "31.99"]);
+    assert!(settings.status.success(), "{settings:?}");
+    fs::write(path.join("limits.json"), settings.stdout).unwrap();
     let export = [
         selected.as_slice(),
+        &["--settings-file", "limits.json"],
         &["--format", "bundle", "--output-file", saved_name],
     ]
     .concat();
@@ -750,6 +754,12 @@ fn triage_batch_selected_report_pair_exports_and_reopens_without_its_inputs() {
     for folder in ["batch before", "batch after"] {
         fs::rename(path.join(folder), path.join(format!("moved {folder}"))).unwrap();
     }
+    fs::remove_file(path.join("limits.json")).unwrap();
+    let verdict = cli(path)
+        .args(["check-linux-triage", saved_name])
+        .output()
+        .unwrap();
+    assert_eq!(verdict.status.code(), Some(2), "{verdict:?}");
     let reopened = cli(path)
         .args(["compare-linux-triage", saved_name])
         .output()
@@ -933,6 +943,195 @@ fn comparison_bundle_reopens_without_sources_and_keeps_the_saved_scope() {
     assert!(
         String::from_utf8_lossy(&rejected.stderr).contains("Validating the After triage report")
     );
+}
+
+#[test]
+fn triage_bundle_rechecks_embedded_limits_and_only_reexports_them_on_request() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    reports(path, fixture(true));
+    let flags = [
+        "--max-cpu-busy-increase-pp",
+        "31.99",
+        "--max-io-latency-increase-ms",
+        "sda=0.15",
+    ];
+    let expected = checked(path, &flags, 2);
+    let settings = save_budget_settings(path, &flags);
+    assert!(settings.status.success(), "{settings:?}");
+    let policy = "private settings.json";
+    fs::write(path.join(policy), &settings.stdout).unwrap();
+    let name = "pair.w11triage";
+    let saved = compare(
+        path,
+        &[
+            "--format",
+            "bundle",
+            "--settings-file",
+            policy,
+            "--scope",
+            "disks",
+            "--query",
+            "busy",
+            "--output-file",
+            name,
+        ],
+    );
+    assert!(saved.status.success(), "{saved:?}");
+    let bytes = fs::read(path.join(name)).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains(policy));
+    let mut contents: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(contents["version"], 1);
+    assert_eq!(
+        contents["budget_settings"],
+        serde_json::from_slice::<Value>(&settings.stdout).unwrap()
+    );
+    assert!(contents.get("verdict").is_none());
+    let override_flags = ["--max-cpu-busy-increase-pp", "32"];
+    let passing = checked(path, &override_flags, 0);
+    for input in [policy, "before report.json", "after report.json"] {
+        fs::remove_file(path.join(input)).unwrap();
+    }
+    let check = |args: &[&str], exit: i32| {
+        let output = cli(path)
+            .args(["check-linux-triage", name])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(exit), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    assert_eq!(check(&[], 2), expected);
+    assert_eq!(check(&override_flags, 0), passing);
+    let replacement = save_budget_settings(path, &override_flags);
+    assert!(replacement.status.success(), "{replacement:?}");
+    fs::write(path.join(policy), replacement.stdout).unwrap();
+    assert_eq!(check(&["--settings-file", policy], 0), passing);
+    assert_eq!(check(&[], 2), expected);
+
+    let export = |options: &[&str]| {
+        let output = cli(path)
+            .args(["compare-linux-triage", name, "--format", "bundle"])
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let plain = export(&[]);
+    assert!(plain.get("budget_settings").is_none());
+    assert_eq!(plain["filter"], contents["filter"]);
+    assert_eq!(
+        export(&["--settings-file", policy])["budget_settings"]["options"]["limits"],
+        json!([{"metric": "cpu_busy", "maximum": "32.00"}])
+    );
+
+    // Check the actual reports again, even when the bundle carries a verdict-like field.
+    contents["verdict"] = json!("passed");
+    contents["sources"][1]["report"]["target"]["host_key_fingerprint"] = json!("SHA256:rotated");
+    fs::write(path.join(name), contents.to_string()).unwrap();
+    assert_eq!(check(&[], 1)["limits"][0]["reason"], "different_endpoint");
+}
+
+#[test]
+fn triage_bundle_validates_embedded_settings_even_when_replaced_or_omitted_from_export() {
+    use w11term::triage_comparison::Comparison;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    reports(path, fixture(true));
+    let plain = compare(path, &["--format", "bundle"]);
+    assert!(plain.status.success(), "{plain:?}");
+    let mut contents: Value = serde_json::from_slice(&plain.stdout).unwrap();
+    assert!(contents.get("budget_settings").is_none());
+    let name = "untrusted.w11triage";
+    let file = path.join(name);
+    fs::write(&file, plain.stdout).unwrap();
+    let (model, filter, limits) = Comparison::load_bundle_with_budgets(&file).unwrap();
+    assert!(limits.is_none());
+    let mut output = Vec::new();
+    assert!(
+        model
+            .write_bundle_with_budgets(&filter, None, Some(&[]), &mut output)
+            .is_err()
+    );
+    assert!(output.is_empty());
+    let missing = cli(path)
+        .args(["check-linux-triage", name])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(missing.stdout.is_empty());
+
+    let limit = json!({"metric":"cpu_busy", "maximum":"32.00"});
+    for settings in [
+        Value::Null,
+        json!({"schema_version":2,"options":{"limits":[limit]}}),
+        json!({"schema_version":1,"options":{"limits":[]}}),
+        json!({"schema_version":1,"options":{"limits":[limit,limit]}}),
+        json!({"schema_version":1,"options":{"limits":[{"metric":"cpu_busy","maximum":"32.001"}]}}),
+        json!({"schema_version":1,"options":{"limits":[limit]},"path":"policy.json"}),
+    ] {
+        contents["budget_settings"] = settings;
+        fs::write(&file, contents.to_string()).unwrap();
+        assert!(Comparison::load_bundle(&file).is_err());
+    }
+    contents["budget_settings"] = json!({"schema_version":1,"options":{"limits":[limit]}});
+    let valid = contents.to_string();
+    assert!(valid.contains("\"schema_version\":1"));
+    let duplicate = valid.replace(
+        "\"schema_version\":1",
+        "\"schema_version\":2,\"schema_version\":1",
+    );
+    fs::write(&file, duplicate).unwrap();
+    assert!(Comparison::load_bundle(&file).is_err());
+    let padded = valid.replace(
+        "\"schema_version\":1",
+        &format!("\"schema_version\":{}1", " ".repeat(16 * 1024)),
+    );
+    fs::write(&file, padded).unwrap();
+    let error = Comparison::load_bundle(&file).err().unwrap();
+    assert!(format!("{error:#}").contains("exceed 16 KiB"), "{error:#}");
+    let rejected = cli(path)
+        .args([
+            "check-linux-triage",
+            name,
+            "--max-cpu-busy-increase-pp",
+            "32",
+            "--output-file",
+            "verdict.json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+    assert!(rejected.stdout.is_empty());
+    assert!(!path.join("verdict.json").exists());
+
+    fs::write(path.join("bad.json"), b"null").unwrap();
+    fs::write(
+        path.join("policy.json"),
+        contents["budget_settings"].to_string(),
+    )
+    .unwrap();
+    for args in [
+        &["--settings-file", "policy.json"][..],
+        &["--format", "bundle", "--settings-file", "bad.json"],
+        &[
+            "--format",
+            "bundle",
+            "--settings-file",
+            "policy.json",
+            "--settings-file",
+            "policy.json",
+        ],
+    ] {
+        let rejected = compare(
+            path,
+            &[args, &["--output-file", "invalid.w11triage"]].concat(),
+        );
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        assert!(rejected.stdout.is_empty());
+        assert!(!path.join("invalid.w11triage").exists());
+    }
 }
 
 #[test]

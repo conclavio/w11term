@@ -79,7 +79,10 @@ impl Verdict {
             "Reports changed since the fleet budget check. Check budgets again to inspect the current reports."
         );
         let verdict = compare::budget::Verdict::evaluate(&view.model, self.limits.clone())?;
-        view.set_budgets(Arc::new(verdict), Some(self.settings.clone()));
+        view.set_budgets(
+            Arc::new(verdict),
+            compare::budget::Settings::File(self.settings.clone()),
+        );
         Ok(())
     }
 

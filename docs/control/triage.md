@@ -128,7 +128,7 @@ To inspect, trace or profile a process after switching panes, choose **Return to
 
 Choose **Compare reports** to use the displayed report as **Before** and open a saved JSON report as **After**. The offline view shows changes in check status, sampling commands, and reported observations. Choose a change to see the two values and their source output lines or excerpts. Numeric deltas require matching sampling commands and complete output on both sides. Disk and interface deltas also require the same recorded endpoint and device name. Returning to the original report restores its sample selection.
 
-The comparison toolbar stays visible as you scroll. Use **Back** to return to the report or batch comparison, or **Home** for the diagnostics overview. Clear **Local time** to see the original sample clocks. The four icons beside it swap the reports, export a text comparison, save a bundle and open the OpenRouter review. Hover over an icon for its name.
+The comparison toolbar stays visible as you scroll. Use **Back** to return to the report or batch comparison, or **Home** for the diagnostics overview. Clear **Local time** to see the original sample clocks. Use the toolbar to swap reports, check or edit limits, export a comparison, save a bundle or start an OpenRouter review. Hover over an icon for its name.
 
 When the SSH account, host, port and host key match, the comparison shows them once above both reports. Otherwise both identities stay visible with a warning. Comparison times share the date and UTC offset only when both are the same at the start and finish. Widen the panel to fit the view picker, search and **Changes only** on one row.
 
@@ -222,6 +222,19 @@ Choose **Export comparison…**, then choose Text or JSON under **Save as type**
 Choose **Save bundle…** to share or reopen a comparison as one `.w11triage` file. It embeds both reports in the displayed order and restores the comparison scope, search, and **Changes only** setting. Windows also remembers the selected row, the chart’s expanded or collapsed state, and the chosen interval. It opens the page containing that row, even when the row order changes. Older bundles or a selection that no longer matches the filter open on the first available row. An interval outside both reports falls back to the chart overview. A search can use up to 4,096 UTF-8 bytes in a bundle. If an older bundle has a longer one, it opens with the search cleared.
 
 Open it from **Open saved diagnostic…**, Recent files, or `w11term --open-triage-comparison PATH`. To create one from two files, run `w11term-cli compare-linux-triage BEFORE AFTER --format bundle --output-file comparison.w11triage`. Both `compare-linux-triage` and `check-linux-triage` also accept a single bundle path. The comparison command uses the saved view unless you override it with `--scope`, `--query`, `--all-rows`, or `--changes-only`. Budget checks use the embedded reports regardless of the saved filter.
+
+To keep the current limits with the reports, choose **Save bundle with limits…** beside the verdict. This includes edits you have applied, even before you save a new settings file. Reopening the bundle validates the limits and repeats the check locally. **Save bundle…** always leaves out the limits, even if you opened a bundle that included them.
+
+Both versions contain complete reports. The optional `budget_settings` field can also identify devices, interfaces, processes and user IDs. The bundle omits the settings file path, computed verdict and analysis conversations.
+
+From the CLI, add `--settings-file` when exporting a bundle. The same option works for a single host selected with `compare-linux-triage-batches --endpoint`.
+
+```powershell
+& $ctl compare-linux-triage before.json after.json --format bundle --settings-file limits.json --output-file checked.w11triage
+& $ctl check-linux-triage checked.w11triage
+```
+
+Supplying a different settings file or limit flags to `check-linux-triage` replaces the complete embedded set for that check. Older bundles still need explicit limits. An invalid embedded policy fails validation even if you supply an override.
 
 Run `compare-linux-triage` with the before and after report paths to compare offline from a script. The default schema-version-1 JSON includes coverage, check and observation changes, signed numeric deltas with units when the inputs support them, and both source outputs for each changed check. Use `--format text` for the same report the viewer exports.
 

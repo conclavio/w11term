@@ -248,8 +248,22 @@ impl Budget {
     }
 
     pub fn load_settings(path: &Path) -> Result<Vec<Self>> {
-        let options: Options =
-            capture_settings::load(path, "Linux triage budget", SETTINGS_MAX_KIB)?;
+        Self::from_options(capture_settings::load(
+            path,
+            "Linux triage budget",
+            SETTINGS_MAX_KIB,
+        )?)
+    }
+
+    pub(super) fn parse_settings(bytes: &[u8]) -> Result<Vec<Self>> {
+        Self::from_options(capture_settings::parse(
+            bytes,
+            "Linux triage budget",
+            SETTINGS_MAX_KIB,
+        )?)
+    }
+
+    fn from_options(options: Options) -> Result<Vec<Self>> {
         let budgets = options
             .limits
             .into_iter()
