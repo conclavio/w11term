@@ -47,6 +47,7 @@ mod history;
 mod inspection;
 mod log;
 mod related;
+mod service_changes;
 mod service_dependencies;
 mod service_details;
 mod service_events;
@@ -1055,6 +1056,7 @@ pub enum Action {
     EditContainerRestartPolicy(Arc<()>, container_restart::Edit),
     ServiceListing(Arc<()>, bool),
     ServiceStatus(Arc<()>, ServiceStatus),
+    ServiceComparison(Arc<()>, Arc<()>, service_changes::Edit),
     ServiceOrder(Arc<()>, ServiceOrder),
     HostJournal(Arc<()>, HostJournal),
     OpenTimers(Arc<()>),
@@ -1167,6 +1169,7 @@ struct ListPosition {
 // Reopening either list starts a fresh read with new callbacks.
 #[derive(Default)]
 pub(super) struct Preferences {
+    comparison: service_changes::Settings,
     status: ServiceStatus,
     order: ServiceOrder,
     services: ListPosition,
@@ -1180,6 +1183,7 @@ impl Preferences {
             Kind::Systemd => {
                 browser.service_status = self.status;
                 browser.service_order = self.order;
+                browser.service_diff.settings = self.comparison.clone();
                 &self.services
             }
             Kind::Docker => &self.containers,
@@ -1192,6 +1196,7 @@ impl Preferences {
 }
 
 pub struct Row {
+    service: Option<Arc<Service>>,
     container_state: ContainerFilterState,
     service_status: ServiceStatus,
     started_us: Option<u64>,
@@ -1429,6 +1434,12 @@ impl Request {
 
 impl From<Service> for Row {
     fn from(service: Service) -> Self {
+        Self::from(Arc::new(service))
+    }
+}
+
+impl From<Arc<Service>> for Row {
+    fn from(service: Arc<Service>) -> Self {
         let started_us = service.runtime.as_ref().and_then(|s| s.started_us);
         let service_status = match service
             .runtime
@@ -1442,25 +1453,26 @@ impl From<Service> for Row {
             None => ServiceStatus::NotLoaded,
             _ => ServiceStatus::Other,
         };
-        let (mut status, description) = service.runtime.map_or_else(
+        let (mut status, description) = service.runtime.as_ref().map_or_else(
             || ("Not loaded".into(), String::new()),
             |state| {
                 (
                     format!("{} · {} ({})", state.active, state.sub, state.load),
-                    state.description,
+                    state.description.clone(),
                 )
             },
         );
-        if let Some(installed) = service.installed {
+        if let Some(installed) = &service.installed {
             status.push_str(" · ");
-            status.push_str(&installed);
+            status.push_str(installed);
         }
         Self {
             container_state: Default::default(),
             service_status,
             started_us,
             name: service.unit.name().into(),
-            target: InventoryTarget::Service(service.unit),
+            target: InventoryTarget::Service(service.unit.clone()),
+            service: Some(service),
             status,
             description,
             compose: None,
@@ -1485,6 +1497,7 @@ impl From<Container> for Row {
             });
         Self {
             container_state,
+            service: None,
             service_status: ServiceStatus::default(),
             started_us: None,
             name: container.name,
@@ -1525,6 +1538,7 @@ struct JournalReturn {
 }
 
 pub(super) struct Browser {
+    service_diff: Box<service_changes::Comparison>,
     service_status: ServiceStatus,
     service_order: ServiceOrder,
     kind: Kind,
@@ -1732,6 +1746,7 @@ impl Browser {
 
     pub(super) fn new(kind: Kind) -> Self {
         Self {
+            service_diff: Box::default(),
             service_status: ServiceStatus::default(),
             service_order: ServiceOrder::default(),
             kind,
@@ -1909,6 +1924,9 @@ impl Browser {
     }
 
     fn set_rows(&mut self, rows: Vec<Row>) {
+        if self.live_services() {
+            self.service_diff.loaded(&rows);
+        }
         self.rows = rows;
         self.list_loaded = true;
         self.update_matches();
@@ -2011,6 +2029,7 @@ impl Browser {
         // from the previous search must not overwrite the new selection.
         self.filter_ticket = Arc::new(());
         self.service_status = ServiceStatus::All;
+        self.service_diff.settings.changes_only = false;
         self.page = 0;
         self.query = query;
         self.update_matches();
@@ -2044,7 +2063,9 @@ impl Browser {
                     && self.query == list.query
                     && (!services
                         || (self.service_status == preferences.status
-                            && self.service_order == preferences.order))
+                            && self.service_order == preferences.order
+                            && self.service_diff.settings.changes_only
+                                == preferences.comparison.changes_only))
                 {
                     list.page = self.page;
                 }
@@ -2077,6 +2098,12 @@ impl Browser {
                     preferences.order = order;
                 }
             }
+            Action::ServiceComparison(visit, ticket, edit) => {
+                if !self.edit_comparison(&visit, &ticket, edit) {
+                    return;
+                }
+                preferences.comparison = self.service_diff.settings.clone();
+            }
             _ => return,
         }
         if let Some(list) = position {
@@ -2092,14 +2119,20 @@ impl Browser {
         self.matches = self
             .rows
             .iter()
+            .chain(&self.service_diff.missing)
             .enumerate()
             .filter(|(_, row)| self.includes_row(row) && filter.matches(row))
             .filter(|(_, row)| !current || self.service_status.includes(row.service_status))
+            .filter(|(index, row)| {
+                !self.service_diff.settings.changes_only
+                    || *index >= self.rows.len()
+                    || self.service_diff.note(row).is_some()
+            })
             .map(|(index, _)| index)
             .collect();
         if current && self.service_order != ServiceOrder::Failures {
             self.matches.sort_unstable_by_key(|&index| {
-                let row = &self.rows[index];
+                let row = self.service_diff.display_row(&self.rows, index);
                 let stamp = if self.service_order == ServiceOrder::Recent {
                     row.started_us
                 } else {
@@ -3625,18 +3658,25 @@ impl Browser {
                 .text(&self.query),
         ));
         let pages = self.matches.len().div_ceil(PAGE).max(1);
-        body.push(KeyedView::new(
-            "count",
-            caption(&format!(
-                "{} of {} {}",
-                self.matches.len(),
-                self.rows
-                    .iter()
-                    .filter(|row| self.includes_row(row))
-                    .count(),
-                labels.plural
-            )),
+        let count = caption(&format!(
+            "{} of {} {}",
+            self.matches.len(),
+            self.rows
+                .iter()
+                .chain(&self.service_diff.missing)
+                .filter(|row| self.includes_row(row))
+                .count(),
+            labels.plural
         ));
+        if self.live_services() && self.list_loaded {
+            body.push(KeyedView::new(
+                "service-count",
+                self.service_count(count, ctx),
+            ));
+            body.extend(self.service_summary());
+        } else {
+            body.push(KeyedView::new("count", count));
+        }
         if pages > 1 {
             let button = |name, enabled, page| {
                 let visit = self.visit.clone();
@@ -3671,7 +3711,8 @@ impl Browser {
                 .skip(self.page * PAGE)
                 .take(PAGE)
                 .map(|&index| {
-                    let row = &self.rows[index];
+                    let row = self.service_diff.display_row(&self.rows, index);
+                    let available = index < self.rows.len() && row.target.available();
                     let name = diagnostics::safe_text(&row.name);
                     let status = diagnostics::safe_text(&row.status);
                     let description = diagnostics::safe_text(&row.description);
@@ -3680,12 +3721,16 @@ impl Browser {
                     } else {
                         detail(&name, &status)
                     };
-                    let fields = std::iter::once(KeyedView::new("state", state)).chain(
-                        (!description.is_empty())
-                            .then(|| KeyedView::new("description", caption(&description))),
-                    );
+                    let fields = std::iter::once(KeyedView::new("state", state))
+                        .chain(self.service_diff.note(row).map(|note| {
+                            KeyedView::new("change", caption(&diagnostics::safe_text(note)))
+                        }))
+                        .chain(
+                            (!description.is_empty())
+                                .then(|| KeyedView::new("description", caption(&description))),
+                        );
                     let content = StackPanel::new().spacing(2.0).keyed_children(fields);
-                    let item = if row.target.available() {
+                    let item = if available {
                         let target = row.target.clone();
                         let visit = self.visit.clone();
                         Button::new()
@@ -3702,7 +3747,7 @@ impl Browser {
                     } else {
                         content
                     };
-                    let item = if row.target.available() && !self.lists_journal_services() {
+                    let item = if available && !self.lists_journal_services() {
                         Grid::new()
                             .columns([GridLength::Star(1.0), GridLength::Auto])
                             .column_spacing(4.0)
@@ -4414,6 +4459,7 @@ impl TerminalApp {
             }
             Action::Filter(..)
             | Action::ServiceStatus(..)
+            | Action::ServiceComparison(..)
             | Action::ServiceOrder(..)
             | Action::Page(..) => {
                 browser.edit_listing(action, &mut self.health.inventory_preferences);
@@ -4875,6 +4921,7 @@ impl TerminalApp {
                                 .units
                                 .into_iter()
                                 .map(|unit| Row {
+                                    service: None,
                                     container_state: Default::default(),
                                     service_status: ServiceStatus::default(),
                                     started_us: None,

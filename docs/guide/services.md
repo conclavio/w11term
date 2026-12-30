@@ -11,6 +11,10 @@
 
 Open **SSH Health** from the tab menu, then choose **Systemd services**. The view combines installed service files and loaded units with failed services first. Filter by unit name, state, or description. Choose a service to read up to 200 recent journal entries, then use **Back to services** to return to the same filter.
 
+Before a deployment, choose **Use service list as baseline** beside the count. The pin covers every unit in the completed list, including other pages and filtered rows. Refresh the list, then select **Changes only**. The totals cover the full comparison. Search and status filters narrow the displayed results. **All states** includes read-only entries for units no longer listed. Absence from the two systemd queries alone does not establish that a unit was deleted.
+
+Each row shows changes to load, activity, substate or unit file state. **Start time changed** means both readings reported different start or activation timestamps. A missing timestamp does not count as a restart. The pin stays on this SSH connection across successful refreshes and sibling shells. A failed refresh leaves the previous result in place. **Clear service list baseline** returns to the current list.
+
 When you inspect a service from the list, switching to another shell on the same SSH connection keeps the loaded details and any dependency lists you followed. **Back to dependencies** restores the filter and page. **Back to services** reloads the list with your filters. A separate login starts with its own service list.
 
 If a recent journal exceeds the 256 KiB snapshot budget, the viewer keeps the newest complete lines that fit. The viewer and saved snapshots identify omitted lines, and search results keep their original line numbers.
