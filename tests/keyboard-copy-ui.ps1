@@ -108,10 +108,24 @@ try {
 
     Press-Key 0x77
     $null = Wait-Until 'copy mode for command jumps' { Copy-ModeOpen }
-    foreach ($key in 0x32,0xdb,0x56,0x45) { Press-Key $key } # 2[ v e
-    Wait-Selection 'marker85' 'two outputs back from the live cursor'
+    # 2[ m ] , v e. Mark the offscreen command, move on and jump back in
+    # a single burst. The jump depends on publication of the new mark.
+    foreach ($key in 0x32,0xdb,0x4d,0xdd,0xbc,0x56,0x45) { Press-Key $key }
+    Wait-Selection 'marker85' 'return to the marked copy cursor'
+    $null = Wait-Until 'the active row is bookmarked' { (Get-NativeTextLabels) -like 'Copy mode*Bookmarked' }
+    Press-Key 0x4d
+    $null = Wait-Until 'bookmark removed without changing selection' {
+        ((Get-NativeTextLabels) -like 'Copy mode*Character selection*') -and
+            !((Get-NativeTextLabels) -like 'Copy mode*Bookmarked')
+    }
+    Wait-Selection 'marker85' 'toggle keeps both endpoints'
     foreach ($key in 0x56,0xdd,0x56,0x45) { Press-Key $key } # v ] v e
     Wait-Selection 'marker150' 'next output from the copy cursor'
+    Press-Key 0xbc
+    $null = Wait-Until 'the removed bookmark is no longer a jump target' {
+        (Get-NativeTextLabels) -like 'Copy mode*No earlier bookmark*'
+    }
+    Wait-Selection 'marker150' 'no other earlier mark'
     Press-Key 0xdd
     $null = Wait-Until 'last output boundary' { (Get-NativeTextLabels) -like 'Copy mode*No later command output*' }
     Wait-Selection 'marker150' 'boundary leaves selection untouched'

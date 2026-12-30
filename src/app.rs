@@ -2254,6 +2254,7 @@ pub enum Message {
     ),
     CopyWordResult(TabId, u64, Option<Point>),
     CopyMatchResult(TabId, u64, Option<w11term::search::LineTarget>),
+    CopyMarkResult(TabId, u64, bool),
     Pointer(TabId, PointerEventInfo, MouseEventKind),
     RenderError(TabId, String),
     RetryRender(TabId),
@@ -9677,6 +9678,9 @@ impl Component for TerminalApp {
             }
             Message::CopyMatchResult(pane, request, hit) => {
                 self.finish_copy_match(pane, request, hit, context)
+            }
+            Message::CopyMarkResult(pane, request, changed) => {
+                self.finish_copy_mark(pane, request, changed, context)
             }
             Message::Clipboard(action) => self.clipboard_action(action, context),
             Message::PaneDrop(action) => self.pane_drop_action(action, context),

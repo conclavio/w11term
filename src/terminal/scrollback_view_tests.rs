@@ -86,6 +86,43 @@ fn scrollback_bookmark_uses_the_live_caret_column_and_refuses_stale_screen_reque
 }
 
 #[test]
+fn copy_bookmark_follows_the_selected_cell_and_rejects_stale_removals() {
+    use crate::interaction::Point;
+    let mut term = terminal(8);
+    term.advance_bytes("top\r\nabcdefghijKL\r\nbottom");
+    let cursor = Point { row: 1, col: 10 };
+    let add = frame(&term, 0).copy_bookmark_target(cursor).unwrap();
+    assert!(!add.toggle(&mut term, 1));
+    assert!(add.toggle(&mut term, 0));
+    assert!(!add.toggle(&mut term, 0));
+    let marked = frame(&term, 0);
+    assert_eq!(&*marked.scrollback_bookmarks, &[1]);
+    let remove = marked.copy_bookmark_target(cursor).unwrap();
+    assert!(remove.toggle(&mut term, 0));
+    assert!(add.toggle(&mut term, 0));
+    assert!(!remove.toggle(&mut term, 0));
+    let current = frame(&term, 0).copy_bookmark_target(cursor).unwrap();
+    term.resize(TerminalSize { cols: 8, ..size() });
+    assert!(!current.toggle(&mut term, 0));
+    assert_eq!(&*frame(&term, 0).scrollback_bookmarks, &[2]);
+}
+
+#[test]
+fn copy_bookmark_checks_the_displayed_line_before_toggling() {
+    let mut term = terminal(8);
+    term.advance_bytes("alpha\r\nbravo\r\ncharlie");
+    let cursor = crate::interaction::Point { row: 1, col: 2 };
+    let add = frame(&term, 0).copy_bookmark_target(cursor).unwrap();
+    term.advance_bytes("\x1b[2;1Hother");
+    assert!(!add.toggle(&mut term, 0));
+    let fresh = frame(&term, 0).copy_bookmark_target(cursor).unwrap();
+    term.advance_bytes("\x1b[3;1Hmore");
+    assert!(fresh.toggle(&mut term, 0));
+    term.advance_bytes("\x1b[?1049h");
+    assert!(frame(&term, 0).copy_bookmark_target(cursor).is_none());
+}
+
+#[test]
 fn bookmark_search_reads_retained_rows_and_masks_concealed_cells() {
     let mut term = terminal(8);
     term.advance_bytes("A\x1b[8msecret\x1b[28m Ω\r\nB\r\nC\r\nD\r\nE");
@@ -254,6 +291,11 @@ fn named_bookmarks_survive_joining_and_splitting_a_wrapped_line() {
     }
     for (cols, rows) in [(16, [0, 0]), (8, [0, 1])] {
         term.resize(TerminalSize { cols, ..size() });
+        let cursor = crate::interaction::Point { row: 0, col: 0 };
+        assert_eq!(
+            frame(&term, 0).copy_bookmark_target(cursor).is_some(),
+            cols == 8
+        );
         let marks = entries(&term);
         assert_eq!(marks.len(), 2);
         for i in 0..2 {
@@ -529,6 +571,32 @@ async fn worker_publishes_bookmark_toggles_and_jumps_in_a_read_only_pane() {
         .send(view.scroll_to(Some(view.oldest)))
         .unwrap();
     let mark = barrier().await.bookmark_target().unwrap();
+    for expected in [true, false] {
+        let cursor = crate::interaction::Point {
+            row: view.oldest + 1,
+            col: 0,
+        };
+        let target = session.frames.load().copy_bookmark_target(cursor).unwrap();
+        let (reply, result) = oneshot::channel();
+        session
+            .input
+            .send(Command::ToggleCopyBookmark(target, reply))
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), result)
+                .await
+                .unwrap()
+                .unwrap()
+        );
+        assert_eq!(
+            session
+                .frames
+                .load()
+                .scrollback_bookmarks
+                .contains(&cursor.row),
+            expected
+        );
+    }
     session
         .input
         .send(Command::ToggleScrollbackBookmark(mark))

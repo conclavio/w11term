@@ -668,6 +668,7 @@ pub struct Snapshot {
     command_output_spans: Arc<[wezterm_term::CommandOutput]>,
     pub failed_command_rows: Arc<[isize]>,
     pub scrollback_bookmarks: Arc<[isize]>,
+    bookmark_keys: Arc<[BookmarkKey]>,
     pub command_context: Option<CommandContext>,
     pub reported_directory: Option<Arc<str>>,
     pub status: String,
@@ -933,6 +934,8 @@ impl Snapshot {
         }
         let cursor = terminal.cursor_pos();
         let command_rows = scrollback_view::command_rows(terminal, previous);
+        let (scrollback_bookmarks, bookmark_keys) =
+            scrollback_view::bookmark_rows(screen, previous);
         Self {
             generation,
             rows,
@@ -964,7 +967,8 @@ impl Snapshot {
             latest_command_id: terminal.latest_command_id(),
             command_output_spans: command_rows.spans,
             failed_command_rows: command_rows.failed,
-            scrollback_bookmarks: scrollback_view::bookmark_rows(screen, previous),
+            scrollback_bookmarks,
+            bookmark_keys,
             command_context: scrollback_view::command_context(
                 terminal,
                 first_stable_row,
@@ -1071,7 +1075,7 @@ impl Snapshot {
             && Arc::ptr_eq(&self.command_history, &old.command_history)
             && self.command_output_spans == old.command_output_spans
             && self.failed_command_rows == old.failed_command_rows
-            && self.scrollback_bookmarks == old.scrollback_bookmarks
+            && self.bookmark_keys == old.bookmark_keys
             && self.command_context == old.command_context
             && self.reported_directory == old.reported_directory
             && self.status == old.status

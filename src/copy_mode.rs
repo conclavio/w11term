@@ -76,6 +76,7 @@ pub enum CopyKey {
     Block,
     SwapEnds,
     SelectOutput,
+    ToggleBookmark,
     Analyze,
     FollowUp,
     Copy,
@@ -138,6 +139,7 @@ impl CopyKey {
             0x52 if !shift => Block,
             0x58 if !shift => SwapEnds,
             0x43 if !shift => SelectOutput,
+            0x4d if !shift => ToggleBookmark,
             0x41 if !shift => Analyze,
             0x46 if !shift => FollowUp,
             0x50 if !shift => PinText,
@@ -160,6 +162,7 @@ impl CopyKey {
                 | Self::Block
                 | Self::SwapEnds
                 | Self::SelectOutput
+                | Self::ToggleBookmark
                 | Self::Analyze
                 | Self::FollowUp
                 | Self::Copy
@@ -467,6 +470,7 @@ impl CopyMode {
             | Word(_)
             | FindMatch { .. }
             | SelectOutput
+            | ToggleBookmark
             | Analyze
             | FollowUp
             | Copy
@@ -500,7 +504,7 @@ impl CopyMode {
         self.reveal_cursor(frame);
     }
 
-    fn reveal_cursor(&mut self, frame: &Snapshot) {
+    pub fn reveal_cursor(&mut self, frame: &Snapshot) {
         let height = frame.rows.len().max(1) as isize;
         let last_top = frame.first_stable_row + frame.scroll_offset as isize;
         self.top = self
@@ -1389,6 +1393,7 @@ mod tests {
         assert!(!SelectOutput.repeats());
         for (key, action) in [
             (0x70, Help),
+            (0x4d, ToggleBookmark),
             (0x41, Analyze),
             (0x46, FollowUp),
             (0x58, SwapEnds),
