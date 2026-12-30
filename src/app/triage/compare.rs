@@ -80,6 +80,7 @@ pub struct Comparison {
     selected_interval: Option<usize>,
     pub(super) inspection: Option<Inspection>,
     budgets: Option<budget::Review>,
+    editor: Option<budget::Editor>,
 }
 
 #[derive(Clone)]
@@ -154,7 +155,7 @@ impl Panel {
             return None;
         }
         let view = self.comparison.as_ref()?;
-        if view.inspection.is_some() {
+        if view.inspection.is_some() || view.editing_budget() {
             return None;
         }
         let index = view.selected?;
@@ -196,10 +197,9 @@ impl Panel {
 
     pub(in crate::app) fn matches_pair(&self, source: &Source) -> bool {
         self.pending.is_none()
-            && self
-                .comparison
-                .as_ref()
-                .is_some_and(|view| source.matches(&view.visit, view.swapped))
+            && self.comparison.as_ref().is_some_and(|view| {
+                !view.editing_budget() && source.matches(&view.visit, view.swapped)
+            })
     }
 
     pub(in crate::app) fn focus_change(
@@ -255,6 +255,7 @@ impl Comparison {
             selected_interval: saved.and_then(|p| p.interval),
             inspection: None,
             budgets: None,
+            editor: None,
         }
     }
 
@@ -392,6 +393,7 @@ impl Comparison {
         }
         let comparison = self.model.swapped();
         self.budgets = None;
+        self.editor = None;
         self.selected = self
             .selected
             .and_then(|index| self.model.changes().get(index))
@@ -693,6 +695,9 @@ impl Comparison {
     ) -> View {
         use title_tools::toolbar_button;
 
+        if self.editing_budget() {
+            return View::empty();
+        }
         let swap_revision = self.model.clone();
         Grid::new()
             .columns([GridLength::STAR, GridLength::Auto])
@@ -716,6 +721,7 @@ impl Comparison {
                             idle,
                             budget::check(self.model.clone(), ctx),
                         ),
+                        self.edit_limit_button(idle, ctx),
                         toolbar_button(
                             "Export comparison…",
                             "\u{e72d}",
@@ -813,6 +819,9 @@ impl Comparison {
         width: f64,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
+        if let Some(editor) = &self.editor {
+            return editor.fields(idle, ctx);
+        }
         let shared = self.model.same_endpoint();
         let target = if shared {
             let plan = &self.model.reports()[0].target;

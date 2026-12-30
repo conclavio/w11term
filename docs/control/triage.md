@@ -237,6 +237,12 @@ With `--output-file`, the command saves a new file and returns its path at `resu
 
 ## Check regression budgets
 
+To build a budget in Windows, select a measurement and choose **Set budget for selected measurement** (+). Enter the maximum allowed change in the displayed units and choose **Apply limit**. Equality passes. For example, if peak CPU busy rises from 20% to 32%, a 12 percentage point limit passes and 11.99 fails. The back arrow cancels an edit.
+
+Select another measurement to add a limit or return to the same target to change its limit. A summary disk peak covers the busiest device for that metric. Use **Disk devices** to pin a named disk. CPU, interface and process rules follow the indicated CPU number, interface name or UID and command. The button is disabled for unsupported measurements or ambiguous targets.
+
+**Save budget settings…** creates a reusable JSON file for this window or the CLI. Applying changes only updates the current comparison. Save before dismissing results, opening other settings, swapping reports or leaving the comparison. Existing files are never overwritten.
+
 In a Linux triage comparison, choose **Check comparison budgets…** and open a saved settings JSON file. The check covers both reports in their displayed order, including measurements hidden by the current filter or **Changes only**. It works offline with two reports or a saved comparison bundle.
 
 The verdict shows each measured change and its limit in settings order. **Inconclusive** explains which evidence is missing. Use the document icon on a limit to inspect its source readings. For example, a throughput limit for `sda` opens **Disk devices** at that disk’s peak on each side. The two peaks can be in different intervals. **Back to budget results** restores your previous view, filter and selection.

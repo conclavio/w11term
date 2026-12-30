@@ -38,6 +38,79 @@ try {
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-comparison-bundle','--file',$bundle)
     $null = Wait-Until 'the saved summary shows only the CPU readings' { Test-CpuView }
+
+    $setBudget = 'Set budget for selected measurement'
+    $maximum = 'Maximum change'
+    $passed = "Budget verdict$($dot)Passed"
+    Click $setBudget
+    Set-Field $maximum '101'
+    $null = Wait-Until 'an impossible CPU change explains the 100 point ceiling and blocks Apply' {
+        $apply = Find-Element 'Apply limit' $button
+        $apply -and !$apply.Current.IsEnabled -and ((Get-NativeTextLabels) -like '*0 to 100*')
+    }
+    Click 'Cancel limit'
+    $null = Wait-Until 'cancel leaves the filtered measurement without a verdict' {
+        (Test-CpuView) -and !(Find-Element $maximum $edit) -and !(Find-Element 'Dismiss budget results' $button)
+    }
+    Click $setBudget
+    Set-Field $maximum '11.99'
+    Click 'Apply limit'
+    $null = Wait-Until 'the 12 point increase breaches an 11.99 point budget' {
+        (Find-Element $verdict) -and (Test-CpuView)
+    }
+    Click $setBudget
+    $null = Wait-Until 'editing the same measurement restores the existing limit' {
+        $field = Find-Element $maximum $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '11.99'
+    }
+    Set-Field $maximum '12'
+    Click 'Apply limit'
+    $null = Wait-Until 'the inclusive limit replaces the breach without adding another row' {
+        (Find-Element $passed) -and (Find-Element 'Inspect budget 1' $button) -and
+            !(Find-Element 'Inspect budget 2' $button) -and (Test-CpuView)
+    }
+    $cpuSettings = Join-Path $State 'authored CPU settings.json'
+    Click "Save budget settings$ellipsis"
+    Save-ComparisonDialog 'Save triage budget settings' $cpuSettings
+    $null = Wait-Until 'the CPU settings file is published' { [IO.File]::Exists($cpuSettings) }
+    $cliSettings = Join-Path $State 'CLI CPU settings.json'
+    $null = & $Cli save-linux-triage-budget-settings --max-cpu-busy-increase-pp 12 --output-file $cliSettings
+    if ($LASTEXITCODE -ne 0 -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($cpuSettings)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($cliSettings))) {
+        throw 'The authored CPU budget differs from the CLI settings'
+    }
+    $replayPath = Join-Path $State 'CPU replay.json'
+    $null = & $Cli check-linux-triage $bundle --settings-file $cpuSettings --output-file $replayPath
+    if ($LASTEXITCODE -ne 0) { throw "Expected a passing CPU budget, got exit $LASTEXITCODE" }
+    $replay = [IO.File]::ReadAllText($replayPath) | ConvertFrom-Json
+    if ($replay.outcome -cne 'passed' -or $replay.limits.Count -ne 1 -or
+        $replay.limits[0].metric -cne 'cpu_busy' -or $replay.limits[0].observed -ne 12) {
+        throw 'The CLI could not reproduce the passing 12 point CPU verdict from the authored settings'
+    }
+
+    $null = Select-NativeComboItem 'Triage comparison view' 'Disk devices' -Close
+    Set-Field 'Filter triage comparisons' 'sda throughput'
+    $null = Wait-Until 'the named disk is selected with the original CPU verdict still available' {
+        (Find-Element $passed) -and (Find-Element "Before$($dot)14.00 KiB/s") -and
+            (Find-Element "After$($dot)18.00 KiB/s")
+    }
+    Click $setBudget
+    Set-Field $maximum '3.99'
+    Click 'Apply limit'
+    $null = Wait-Until 'the new named disk breach coexists with the passing CPU budget' {
+        $labels = Get-NativeTextLabels
+        (Find-Element $verdict) -and (Find-Element 'Inspect budget 2' $button) -and
+            ($labels -like "Passed$($dot)Peak CPU busy*") -and
+            ($labels -like "Exceeded$($dot)Peak disk throughput increase$($dot)sda*")
+    }
+    Click 'Dismiss budget results'
+    $null = Wait-Until 'dismiss removes the authored results' {
+        !(Find-Element $verdict) -and !(Find-Element 'Inspect budget 1' $button)
+    }
+    $null = Select-NativeComboItem 'Triage comparison view' 'Summary changes' -Close
+    Set-Field 'Filter triage comparisons' $filter
+    $null = Wait-Until 'the CPU filter is ready for saved external budgets' { Test-CpuView }
+
     Click "Check comparison budgets$ellipsis"
     $dialog = Wait-OwnedDialog 'Choose Linux triage budget settings'
     Enter-OpenDialogPath $dialog $settings
