@@ -66,6 +66,36 @@ impl Source {
 }
 
 impl Reader {
+    pub(super) fn review_entry(
+        &mut self,
+        token: std::sync::Weak<()>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let (Some(owner), Some(entry)) = (&self.owner, &mut self.detail) else {
+            return;
+        };
+        if self.pending.is_some() || !token.ptr_eq(&Arc::downgrade(&entry.token)) {
+            return;
+        }
+        let link = self.review.get_or_insert_with(|| {
+            let sender = ctx.sender();
+            review::Link::register(self.keys.navigation.as_ref(), move |token, status| {
+                sender.send(Edit::ReviewStatus(token, status));
+            })
+        });
+        entry.notice = Some(
+            link.request(
+                owner,
+                token,
+                entry.line + 1,
+                self.source.timestamps,
+                self.source.snapshot.shortened,
+                &entry.original.text,
+            )
+            .into(),
+        );
+    }
+
     pub(super) fn active_line(&self) -> Option<usize> {
         let line = self
             .page
@@ -173,6 +203,9 @@ impl Reader {
             }
         }
         match edit {
+            Edit::ReviewStatus(token, status) if token.ptr_eq(&Arc::downgrade(&entry.token)) => {
+                entry.notice = Some(status.into());
+            }
             Edit::Detail(Action::Measure) => {
                 if let Some(at) = timing::stamp(&entry.original.text) {
                     self.reference = Some(timing::Reference {
@@ -238,6 +271,7 @@ impl Reader {
 const PART: usize = 8192;
 
 pub(super) struct Entry {
+    token: Arc<()>,
     line: usize,
     original: Content,
     formatted: Option<Content>,
@@ -333,6 +367,7 @@ impl Entry {
 
     fn new(line: usize, text: String, hit: Option<Range<usize>>) -> Self {
         Self {
+            token: Arc::default(),
             line,
             original: Content::new(text, hit),
             formatted: None,
@@ -459,15 +494,24 @@ impl Entry {
         } else {
             "Click an underlined ID to find it in the log"
         };
+        let entry = Arc::downgrade(&self.token);
         let footer = Grid::new()
             .grid_row(3)
-            .columns([GridLength::STAR, GridLength::Auto])
+            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
             .column_spacing(8.0)
             .children((
-                caption(self.notice.as_deref().unwrap_or(hint)).text_wrapping(TextWrapping::Wrap),
+                title_tools::toolbar_button(
+                    "Explain full log entry…",
+                    "\u{e8f2}",
+                    true,
+                    ctx.callback(move |_| Edit::Review(entry.clone())),
+                ),
+                caption(self.notice.as_deref().unwrap_or(hint))
+                    .grid_column(1)
+                    .text_wrapping(TextWrapping::Wrap),
                 if total > 1 {
                     StackPanel::new()
-                        .grid_column(1)
+                        .grid_column(2)
                         .orientation(Orientation::Horizontal)
                         .spacing(8.0)
                         .children((

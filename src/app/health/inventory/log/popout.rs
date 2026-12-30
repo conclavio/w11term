@@ -1,6 +1,7 @@
 //! Detached Health log reader. Follow an existing sidebar feed on request
 //! without retaining a terminal, SSH connection or cancellation handle.
 use super::*;
+use crate::app::openrouter_assistance::reader as review;
 use filtered::Filtered;
 use history::Location;
 
@@ -55,9 +56,24 @@ struct Input {
     sftp_query: Option<Query>,
 }
 
-impl PartialEq for Input {
+#[derive(Clone)]
+struct Launch {
+    input: Input,
+    owner: LocalSender<Message>,
+}
+
+impl PartialEq for Launch {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.opening, &other.opening)
+        Arc::ptr_eq(&self.input.opening, &other.input.opening)
+    }
+}
+
+impl Input {
+    fn open(self, ctx: &ComponentContext<TerminalApp>) -> bool {
+        ctx.open_window(View::component::<Reader>(Launch {
+            input: self,
+            owner: ctx.sender(),
+        }))
     }
 }
 
@@ -102,11 +118,12 @@ impl Document {
             .follow
             .as_ref()
             .map(|follow| follow.readers.subscribe());
-        let _ = ctx.open_window(View::component::<Reader>(Input {
+        Input {
             opening: source,
             feed,
             sftp_query: None,
-        }));
+        }
+        .open(ctx);
     }
 
     fn popout_source(&self, title: String) -> Option<Arc<Opening>> {
@@ -321,6 +338,8 @@ impl Read {
 }
 
 struct Reader {
+    owner: Option<LocalSender<Message>>,
+    review: Option<std::rc::Rc<review::Link>>,
     keys: keys::Bindings,
     library: saved_searches::LogLibrary,
     source: Source,
@@ -344,6 +363,8 @@ struct Reader {
 }
 
 enum Edit {
+    Review(std::sync::Weak<()>),
+    ReviewStatus(std::sync::Weak<()>, &'static str),
     Library(saved_searches::Action),
     BindNavigation,
     SetFollow(bool),
@@ -400,6 +421,8 @@ impl Source {
 impl Reader {
     fn new(source: Arc<Opening>) -> Self {
         Self {
+            owner: None,
+            review: None,
             keys: keys::Bindings::default(),
             library: saved_searches::LogLibrary::default(),
             page: source.page.clone(),
@@ -650,10 +673,12 @@ impl Reader {
 }
 
 impl Component for Reader {
-    type Input = Input;
+    type Input = Launch;
     type Message = Edit;
-    fn create(input: &Input, ctx: &ComponentContext<Self>) -> Self {
+    fn create(launch: &Launch, ctx: &ComponentContext<Self>) -> Self {
+        let input = &launch.input;
         let mut reader = Self::new(input.opening.clone());
+        reader.owner = Some(launch.owner.clone());
         reader.keys.bootstrap = Some(format!("w11term-reader-{:032x}", rand::random::<u128>()));
         if let Some(query) = &input.sftp_query
             && let Some(line) = reader.focus
@@ -673,6 +698,10 @@ impl Component for Reader {
     }
 
     fn update(&mut self, edit: Edit, ctx: &ComponentContext<Self>) {
+        if let Edit::Review(token) = edit {
+            self.review_entry(token, ctx);
+            return;
+        }
         if let Edit::Library(action) = edit {
             if self.detail.is_none() {
                 let was_open = self.library.is_open();
@@ -834,7 +863,7 @@ impl Component for Reader {
         }
     }
 
-    fn view(&self, _: &Input, ctx: &mut ViewContext<Self>) -> View {
+    fn view(&self, _: &Launch, ctx: &mut ViewContext<Self>) -> View {
         self.reader_view(ctx)
     }
 }
