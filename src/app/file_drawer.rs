@@ -5026,7 +5026,7 @@ impl TerminalApp {
                             files.poll_log(pane, session, serial, context);
                         }
                     } else {
-                        files.log_action(pane, serial, action, context);
+                        files.log_action(session, serial, action, context);
                     }
                 }
                 Log(..) => {}

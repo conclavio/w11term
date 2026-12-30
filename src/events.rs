@@ -51,6 +51,13 @@ pub use ssh_attempt::{
 };
 pub use tool_bundle::{ToolBundleSyncReport, ToolBundleSyncStatus, ToolPathSyncStatus};
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogMatchSource {
+    Health,
+    Sftp,
+}
+
 const CAPACITY: usize = 4096;
 #[cfg(test)]
 const LONG_COMMAND_THRESHOLD: Duration = Duration::from_secs(10);
@@ -1741,6 +1748,20 @@ impl Events {
         );
     }
 
+    /// The one-based line number is local to the followed stream or file.
+    /// Do not include the line text, filter, remote path or unit name.
+    pub fn record_log_match(&self, generation: u64, source: LogMatchSource, line: usize) {
+        if line > 0 {
+            self.record_health_match(
+                generation,
+                "ssh-log-match",
+                serde_json::json!({
+                    "connection": generation, "source": source, "line": line,
+                }),
+            );
+        }
+    }
+
     fn record_health_match(&self, generation: u64, kind: &str, data: Value) {
         let state = self.state.lock().unwrap();
         if state.connected_generation != Some(generation)
@@ -2327,6 +2348,46 @@ mod tests {
         pane.pane_exited(1, Some(SshConnectionPhase::Disconnected), true);
         assert!(inbox.acknowledge_wake().activity_changed);
         assert_eq!(inbox.unread_count(), 0);
+    }
+
+    #[test]
+    fn log_match_alerts_are_scoped_to_a_login_and_only_identify_the_reader_and_row() {
+        let inbox = Inbox::new(|| {});
+        let pane = Events::default();
+        pane.connect_inbox(12, "Loopback", &inbox);
+        pane.terminal_connected(1, true);
+        pane.terminal_connected(2, true);
+        pane.record_log_match(1, LogMatchSource::Sftp, 99);
+        pane.record_log_match(2, LogMatchSource::Health, 0);
+        assert_eq!(inbox.unread_count(), 0);
+        pane.record_log_match(2, LogMatchSource::Health, 17);
+        pane.record_log_match(2, LogMatchSource::Sftp, 2);
+        let hits: Vec<_> = pane
+            .since(0)
+            .events
+            .into_iter()
+            .filter(|event| event.kind == "ssh-log-match")
+            .map(|event| event.data)
+            .collect();
+        assert_eq!(
+            hits,
+            [
+                serde_json::json!({"connection":2, "source":"health", "line":17}),
+                serde_json::json!({"connection":2, "source":"sftp", "line":2})
+            ]
+        );
+        assert!(inbox.acknowledge_wake().flash_taskbar);
+        let rows = inbox.rows();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.category == NoticeCategory::Ssh));
+        assert!(
+            rows.iter()
+                .any(|row| row.message == "SSH Health log paused · Match on line 17")
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.message == "SFTP log paused · Match on line 2")
+        );
     }
 
     #[test]

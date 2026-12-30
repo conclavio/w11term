@@ -233,6 +233,20 @@ impl Inbox {
         let mut exit_code = None;
         let (category, message) = match event.kind.as_str() {
             "bell" => (NoticeCategory::Bell, "Bell".to_owned()),
+            "ssh-log-match" => {
+                let Some(line) = event.data["line"].as_u64().filter(|&n| n != 0) else {
+                    return;
+                };
+                let reader = match event.data["source"].as_str() {
+                    Some("health") => "SSH Health",
+                    Some("sftp") => "SFTP",
+                    _ => return,
+                };
+                (
+                    NoticeCategory::Ssh,
+                    format!("{reader} log paused · Match on line {line}"),
+                )
+            }
             "ssh-docker-activity-match" => (
                 NoticeCategory::Ssh,
                 "SSH Health paused · Matching Docker event".to_owned(),
@@ -363,6 +377,7 @@ impl Inbox {
                         | "pane-match"
                         | "pane-program"
                         | "ssh-process-match"
+                        | "ssh-log-match"
                         | "ssh-docker-activity-match",
                     ) => Effect::FlashTaskbar,
                     (true, "notification") if event.data["protocol"] == "kitty" => {

@@ -279,6 +279,8 @@ when a completed line matches. The event omits the query and terminal text.
 
 **Pause on next matching Docker event** in [Docker or Compose activity](../guide/docker.md#container-details-and-activity) emits one `ssh-docker-activity-match` when the live list stops at a match. Its data contains only the current SSH generation, for example `{"connection":1}`. Event contents and the filter stay out of the journal.
 
+**Pause on next match** in a live SSH Health log or SFTP file emits one `ssh-log-match` event when the reader pauses. For example, `{"connection":1,"source":"health","line":5}` identifies the fifth line since this follow began. The `sftp` source counts from the beginning of the current file and restarts at line 1 after rotation. This event omits the query, line text, unit and path. A manual pause, ordinary search or cancelled watch emits no match event.
+
 ```powershell
 w11term-cli --pid 12345 events --pane 3 --kind ssh-process-match --since 0 --timeout 30
 ```
