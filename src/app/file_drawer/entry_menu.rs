@@ -51,6 +51,12 @@ impl FileDrawer {
                     preview(PreviewKind::Text(None)),
                 ),
                 menu.item(
+                    "preview-bytes",
+                    "Preview bytes…",
+                    writable,
+                    preview(PreviewKind::Bytes),
+                ),
+                menu.item(
                     "open-log",
                     "Open full log…",
                     writable,

@@ -8235,6 +8235,38 @@ async fn native_sftp_text_preview_follows_selection_and_keeps_both_shells_live()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "pages through a binary SFTP file and jumps to exact byte offsets in WinUI"]
+async fn native_sftp_byte_preview_pages_and_jumps() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let parent = remote.path().join("shell directory");
+    fs::create_dir_all(&parent).unwrap();
+    let mut bytes: Vec<_> = (0..=u8::MAX).cycle().take(512).collect();
+    bytes.extend_from_slice(b"A~\xff");
+    let binary = parent.join("sample.bin");
+    fs::write(&binary, &bytes).unwrap();
+    fs::write(parent.join("empty.bin"), []).unwrap();
+    let trace = remote.path().join("transfer-trace");
+    fs::write(&trace, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("sftp-byte-preview-ui.ps1", &ssh, state.path());
+    let requests = fs::read_to_string(trace).unwrap();
+    for offset in [0, 256, 512, 509, 65] {
+        let read = format!("READ {offset}");
+        assert!(requests.lines().any(|line| line == read), "{requests}");
+    }
+    assert!(!requests.contains("WRITE"));
+    assert_eq!(
+        requests.matches("OPEN ").count(),
+        requests.lines().filter(|line| *line == "CLOSE").count()
+    );
+    assert_eq!(fs::read(binary).unwrap(), bytes);
+    assert_eq!(channels.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "reads a large remote log tail and refreshes it after append and rotation in WinUI"]
 async fn native_sftp_tail_opens_from_the_listing_and_search_and_picks_up_rotation() {
     let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {

@@ -6,6 +6,122 @@ fn preview(path: &str) -> Operation {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn byte_preview_reads_only_the_requested_page_on_the_selected_connection() {
+    let (pane, _, remote, opens, server) = fixture(false).await;
+    let generation = pane.frames.load().connection_generation;
+    let path = remote.path().join("binary 雪");
+    let trace = remote.path().join("transfer-trace");
+    let data = (0..=255u8).cycle().take(515).collect::<Vec<_>>();
+    fs::write(&path, &data).unwrap();
+    fs::write(&trace, []).unwrap();
+    let operation = |offset| Operation::PreviewBytes {
+        path: "/binary 雪".into(),
+        offset,
+    };
+    assert!(
+        serde_json::from_value::<Operation>(json!({"op":"preview-bytes","path":"/binary"}))
+            .is_err()
+    );
+    for denied in [None, Some(generation + 1)] {
+        assert!(guarded_job(&pane, denied, operation(None)).await.is_err());
+    }
+    assert!(fs::read(&trace).unwrap().is_empty());
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    for (requested, range) in [
+        (Some(0), 0..256),
+        (Some(61), 61..317),
+        (Some(256), 256..512),
+        (None, 512..515),
+    ] {
+        fs::write(&trace, []).unwrap();
+        let result = guarded_job(&pane, Some(generation), operation(requested))
+            .await
+            .unwrap();
+        let page: w11term::sftp::BytePreview = serde_json::from_value(result).unwrap();
+        assert_eq!(page.file_size, data.len() as u64);
+        assert_eq!(page.offset, range.start as u64);
+        assert_eq!(page.bytes, data[range]);
+        assert_eq!(
+            fs::read_to_string(&trace)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            ["OPEN /binary 雪", &format!("READ {}", page.offset), "CLOSE"]
+        );
+    }
+    fs::write(&path, []).unwrap();
+    for offset in [Some(0), None] {
+        fs::write(&trace, []).unwrap();
+        let result = guarded_job(&pane, Some(generation), operation(offset))
+            .await
+            .unwrap();
+        assert_eq!(result, json!({"offset":0, "file_size":0, "bytes":[]}));
+        assert_eq!(
+            fs::read_to_string(&trace)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            ["OPEN /binary 雪", "CLOSE"]
+        );
+    }
+    assert_eq!(opens.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn byte_preview_refuses_links_and_closes_the_handle_after_invalid_reads() {
+    let (pane, _, remote, _, server) = fixture(false).await;
+    let generation = Some(pane.frames.load().connection_generation);
+    let root = remote.path();
+    let trace = root.join("transfer-trace");
+    fs::write(root.join("entry"), [0xff; 600]).unwrap();
+    fs::write(&trace, []).unwrap();
+    fs::create_dir(root.join("folder")).unwrap();
+    fs::write(root.join("folder-list-file-became-link"), "/entry").unwrap();
+    let operation = |path: &str, offset| Operation::PreviewBytes {
+        path: path.into(),
+        offset: Some(offset),
+    };
+    for path in ["/folder", "/entry"] {
+        let error = guarded_job(&pane, generation, operation(path, 0))
+            .await
+            .unwrap_err();
+        assert!(error.contains("regular file"), "{error}");
+    }
+    assert!(fs::read(&trace).unwrap().is_empty());
+    fs::remove_file(root.join("folder-list-file-became-link")).unwrap();
+    let error = guarded_job(&pane, generation, operation("/entry", 600))
+        .await
+        .unwrap_err();
+    assert!(error.contains("outside"), "{error}");
+    assert_eq!(
+        fs::read_to_string(&trace)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["OPEN /entry", "CLOSE"]
+    );
+    for (flag, expected) in [
+        ("tree-unknown-size", "did not report the file size"),
+        ("tree-early-eof", "became shorter"),
+        ("oversized-reads", "invalid byte preview response"),
+    ] {
+        fs::write(root.join(flag), []).unwrap();
+        fs::write(&trace, []).unwrap();
+        let error = guarded_job(&pane, generation, operation("/entry", 1))
+            .await
+            .unwrap_err();
+        assert!(error.contains(expected), "{error}");
+        assert_eq!(
+            fs::read_to_string(&trace).unwrap().lines().last(),
+            Some("CLOSE")
+        );
+        fs::remove_file(root.join(flag)).unwrap();
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn file_tail_seeks_to_the_end_and_uses_fresh_metadata_on_each_read() {
     let (pane, _, remote, opens, server) = fixture(false).await;
     let generation = pane.frames.load().connection_generation;
@@ -261,6 +377,19 @@ async fn preview_enforces_the_limit_on_actual_reads_and_closes_after_errors() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_text_preview_closes_the_remote_file_and_keeps_the_subsystem() {
+    check_cancelled_preview(preview("/entry")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_byte_preview_closes_the_remote_file_and_keeps_the_subsystem() {
+    check_cancelled_preview(Operation::PreviewBytes {
+        path: "/entry".into(),
+        offset: Some(CHUNK as u64),
+    })
+    .await;
+}
+
+async fn check_cancelled_preview(operation: Operation) {
     let (pane, _, remote, opens, server) = fixture(false).await;
     let root = remote.path();
     let generation = Some(pane.frames.load().connection_generation);
@@ -274,7 +403,7 @@ async fn cancelled_text_preview_closes_the_remote_file_and_keeps_the_subsystem()
     pane.input
         .send(Command::Sftp(Job {
             expected_generation: generation,
-            operation: preview("/entry"),
+            operation,
             deadline: tokio::time::Instant::now() + Duration::from_secs(8),
             reply,
             progress: None,
@@ -292,7 +421,7 @@ async fn cancelled_text_preview_closes_the_remote_file_and_keeps_the_subsystem()
         }
     })
     .await
-    .expect("waiting for the second remote READ");
+    .expect("waiting for the remote READ at the chunk boundary");
     cancel.cancel();
     fs::remove_file(gate).unwrap();
     let error = result.await.unwrap().unwrap_err();

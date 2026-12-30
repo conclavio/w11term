@@ -69,8 +69,10 @@ mod editor;
 #[doc(hidden)]
 pub mod editor_deletion;
 pub use editor::{export_editor_copy, export_editor_file, export_editor_text};
+mod byte_preview;
 mod file_tail;
 mod log_snapshot;
+pub use byte_preview::{BYTE_PAGE, BytePreview};
 pub use file_tail::FileTail;
 pub use log_snapshot::{LogChange, LogOutput, LogReport, LogVersion};
 mod find;
@@ -610,6 +612,11 @@ pub enum Operation {
         path: String,
     },
     #[serde(skip)]
+    PreviewBytes {
+        path: String,
+        offset: Option<u64>,
+    },
+    #[serde(skip)]
     PreviewTail {
         path: String,
     },
@@ -1054,6 +1061,7 @@ pub(crate) async fn run(
                 }
                 Operation::PreviewText { .. } => Some("Missing SSH connection for text preview"),
                 Operation::PreviewImage { .. } => Some("Missing SSH connection for image preview"),
+                Operation::PreviewBytes { .. } => Some("Missing SSH connection for byte preview"),
                 Operation::PreviewTail { .. } => Some("Missing SSH connection for file tail"),
                 Operation::CaptureLog { .. } => Some("Missing SSH connection for log snapshot"),
                 Operation::PutDrop { .. } => Some("Missing SSH connection for this dropped upload"),
@@ -1109,6 +1117,7 @@ pub(crate) async fn run(
             && let Some(message) = match operation {
                 Operation::PreviewText { .. } => Some("Text preview cancelled"),
                 Operation::PreviewImage { .. } => Some("Image preview cancelled"),
+                Operation::PreviewBytes { .. } => Some("Byte preview cancelled"),
                 Operation::PreviewTail { .. } => Some("File tail cancelled"),
                 Operation::CaptureLog { .. } => Some("Log snapshot cancelled"),
                 Operation::EntryProperties { .. } => Some("File properties cancelled"),
@@ -1259,6 +1268,7 @@ pub(crate) async fn run(
                 Operation::PreviewImage { .. } => {
                     JobStage::Checking("Image preview did not finish")
                 }
+                Operation::PreviewBytes { .. } => JobStage::Checking("Byte preview did not finish"),
                 Operation::PreviewTail { .. } => JobStage::Checking("File tail did not finish"),
                 Operation::CaptureLog { .. } => JobStage::Checking("Log snapshot did not finish"),
                 Operation::OpenLinkTarget { .. } => {
@@ -2096,6 +2106,9 @@ impl Engine {
                     .await?
             }
             PreviewImage { path } => self.read_preview_image(&path, cancel).await?,
+            PreviewBytes { path, offset } => {
+                serde_json::to_value(self.read_byte_page(&path, offset, cancel).await?)?
+            }
             CaptureLog {
                 path,
                 previous,
