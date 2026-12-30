@@ -246,6 +246,20 @@ try {
     $afterCapture = [IO.File]::ReadAllText($afterWire)
     Click 'Compare with window reference'
     Wait-WindowDifference
+    Set-ChangeFilter 'additional setting 520'
+    $null = Wait-Until 'one matching line on the current host' { Find-Element '1 of 523 changed lines match' }
+    Enter-Change
+    Click 'Go to source line'
+    $null = Wait-Until 'the line in the captured file with a way back' {
+        (Find-Element 'Source line 523') -and (Find-Element 'Back to comparison' $button) -and
+            (Find-Element 'additional setting 520').Current.AutomationId -eq 'sftp-preview-match-line'
+    }
+    Click 'Back to comparison'
+    $null = Wait-Until 'restore the filtered context without contacting either host' {
+        (Find-Element '1 of 523 changed lines match') -and (Find-Element 'Go to source line' $button) -and
+            (Find-Element "1 of 1 $dot + Current line 523") -and
+            (Text-In 'Text differences' "$([char]0x25b6) 523 $dot additional setting 520 [LF]")
+    }
     if ([IO.File]::ReadAllText($beforeWire) -cne $beforeCapture -or
         [IO.File]::ReadAllText($afterWire) -cne $afterCapture) {
         throw 'Comparing the captured previews contacted SSH'

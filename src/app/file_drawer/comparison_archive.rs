@@ -229,7 +229,7 @@ impl Review {
                 .spacing(6.0)
                 .children((sources, label(identical)));
         }
-        let changes = snapshots.changes(state, inspect, context);
+        let changes = snapshots.changes(state, inspect, View::empty(), context);
         StackPanel::new().spacing(6.0).children((sources, changes))
     }
 

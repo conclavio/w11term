@@ -36,7 +36,7 @@ impl Comparison {
                 button(
                     "Return to preview",
                     !picking,
-                    FileAction::DismissComparison(pane, generation, serial),
+                    FileAction::DismissComparison(pane, generation, serial, id),
                 ),
                 review,
             ));
@@ -147,6 +147,11 @@ impl EntryPreview {
             );
         }
         let revision = self.view.revision.clone();
+        let back = if self.source_visit.is_some() {
+            self.comparison_source_button(pane, files, context)
+        } else {
+            View::empty()
+        };
         let check = title_tools::button("Check for changes")
             .automation_help_text("Compare the entire preview with a fresh read of this file")
             .is_enabled(files.picking.is_none() && !self.saving_snapshot)
@@ -189,10 +194,26 @@ impl EntryPreview {
         } else {
             View::empty()
         };
+        let local = if self.source_visit.is_some() {
+            View::empty()
+        } else {
+            action(
+                "Compare with local file…",
+                "Local diff…",
+                true,
+                FileAction::Pick(
+                    pane,
+                    generation,
+                    files.listing_revision,
+                    TransferPicker::ComparePreview(serial),
+                ),
+            )
+        };
         StackPanel::new()
             .orientation(Orientation::Horizontal)
             .spacing(4.0)
             .children((
+                back,
                 edit,
                 action(
                     "Save SSH snapshot",
@@ -201,18 +222,12 @@ impl EntryPreview {
                     FileAction::SavePreviewSnapshot(pane, generation, serial),
                 ),
                 dotfiles,
-                check,
-                action(
-                    "Compare with local file…",
-                    "Local diff…",
-                    true,
-                    FileAction::Pick(
-                        pane,
-                        generation,
-                        files.listing_revision,
-                        TransferPicker::ComparePreview(serial),
-                    ),
-                ),
+                if self.source_visit.is_some() {
+                    View::empty()
+                } else {
+                    check
+                },
+                local,
                 review,
             ))
     }

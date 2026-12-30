@@ -284,7 +284,8 @@ pub enum FileAction {
         u64,
         Result<preview::ComparisonOutput, String>,
     ),
-    DismissComparison(u64, u64, u64),
+    DismissComparison(u64, u64, u64, u64),
+    ComparisonSource(u64, u64, u64, Arc<()>),
     RefreshComparison(u64, u64, u64, preview::ComparisonRead),
     ReviewComparison(u64, u64, u64, u64, comparison_view::Action),
     PreviewComparisonExport(u64, u64, u64, preview::ExportAction),
@@ -4383,6 +4384,7 @@ impl TerminalApp {
             | VerifyChecksum(id, ..)
             | ComparisonReady(id, ..)
             | DismissComparison(id, ..)
+            | ComparisonSource(id, ..)
             | RefreshComparison(id, ..)
             | ReviewComparison(id, ..)
             | PreviewComparisonExport(id, ..)
@@ -5530,6 +5532,11 @@ impl TerminalApp {
                         }
                     }
                 }
+                ComparisonSource(_, generation, serial, revision) => {
+                    if may_open_dialog && generation == files.generation {
+                        files.toggle_comparison_source(serial, &revision);
+                    }
+                }
                 ReviewComparison(_, generation, serial, id, action) => {
                     if may_open_dialog && generation == files.generation {
                         files.review_comparison(serial, id, action);
@@ -5552,9 +5559,9 @@ impl TerminalApp {
                         files.finish_comparison(serial, attempt, Err(format!("{error:#}")));
                     }
                 }
-                DismissComparison(_, generation, serial) => {
+                DismissComparison(_, generation, serial, id) => {
                     if may_open_dialog && generation == files.generation {
-                        files.dismiss_comparison(serial);
+                        files.dismiss_comparison(serial, id);
                     }
                 }
                 Listed(_, _, path, direction, result) if files.parsing => {
