@@ -363,6 +363,12 @@ impl Inspection {
         Some(details)
     }
 
+    pub(super) fn analysis_comparison(&self) -> Option<(InventoryTarget, Arc<str>)> {
+        let text = self.changes.review()?;
+        let (target, _) = self.analysis_snapshot()?;
+        Some((target, text))
+    }
+
     pub(super) fn analysis_snapshot(&self) -> Option<(InventoryTarget, Arc<str>)> {
         if self.showing_details()
             && let Some((id, details)) = self.current_container()
@@ -1006,7 +1012,9 @@ impl Inspection {
             fields.push(KeyedView::new("error", caption(&text)));
         } else if !self.requested
             && !matches!(pending, Some(Request::Inspect(_)))
-            && let Some(changes) = self.changes.view()
+            && let Some(changes) =
+                self.changes
+                    .view(self.comparison_input(app, pending.is_none(), ctx))
         {
             fields.push(changes);
         }

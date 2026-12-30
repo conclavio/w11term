@@ -10,6 +10,7 @@ pub struct Source {
     visit: Weak<()>,
     target: InventoryTarget,
     reading: Weak<str>,
+    comparison: bool,
 }
 
 impl PartialEq for Source {
@@ -23,6 +24,7 @@ impl Source {
         self.origin == other.origin
             && self.visit.ptr_eq(&other.visit)
             && self.target == other.target
+            && self.comparison == other.comparison
     }
 
     pub(in crate::app) fn live(&self, pane: u64, generation: u64) -> bool {
@@ -32,9 +34,11 @@ impl Source {
     }
 
     pub(in crate::app) fn task(&self) -> Task {
-        match self.target {
-            InventoryTarget::Service(_) => Task::ServiceSnapshot,
-            InventoryTarget::Container(_) => Task::ContainerSnapshot,
+        match (&self.target, self.comparison) {
+            (InventoryTarget::Service(_), false) => Task::ServiceSnapshot,
+            (InventoryTarget::Container(_), false) => Task::ContainerSnapshot,
+            (InventoryTarget::Service(_), true) => Task::ServiceComparison,
+            (InventoryTarget::Container(_), true) => Task::ContainerComparison,
         }
     }
 
@@ -54,7 +58,7 @@ impl Source {
             .as_ref()
             .filter(|b| !b.pending() && b.action_review.is_none() && b.selected.is_none())
             .and_then(|b| b.inspection.as_ref())
-            .and_then(|i| i.snapshot_source(origin))
+            .and_then(|i| i.snapshot_source(origin, self.comparison))
         else {
             return;
         };
@@ -76,13 +80,33 @@ pub enum Route {
 }
 
 impl inspection::Inspection {
-    fn snapshot_source(&self, origin: clipboard_paste::Origin) -> Option<Source> {
-        let (target, text) = self.analysis_snapshot()?;
+    fn snapshot_source(&self, origin: clipboard_paste::Origin, comparison: bool) -> Option<Source> {
+        let (target, text) = if comparison {
+            self.analysis_comparison()?
+        } else {
+            self.analysis_snapshot()?
+        };
         Some(Source {
             origin,
             visit: Arc::downgrade(&self.visit),
             target,
             reading: Arc::downgrade(&text),
+            comparison,
+        })
+    }
+
+    pub(super) fn comparison_input(
+        &self,
+        app: &TerminalApp,
+        enabled: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<Input> {
+        let source = self.snapshot_source(app.inspection_checks_origin()?, true)?;
+        Some(Input {
+            route: app.snapshot_route(&source),
+            source,
+            enabled: enabled && app.can_start_analysis(),
+            sender: ctx.sender(),
         })
     }
 
@@ -94,7 +118,7 @@ impl inspection::Inspection {
     ) -> View {
         let Some(source) = app
             .inspection_checks_origin()
-            .and_then(|origin| self.snapshot_source(origin))
+            .and_then(|origin| self.snapshot_source(origin, false))
         else {
             return View::empty();
         };
@@ -139,11 +163,35 @@ impl inspection::Inspection {
 
 // Background Health redraws must not dismiss the menu under the pointer.
 #[derive(Clone)]
-struct Input {
+pub(super) struct Input {
     source: Source,
     route: Route,
     enabled: bool,
     sender: LocalSender<Message>,
+}
+
+impl Input {
+    pub(super) fn comparison_button(&self) -> View {
+        if matches!(self.route, Route::FollowUp(..)) {
+            return View::component::<SnapshotMenu>(self.clone());
+        }
+        let name = match self.route {
+            Route::Resume(..) => "Return to comparison review",
+            _ => "Review comparison…",
+        };
+        let source = self.source.clone();
+        let route = self.route;
+        Button::new()
+            .style(ButtonStyle::Subtle)
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .is_enabled(self.enabled)
+            .on_click(
+                self.sender.callback(move |_| {
+                    message(Action::ReviewSnapshot(source.clone(), route, false))
+                }),
+            )
+            .content(name)
+    }
 }
 
 impl PartialEq for Input {
@@ -163,30 +211,44 @@ impl Component for SnapshotMenu {
     }
 
     fn view(&self, input: &Input, _: &mut ViewContext<Self>) -> View {
-        const ATTACH: &str = "Attach snapshot to follow-up";
-        const NEW: &str = "Start a new snapshot review";
         let source = input.source.clone();
         let route = input.route;
-        title_tools::button("Review updated snapshot")
-            .is_enabled(input.enabled)
-            .content(
-                FontIcon::new()
-                    .glyph("\u{e723}")
-                    .tooltip_with(title_tools::below(
-                        "Attach this reading to the conversation or start a new review",
-                    )),
-            )
-            .menu(Menu::new(
-                [MenuItem::item("attach", ATTACH), MenuItem::item("new", NEW)],
-                input
-                    .sender
-                    .callback(move |label: String| match label.as_str() {
-                        ATTACH | NEW => {
-                            message(Action::ReviewSnapshot(source.clone(), route, label == NEW))
-                        }
-                        _ => Message::ControlIdle,
-                    }),
-            ))
+        let (button, attach, new) =
+            if source.comparison {
+                let name = "Review updated comparison";
+                (
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .automation_name(name)
+                        .is_enabled(input.enabled)
+                        .content("Review updated comparison…"),
+                    "Attach comparison to follow-up",
+                    "Start a new comparison review",
+                )
+            } else {
+                (
+                    title_tools::button("Review updated snapshot")
+                        .is_enabled(input.enabled)
+                        .content(FontIcon::new().glyph("\u{e723}").tooltip_with(
+                            title_tools::below(
+                                "Attach this reading to the conversation or start a new review",
+                            ),
+                        )),
+                    "Attach snapshot to follow-up",
+                    "Start a new snapshot review",
+                )
+            };
+        button.menu(Menu::new(
+            [MenuItem::item("attach", attach), MenuItem::item("new", new)],
+            input.sender.callback(move |label: String| {
+                if label == attach || label == new {
+                    message(Action::ReviewSnapshot(source.clone(), route, label == new))
+                } else {
+                    Message::ControlIdle
+                }
+            }),
+        ))
     }
 }
 
@@ -207,6 +269,7 @@ mod tests {
             visit: Arc::downgrade(&visit),
             target: InventoryTarget::Container(ContainerId::parse("a".repeat(64)).unwrap()),
             reading: Arc::downgrade(&original),
+            comparison: false,
         };
         let old = source.clone();
         let current: Arc<str> = "Status=running".into();
@@ -217,6 +280,10 @@ mod tests {
         assert!(!old.live(2, 7));
         assert!(source.live(2, 7));
         let mut other = source.clone();
+        other.comparison = true;
+        assert!(!source.same_inspection(&other));
+        assert!(other.task() == Task::ContainerComparison);
+        other = source.clone();
         other.origin.connection += 1;
         assert!(!source.same_inspection(&other));
         other = source.clone();

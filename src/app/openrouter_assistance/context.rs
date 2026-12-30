@@ -104,6 +104,10 @@ impl PageState {
                 "Compare snapshots",
                 "What changed since the previous reading? Check for a restart, changes in resource limits and signs of pressure. Which conclusions need another measurement?",
             ),
+            Attachment::InspectionComparison { .. } => (
+                "Compare inspections",
+                "Which changes persisted in the new comparison? Check whether the baseline changed and identify any evidence of recovery.",
+            ),
             Attachment::HealthInterval { .. } => (
                 "Compare intervals",
                 "Compare these readings with the earlier intervals. Which changes stand out, and what evidence would help distinguish a brief spike from persistent load?",
@@ -741,6 +745,12 @@ mod tests {
                     inspection: "untrusted".into(),
                 },
                 "Compare snapshots",
+            ),
+            (
+                Attachment::InspectionComparison {
+                    inspection_comparison: "untrusted".into(),
+                },
+                "Compare inspections",
             ),
             (
                 Attachment::HealthInterval {

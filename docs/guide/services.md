@@ -29,6 +29,10 @@ Before changing a service, select the pin beside its name (**Use inspection as b
 
 Use **Service journal between inspections** beside the pin to read the canonical unit’s journal across runs. The window includes the whole second of each reading on the Windows clock. A pin sets the start of the window until you clear it. **Back to service details** restores the comparison. If the Windows and server clocks differ, adjust the range in the viewer.
 
+Expand the changes and choose **Review comparison…** to draft a question about both readings. **Before** uses your pinned inspection or the previous successful one. **After** is the current inspection. The draft includes recognized states, exit data and resource counters. It excludes unit names, PIDs, paths, service messages and the journal. Review and edit the text before sending.
+
+**Return to comparison review** reopens edits for the same pair. After a reply, refresh and expand the new changes. **Review updated comparison** can attach the new pair to a follow-up or start a new comparison. Each send requires a separate review. Single-snapshot conversations stay separate.
+
 Only successful readings count. A failed refresh keeps the previous result for the next comparison. Changing the canonical service or opening a new inspection resets the comparison. No extra SSH or model request is needed.
 
 **Service message** shows up to 240 characters of the [status reported by the service](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html#StatusText). A service can also report an errno separately from its process exit code. Refresh the details to check for an update.

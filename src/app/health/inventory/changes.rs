@@ -21,7 +21,7 @@ pub(super) struct History {
 
 struct Baseline {
     reading: Arc<Reading>,
-    rows: Option<Vec<String>>,
+    compared: Option<Comparison>,
 }
 
 enum Comparison {
@@ -29,6 +29,7 @@ enum Comparison {
     SameTarget {
         before: DateTime<Local>,
         rows: Vec<String>,
+        review: Option<Arc<str>>,
     },
 }
 
@@ -43,12 +44,9 @@ impl History {
                 self.comparison = Some(Comparison::ChangedUnit);
                 return;
             }
-            self.comparison = Some(Comparison::SameTarget {
-                before: previous.at,
-                rows: previous.changes(&current),
-            });
+            self.comparison = Some(previous.compare(&current, "Previous inspection"));
             if let Some(pin) = &mut self.baseline {
-                pin.rows = Some(pin.reading.changes(&current));
+                pin.compared = Some(pin.reading.compare(&current, "Pinned inspection"));
             }
         }
     }
@@ -61,17 +59,28 @@ impl History {
         if self.baseline.take().is_none() {
             self.baseline = self.current.clone().map(|reading| Baseline {
                 reading,
-                rows: None,
+                compared: None,
             });
         }
     }
 
-    fn comparison(&self) -> Option<(DateTime<Local>, &[String])> {
+    fn selected(&self) -> Option<&Comparison> {
         if let Some(pin) = &self.baseline {
-            return Some((pin.reading.at, pin.rows.as_deref()?));
+            return pin.compared.as_ref();
         }
-        match self.comparison.as_ref()? {
-            Comparison::SameTarget { before, rows } => Some((*before, rows)),
+        self.comparison.as_ref()
+    }
+
+    fn comparison(&self) -> Option<(DateTime<Local>, &[String])> {
+        match self.selected()? {
+            Comparison::SameTarget { before, rows, .. } => Some((*before, rows)),
+            Comparison::ChangedUnit => None,
+        }
+    }
+
+    pub(super) fn review(&self) -> Option<Arc<str>> {
+        match self.selected()? {
+            Comparison::SameTarget { review, .. } => review.clone(),
             Comparison::ChangedUnit => None,
         }
     }
@@ -147,7 +156,7 @@ impl History {
             ))
     }
 
-    pub(super) fn view(&self) -> Option<KeyedView> {
+    pub(super) fn view(&self, review: Option<snapshot::Input>) -> Option<KeyedView> {
         let Some((before, rows)) = self.comparison() else {
             if let Some(pin) = &self.baseline {
                 return Some(KeyedView::new(
@@ -186,7 +195,7 @@ impl History {
         );
         Some(KeyedView::new(
             name,
-            View::component::<ChangeList>((name, rows.len(), text)),
+            View::component::<ChangeList>((name, rows.len(), text, review)),
         ))
     }
 }
@@ -197,7 +206,7 @@ struct ChangeList {
 }
 
 impl Component for ChangeList {
-    type Input = (&'static str, usize, String);
+    type Input = (&'static str, usize, String, Option<snapshot::Input>);
     type Message = bool;
 
     fn create(_: &Self::Input, _: &ComponentContext<Self>) -> Self {
@@ -208,9 +217,14 @@ impl Component for ChangeList {
         self.expanded = expanded;
     }
 
-    fn view(&self, (name, count, text): &Self::Input, ctx: &mut ViewContext<Self>) -> View {
+    fn view(&self, (name, count, text, review): &Self::Input, ctx: &mut ViewContext<Self>) -> View {
         let content = if self.expanded {
-            View::from(caption(text).is_text_selection_enabled(true))
+            StackPanel::new().spacing(6.0).children((
+                caption(text).is_text_selection_enabled(true),
+                review
+                    .as_ref()
+                    .map_or_else(View::empty, snapshot::Input::comparison_button),
+            ))
         } else {
             View::empty()
         };
@@ -272,6 +286,9 @@ impl Rows {
 
 struct Reading {
     at: DateTime<Local>,
+    // Only the same allowlisted fields as an individual review. Never
+    // derive model evidence from the locally displayed comparison strings.
+    excerpt: Option<String>,
     // Docker readings are already checked against the inspection's immutable full ID.
     unit: Option<ServiceUnit>,
     fields: Vec<(&'static str, Value)>,
@@ -287,14 +304,36 @@ enum Value {
 
 impl Reading {
     fn new(details: &Details) -> Self {
-        let (unit, fields) = match details {
-            Details::Service(d) => (Some(d.unit.clone()), service_fields(d)),
-            Details::Container(d) => (None, docker_fields(d)),
+        let (unit, fields, excerpt) = match details {
+            Details::Service(d) => (
+                Some(d.unit.clone()),
+                service_fields(d),
+                d.analysis_excerpt(),
+            ),
+            Details::Container(d) => (None, docker_fields(d), d.analysis_excerpt()),
         };
         Self {
             at: Local::now(),
+            excerpt,
             unit,
             fields,
+        }
+    }
+
+    fn compare(&self, current: &Self, source: &str) -> Comparison {
+        let rows = self.changes(current);
+        let review = match (&self.excerpt, &current.excerpt) {
+            (Some(before), Some(after)) if !rows.is_empty() => Some(Arc::from(format!(
+                "Windows receipt times. Some local fields are intentionally omitted.\n\nBefore · {source} · {}\n{before}\n\nAfter · Current inspection · {}\n{after}",
+                self.at.format(STAMP),
+                current.at.format(STAMP)
+            ))),
+            _ => None,
+        };
+        Comparison::SameTarget {
+            before: self.at,
+            rows,
+            review,
         }
     }
 
@@ -503,10 +542,7 @@ mod tests {
         h.record(&container(None, 4));
         h.record(&container(None, 6));
         h.toggle_pin(&clear); // A delayed click for the old reading.
-        assert_eq!(
-            h.baseline.as_ref().unwrap().rows.as_ref().unwrap(),
-            &["Restarts · 1 → 6 (+5)"]
-        );
+        assert_eq!(h.comparison().unwrap().1, &["Restarts · 1 → 6 (+5)"]);
         h.toggle_pin(&h.ticket.clone());
         assert!(h.baseline.is_none());
         let Some(Comparison::SameTarget { rows, .. }) = &h.comparison else {
@@ -515,14 +551,36 @@ mod tests {
         assert_eq!(rows, &["Restarts · 4 → 6 (+2)"]);
         h.toggle_pin(&h.ticket.clone());
         h.record(&container(None, 6));
-        assert!(
-            h.baseline
-                .as_ref()
-                .unwrap()
-                .rows
-                .as_ref()
-                .unwrap()
-                .is_empty()
-        );
+        assert!(h.comparison().unwrap().1.is_empty());
+        assert!(h.review().is_none());
+    }
+
+    #[test]
+    fn comparison_review_uses_only_the_selected_readings_and_the_public_projection() {
+        let mut h = History::default();
+        h.record(&container(None, 1));
+        assert!(h.review().is_none());
+        h.toggle_pin(&h.ticket.clone());
+        h.record(&container(None, 3));
+        let mut last = container(None, 5);
+        let Details::Container(d) = &mut last else {
+            unreachable!()
+        };
+        d.status = "unknown-remote-state".into();
+        h.record(&last);
+        let pin = h.review().unwrap();
+        assert!(pin.contains("Before · Pinned inspection"));
+        assert!(pin.contains("RestartCount=1"));
+        assert!(!pin.contains("RestartCount=3"));
+        assert!(pin.contains("RestartCount=5"));
+        assert!(!pin.contains("/web"));
+        assert!(!pin.contains("unknown-remote-state"));
+        assert!(Arc::ptr_eq(&pin, &h.review().unwrap()));
+        h.toggle_pin(&h.ticket.clone());
+        let rolling = h.review().unwrap();
+        assert!(rolling.contains("Before · Previous inspection"));
+        assert!(!rolling.contains("RestartCount=1"));
+        assert!(rolling.contains("RestartCount=3"));
+        assert!(!Arc::ptr_eq(&pin, &rolling));
     }
 }

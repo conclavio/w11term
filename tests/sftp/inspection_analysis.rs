@@ -21,9 +21,14 @@ async fn native_service_snapshot_follow_up_rechecks_the_inspected_unit() {
     let gate = dir.to_owned();
     let service = std::thread::spawn(move || {
         let mut previous = Vec::new();
-        for (index, reply) in ["Initial service received", "Service comparison received"]
-            .iter()
-            .enumerate()
+        for (index, reply) in [
+            "Initial service received",
+            "Service comparison received",
+            "Inspection pair received",
+            "Updated pair received",
+        ]
+        .iter()
+        .enumerate()
         {
             let (mut client, _) = listener.accept().unwrap();
             assert!(
@@ -65,7 +70,7 @@ async fn native_service_snapshot_follow_up_rechecks_the_inspected_unit() {
                 );
                 assert_eq!(messages[2]["content"], "Is this service healthy?");
                 previous.clone_from(messages);
-            } else {
+            } else if index == 1 {
                 assert_eq!(messages.len(), 6);
                 assert_eq!(&messages[..3], &previous);
                 assert_eq!(
@@ -80,7 +85,26 @@ async fn native_service_snapshot_follow_up_rechecks_the_inspected_unit() {
                     messages[5],
                     json!({"role":"user","content":"What changed in this reading?"})
                 );
+            } else if index == 2 {
+                assert_eq!(messages.len(), 3);
+                let prompt = messages[0]["content"].as_str().unwrap();
+                assert!(prompt.contains("Before and After") && prompt.contains("systemd service"));
+                assert_eq!(
+                    messages[1]["content"],
+                    "Before NRestarts=2 After NRestarts=4"
+                );
+                assert_eq!(messages[2]["content"], "Compare these restarts.");
+                previous.clone_from(messages);
+            } else {
+                assert_eq!(messages.len(), 6);
+                assert_eq!(&messages[..3], &previous);
+                assert_eq!(messages[3]["content"], "Inspection pair received");
+                let attachment = messages[4]["content"].as_str().unwrap();
+                assert!(attachment.contains("Additional pair of inspections"));
+                assert!(attachment.contains("Before NRestarts=4 After NRestarts=5"));
+                assert_eq!(messages[5]["content"], "Has the restart count settled?");
             }
+            assert!(request.get("tools").is_none());
             let body = json!({"choices":[{"message":{"content":reply}}]}).to_string();
             write!(client, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
         }
@@ -98,7 +122,7 @@ async fn native_service_snapshot_follow_up_rechecks_the_inspected_unit() {
             .lines()
             .filter(|line| line.starts_with("details "))
             .count(),
-        5,
+        6,
         "{trace}"
     );
     server.abort();

@@ -113,6 +113,52 @@ try {
     $null = Wait-Until 'Back returns to the updated reading' {
         (Find-Element $unit) -and (Find-Element 'Return to snapshot review' $button)
     }
+    Set-NativeExpansion 'Changes since last inspection' $true
+    Click ('Review comparison' + [char]0x2026)
+    $null = Wait-Until 'separate comparison of the last two readings with no identifiers' {
+        $text = Read-AnalysisField $preview
+        $text.Contains("Before$($dot)Previous inspection") -and
+            $text.Contains("After$($dot)Current inspection") -and
+            $text.Contains('NRestarts=2') -and $text.Contains('NRestarts=4') -and
+            $text -notmatch 'NRestarts=1|secret-marker|worker@|palette-ssh|MainPID=' -and
+            !(Find-Element 'Send reviewed request' $button)
+    }
+    Set-Field $preview 'Before NRestarts=2 After NRestarts=4'
+    Set-Field 'Question or context (optional)' 'Compare these restarts.'
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'review of edited comparison' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-2'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the provider got only the edited pair' { Find-Element 'Inspection pair received' }
+    Set-Field 'Ask a follow-up' 'Has the restart count settled?'
+    Click 'Go back in active view'
+    Wait-Focus $pane
+    Set-NativeExpansion 'Changes since last inspection' $true
+    $null = Wait-Until 'only the comparison can return to the current conversation' {
+        (Find-Element $review $button) -and (Find-Element 'Return to comparison review' $button) -and
+            !(Find-Element 'Return to snapshot review' $button)
+    }
+    Update-ServiceReading 'worker@canonical.service' 5
+    $null = Wait-Until 'the new measurement is ready' {
+        ((Get-NativeTextLabels) -join ' ').Contains("Automatic restarts$($dot)5")
+    }
+    Set-NativeExpansion 'Changes since last inspection' $true
+    Invoke-NativeMenuAction 'Review updated comparison' 'Attach comparison to follow-up'
+    $null = Wait-Until 'the comparison follow-up is editable and needs approval' {
+        $text = Read-AnalysisField $preview
+        $text.Contains('NRestarts=4') -and $text.Contains('NRestarts=5') -and
+            $text -notmatch 'NRestarts=2|secret-marker|worker@' -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Has the restart count settled?' -and
+            (Find-Element 'Remove Health comparison' $button) -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Set-Field $preview 'Before NRestarts=4 After NRestarts=5'
+    Click 'Review follow-up'
+    $null = Wait-Until 'review of the edited follow-up pair' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-3'), 'yes')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'comparison thread received the approved attachment' { Find-Element 'Updated pair received' }
+    Click 'Go back in active view'
+    Wait-Focus $pane
     Click 'Use inspection as baseline'
     $null = Wait-Until 'pin before changing alias' { Find-Element 'Clear inspection baseline' $button }
     Update-ServiceReading 'worker@replacement.service' 7
