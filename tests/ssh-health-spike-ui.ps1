@@ -112,6 +112,24 @@ try {
         (Find-Element 'busy-worker') -and !(Find-Element 'later-worker') -and
             (Find-Element "Resident memory for PID 42${dot}1.0 MiB")
     }
+    $pattern = [System.Windows.Automation.ValuePattern]::Pattern
+    $null = Wait-Until 'focus on the worker before switching tabs' {
+        $entry = (Find-Element 'Filter processes').GetCurrentPattern($pattern)
+        if ($entry.Current.Value -ceq 'pid:42') { return $true }
+        $entry.SetValue('pid:42')
+    }
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    $null = Wait-Until 'PowerShell cannot see the SSH process table' {
+        !(Find-Element 'busy-worker') -and (Find-Element 'Select a connected Linux SSH pane')
+    }
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    $null = Wait-Until 'returning restores the filtered table from the spike' {
+        $field = Find-Element 'Filter processes'
+        $field -and $field.GetCurrentPattern($pattern).Current.Value -ceq 'pid:42' -and
+            (Find-Element 'busy-worker') -and !(Find-Element 'later-worker')
+    }
     Click-Spike 'Go back in active view'
     $null = Wait-Until 'back to the frozen spike' { Find-Element 'Processes at health spike' $button }
     if ([IO.File]::ReadAllText($trace) -cne $probes -or
