@@ -44,6 +44,19 @@ function Invoke-DiskAction([string]$Name) {
     }
 }
 
+function Test-ScanWatch([string]$Amount, [string]$Reading, [string]$Exit) {
+    Invoke-DiskAction 'Watch this filesystem'
+    $null = Wait-Until "the parent filesystem has its $Amount watch ready" {
+        $field = Find-Element 'Health watch free limit' ([System.Windows.Automation.ControlType]::Edit)
+        $start = Find-Element 'Start health watch' $button
+        $field -and $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $Amount -and
+            $start -and $start.Current.IsEnabled -and (Find-Element $Reading) -and
+            !(Find-Element 'Scan directory old' $button)
+    }
+    Invoke-DiskAction $Exit
+    $null = Wait-Until 'the watch editor closed' { !(Find-Element 'Health watch free limit') }
+}
+
 function Wait-DeviceMounts {
     $null = Wait-Until 'only the two mounts for nvme0n1' {
         (Find-Element 'Device 259:0') -and (Find-Element 'Scan disk /data archive' $button) -and
@@ -178,6 +191,7 @@ try {
     [IO.File]::WriteAllText($diskRelease, '')
     Invoke-DiskAction 'Scan directory logs'
     Wait-ChildScan
+    if (Find-Element 'Watch this filesystem' $button) { throw 'Device-only scans cannot start an overview watch' }
     Invoke-DiskAction 'Largest files'
     Wait-Files
     $null = Control @('focus-pane','--pane',"$first")
@@ -268,11 +282,16 @@ try {
     Wait-Focus $first
     Invoke-DiskAction 'Scan directory logs'
     Wait-ChildScan
+    Test-ScanWatch '5 GiB' '1000 B available now' 'Go back in active view'
+    Wait-ChildScan
     Invoke-DiskAction 'Largest files'
     Wait-Files
+    if (Find-Element 'Watch this filesystem' $button) { throw 'The file list has no directory measurement selected' }
     Invoke-DiskAction 'Space'
     Wait-ChildScan
     Invoke-DiskAction 'Inodes'
+    Wait-InodeChild
+    Test-ScanWatch '1000' '4 free inodes now' 'Cancel health watch'
     Wait-InodeChild
     Invoke-DiskAction 'Space'
     Wait-ChildScan
@@ -297,6 +316,17 @@ try {
         "inodes $root", "inodes $root", '/data archive', '/data archive/logs', 'files /data archive/logs',
         'inodes /data archive/logs', '/data archive/logs')
     if (($paths -join '|') -cne ($expected -join '|')) { throw "Unexpected scans: $paths" }
+    Invoke-DiskAction 'Scan disk /data archive'
+    Invoke-DiskAction 'Watch this filesystem'
+    $null = Wait-Until 'a new inline draft' { Find-Element 'Health watch free limit' }
+    Set-NativeExpansion 'Disk' $false
+    $null = Wait-Until 'collapsing Disk retires the editor' { !(Find-Element 'Health watch free limit') }
+    Set-NativeExpansion 'Disk' $true
+    Invoke-DiskAction 'Scan disk /data archive'
+    $null = Wait-Until 'a fresh scan has no draft from the last visit' {
+        (Find-Element 'Scan directory logs' $button) -and (Find-Element 'Watch this filesystem' $button) -and
+            !(Find-Element 'Health watch free limit')
+    }
 } finally {
     Close-FixtureApp $app
 }

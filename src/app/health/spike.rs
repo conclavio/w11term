@@ -201,12 +201,18 @@ impl Trigger {
 }
 
 #[derive(Default)]
+pub(super) struct Draft {
+    amount: String,
+    scan: Option<Arc<()>>,
+}
+
+#[derive(Default)]
 pub(super) enum Watch {
     #[default]
     Off,
     // Preserve partial and invalid text across samples. Only the parsed
     // value is copied to a running watch or retained incident.
-    Editing(Rule, WatchOptions, String),
+    Editing(Rule, WatchOptions, Draft),
     Waiting(Rule, WatchOptions),
     Held(Trigger),
 }
@@ -263,7 +269,7 @@ impl Watch {
                         limit: Limit::BasisPoints(9000),
                     },
                     WatchOptions::default(),
-                    String::new(),
+                    Draft::default(),
                 )
             }
             (Self::Waiting(rule, options), Edit::Open) => {
@@ -272,7 +278,14 @@ impl Watch {
                 let text = free_setting(*rule).map_or_else(String::new, |(unit, amount)| {
                     format_free_limit(unit, amount)
                 });
-                *self = Self::Editing(*rule, *options, text);
+                *self = Self::Editing(
+                    *rule,
+                    *options,
+                    Draft {
+                        amount: text,
+                        scan: None,
+                    },
+                );
             }
             (Self::Editing(_, options, _), Edit::AcrossTabs(value)) => options.across_tabs = value,
             (Self::Editing(_, options, _), Edit::Processes(value)) => options.processes = value,
@@ -290,15 +303,15 @@ impl Watch {
                 };
                 rule.metric = Metric::Mount(unit, key);
                 rule.limit = Limit::AtMost(amount);
-                *draft = format_free_limit(unit, amount);
+                draft.amount = format_free_limit(unit, amount);
             }
             (Self::Editing(rule, _, draft), Edit::Amount(unit, text))
                 if free_setting(*rule).is_some_and(|(current, _)| current == unit) =>
             {
-                *draft = text;
+                draft.amount = text;
             }
             (Self::Editing(rule, options, draft), Edit::Choose(metric)) => {
-                draft.clear();
+                draft.amount.clear();
                 if metric == Metric::Oom {
                     options.streak = Streak::default();
                 }
@@ -332,7 +345,7 @@ impl Watch {
             }
             (Self::Editing(rule, options, draft), Edit::Arm) => {
                 if let Some((unit, _)) = free_setting(*rule) {
-                    let Ok(value) = parse_free_limit(unit, draft) else {
+                    let Ok(value) = parse_free_limit(unit, &draft.amount) else {
                         return;
                     };
                     rule.limit = Limit::AtMost(value);
@@ -405,6 +418,27 @@ impl Panel {
             self.set_sampling_paused(false);
             self.adjust_process_sampling(previous);
         }
+    }
+
+    pub(super) fn open_scan_watch(&mut self, unit: DiskUnit, key: MountKey, ticket: Arc<()>) {
+        if !matches!(self.spike, Watch::Off) {
+            return;
+        }
+        self.edit_spike(Edit::Open);
+        self.edit_spike(Edit::Free(unit));
+        self.edit_spike(Edit::Mount(unit, key));
+        if let Watch::Editing(_, _, draft) = &mut self.spike {
+            draft.scan = Some(ticket);
+        }
+    }
+
+    pub(super) fn inline_scan_watch(&self) -> Option<&Arc<()>> {
+        let Watch::Editing(_, _, draft) = &self.spike else {
+            return None;
+        };
+        self.spike_source()?;
+        let ticket = draft.scan.as_ref()?;
+        self.disk.as_ref()?.is_visit(ticket).then_some(ticket)
     }
 
     pub(super) fn has_free_limit_editor(&self) -> bool {
@@ -506,6 +540,7 @@ impl Panel {
                     )),
             )),
             Watch::Editing(rule, options, ref draft) => {
+                let draft = &draft.amount;
                 let snapshot = self.reading.as_ref().map(|r| r.snapshot.as_ref());
                 let available = can_arm(rule, snapshot);
                 let free = free_setting(rule);
@@ -998,7 +1033,7 @@ mod tests {
         ] {
             watch.edit(edit);
         }
-        assert!(matches!(&watch, Watch::Editing(_, _, text) if text == "1.5 GiB"));
+        assert!(matches!(&watch, Watch::Editing(_, _, draft) if draft.amount == "1.5 GiB"));
         for edit in [
             Edit::Amount(DiskUnit::Space, "1025".into()),
             Edit::Amount(DiskUnit::Inodes, "10".into()),
@@ -1011,7 +1046,7 @@ mod tests {
             matches!(watch, Watch::Waiting(rule, _) if free_setting(rule) == Some((DiskUnit::Space, 1025)))
         );
         watch.edit(Edit::Open);
-        assert!(matches!(&watch, Watch::Editing(_, _, text) if text == "1025 B"));
+        assert!(matches!(&watch, Watch::Editing(_, _, draft) if draft.amount == "1025 B"));
         watch.edit(Edit::Choose(Metric::Mount(DiskUnit::Space, None)));
         watch.edit(Edit::Amount(DiskUnit::Space, "0".into()));
         assert!(matches!(

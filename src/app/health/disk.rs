@@ -1,6 +1,7 @@
 use super::*;
 mod mount_list;
 use std::collections::BTreeMap;
+use w11term::ssh::health::spike::MountKey;
 use w11term::ssh::health::{
     BlockIoSample, DiskBudget, DiskFiles, DiskUnit, DiskUsage, FilesystemScan, Mount, RemotePath,
 };
@@ -31,6 +32,8 @@ pub enum Action {
         path: RemotePath,
     },
     Child(Arc<()>, RemotePath),
+    Watch(Arc<()>),
+    CancelWatch(Arc<()>),
     LargestFiles(Arc<()>),
     Directories(Arc<()>, DiskUnit),
     Browse(Arc<()>, Option<usize>),
@@ -165,7 +168,7 @@ impl DeviceMounts {
         let body = match health.reading.as_ref() {
             Some(reading) if self.available(&reading.snapshot) => {
                 let mounts = if let Some(scan) = &health.disk {
-                    scan.view(files_allowed, ctx)
+                    scan.view(health, files_allowed, ctx)
                 } else if let Some(rows) = reading.mounts.for_device(self.number()) {
                     rows.view(ctx)
                 } else if inventory_incomplete(&reading.snapshot) {
@@ -187,7 +190,7 @@ impl DeviceMounts {
 
 #[derive(Clone)]
 struct Location {
-    mount_id: u32,
+    mount: MountKey,
     device_number: Option<(u32, u32)>,
     root: RemotePath,
     directory: RemotePath,
@@ -408,13 +411,9 @@ impl Navigation {
         if let Some(mount) = snapshot
             .mounts
             .iter()
-            .find(|mount| mount.id == self.location.mount_id)
+            .find(|mount| mount.id == self.location.mount.id())
         {
-            return mount.path == self.location.root
-                && self
-                    .location
-                    .device_number
-                    .is_none_or(|number| mount.device_number == Some(number));
+            return MountKey::new(snapshot, mount) == self.location.mount;
         }
         inventory_incomplete(snapshot)
             && previous.is_some_and(|before| snapshot.can_compare_counters(before))
@@ -513,7 +512,44 @@ impl Navigation {
         )
     }
 
-    pub(super) fn view(&self, files_allowed: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn is_visit(&self, ticket: &Arc<()>) -> bool {
+        Arc::ptr_eq(ticket, &self.ticket)
+    }
+
+    fn can_watch(&self, health: &Panel) -> bool {
+        // Child scans still describe the filesystem selected at the root.
+        // Resolve it again on click, including its boot and device identity.
+        matches!(self.phase, Phase::Ready { .. })
+            && matches!(health.spike, spike::Watch::Off)
+            && health.spike_source().is_some()
+            && health
+                .reading
+                .as_ref()
+                .and_then(|r| self.location.mount.resolve(&r.snapshot))
+                .and_then(|mount| mount.watch_free(self.location.unit))
+                .is_some()
+    }
+
+    pub(super) fn view(
+        &self,
+        health: &Panel,
+        files_allowed: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        if health.inline_scan_watch().is_some() {
+            return StackPanel::new().keyed_children(health.spike_view(ctx));
+        }
+        let watch = if self.can_watch(health) {
+            let ticket = self.ticket.clone();
+            process_tools::button(
+                "Watch this filesystem",
+                "\u{e7ed}",
+                true,
+                ctx.callback(move |_| message(Action::Watch(ticket.clone()))),
+            )
+        } else {
+            View::empty()
+        };
         let ticket = self.ticket.clone();
         let mounts = if self.location.from_spike {
             View::empty()
@@ -663,10 +699,21 @@ impl Navigation {
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(3.0)
-                .children((mounts, up, control, files)),
-            TextBlock::new()
-                .text(path_label(&self.location.directory.display()))
-                .text_wrapping(TextWrapping::Wrap),
+                .children((mounts, up, control)),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(4.)
+                .children((
+                    TextBlock::new()
+                        .text(path_label(&self.location.directory.display()))
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .text_wrapping(TextWrapping::Wrap),
+                    StackPanel::new()
+                        .grid_column(1)
+                        .orientation(Orientation::Horizontal)
+                        .spacing(3.)
+                        .children((files, watch)),
+                )),
             switch,
             body,
         ))
@@ -682,16 +729,14 @@ impl TerminalApp {
         let spike::Watch::Held(trigger) = self.health.spike else {
             return;
         };
-        let Some((mount, unit)) = self
-            .health
-            .reading
-            .as_ref()
-            .and_then(|reading| reading.snapshot.spike_mount(trigger.hit))
-        else {
+        let Some(reading) = &self.health.reading else {
+            return;
+        };
+        let Some((mount, unit)) = reading.snapshot.spike_mount(trigger.hit) else {
             return;
         };
         let location = Location {
-            mount_id: mount.id,
+            mount: MountKey::new(&reading.snapshot, mount),
             device_number: mount.device_number,
             root: mount.path.clone(),
             directory: mount.path.clone(),
@@ -721,6 +766,15 @@ impl TerminalApp {
         let Some(connection) = health.connection else {
             return;
         };
+        if let Some(active) = health.inline_scan_watch() {
+            // Ignore queued clicks from the listing underneath the editor.
+            if let Action::CancelWatch(ticket) = action
+                && Arc::ptr_eq(active, &ticket)
+            {
+                self.health.edit_spike(spike::Edit::Cancel);
+            }
+            return;
+        }
         let action = match action {
             Action::DeviceMounts {
                 pane,
@@ -778,6 +832,17 @@ impl TerminalApp {
         let mut directories = None;
         let mut budget = DiskBudget::Quick;
         let location = match action {
+            Action::Watch(ticket) => {
+                if let Some(disk) = &health.disk
+                    && disk.is_visit(&ticket)
+                    && disk.can_watch(health)
+                    && self.profile_connection() == health.spike_source()
+                {
+                    self.health
+                        .open_scan_watch(disk.location.unit, disk.location.mount, ticket);
+                }
+                return;
+            }
             Action::List {
                 pane,
                 generation,
@@ -839,18 +904,23 @@ impl TerminalApp {
                 path,
             } if health.has_mount_filter()
                 && scope == device_number
-                && connection == (Connection { pane, generation })
-                && health.reading.as_ref().is_some_and(|reading| {
-                    reading.mounts.listed(scope, mount_id)
-                        && reading.snapshot.mounts.iter().any(|mount| {
-                            mount.id == mount_id
-                                && mount.path == path
-                                && scope.is_none_or(|number| mount.device_number == Some(number))
-                        })
-                }) =>
+                && connection == (Connection { pane, generation }) =>
             {
+                let Some(reading) = &health.reading else {
+                    return;
+                };
+                if !reading.mounts.listed(scope, mount_id) {
+                    return;
+                }
+                let Some(mount) = reading.snapshot.mounts.iter().find(|mount| {
+                    mount.id == mount_id
+                        && mount.path == path
+                        && scope.is_none_or(|number| mount.device_number == Some(number))
+                }) else {
+                    return;
+                };
                 Location {
-                    mount_id,
+                    mount: MountKey::new(&reading.snapshot, mount),
                     device_number,
                     root: path.clone(),
                     directory: path,
@@ -956,7 +1026,7 @@ impl TerminalApp {
         let ticket = Arc::new(());
         let (cancel, canceled) = oneshot::channel();
         let (mount_id, device_number, directory, unit) = (
-            location.mount_id,
+            location.mount.id(),
             location.device_number,
             location.directory.clone(),
             location.unit,

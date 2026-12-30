@@ -167,6 +167,8 @@ Choose a mount in **Disk** or **Disk I/O** to scan its largest directories. Swit
 
 **Space** ranks immediate subdirectories by allocated bytes. If a filesystem has space left but cannot create files, choose **Inodes** to find directories with many entries. Each row counts the inodes in that whole subtree. The total includes the current directory and files directly inside it. A scan counts hard links to the same file once and counts a symbolic link without following it. Scanning a child separately can count a hard-linked file that the parent scan attributed to a sibling.
 
+From a finished **Overview → Disk** directory scan, choose the bell (**Watch this filesystem**). Even in a subdirectory, the alert watches the entire mount. **Space** starts with an available-space limit and **Inodes** with a free-inode limit. Adjust the value and choose **Watch**, or use **Back** to return to the same listing without another scan. The bell appears during live sampling when the selected measurement is available and no other watch is set.
+
 The inode scan needs `du --inodes` on Linux. It stays on the same filesystem and uses the same time and output limits as **Space**. Partial results may omit directories or undercount their contents. Opening a child, going up or rescanning keeps the selected measurement. Switch back to **Space** at any time, including after a scan stops or fails.
 
 Directory scans stop after three seconds. If the scan times out, w11term keeps any complete rows it received. Choose **Retry for up to 20 seconds** to give that directory a longer scan. The same mount check, 1,025-row limit and 512 KiB output limit still apply. You can stop the scan at any time. **Rescan** and navigating to another directory use the three-second limit again.
