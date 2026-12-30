@@ -232,6 +232,7 @@ pub(super) fn write_watch_review_archive(path: &Path) {
                 cpu_percent: Some(10),
                 memory_used: 1024,
                 memory_total: 4096,
+                root_space: None,
                 load_one_minute,
                 sampled_at: at,
             };

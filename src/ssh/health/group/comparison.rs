@@ -62,6 +62,8 @@ enum Outcome {
         cpu_delta_percent_points: Option<i16>,
         memory_used_delta_bytes: i128,
         load_one_minute_delta: f64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        root_available_delta_bytes: Option<i128>,
     },
     ReadingUnavailable {
         baseline_error: Option<String>,
@@ -237,16 +239,17 @@ impl HostChange {
                 cpu_delta_percent_points,
                 memory_used_delta_bytes,
                 load_one_minute_delta,
+                root_available_delta_bytes,
             } => {
                 let cpu = cpu_delta_percent_points
                     .map_or_else(|| "unavailable".into(), |value| format!("{value:+} pp"));
-                let sign = match memory_used_delta_bytes.cmp(&0) {
-                    std::cmp::Ordering::Less => "−",
-                    std::cmp::Ordering::Equal => "",
-                    std::cmp::Ordering::Greater => "+",
+                let ram = signed_bytes(*memory_used_delta_bytes);
+                let disk = match root_available_delta_bytes {
+                    Some(0) => " · Root (/) available space unchanged".into(),
+                    Some(delta) => format!(" · Root (/) available space {}", signed_bytes(*delta)),
+                    None => String::new(),
                 };
-                let ram = bytes(memory_used_delta_bytes.unsigned_abs() as u64);
-                format!("CPU {cpu} · RAM {sign}{ram} used · 1 min load {load_one_minute_delta:+.2}")
+                format!("CPU {cpu} · RAM {ram} used · 1 min load {load_one_minute_delta:+.2}{disk}")
             }
             Outcome::ReadingUnavailable {
                 baseline_error,
@@ -276,6 +279,15 @@ impl HostChange {
     }
 }
 
+fn signed_bytes(delta: i128) -> String {
+    let sign = match delta.cmp(&0) {
+        std::cmp::Ordering::Less => "−",
+        std::cmp::Ordering::Equal => "",
+        std::cmp::Ordering::Greater => "+",
+    };
+    format!("{sign}{}", bytes(delta.unsigned_abs() as u64))
+}
+
 fn unmatched(label: &str, error: Option<&str>) -> String {
     match error {
         Some(error) => format!("{label}\n{}", safe_text(error)),
@@ -298,6 +310,10 @@ fn compare_readings(before: &Host, after: &Host) -> Outcome {
         memory_used_delta_bytes: i128::from(new.memory_used_bytes)
             - i128::from(old.memory_used_bytes),
         load_one_minute_delta: new.load_one_minute - old.load_one_minute,
+        root_available_delta_bytes: old
+            .root_space
+            .zip(new.root_space)
+            .map(|(old, new)| i128::from(new.available) - i128::from(old.available)),
     }
 }
 
@@ -338,6 +354,74 @@ mod tests {
 
     fn parse(document: &Value) -> Result<Report> {
         Report::parse(&serde_json::to_vec(document)?)
+    }
+
+    fn with_root_space(available: u64) -> Value {
+        let mut row = host("Web", "pilot@host:22");
+        row["reading"]["root_space"] = json!({
+            "total_bytes": 8192,
+            "used_bytes": 6144 - available,
+            "available_bytes": available,
+        });
+        document(vec![row])
+    }
+
+    #[test]
+    fn root_availability_is_optional_and_excludes_reserved_space() {
+        let legacy = document(vec![host("Web", "pilot@host:22")]);
+        let old = parse(&legacy).unwrap();
+        assert_eq!(serde_json::to_value(&old).unwrap(), legacy);
+        assert!(old.hosts()[0].detail().contains("Root (/) unavailable"));
+        let saved = with_root_space(2048);
+        let measured = parse(&saved).unwrap();
+        assert_eq!(serde_json::to_value(&measured).unwrap(), saved);
+        assert!(
+            measured.hosts()[0]
+                .detail()
+                .contains("Root (/) 2.0 KiB available (67% used)")
+        );
+        for (before, after) in [(&old, &measured), (&measured, &old)] {
+            let diff = Comparison::new(before, after).unwrap();
+            let row = serde_json::to_value(&diff.hosts()[0]).unwrap();
+            assert_eq!(row["status"], "compared");
+            assert!(row.get("root_available_delta_bytes").is_none());
+        }
+        let mut invalid = saved;
+        invalid["hosts"][0]["reading"]["root_space"]["available_bytes"] = json!(u64::MAX);
+        assert!(format!("{:#}", parse(&invalid).err().unwrap()).contains("root filesystem"));
+    }
+
+    #[test]
+    fn root_availability_changes_round_trip_without_affecting_policy_results() {
+        let before = parse(&with_root_space(2048)).unwrap();
+        let full = parse(&with_root_space(0)).unwrap();
+        for (baseline, current, delta, caption) in [
+            (&before, &full, -2048, "−2.0 KiB"),
+            (&full, &before, 2048, "+2.0 KiB"),
+            (&full, &full, 0, "unchanged"),
+        ] {
+            let diff = Comparison::new(baseline, current).unwrap();
+            let row = serde_json::to_value(&diff.hosts()[0]).unwrap();
+            assert_eq!(row["root_available_delta_bytes"], delta);
+            let mut markdown = Vec::new();
+            diff.write_markdown(&mut markdown).unwrap();
+            assert!(
+                String::from_utf8(markdown)
+                    .unwrap()
+                    .contains(&format!("Root (/) available space {caption}"))
+            );
+            let check = diff
+                .check(&Limits {
+                    memory_used_increase_bytes: Some(0),
+                    ..Limits::default()
+                })
+                .unwrap();
+            let mut bytes = Vec::new();
+            check.write(&mut bytes).unwrap();
+            let reopened = SavedCheck::parse(&bytes).unwrap();
+            assert_eq!(reopened.outcome.label(), "Passed");
+            assert_eq!(reopened.hosts()[0].detail(), diff.hosts()[0].detail());
+        }
     }
 
     #[test]

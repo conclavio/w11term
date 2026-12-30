@@ -6242,6 +6242,7 @@ async fn native_control_opens_and_checks_retained_ssh_rollout_setup() {
         cpu_percent: Some(10),
         memory_used: 1024,
         memory_total: 4096,
+        root_space: None,
         load_one_minute: 0.25,
         sampled_at: now,
     };

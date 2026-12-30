@@ -1,4 +1,4 @@
-use super::{super::saved::read_bounded, Reading};
+use super::{super::saved::read_bounded, Reading, Space, root_space_caption};
 use crate::{
     diagnostic_text::{bytes, safe_text, ssh_endpoint},
     ssh::Endpoint,
@@ -25,6 +25,7 @@ pub enum Sort {
     Cpu,
     Memory,
     Load,
+    RootAvailable,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -77,6 +78,9 @@ pub(super) struct Sample {
     pub(super) memory_used_bytes: u64,
     memory_total_bytes: u64,
     pub(super) load_one_minute: f64,
+    // Preserve the serialized baseline (and its digest) for older rollout watches.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) root_space: Option<Space>,
 }
 
 impl Report {
@@ -311,6 +315,7 @@ impl Host {
                     memory_used_bytes: reading.memory_used,
                     memory_total_bytes: reading.memory_total,
                     load_one_minute: reading.load_one_minute,
+                    root_space: reading.root_space,
                 }),
                 None,
             ),
@@ -341,10 +346,11 @@ impl Host {
                 .cpu_percent
                 .map_or_else(|| "Unavailable".into(), |n| format!("{n}%"));
             format!(
-                "CPU {cpu} · RAM {} / {} · 1 min load {:.2} · {}",
+                "CPU {cpu} · RAM {} / {} · 1 min load {:.2} · {} · {}",
                 bytes(sample.memory_used_bytes),
                 bytes(sample.memory_total_bytes),
                 sample.load_one_minute,
+                root_space_caption(sample.root_space),
                 local_time(&sample.sampled_at)
             )
         } else {
@@ -366,6 +372,10 @@ impl Host {
                         && reading.load_one_minute.is_finite()
                         && reading.load_one_minute >= 0.0,
                     "Invalid CPU, memory, or load measurement"
+                );
+                ensure!(
+                    reading.root_space.as_ref().is_none_or(Space::is_consistent),
+                    "Invalid root filesystem capacity"
                 );
             }
             (Status::Error, None, Some(error)) if !error.is_empty() => {}
@@ -402,6 +412,7 @@ mod tests {
             memory_used: 1024,
             memory_total: 4096,
             load_one_minute: 0.25,
+            root_space: None,
             sampled_at: now,
         };
         let mut report = Report::new(

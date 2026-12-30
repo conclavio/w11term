@@ -92,7 +92,13 @@ impl ReviewedRolloutGroup {
     }
 }
 
-const ORDERS: [Order; 4] = [Order::Roster, Order::Cpu, Order::Memory, Order::Load];
+const ORDERS: [Order; 5] = [
+    Order::Roster,
+    Order::Cpu,
+    Order::Memory,
+    Order::Load,
+    Order::RootAvailable,
+];
 
 fn order_label(order: Order) -> &'static str {
     match order {
@@ -100,6 +106,7 @@ fn order_label(order: Order) -> &'static str {
         Order::Cpu => "Highest CPU",
         Order::Memory => "Highest RAM utilization",
         Order::Load => "Highest one-minute load",
+        Order::RootAvailable => "Least available space on /",
     }
 }
 
@@ -234,7 +241,18 @@ impl Check {
 
     fn ordered_rows(&self, order: Order) -> Vec<&Row> {
         let mut rows: Vec<_> = self.rows.iter().collect();
-        if order != Order::Roster {
+        if order == Order::RootAvailable {
+            // Compare exact byte counts, including a measured zero. Keep ties in roster order.
+            rows.sort_by_key(|row| {
+                let available = row
+                    .reading
+                    .as_ref()
+                    .and_then(|result| result.as_ref().ok())
+                    .and_then(|reading| reading.root_space)
+                    .map(|space| space.available);
+                (available.is_none(), available)
+            });
+        } else if order != Order::Roster {
             // Break ties in roster order and keep missing values below measured ones.
             rows.sort_by(
                 |left, right| match (right.score(order), left.score(order)) {
@@ -316,7 +334,7 @@ impl Row {
     fn score(&self, order: Order) -> Option<f64> {
         let reading = self.reading.as_ref()?.as_ref().ok()?;
         match order {
-            Order::Roster => None,
+            Order::Roster | Order::RootAvailable => None,
             Order::Cpu => reading.cpu_percent.map(f64::from),
             Order::Memory => memory_percent(reading),
             Order::Load => Some(reading.load_one_minute),
@@ -345,10 +363,11 @@ impl Row {
                 let utilization =
                     memory_percent(reading).map_or_else(String::new, |ram| format!(" ({ram:.1}%)"));
                 format!(
-                    "CPU {cpu} · RAM {} / {}{utilization} · 1 min load {:.2} · {}",
+                    "CPU {cpu} · RAM {} / {}{utilization} · 1 min load {:.2} · {} · {}",
                     bytes(reading.memory_used),
                     bytes(reading.memory_total),
                     reading.load_one_minute,
+                    group::root_space_caption(reading.root_space),
                     reading.sampled_at.format("%H:%M:%S")
                 )
             }
@@ -1660,6 +1679,60 @@ impl TerminalApp {
 mod tests {
     use super::*;
     use crate::app::host_groups::run_search::WindowRunScope;
+
+    #[test]
+    fn least_available_root_space_orders_exact_bytes_before_missing_readings() {
+        let now = Local::now().fixed_offset();
+        let row = |pane, available: Option<u64>| Row {
+            pane,
+            names: filter::Names::new("web", "example.com", "ops", 22),
+            profile: None,
+            reading: Some(Ok(group::Reading {
+                cpu_percent: Some(25),
+                memory_used: 250,
+                memory_total: 500,
+                load_one_minute: 1.0,
+                root_space: available.map(|available| health::Space {
+                    total: u64::MAX,
+                    used: u64::MAX - available,
+                    available,
+                }),
+                sampled_at: now,
+            })),
+        };
+        let mut check = Check::empty(now);
+        check.rows = vec![
+            row(1, None),
+            row(2, Some(u64::MAX)),
+            row(3, Some(0)),
+            row(4, Some(u64::MAX - 1)),
+            row(5, Some(0)),
+            row(6, None),
+        ];
+        check.rows[5].reading = Some(Err("offline".into()));
+        let rows = check.ordered_rows(Order::RootAvailable);
+        assert_eq!(
+            rows.iter().map(|row| row.pane).collect::<Vec<_>>(),
+            [3, 5, 4, 2, 1, 6]
+        );
+        assert!(
+            rows[0]
+                .caption()
+                .contains("Root (/) 0 B available (100% used)")
+        );
+        assert!(rows[4].caption().contains("Root (/) unavailable"));
+        check.completed_at = Some(now);
+        let saved = check.document("Fleet", Order::RootAvailable).unwrap();
+        let json = serde_json::to_value(saved).unwrap();
+        assert_eq!(json["sort"], "root_available");
+        assert_eq!(json["hosts"][0]["pane_id"], 3);
+        let restored = report::Report::from_document(json).unwrap();
+        assert!(
+            restored.hosts()[0]
+                .detail()
+                .contains("Root (/) 0 B available (100% used)")
+        );
+    }
 
     #[test]
     fn open_health_check_blocks_group_command_and_window_run_navigation() {
