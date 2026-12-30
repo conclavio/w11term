@@ -722,6 +722,46 @@ const SERVICE_FILTER_FIXTURE: &str = concat!(
 );
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "compares complete systemd inventories across filters and a rejected SSH refresh"]
+async fn native_ssh_health_compares_service_inventories() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    capture_process_fixture(root);
+    fs::write(root.join("services-mode"), "ok").unwrap();
+    fs::write(root.join("services-trace"), []).unwrap();
+    let initial = SERVICE_FILTER_FIXTURE.replace("end\n", "steady.service enabled enabled\nend\n");
+    fs::write(root.join("services-output"), initial).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    fs::write(
+        state.path().join("refreshed-services"),
+        concat!(
+            "w11term-systemd-services-v1\nloaded\n",
+            "overlay-worker.service loaded active running Overlay worker\n",
+            "z-restarted.service loaded active running Restarted worker\n",
+            "bad.service loaded active running Broken worker\n",
+            "starts\noverlay-worker.service 100\nz-restarted.service 400\nbad.service 300\n",
+            "installed\noverlay-worker.service enabled enabled\n",
+            "steady.service disabled enabled\nnew.service enabled enabled\nend\n",
+        ),
+    )
+    .unwrap();
+    drive_mixed_gui("ssh-health-service-changes-ui.ps1", &ssh, state.path());
+    let requests = fs::read_to_string(root.join("services-trace")).unwrap();
+    // Initial list, new revision, rejected refresh, restored list. Filtering
+    // and changing the pin must stay local and never open a journal.
+    assert_eq!(requests.lines().count(), 4, "{requests}");
+    assert!(requests.lines().all(|line| line.starts_with("services ")));
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "keeps the systemd timer filter and selected calendar across sibling SSH shells"]
 async fn native_ssh_health_keeps_shared_timers() {
     let accepted = Arc::new(AtomicUsize::new(0));

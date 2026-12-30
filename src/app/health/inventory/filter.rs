@@ -70,6 +70,7 @@ mod tests {
 
     fn row(name: &str, target: InventoryTarget) -> Row {
         Row {
+            service: None,
             container_state: Default::default(),
             service_status: ServiceStatus::default(),
             started_us: None,
