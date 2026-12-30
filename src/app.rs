@@ -2246,6 +2246,7 @@ pub enum Message {
     CopyResult(TabId, u64, Result<(), String>),
     SelectAll(Option<clipboard_paste::Origin>),
     OpenSshHealth(Option<clipboard_paste::Origin>),
+    ToggleSftpFiles(Option<clipboard_paste::Origin>),
     PaneFind(Option<clipboard_paste::Origin>, Shortcut),
     CopyFind(Option<clipboard_paste::Origin>, u64, Arc<str>),
     SelectFindMatch(find_copy::Offer),
@@ -5290,10 +5291,9 @@ impl TerminalApp {
                     Message::PaneColorScheme(id, scheme)
                 }),
             local_forwards::LABEL => local_forwards::open(forward),
-            title_tools::SHOW_FILES | title_tools::HIDE_FILES => pane
-                .map_or(Message::ControlIdle, |id| {
-                    Message::SetTitleFiles(id, label == title_tools::SHOW_FILES)
-                }),
+            label if let Some(open) = title_tools::files_visibility(label) => {
+                pane.map_or(Message::ControlIdle, |id| Message::SetTitleFiles(id, open))
+            }
             label if let Some(kind) = live_profile::Kind::from_label(label) => {
                 live_profile::open(kind, paste)
             }
@@ -6410,7 +6410,7 @@ impl TerminalApp {
             items.push(menu);
         }
         if matches!(live.source, Source::Ssh(_)) {
-            items.push(MenuItem::item("files", "SFTP files"));
+            items.push(self.binding_menu("files", "SFTP files", KeyAction::SftpFiles));
         }
         if can_restart || surface == PaneMenu::Palette {
             items.push(command_menu_item(
@@ -6638,6 +6638,7 @@ impl Component for TerminalApp {
                 }
                 Shortcut::SelectAll => Message::SelectAll(paste_origin.get()),
                 Shortcut::SshHealth => Message::OpenSshHealth(paste_origin.get()),
+                Shortcut::SftpFiles => Message::ToggleSftpFiles(paste_origin.get()),
                 Shortcut::CopyOneLine => {
                     Message::CopySelection(paste_origin.get(), keyboard_copy::Format::OneLine)
                 }
@@ -7143,6 +7144,14 @@ impl Component for TerminalApp {
                 Message::Health(health::Action::Open)
             }
             Message::OpenSshHealth(_) => return,
+            // Don't let a queued key follow a pane switch, reconnect or newly
+            // started transfer. The existing menu can still hide a busy drawer.
+            Message::ToggleSftpFiles(Some(origin))
+                if self.sftp_document_origin() == Some(origin) =>
+            {
+                Message::Files(FileAction::Toggle)
+            }
+            Message::ToggleSftpFiles(_) => return,
             Message::Shortcut(Shortcut::NavigateBack) => {
                 self.toolbar_back().unwrap_or(Message::ControlIdle)
             }
@@ -9061,6 +9070,7 @@ impl Component for TerminalApp {
                 // Keyboard and menu dispatch bind these actions to the original pane.
                 Shortcut::CopyOneLine
                 | Shortcut::SshHealth
+                | Shortcut::SftpFiles
                 | Shortcut::CopySelectionMarkdown
                 | Shortcut::PasteOneLine
                 | Shortcut::ClearScrollback
@@ -9516,7 +9526,7 @@ impl Component for TerminalApp {
             Message::CommandReference(action) => self.command_reference_action(action, context),
             Message::Diagnostics(action) => self.diagnostics_action(action, context),
             Message::Health(action) => self.health_action(action, context),
-            Message::OpenSshHealth(_) => unreachable!(),
+            Message::OpenSshHealth(_) | Message::ToggleSftpFiles(_) => unreachable!(),
             Message::Triage(action) => self.triage_action(action, context),
             Message::FlameGraph(action) => self.flame_graph_action(action, context),
             Message::PacketCapture(action) => self.packet_capture_action(action, context),

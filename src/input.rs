@@ -419,6 +419,7 @@ pub enum Shortcut {
     FindOfflineSsh,
     FindSshPrompts,
     SshHealth,
+    SftpFiles,
     FindTab,
     FindTabActivity,
     RenameTab,
@@ -3465,6 +3466,7 @@ impl From<Action> for Shortcut {
             Action::FindOfflineSsh => Self::FindOfflineSsh,
             Action::FindSshPrompts => Self::FindSshPrompts,
             Action::SshHealth => Self::SshHealth,
+            Action::SftpFiles => Self::SftpFiles,
             Action::FindTab => Self::FindTab,
             Action::FindTabActivity => Self::FindTabActivity,
             Action::RenameTab => Self::RenameTab,
@@ -5398,6 +5400,15 @@ mod tests {
 
     #[test]
     fn health_shortcut_runs_once_in_the_terminal_and_leaves_editors_alone() {
+        assert_ssh_drawer_shortcut(Action::SshHealth, Shortcut::SshHealth);
+    }
+
+    #[test]
+    fn sftp_shortcut_runs_once_in_the_terminal_and_leaves_editors_alone() {
+        assert_ssh_drawer_shortcut(Action::SftpFiles, Shortcut::SftpFiles);
+    }
+
+    fn assert_ssh_drawer_shortcut(action: Action, expected: Shortcut) {
         let _keys = unmodified_keyboard();
         let _scope = WindowScope::default().enter();
         let lab = Session::start(Source::Demo);
@@ -5405,9 +5416,7 @@ mod tests {
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let observed = actions.clone();
         let mut bindings = Shortcuts::default();
-        bindings
-            .set(Action::SshHealth, Some("F13".parse().unwrap()))
-            .unwrap();
+        bindings.set(action, Some("F13".parse().unwrap())).unwrap();
         let mut state = State {
             keymap: bindings.keymap().unwrap(),
             target: Some(Target {
@@ -5437,7 +5446,7 @@ mod tests {
         assert!(state.handle(&key(WM_KEYDOWN, false)));
         assert!(state.handle(&key(WM_KEYDOWN, true)));
         assert!(state.handle(&key(WM_KEYUP, false)));
-        assert_eq!(*actions.borrow(), [Shortcut::SshHealth]);
+        assert_eq!(*actions.borrow(), [expected]);
         assert!(input.try_recv().is_err());
     }
 

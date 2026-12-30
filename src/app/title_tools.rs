@@ -34,9 +34,17 @@ const COMPACT_TOOLS_WIDTH: f64 = 2.0 * (BUTTON_WIDTH + GAP) + INBOX_WIDTH;
 const TAB_CHROME_RESERVE: f64 = 390.0;
 const MIN_TAB_STRIP_WIDTH: f64 = 140.0;
 
-pub(super) const SHOW_FILES: &str = "Show SFTP files";
-pub(super) const HIDE_FILES: &str = "Hide SFTP files";
+const SHOW_FILES: &str = "Show SFTP files";
+const HIDE_FILES: &str = "Hide SFTP files";
 pub(super) const FIND_SCROLLBACK: &str = "Find in scrollback";
+
+pub(super) fn files_visibility(label: &str) -> Option<bool> {
+    match label.split_once("    ").map_or(label, |(title, _)| title) {
+        SHOW_FILES => Some(true),
+        HIDE_FILES => Some(false),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tools {
@@ -417,7 +425,12 @@ impl TerminalApp {
                 )
                 .menu(Menu::new(
                     [
-                        command_menu_item("sftp-files", files_label, ssh.is_some()),
+                        self.binding_menu_enabled(
+                            "sftp-files",
+                            files_label,
+                            KeyAction::SftpFiles,
+                            ssh.is_some(),
+                        ),
                         panes,
                         self.scrollback_find_item(),
                         self.binding_menu(
@@ -434,6 +447,17 @@ impl TerminalApp {
                 KeyedView::new("inbox", self.inbox_button(context)),
             ]);
         }
+        let shortcut_hint = |binding| {
+            self.appearance
+                .read()
+                .unwrap()
+                .shortcuts
+                .get(binding)
+                .map_or_else(
+                    || binding.label.to_owned(),
+                    |key| format!("{} ({key})", binding.label),
+                )
+        };
         let pane = ssh.map(|live| live.session.pane_id);
         let files = ToggleButton::new()
             .padding(0.0)
@@ -449,7 +473,7 @@ impl TerminalApp {
                 })
             }))
             .content(FontIcon::new().glyph("\u{e8b7}"))
-            .tooltip_with(below("SFTP files"));
+            .tooltip_with(below(shortcut_hint(KeyAction::SftpFiles.binding())));
 
         let panes = button("Pane layout")
             .automation_id("w11term-title-layout")
@@ -462,17 +486,6 @@ impl TerminalApp {
             .menu(Menu::new(self.pane_layout_items(arrangement), menu_action));
         let find_binding = KeyAction::Find.binding();
         let palette_binding = KeyAction::CommandPalette.binding();
-        let shortcut_hint = |binding| {
-            self.appearance
-                .read()
-                .unwrap()
-                .shortcuts
-                .get(binding)
-                .map_or_else(
-                    || binding.label.to_owned(),
-                    |key| format!("{} ({key})", binding.label),
-                )
-        };
         let find = button("Find in terminal scrollback")
             .automation_id("w11term-title-find")
             .is_enabled(live.is_some_and(LiveTab::find_available))
@@ -499,6 +512,21 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_files_menu_keeps_its_requested_state_with_a_chord() {
+        for suffix in ["", "    F13"] {
+            assert_eq!(
+                files_visibility(&format!("{SHOW_FILES}{suffix}")),
+                Some(true)
+            );
+            assert_eq!(
+                files_visibility(&format!("{HIDE_FILES}{suffix}")),
+                Some(false)
+            );
+            assert_eq!(files_visibility(&format!("SFTP files{suffix}")), None);
+        }
+    }
 
     #[test]
     fn wide_tabs_use_the_reclaimed_caption_space_without_touching_window_buttons() {

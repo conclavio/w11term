@@ -75,6 +75,7 @@ pub enum Action {
     FindOfflineSsh,
     FindSshPrompts,
     SshHealth,
+    SftpFiles,
     RenameTab,
     RenamePane,
     RenameWindow,
@@ -503,6 +504,7 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(SshHealth, "ssh_health", "SSH Health", 0, Mods::NONE),
+    Binding::new(SftpFiles, "sftp_files", "SFTP files", 0, Mods::NONE),
     Binding::new(RenameTab, "rename_tab", "Rename tab…", 0, Mods::NONE),
     Binding::new(
         RenamePane,
@@ -910,6 +912,7 @@ impl Action {
                 | SplitRightOnSshConnection
                 | SplitBelowOnSshConnection
                 | SshHealth
+                | SftpFiles
                 | CopyCurrentDirectory
                 | RenameTab
                 | ShowPaneAlerts
@@ -1646,6 +1649,7 @@ mod tests {
             SplitRightOnSshConnection,
             SplitBelowOnSshConnection,
             SshHealth,
+            SftpFiles,
         ];
         let mut shortcuts = Shortcuts::default();
         let chord: Chord = "F8".parse().unwrap();

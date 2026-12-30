@@ -10,6 +10,8 @@
 
 ## Open the SFTP drawer
 
+In **Settings → Keyboard**, assign a shortcut to **SFTP files** to show or hide the drawer from a connected SSH terminal. It starts unassigned. The shortcut leaves active transfers and dialogs alone. **Open files here** is a separate command that navigates to the shell’s current directory.
+
 You can jump here from terminal output. Hold **Ctrl** and click an underlined SSH path to select it, or click a diagnostic like `src/worker.rs:42` to preview the indicated line. [Keyboard hints and links](controls.md#keyboard-hints-and-links) also work with quoted paths and soft wraps.
 
 On an SSH pane, open **SFTP files** from the title bar or **More → Panes**. The drawer keeps Back, Forward, Up, Refresh, Find, Upload, and Download available above the file list. Select a directory and choose **Open folder**, or select a file and choose **Download…**. **More folder actions** opens bookmarks, folder creation and upload, and folder reports. You can also drag files and folders together from Explorer onto the drawer to upload them into the displayed directory. The footer shows confirmed bytes and cancellation during a transfer. Transfers stay attached to the originating pane when you switch tabs.
