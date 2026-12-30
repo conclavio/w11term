@@ -9,7 +9,7 @@ use w11term::sftp::{FileTail, FileTextMatch, PermissionReview};
 const TAIL_POLL_MS: u32 = 1000;
 
 mod bytes;
-pub use bytes::Action as ByteAction;
+pub use bytes::{Action as ByteAction, BytePin, BytePinEdit};
 mod change_source;
 mod controls;
 mod local_find;
@@ -100,6 +100,7 @@ struct PreviewCache {
 
 struct CachedPreview {
     reference: Option<Weak<WindowReference>>,
+    byte_pin: Option<u64>,
     view: View,
 }
 
@@ -107,14 +108,17 @@ impl PreviewCache {
     fn get_or_init(
         &self,
         reference: Option<&Arc<WindowReference>>,
+        byte_pin: Option<u64>,
         build: impl FnOnce() -> View,
     ) -> Ref<'_, View> {
         let matches = self.saved.borrow().as_ref().is_some_and(|saved| {
             saved.reference.as_ref().map(Weak::as_ptr) == reference.map(Arc::as_ptr)
+                && saved.byte_pin == byte_pin
         });
         if !matches {
             self.saved.replace(Some(CachedPreview {
                 reference: reference.map(Arc::downgrade),
+                byte_pin,
                 view: build(),
             }));
         }
@@ -691,7 +695,7 @@ impl EntryPreview {
         files: &FileDrawer,
         ssh: &SshOptions,
         named_profile: bool,
-        window_reference: Option<&Arc<WindowReference>>,
+        references: PreviewReferences<'_>,
         context: &ViewContext<TerminalApp>,
     ) -> View {
         let generation = files.generation;
@@ -700,9 +704,10 @@ impl EntryPreview {
         }
         let revision = files.listing_revision;
         let picking = files.picking.is_some();
-        let window_reference = window_reference.filter(|_| self.kind.is_text());
+        let window_reference = references.text.filter(|_| self.kind.is_text());
+        let pin = references.bytes.filter(|_| self.kind == PreviewKind::Bytes);
         self.view
-            .get_or_init(window_reference, || {
+            .get_or_init(window_reference, pin.map(|p| p.id), || {
                 let text_compare = self.comparison.as_ref().filter(|_| self.kind.is_text());
                 let matches = self
                     .current_matches()
@@ -809,7 +814,7 @@ impl EntryPreview {
                         match_view.unwrap_or_else(|| self.full_text_view(text))
                     }
                     Contents::Image(image) => image.view(self.target.name()),
-                    Contents::Bytes(viewer) => viewer.view(pane, generation, self.serial, context),
+                    Contents::Bytes(viewer) => viewer.view(pane, generation, self.serial, pin, Arc::downgrade(&self.view.revision), context),
                     Contents::Tail(tail) => {
                         let timestamps = self
                             .tail
@@ -3962,6 +3967,62 @@ mod tests {
         });
         files.observe_connection(files.generation + 1);
         assert!(files.reference_id().is_none());
+    }
+
+    #[test]
+    fn byte_preview_pin_rechecks_the_visible_page_and_reference_before_changing_them() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (serial, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Bytes)
+            .unwrap();
+        let page = || Ok(json!({"offset":0,"file_size":2,"bytes":[0,255]}));
+        files.finish_preview(serial, page());
+        let peer = serde_json::from_value(json!({
+            "host":"source.test", "port":22, "user":"ops", "fingerprint":"SHA256:test"
+        }))
+        .unwrap();
+        let revision =
+            |files: &FileDrawer| Arc::downgrade(&files.preview.as_ref().unwrap().view.revision);
+        let mut pin = None;
+        let stale = revision(&files);
+        assert!(files.byte_action(serial, ByteAction::Refresh).is_some());
+        files.finish_preview(serial, page());
+        files.edit_byte_pin(serial, &stale, BytePinEdit::Pin, &peer, &mut pin);
+        assert!(pin.is_none());
+        files.edit_byte_pin(serial, &revision(&files), BytePinEdit::Pin, &peer, &mut pin);
+        let id = pin.as_ref().unwrap().id;
+        files.edit_byte_pin(
+            serial,
+            &revision(&files),
+            BytePinEdit::Clear(id + 1),
+            &peer,
+            &mut pin,
+        );
+        assert_eq!(pin.as_ref().unwrap().id, id);
+        files.edit_byte_pin(
+            serial,
+            &revision(&files),
+            BytePinEdit::Compare(id),
+            &peer,
+            &mut pin,
+        );
+        assert!(files.byte_action(serial, ByteAction::Refresh).is_none());
+        files.edit_byte_pin(
+            serial,
+            &revision(&files),
+            BytePinEdit::Back,
+            &peer,
+            &mut pin,
+        );
+        files.edit_byte_pin(
+            serial,
+            &revision(&files),
+            BytePinEdit::Clear(id),
+            &peer,
+            &mut pin,
+        );
+        assert!(pin.is_none());
+        assert!(files.byte_action(serial, ByteAction::Refresh).is_some());
     }
 
     #[test]

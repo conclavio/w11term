@@ -58,7 +58,12 @@ use folder_picker::FolderSource;
 pub(super) use folder_report::window::WindowFolderReference;
 use history::{FolderHistory, HistoryDirection};
 pub use preview::PreviewKind;
-pub(super) use preview::WindowReference;
+pub(super) use preview::{BytePin, WindowReference};
+
+pub(super) struct PreviewReferences<'a> {
+    pub text: Option<&'a Arc<WindowReference>>,
+    pub bytes: Option<&'a BytePin>,
+}
 pub(super) use properties::timestamp as file_timestamp;
 pub use sort::SortOrder;
 use transfer_queue::TransferQueue;
@@ -255,6 +260,7 @@ pub enum FileAction {
     Preview(u64, u64, FileTarget, PreviewKind),
     RefreshTail(u64, u64, u64),
     BytePreview(u64, u64, u64, preview::ByteAction),
+    BytePinEdit(u64, u64, u64, Weak<()>, preview::BytePinEdit),
     SetTailFollow(u64, u64, u64, bool),
     SetTailLocalTimestamps(u64, u64, u64, bool),
     PollTail(u64, u64, u64),
@@ -2276,7 +2282,7 @@ impl FileDrawer {
         ssh: &SshOptions,
         named_profile: bool,
         export: &text_export::Export,
-        window_reference: Option<&Arc<WindowReference>>,
+        references: PreviewReferences<'_>,
         context: &ViewContext<TerminalApp>,
     ) -> Option<View> {
         if let Some(editor) = self.editor.as_ref().filter(|e| e.is_open()) {
@@ -2286,7 +2292,7 @@ impl FileDrawer {
             return Some(recent.dialog(recent_copies::connected(pane, self.generation), context));
         }
         if let Some(preview) = &self.preview {
-            return Some(preview.dialog(pane, self, ssh, named_profile, window_reference, context));
+            return Some(preview.dialog(pane, self, ssh, named_profile, references, context));
         }
         if let Some(space) = &self.folder_report {
             let progress = self
@@ -2495,7 +2501,7 @@ impl FileDrawer {
                 },
                 |folder| format!("Enter an absolute path or a path relative to {folder}"),
             );
-            let source = match view.reference(window_reference) {
+            let source = match view.reference(references.text) {
                 Ok(Some(reference)) => {
                     let display = w11term::diagnostic_text::approval_text;
                     let target = format!("{}@{}:{}", ssh.user, ssh.host, ssh.port);
@@ -4370,6 +4376,7 @@ impl TerminalApp {
             | Preview(id, ..)
             | RefreshTail(id, ..)
             | BytePreview(id, ..)
+            | BytePinEdit(id, ..)
             | SetTailFollow(id, ..)
             | SetTailLocalTimestamps(id, ..)
             | PollTail(id, ..)
@@ -4629,6 +4636,7 @@ impl TerminalApp {
                     | Log(..)
                     | SetTailLocalTimestamps(..)
                     | BytePreview(..)
+                    | BytePinEdit(..)
                     | Markdown(..)
                     | ShowTransfer(..)
             );
@@ -5137,6 +5145,20 @@ impl TerminalApp {
                 }
                 ShowFullPreview(_, _, serial, full) => files.show_full_preview(serial, full),
                 FindInPreview(_, _, serial, query) => files.find_in_preview(serial, query),
+                BytePinEdit(_, generation, serial, revision, edit) => {
+                    if may_open_dialog
+                        && generation == files.generation
+                        && let Some(connection) = session.ssh_connection_at(generation)
+                    {
+                        files.edit_byte_pin(
+                            serial,
+                            &revision,
+                            edit,
+                            &BookmarkPeer::from_connection(&connection),
+                            &mut self.window_byte_pin,
+                        );
+                    }
+                }
                 action @ (BytePreview(_, generation, serial, _)
                 | MovePreviewMatch(_, generation, serial, _))
                     if files.byte_preview_serial() == Some(serial) =>

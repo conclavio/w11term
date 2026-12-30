@@ -1942,6 +1942,7 @@ pub struct TerminalApp {
     saved_file_comparison: Option<file_drawer::comparison_archive::Panel>,
     saved_folder_comparison: Option<file_drawer::folder_report::saved::Panel>,
     window_file_reference: Option<Arc<file_drawer::WindowReference>>,
+    window_byte_pin: Option<file_drawer::BytePin>,
     window_folder_reference: Option<Arc<file_drawer::WindowFolderReference>>,
     name_edit_serial: u64,
     identity_picker: Option<identity_picker::Pending>,
@@ -7015,6 +7016,7 @@ impl Component for TerminalApp {
             saved_file_comparison: None,
             saved_folder_comparison: None,
             window_file_reference: None,
+            window_byte_pin: None,
             window_folder_reference: None,
             name_edit_serial: 0,
             identity_picker: None,
@@ -10781,7 +10783,10 @@ impl Component for TerminalApp {
                 ssh,
                 tab.profile_name.is_some(),
                 &self.export,
-                self.window_file_reference.as_ref(),
+                file_drawer::PreviewReferences {
+                    text: self.window_file_reference.as_ref(),
+                    bytes: self.window_byte_pin.as_ref(),
+                },
                 context,
             )
         {
