@@ -56,7 +56,7 @@ function Wait-Comparison {
         ($labels -contains 'SSH group Health comparison') -and
             ($labels -contains "Baseline $dot Baseline fleet $dot $localStamp $dot baseline group Health.json") -and
             ($labels -contains "Current $dot Current fleet $dot $localStamp $dot after group Health.json") -and
-            ($labels -contains "CPU +15 pp $dot RAM +1.0 GiB used $dot 1 min load +0.50") -and
+            ($labels -contains "CPU +15 pp $dot RAM +1.0 GiB used $dot 1 min load +0.50 $dot Root (/) available space $([char]0x2212)2.0 GiB $dot Root (/) free inodes $([char]0x2212)350") -and
             ($labels -like 'Only in baseline report*Probe refused')
     }
 }
@@ -65,9 +65,16 @@ $unavailable = @{
     pane_id = 11; name = 'Missing worker'; profile = $null; endpoint = 'ops@worker.example:22'
     status = 'error'; reading = $null; error = 'Probe refused'
 }
-Write-GroupReport $before 'Baseline fleet' @((Reading 'Former web label' 20 2GB 0.25), $unavailable)
-Write-GroupReport $after 'Current fleet' @((Reading 'Web server' 35 3GB 0.75))
-$policyReceipt = & $Cli save-ssh-group-health-policy --max-cpu-increase-pp 10 --output-file $policy | ConvertFrom-Json
+$baselineHost = Reading 'Former web label' 20 2GB 0.25
+$baselineHost.reading.root_space = @{ total_bytes = 8GB; used_bytes = 4GB; available_bytes = 2GB }
+$baselineHost.reading.root_inodes = @{ total = 1000; free = 400 }
+$currentHost = Reading 'Web server' 35 3GB 0.75
+$currentHost.reading.root_space = @{ total_bytes = 8GB; used_bytes = 6GB; available_bytes = 0 }
+$currentHost.reading.root_inodes = @{ total = 1000; free = 50 }
+Write-GroupReport $before 'Baseline fleet' @($baselineHost, $unavailable)
+Write-GroupReport $after 'Current fleet' @($currentHost)
+$policyReceipt = & $Cli save-ssh-group-health-policy --max-cpu-increase-pp 10 --max-root-space-drop-mib 1024 --max-root-inode-drop 250 --output-file $policy | ConvertFrom-Json
+$webVerdict = "CPU 15.00 pp, limit 10.00 pp (Exceeded) $dot Root (/) space drop 2.0 GiB, limit 1.0 GiB (Exceeded) $dot Root (/) inode drop 350, limit 250 (Exceeded)"
 if ($LASTEXITCODE -ne 0 -or !$policyReceipt.ok) { throw 'The policy fixture could not be saved' }
 
 $launch = @('--open-group-health-report', ('"' + $before + '"'))
@@ -79,7 +86,7 @@ try {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains 'Saved SSH group Health report') -and
             ($labels -contains "Baseline fleet $dot $localStamp") -and
-            ($labels -contains "CPU 20% $dot RAM 2.0 GiB / 8.0 GiB $dot 1 min load 0.25 $dot $localStamp") -and
+            ($labels -contains "CPU 20% $dot RAM 2.0 GiB / 8.0 GiB $dot 1 min load 0.25 $dot Root (/) 2.0 GiB available (67% used) $dot Root (/) inodes $dot 400 of 1000 free (60% used) $dot $localStamp") -and
             ($labels -contains 'Probe refused')
     }
 
@@ -94,8 +101,23 @@ try {
     $null = Wait-Until 'the saved comparison applies the same policy verdict' {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains "offline-policy.json $dot Exceeded") -and
-            ($labels -contains 'CPU 15.00 pp, limit 10.00 pp (Exceeded)')
+            ($labels -contains $webVerdict)
     }
+    Click "Edit policy$ellipsis"
+    $rootField = Wait-Until 'read the saved root space limit' {
+        Find-Element 'Maximum drop in available space on / (MiB or B)' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $rootValue = $rootField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($rootValue.Current.Value -cne '1024') { throw 'Root space limit was rounded or lost' }
+    $rootValue.SetValue('0')
+    $inodeField = Wait-Until 'read the exact free inode limit' {
+        Find-Element 'Maximum drop in free inodes on /' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $inodeValue = $inodeField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($inodeValue.Current.Value -cne '250') { throw 'Inode count limit was lost' }
+    $inodeValue.SetValue('0')
+    Click 'Cancel policy edit'
+    $null = Wait-Until 'cancel keeps the applied disk limit' { Find-Element $webVerdict $text }
     Click "Save check report$ellipsis"
     $save = Wait-OwnedDialog 'Save SSH group Health check report'
     Set-ExportFixtureName $save 'ssh-group-health-check.json'
@@ -106,6 +128,12 @@ try {
     }
     if ($result.kind -cne 'w11term-ssh-group-health-check' -or $result.outcome -cne 'exceeded' -or
         $result.limits.cpu_increase_hundredths_pp -ne 1000 -or
+        $result.limits.root_available_drop_bytes -ne 1GB -or
+        $result.limits.root_free_drop_inodes -ne 250 -or
+        ($result.hosts | Where-Object endpoint -eq 'ops@web.example:22').checks.root_free_drop_inodes.observed -ne 350 -or
+        ($result.hosts | Where-Object endpoint -eq 'ops@web.example:22').checks.root_available_drop_bytes.observed -ne 2GB -or
+        ($result.hosts | Where-Object endpoint -eq 'ops@web.example:22').root_available_delta_bytes -ne -2GB -or
+        ($result.hosts | Where-Object endpoint -eq 'ops@web.example:22').root_free_delta_inodes -ne -350 -or
         ($result.hosts | Where-Object endpoint -eq 'ops@worker.example:22').outcome -cne 'inconclusive') {
         throw 'The exported verdict does not match the offline comparison'
     }
@@ -124,7 +152,10 @@ try {
     Wait-Comparison
     $recoveredReading = Join-Path $State 'recovered group Health.json'
     $recoveredCheck = Join-Path $State 'recovered-health-check.json'
-    Write-GroupReport $recoveredReading 'Recovered fleet' @((Reading 'Web server' 25 2GB 0.25))
+    $recovered = Reading 'Web server' 25 2GB 0.25
+    $recovered.reading.root_space = $baselineHost.reading.root_space
+    $recovered.reading.root_inodes = $baselineHost.reading.root_inodes
+    Write-GroupReport $recoveredReading 'Recovered fleet' @($recovered)
     $newCheck = & $Cli check-ssh-group-health $before $recoveredReading --policy $policy --output-file $recoveredCheck | ConvertFrom-Json
     if ($LASTEXITCODE -ne 1 -or !$newCheck.ok) { throw 'The recovery check could not be saved' }
     [IO.File]::Move($before, (Join-Path $State 'moved-baseline.json'))
@@ -138,10 +169,10 @@ try {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains 'Saved SSH group Health check report') -and
             ($labels -contains "Overall result $dot Exceeded") -and
-            ($labels -contains "Limits $dot CPU 10.00 pp") -and
+            ($labels -contains "Limits $dot CPU 10.00 pp $dot Root (/) space drop 1.0 GiB $dot Root (/) inode drop 250") -and
             ($labels -contains "Baseline $dot Baseline fleet $dot $localStamp") -and
             ($labels -contains "Current $dot Current fleet $dot $localStamp") -and
-            ($labels -contains 'CPU 15.00 pp, limit 10.00 pp (Exceeded)') -and
+            ($labels -contains $webVerdict) -and
             ($labels -contains 'Showing 2 of 2 hosts')
     }
     Select-NativeComboItem 'Filter checked hosts by outcome' 'Inconclusive' -Close

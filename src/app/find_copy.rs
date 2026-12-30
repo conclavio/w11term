@@ -1,5 +1,5 @@
 use super::*;
-use w11term::search::{LineRequest, LineTarget, MatchText};
+use w11term::search::{LineRequest, LineTarget, MatchText, ValueSet};
 use w11term::terminal::Snapshot;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -23,6 +23,13 @@ pub enum Delivery {
 }
 
 pub enum Action {
+    Browse(Offer, usize),
+    Counts(
+        Offer,
+        usize,
+        u64,
+        Result<Vec<w11term::search::ValueCount>, &'static str>,
+    ),
     Request(Offer, LineRequest, bool),
     Ready(Offer, Delivery, u64, Result<String, &'static str>),
 }
@@ -30,12 +37,13 @@ pub enum Action {
 #[derive(Clone)]
 struct MenuInput {
     offer: Option<Offer>,
+    capture_names: Arc<[Option<String>]>,
     sender: LocalSender<Message>,
 }
 
 impl PartialEq for MenuInput {
     fn eq(&self, other: &Self) -> bool {
-        self.offer == other.offer
+        self.offer == other.offer && self.capture_names == other.capture_names
     }
 }
 
@@ -55,6 +63,12 @@ impl Component for LineMenu {
         const SELECT: &str = "Select match in copy mode";
         const ALL: &str = "Copy all matching lines";
         const SAVE: &str = "Save all matching lines…";
+        const EACH: &str = "Copy each match";
+        const UNIQUE: &str = "Copy unique matches";
+        const COUNTS: &str = "Copy match counts";
+        const SAVE_EACH: &str = "Save each match…";
+        const SAVE_UNIQUE: &str = "Save unique matches…";
+        const SAVE_COUNTS: &str = "Save match counts…";
         const LINE_CONTEXT: &str = "Copy current line with context";
         const ALL_CONTEXT: &str = "Copy all matches with context";
         const SAVE_CONTEXT: &str = "Save all matches with context…";
@@ -72,11 +86,73 @@ impl Component for LineMenu {
         let reference = offer.and_then(|o| o.reference);
         let [pin_context, compare_context] =
             pane_text::named_excerpt_items(reference, PIN_CONTEXT, COMPARE_CONTEXT);
+        let mut browse = vec![("Browse match counts…".to_owned(), 0)];
+        let mut values = vec![
+            MenuItem::item("browse-counts", browse[0].0.clone()),
+            MenuItem::separator("exports"),
+            MenuItem::item("copy-each", EACH),
+            MenuItem::item("copy-unique", UNIQUE),
+            MenuItem::item("copy-counts", COUNTS),
+            MenuItem::item("save-each", SAVE_EACH),
+            MenuItem::item("save-unique", SAVE_UNIQUE),
+            MenuItem::item("save-counts", SAVE_COUNTS),
+        ];
+        let mut captures = Vec::new();
+        if !input.capture_names.is_empty() {
+            values.push(MenuItem::separator("groups"));
+        }
+        for (index, name) in input.capture_names.iter().enumerate() {
+            let group = index + 1;
+            let mut title = format!("Group {group}");
+            if let Some(name) = name {
+                title.push_str(" · ");
+                let mut chars = name.chars();
+                title.extend(chars.by_ref().take(32));
+                if chars.next().is_some() {
+                    title.push('…');
+                }
+            }
+            let all = ValueSet::All(group);
+            let unique = ValueSet::Unique(group);
+            let counts = ValueSet::Counts(group);
+            let actions = [
+                (format!("Copy group {group}"), LineRequest::CopyValues(all)),
+                (
+                    format!("Copy unique values from group {group}"),
+                    LineRequest::CopyValues(unique),
+                ),
+                (
+                    format!("Copy counts for group {group}"),
+                    LineRequest::CopyValues(counts),
+                ),
+                (format!("Save group {group}…"), LineRequest::SaveValues(all)),
+                (
+                    format!("Save unique values from group {group}…"),
+                    LineRequest::SaveValues(unique),
+                ),
+                (
+                    format!("Save counts for group {group}…"),
+                    LineRequest::SaveValues(counts),
+                ),
+            ];
+            let label = format!("Browse counts for group {group}…");
+            let mut entries = vec![
+                MenuItem::item(format!("browse-group-{group}"), label.clone()),
+                MenuItem::separator(format!("exports-{group}")),
+            ];
+            browse.push((label, group));
+            entries.extend(actions.iter().enumerate().map(|(i, (label, _))| {
+                MenuItem::item(format!("group-{group}-{i}"), label.clone())
+            }));
+            values.push(MenuItem::submenu(format!("group-{group}"), title, entries));
+            captures.extend(actions);
+        }
         let mut items = vec![
             MenuItem::item("select", SELECT),
             MenuItem::item("line", LINE),
             MenuItem::item("all", ALL),
             MenuItem::item("save", SAVE),
+            MenuItem::submenu("values", "Only matching text", values),
             MenuItem::submenu(
                 "comparison",
                 "Compare matching lines",
@@ -126,11 +202,21 @@ impl Component for LineMenu {
                     let Some(mut offer) = offer else {
                         return Message::ControlIdle;
                     };
+                    if let Some((_, group)) = browse.iter().find(|(name, _)| *name == label) {
+                        offer.follow_up = None;
+                        return Message::CopyFindLines(Action::Browse(offer, *group));
+                    }
                     let (request, with_context) = match label.as_str() {
                         SELECT => return Message::SelectFindMatch(offer),
                         LINE => (LineRequest::CopyCurrent, false),
                         ALL => (LineRequest::CopyAll, false),
                         SAVE => (LineRequest::SaveAll, false),
+                        EACH => (LineRequest::CopyValues(ValueSet::All(0)), false),
+                        UNIQUE => (LineRequest::CopyValues(ValueSet::Unique(0)), false),
+                        COUNTS => (LineRequest::CopyValues(ValueSet::Counts(0)), false),
+                        SAVE_EACH => (LineRequest::SaveValues(ValueSet::All(0)), false),
+                        SAVE_UNIQUE => (LineRequest::SaveValues(ValueSet::Unique(0)), false),
+                        SAVE_COUNTS => (LineRequest::SaveValues(ValueSet::Counts(0)), false),
                         LINE_CONTEXT => (LineRequest::CopyCurrent, true),
                         ALL_CONTEXT => (LineRequest::CopyAll, true),
                         SAVE_CONTEXT => (LineRequest::SaveAll, true),
@@ -142,7 +228,14 @@ impl Component for LineMenu {
                         REVIEW_ALL | ATTACH_ALL => (LineRequest::ReviewAll, false),
                         REVIEW_CONTEXT | ATTACH_CONTEXT => (LineRequest::ReviewCurrent, true),
                         REVIEW_ALL_CONTEXT | ATTACH_ALL_CONTEXT => (LineRequest::ReviewAll, true),
-                        _ => return Message::ControlIdle,
+                        _ => {
+                            let Some((_, request)) =
+                                captures.iter().find(|(name, _)| *name == label)
+                            else {
+                                return Message::ControlIdle;
+                            };
+                            (*request, false)
+                        }
                     };
                     if matches!(
                         label.as_str(),
@@ -219,7 +312,10 @@ impl TerminalApp {
 
     pub(super) fn copy_find_lines(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let offer = match &action {
-            Action::Request(offer, ..) | Action::Ready(offer, ..) => *offer,
+            Action::Request(offer, ..)
+            | Action::Ready(offer, ..)
+            | Action::Browse(offer, ..)
+            | Action::Counts(offer, ..) => *offer,
         };
         if self.picker.is_some() || self.paste_origin() != Some(offer.origin) {
             return;
@@ -236,10 +332,12 @@ impl TerminalApp {
         ) && !self.can_start_analysis();
         let follow_up_changed =
             offer.follow_up.is_some() && self.terminal_text_follow_up() != offer.follow_up;
-        let comparison_blocked = matches!(
+        let dialog_blocked = matches!(
             action,
             Action::Request(_, LineRequest::PinAll | LineRequest::CompareAll, _)
                 | Action::Ready(_, Delivery::Excerpt { .. }, ..)
+                | Action::Browse(..)
+                | Action::Counts(..)
         ) && (!self.can_open_window_dialog()
             || self.export.pending.is_some()
             || self.switcher.is_some());
@@ -262,17 +360,52 @@ impl TerminalApp {
         };
         let changed = "Results changed. Try again.";
         let notice = match action {
-            Action::Ready(_, _, serial, _) if serial != tab.find.copy_serial => return,
+            Action::Ready(_, _, serial, _) | Action::Counts(_, _, serial, _)
+                if serial != tab.find.copy_serial =>
+            {
+                return;
+            }
             _ if frame.connection_generation != offer.origin.connection
                 || result.line_target != Some(offer.target) =>
             {
                 changed
             }
             _ if follow_up_changed => "Conversation changed. Choose the lines again.",
-            _ if review_blocked || comparison_blocked => {
-                "Finish the active review or dialog first."
+            _ if review_blocked || dialog_blocked => "Finish the active review or dialog first.",
+            Action::Browse(_, group) => {
+                tab.find.copy_serial += 1;
+                let serial = tab.find.copy_serial;
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                if tab
+                    .session
+                    .input
+                    .send(Command::SearchReadCounts {
+                        target: offer.target,
+                        group,
+                        reply,
+                    })
+                    .is_err()
+                {
+                    "Pane closed"
+                } else {
+                    ctx.spawn_background(move |_| {
+                        let rows = rx.blocking_recv().unwrap_or(Err("Pane closed"));
+                        Message::CopyFindLines(Action::Counts(offer, group, serial, rows))
+                    });
+                    return;
+                }
             }
-            Action::Request(_, LineRequest::SaveAll, _) if self.export.pending.is_some() => {
+            Action::Counts(_, _, _, Err(reason)) => reason,
+            Action::Counts(_, group, _, Ok(rows)) => {
+                tab.find.copy_notice = None;
+                let query = tab.find.query.clone();
+                drop(frame);
+                self.open_value_counts(offer.origin, offer.epoch, group, query, rows, ctx);
+                return;
+            }
+            Action::Request(_, LineRequest::SaveAll | LineRequest::SaveValues(_), _)
+                if self.export.pending.is_some() =>
+            {
                 "Another export is in progress"
             }
             Action::Request(_, request, with_context) => {
@@ -299,6 +432,21 @@ impl TerminalApp {
                         }
                         LineRequest::CopyCurrent => Delivery::Clipboard("Line copied"),
                         LineRequest::CopyAll => Delivery::Clipboard("Matching lines copied"),
+                        LineRequest::CopyValues(ValueSet::All(0)) => {
+                            Delivery::Clipboard("Matches copied")
+                        }
+                        LineRequest::CopyValues(ValueSet::Unique(0)) => {
+                            Delivery::Clipboard("Unique matches copied")
+                        }
+                        LineRequest::CopyValues(ValueSet::All(_)) => {
+                            Delivery::Clipboard("Captures copied")
+                        }
+                        LineRequest::CopyValues(ValueSet::Unique(_)) => {
+                            Delivery::Clipboard("Unique captures copied")
+                        }
+                        LineRequest::CopyValues(ValueSet::Counts(_)) => {
+                            Delivery::Clipboard("Counts copied")
+                        }
                         LineRequest::PinAll => Delivery::Excerpt {
                             operation: pane_text::ExcerptAction::Pin,
                             with_context,
@@ -310,10 +458,15 @@ impl TerminalApp {
                         LineRequest::ReviewCurrent | LineRequest::ReviewAll => {
                             Delivery::Review { with_context }
                         }
-                        LineRequest::SaveAll => {
+                        LineRequest::SaveAll | LineRequest::SaveValues(_) => {
                             drop(frame);
+                            let subject = if let LineRequest::SaveValues(set) = request {
+                                text_export::Subject::FindValues(offer.origin, offer.epoch, set)
+                            } else {
+                                text_export::Subject::MatchingLines(offer.origin, offer.epoch)
+                            };
                             self.capture_text_export(
-                                text_export::Subject::MatchingLines(offer.origin, offer.epoch),
+                                subject,
                                 move || {
                                     rx.blocking_recv()
                                         .unwrap_or(Err("Pane closed"))
@@ -472,6 +625,7 @@ impl TerminalApp {
                 primary,
                 View::component::<LineMenu>(MenuInput {
                     offer,
+                    capture_names: result.map(|s| s.capture_names.clone()).unwrap_or_default(),
                     sender: ctx.sender(),
                 }),
             ))

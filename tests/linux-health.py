@@ -44,7 +44,7 @@ class HealthProbe(unittest.TestCase):
         timeout = root / "timeout"
         timeout.write_text(
             """#!/bin/sh
-[ "$*" = '-k 1 1 df --local --block-size=1 --output=size,used,avail,target' ] || exit 99
+[ "$*" = '-k 1 1 df --local --block-size=1 --output=size,used,avail,itotal,iavail,target' ] || exit 99
 cat "$W11TERM_TEST_DF_OUTPUT"
 exit "$W11TERM_TEST_DF_STATUS"
 """,
@@ -63,17 +63,17 @@ exit "$W11TERM_TEST_DF_STATUS"
         return env
 
     def test_capacity_coverage_retains_only_complete_rows(self):
-        header = b"Size Used Avail Target\n"
-        root_row = b" 1000 700 300 /\n"
-        path_row = b" 500 100 400 /media/New Drive\n"
+        header = b"Size Used Avail Inodes IFree Target\n"
+        root_row = b" 1000 700 300 - - /\n"
+        path_row = b" 500 100 400 - - /media/New Drive\n"
         kept = [b"space\t1000\t700\t300\t/", b"space\t500\t100\t400\t/media/New Drive"]
         for status, output, rows, coverage in [
             (0, header + root_row + path_row, kept, b"complete"),
-            (1, header + root_row + path_row + b"- - - /broken\n", kept, b"partial"),
-            (124, header + root_row + path_row + b" 500 100 400 /truncated", kept, b"timed-out"),
+            (1, header + root_row + path_row + b"- - - - - /broken\n", kept, b"partial"),
+            (124, header + root_row + path_row + b" 500 100 400 30 4 /truncated", kept, b"timed-out"),
             (137, b"", [], b"timed-out"),
-            (0, header + root_row + b"18446744073709551616 1 1 /overflow\n", kept[:1], b"partial"),
-            (0, header + root_row + b"1000 1000 -12 /overfull\n", kept[:1], b"partial"),
+            (0, header + root_row + b"18446744073709551616 1 1 12 0 /overflow\n", kept[:1], b"partial"),
+            (0, header + root_row + b"1000 1000 -12 5 2 /overfull\n", kept[:1], b"partial"),
         ]:
             with self.subTest(status=status, coverage=coverage, output=output):
                 with tempfile.TemporaryDirectory(prefix="w11term-df-scan-") as directory:
@@ -83,10 +83,26 @@ exit "$W11TERM_TEST_DF_STATUS"
                 self.assertEqual([line for line in lines if line.startswith(b"space\t")], rows)
                 self.assertIn(b"space-end\t" + coverage, lines)
 
+    def test_inode_counts_share_the_capacity_probe_and_preserve_paths(self):
+        output = (b"Size Used Avail Inodes IFree Target\n"
+                  b" 500 100 400  99 0 /media/New Drive\n"
+                  b" 1000 123 800 18446744073709551614 1234 /odd\tname\n"
+                  b" 200 20 180 18446744073709551616 0 /overflow\n"
+                  b" 300 100 200 - - /missing\n")
+        with tempfile.TemporaryDirectory(prefix="w11term-inodes-") as directory:
+            lines = self.probe(env=self.filesystem_fixture(Path(directory), output, 0))
+        self.assertEqual([row for row in lines if row.startswith(b"space")], [
+            b"space-inodes\t500\t100\t400\t99\t0\t/media/New Drive",
+            b"space-inodes\t1000\t123\t800\t18446744073709551614\t1234\t/odd\tname",
+            b"space\t200\t20\t180\t/overflow",
+            b"space\t300\t100\t200\t/missing",
+            b"space-end\tcomplete",
+        ])
+
     def test_missing_mountinfo_keeps_the_base_sample(self):
         with tempfile.TemporaryDirectory(prefix="w11term-mount-scan-") as directory:
             root = Path(directory)
-            env = self.filesystem_fixture(root, b"Size Used Avail Target\n 1000 700 300 /\n", 0)
+            env = self.filesystem_fixture(root, b"Size Used Avail Inodes IFree Target\n 1000 700 300 - - /\n", 0)
             lines = self.probe(env=env, mountinfo=root / "missing")
         self.assert_resource_sample(lines)
         self.assertIn(b"mount-end\tunavailable", lines)
@@ -98,7 +114,7 @@ exit "$W11TERM_TEST_DF_STATUS"
                     + b" /dev/root rw\n")
 
         def df_row(path):
-            return b"1 1 1 " + path + b"\n"
+            return b"1 1 1 - - " + path + b"\n"
 
         with tempfile.TemporaryDirectory(prefix="w11term-filesystem-scan-") as directory:
             root = Path(directory)
@@ -115,7 +131,7 @@ exit "$W11TERM_TEST_DF_STATUS"
                         mount_row(i, path, filesystem) for i, path in enumerate(paths, 2)
                     ))
                     env = self.filesystem_fixture(
-                        root, b"Size Used Avail Target\n" + df_row(b"/") + b"".join(map(df_row, paths)), 0,
+                        root, b"Size Used Avail Inodes IFree Target\n" + df_row(b"/") + b"".join(map(df_row, paths)), 0,
                     )
                     lines = self.probe(env=env, mountinfo=table)
                     self.assert_resource_sample(lines)
@@ -246,7 +262,8 @@ exec "$W11TERM_TEST_REAL_TIMEOUT" "$@"
 
         records = {}
         for line in lines[1:-1]:
-            kind, *fields = line.split(b"\t", 4) if line.startswith(b"space\t") else line.split(b"\t")
+            limit = {b"space": 4, b"space-inodes": 6}.get(line.partition(b"\t")[0], -1)
+            kind, *fields = line.split(b"\t", limit)
             records.setdefault(kind, []).append(fields)
 
         self.assertGreaterEqual(float(records[b"uptime"][0][0]), 0)
@@ -298,6 +315,9 @@ exec "$W11TERM_TEST_REAL_TIMEOUT" "$@"
         for size, used, available, path in records.get(b"space", []):
             self.assertTrue(path.startswith(b"/"))
             self.assertGreaterEqual(min(map(int, (size, used, available))), 0)
+        for size, used, available, total, free, path in records.get(b"space-inodes", []):
+            self.assertTrue(path.startswith(b"/"))
+            self.assertGreaterEqual(min(map(int, (size, used, available, total, free))), 0)
 
     def test_vmstat_counters_are_optional_and_preserve_integer_precision(self):
         with tempfile.TemporaryDirectory(prefix="w11term-vmstat-") as directory:
@@ -897,7 +917,8 @@ cgroup_mount_id() {
                 self.assertEqual(bounded[2:4], [b"4", b"partial"])
                 self.assertEqual(bounded.index(b"end", 6), 6 + 4 * 3)
 
-    def disk_probe(self, path, mount_id=None, device=None, *, files=False):
+    def disk_probe(self, path, mount_id=None, device=None, *, files=False, inodes=False,
+                   extended=False, env=None):
         if mount_id is None:
             mount_id = subprocess.check_output(
                 ["findmnt", "--noheadings", "--raw", "--output", "ID", "--target", path],
@@ -905,15 +926,67 @@ cgroup_mount_id() {
             ).strip()
         encoded = "".join(f"\\0{byte:03o}" for byte in os.fsencode(path))
         args = ["/bin/bash", ROOT / "src/ssh/health-disk-probe.sh", mount_id, encoded]
-        if files:
-            args.extend([device or "", "files"])
+        if files or inodes or extended:
+            args.extend([device or "", "files" if files else "inodes" if inodes else "space"])
+            if extended:
+                args.append("extended")
         elif device is not None:
             args.append(device)
         return subprocess.run(
             args,
+            env=env,
             capture_output=True,
             timeout=8,
         )
+
+    def test_disk_timeout_keeps_completed_rows_and_only_extends_directory_retries(self):
+        real_timeout = shutil.which("timeout")
+        if real_timeout is None:
+            self.skipTest("Health disk scans require timeout")
+        with tempfile.TemporaryDirectory(prefix="w11term disk retry ") as root:
+            directory = Path(root).resolve() / "mount"
+            (directory / "done").mkdir(parents=True)
+            log = Path(root) / "budgets"
+            timeout = Path(root) / "timeout"
+            # Simulate a timeout after a complete row, leaving the mount checks
+            # and the extended scan of the small test directory intact.
+            timeout.write_text(
+                r"""#!/bin/bash
+cmd=$4
+if [[ $cmd == stdbuf ]]; then cmd=$6; fi
+if [[ $cmd == du || $cmd == find ]]; then
+    printf '%s %s\n' "$cmd" "$3" >> "$W11TERM_TEST_BUDGETS"
+    if [[ $cmd == du && $3 == 3 ]]; then
+        printf '7\t%s/done\0' "${!#}"
+        exit 124
+    fi
+fi
+exec "$W11TERM_TEST_REAL_TIMEOUT" "$@"
+""",
+                encoding="ascii",
+            )
+            timeout.chmod(0o700)
+            env = os.environ.copy()
+            env["W11TERM_TEST_REAL_TIMEOUT"] = real_timeout
+            env["W11TERM_TEST_BUDGETS"] = str(log)
+            env["PATH"] = root + os.pathsep + env["PATH"]
+            for inodes, header in [(False, b"w11term-health-disk-v1"), (True, b"w11term-health-inodes-v1")]:
+                with self.subTest(inodes=inodes):
+                    short = self.disk_probe(directory, inodes=inodes, env=env)
+                    self.assertEqual(short.returncode, 0, short.stderr)
+                    self.assertEqual(short.stdout.split(b"\0"), [
+                        header, b"7\t" + os.fsencode(directory / "done"), b"", b"disk-end=timeout", b"",
+                    ])
+                    retry = self.disk_probe(directory, inodes=inodes, extended=True, env=env)
+                    self.assertEqual(retry.returncode, 0, retry.stderr)
+                    rows = retry.stdout.split(b"\0")
+                    self.assertEqual(rows[0], header)
+                    self.assertEqual(rows[-3:], [b"", b"disk-end=complete", b""])
+                    self.assertIn(b"\t" + os.fsencode(directory / "done") + b"\0", retry.stdout)
+            files = self.disk_probe(directory, files=True, extended=True, env=env)
+            self.assertEqual(files.returncode, 0, files.stderr)
+            self.assertTrue(files.stdout.endswith(b"\0disk-end=complete\0"))
+            self.assertEqual(log.read_text().splitlines(), ["du 3", "du 20", "du 3", "du 20", "find 3"])
 
     def test_disk_probe_keeps_raw_names_and_refuses_a_changed_mount_or_symlink(self):
         with tempfile.TemporaryDirectory(prefix="w11term disk '") as directory:
@@ -952,6 +1025,38 @@ cgroup_mount_id() {
             refused = self.disk_probe(link)
             self.assertEqual(refused.returncode, 2)
             self.assertIn(b"symbolic link", refused.stderr)
+
+    def test_disk_inodes_count_nested_entries_once_and_keep_mount_guards(self):
+        with tempfile.TemporaryDirectory(prefix="w11term disk '") as root:
+            directory = os.fsencode(Path(root).resolve())
+            logs = directory + b"/events\tnew\n\xff"
+            media = directory + b"/media"
+            os.mkdir(logs)
+            os.mkdir(media)
+            os.mkdir(logs + b"/child")
+            with open(logs + b"/empty", "wb"), open(logs + b"/child/nested", "wb"):
+                pass
+            os.link(logs + b"/empty", logs + b"/hard-link")
+            with open(media + b"/large", "wb") as f:
+                f.write(b"x" * 131072)
+            os.symlink(logs, directory + b"/alias")
+            device = subprocess.check_output(
+                ["findmnt", "--noheadings", "--raw", "--output", "MAJ:MIN", "--target", directory],
+                text=True,
+            ).strip()
+            for scope in (None, device):
+                result = self.disk_probe(directory, device=scope, inodes=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                rows = result.stdout.split(b"\0")
+                self.assertEqual(rows[0], b"w11term-health-inodes-v1")
+                self.assertEqual(rows[-3:], [b"", b"disk-end=complete", b""])
+                counts = {path: int(n) for n, path in (r.split(b"\t", 1) for r in rows[1:-3])}
+                # Each directory and the symlink have their own inode.
+                self.assertEqual(counts, {logs: 4, media: 2, directory: 8})
+            self.assertEqual(self.disk_probe(directory + b"/alias", inodes=True).returncode, 2)
+            self.assertEqual(self.disk_probe(directory, mount_id="0", inodes=True).returncode, 2)
+            major, minor = map(int, device.split(":"))
+            self.assertEqual(self.disk_probe(directory, device=f"{major}:{minor + 1}", inodes=True).returncode, 2)
 
     def test_disk_files_preserve_names_and_only_report_immediate_regular_files(self):
         with tempfile.TemporaryDirectory(prefix="w11term files '") as root:
@@ -1035,6 +1140,12 @@ cgroup_mount_id() {
             self.assertGreater(len(rows), 0)
             self.assertLessEqual(len(rows), 1025)
             root = os.fsencode(Path(directory).resolve())
+            self.assertFalse(any(row.split(b"\t", 1)[1] == root for row in rows))
+            inode_scan = self.disk_probe(root, inodes=True)
+            self.assertEqual(inode_scan.returncode, 0, inode_scan.stderr)
+            rows = [row for row in inode_scan.stdout.split(b"\0") if b"\t" in row]
+            self.assertGreater(len(rows), 0)
+            self.assertLessEqual(len(rows), 1025)
             self.assertFalse(any(row.split(b"\t", 1)[1] == root for row in rows))
 
 

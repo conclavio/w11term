@@ -136,9 +136,15 @@ pub(super) fn view(pair: &IntervalPair<'_>, selected: Option<usize>, pick: Optio
                 | TriageMetric::SystemSteal
                 | TriageMetric::SwapIn
                 | TriageMetric::SwapOut => "Excludes the since-boot row",
-                TriageMetric::DeviceBusy | TriageMetric::DiskQueue | TriageMetric::IoLatency => {
-                    "An empty interval has no recorded device reading"
-                }
+                TriageMetric::DeviceBusy
+                | TriageMetric::DiskQueue
+                | TriageMetric::IoLatency
+                | TriageMetric::DiskRead
+                | TriageMetric::DiskWrite
+                | TriageMetric::DiskThroughput
+                | TriageMetric::DiskReadIops
+                | TriageMetric::DiskWriteIops
+                | TriageMetric::DiskIops => "An empty interval has no recorded device reading",
                 _ => "Aligned by reported interval number",
             };
             format!("Shared scale 0–{} · {note}", series.value_label(plot.scale))

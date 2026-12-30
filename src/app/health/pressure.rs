@@ -1,28 +1,22 @@
 use super::*;
-use w11term::ssh::health::PressureStalls;
+use w11term::ssh::health::{PressureSeries, PressureStalls};
 
 const WINDOWS: [&str; 3] = ["10 s", "1 min", "5 min"];
 const UNAVAILABLE: &str = "Pressure data unavailable";
 pub(super) const METRICS: [&str; 5] = [
-    "CPU some",
-    "Memory some",
-    "Memory full",
-    "I/O some",
-    "I/O full",
+    PressureSeries::CpuSome.label(),
+    PressureSeries::MemorySome.label(),
+    PressureSeries::MemoryFull.label(),
+    PressureSeries::IoSome.label(),
+    PressureSeries::IoFull.label(),
 ];
 
 fn readings(pressure: &PressureStalls) -> [Option<[f64; 3]>; METRICS.len()] {
-    [
-        pressure.cpu_some,
-        pressure.memory.some,
-        pressure.memory.full,
-        pressure.io.some,
-        pressure.io.full,
-    ]
+    PressureSeries::ALL.map(|series| series.readings(pressure))
 }
 
 pub(super) fn ten_second_basis_points(pressure: &PressureStalls) -> [Option<u16>; METRICS.len()] {
-    readings(pressure).map(|reading| reading.map(|[short, ..]| (short * 100.0).round() as u16))
+    PressureSeries::ALL.map(|series| series.ten_second_basis_points(pressure))
 }
 
 pub(super) fn summary(pressure: &PressureStalls) -> String {

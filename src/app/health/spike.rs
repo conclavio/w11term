@@ -1,0 +1,1155 @@
+use super::*;
+mod logs;
+pub use logs::Request;
+pub(super) use w11term::events::HealthSpike as Hit;
+pub use w11term::ssh::health::spike::Metric;
+use w11term::ssh::health::{
+    DiskUnit, Mount, PressureSeries,
+    spike::{Limit, MountKey, Rule, Streak, format_free_limit, parse_free_limit},
+};
+
+const COUNTS: [u16; 5] = [1, 2, 3, 6, 12];
+
+const METRICS: [Metric; 14] = [
+    Metric::Cpu,
+    Metric::Core,
+    Metric::Ram,
+    Metric::Swap,
+    Metric::Root,
+    Metric::RootInodes,
+    Metric::Mount(DiskUnit::Space, None),
+    Metric::Mount(DiskUnit::Inodes, None),
+    Metric::Oom,
+    Metric::Pressure(PressureSeries::CpuSome),
+    Metric::Pressure(PressureSeries::MemorySome),
+    Metric::Pressure(PressureSeries::MemoryFull),
+    Metric::Pressure(PressureSeries::IoSome),
+    Metric::Pressure(PressureSeries::IoFull),
+];
+// Keep the fractional PSI choices exact, including values under one percent.
+const LIMITS: &[u16] = &[
+    100, 500, 1000, 2000, 2500, 3000, 4000, 5000, 6000, 7000, 7500, 8000, 8500, 9000, 9500, 9900,
+    10000,
+];
+const PRESSURE_LIMITS: &[u16] = &[
+    10, 25, 50, 100, 200, 500, 1000, 1500, 2000, 2500, 5000, 7500, 9000, 10000,
+];
+
+fn limits(metric: Metric) -> &'static [u16] {
+    match metric {
+        Metric::Oom => &[],
+        Metric::Pressure(_) => PRESSURE_LIMITS,
+        _ => LIMITS,
+    }
+}
+
+fn label(metric: Metric) -> String {
+    match metric {
+        Metric::Cpu => "Total CPU",
+        Metric::Core => "Any CPU core",
+        Metric::Ram => "RAM used",
+        Metric::Swap => "Swap used",
+        Metric::Root => "Root disk used",
+        Metric::RootInodes => "Root inodes used",
+        Metric::Mount(DiskUnit::Space, _) => "Mount disk used",
+        Metric::Mount(DiskUnit::Inodes, _) => "Mount inodes used",
+        Metric::Oom => "New OOM kill",
+        Metric::Pressure(series) => return format!("PSI · {}", series.label()),
+    }
+    .into()
+}
+
+fn mount_path(mount: &Mount) -> String {
+    w11term::diagnostic_text::approval_text_preview(&mount.path.display(), 120)
+}
+
+fn metric_choice(metric: Metric) -> Metric {
+    match metric {
+        Metric::Mount(unit, _) => Metric::Mount(unit, None),
+        metric => metric,
+    }
+}
+
+const FREE_CHOICES: [DiskUnit; 2] = [DiskUnit::Space, DiskUnit::Inodes];
+
+fn free_label(unit: DiskUnit) -> &'static str {
+    match unit {
+        DiskUnit::Space => "Mount space available",
+        DiskUnit::Inodes => "Mount inodes free",
+    }
+}
+
+fn free_setting(rule: Rule) -> Option<(DiskUnit, u64)> {
+    match (rule.metric, rule.limit) {
+        (Metric::Mount(unit, _), Limit::AtMost(amount)) => Some((unit, amount)),
+        _ => None,
+    }
+}
+
+fn measured(mount: &Mount, unit: DiskUnit, limit: Limit) -> bool {
+    match limit {
+        Limit::BasisPoints(_) => mount.watch_percent(unit).is_some(),
+        Limit::AtMost(_) => mount.watch_free(unit).is_some(),
+    }
+}
+
+fn can_arm(rule: Rule, sample: Option<&Snapshot>) -> bool {
+    match rule.metric {
+        Metric::Mount(unit, Some(key)) => sample
+            .and_then(|snapshot| key.resolve(snapshot))
+            .is_some_and(|mount| measured(mount, unit, rule.limit)),
+        Metric::Mount(_, None) => false,
+        _ => true,
+    }
+}
+
+fn waiting_label(rule: Rule, options: WatchOptions, reading: Option<&Reading>) -> String {
+    let mut label = match options.phase {
+        Phase::Baseline => format!("Taking a fresh baseline · {}", description(rule, "≥")),
+        Phase::Recovery => format!("Waiting for recovery · {}", description(rule, "<")),
+        Phase::Watching => format!("Watching · {}", description(rule, "≥")),
+    };
+    let streak = options.streak;
+    if matches!(options.phase, Phase::Watching) && streak.required() > 1 {
+        label.push_str(&format!(
+            " · {}/{} in a row",
+            streak.matched(),
+            streak.required()
+        ));
+    }
+    if let Metric::Mount(unit, Some(key)) = rule.metric {
+        if let Some(mount) = reading.and_then(|sample| key.resolve(&sample.snapshot)) {
+            label.push_str(&format!(" · {}", mount_path(mount)));
+            if !measured(mount, unit, rule.limit) {
+                label.push_str(" · No reading");
+            }
+        } else {
+            label.push_str(&format!(" · Mount {} unavailable", key.id()));
+        }
+    } else if reading.is_some_and(|sample| match rule.metric {
+        Metric::Pressure(series) => series.readings(&sample.snapshot.pressure).is_none(),
+        Metric::RootInodes => sample.snapshot.root_inodes().is_none(),
+        _ => false,
+    }) {
+        label.push_str(" · No reading");
+    }
+    label
+}
+
+fn description(rule: Rule, comparison: &str) -> String {
+    let limit_bp = match rule.limit {
+        Limit::BasisPoints(value) => value,
+        Limit::AtMost(value) => {
+            let Metric::Mount(unit, _) = rule.metric else {
+                return label(rule.metric);
+            };
+            let name = free_label(unit);
+            let sign = if comparison == "<" { ">" } else { "≤" };
+            return format!("{name} {sign} {}", format_free_limit(unit, value));
+        }
+    };
+    match rule.metric {
+        Metric::Oom => label(rule.metric),
+        Metric::Pressure(series) => format!(
+            "{} · 10 s {comparison} {}%",
+            series.label(),
+            f64::from(limit_bp) / 100.
+        ),
+        _ => format!("{} {comparison} {}%", label(rule.metric), limit_bp / 100),
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+enum Phase {
+    #[default]
+    Watching,
+    Baseline,
+    Recovery,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct WatchOptions {
+    phase: Phase,
+    across_tabs: bool,
+    processes: bool,
+    streak: Streak,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Trigger {
+    pub(super) hit: Hit,
+    pub(super) rule: Rule,
+    pub(super) options: WatchOptions,
+}
+
+impl Trigger {
+    fn can_rearm(self, recent: &recent::Connections) -> bool {
+        !self.options.across_tabs || recent.has_watch_slot()
+    }
+
+    fn rearm(self) -> Watch {
+        let mut options = self.options;
+        options.streak.reset();
+        // Do not attribute CPU usage or OOM kills from the paused interval
+        // to a watch the user has just started.
+        options.phase = match self.rule.metric {
+            Metric::Cpu | Metric::Core | Metric::Oom => Phase::Baseline,
+            _ => Phase::Recovery,
+        };
+        Watch::Waiting(self.rule, options)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Draft {
+    amount: String,
+    scan: Option<Arc<()>>,
+}
+
+#[derive(Default)]
+pub(super) enum Watch {
+    #[default]
+    Off,
+    // Preserve partial and invalid text across samples. Only the parsed
+    // value is copied to a running watch or retained incident.
+    Editing(Rule, WatchOptions, Draft),
+    Waiting(Rule, WatchOptions),
+    Held(Trigger),
+}
+
+#[derive(Clone)]
+pub enum Edit {
+    Open,
+    Choose(Metric),
+    Free(DiskUnit),
+    Amount(DiskUnit, String),
+    Mount(DiskUnit, MountKey),
+    Limit(Metric, u16),
+    Consecutive(Metric, u16),
+    AcrossTabs(bool),
+    Processes(bool),
+    Arm,
+    Cancel,
+}
+
+impl Watch {
+    pub(super) fn across_tabs(&self) -> bool {
+        matches!(self, Self::Waiting(_, options) if options.across_tabs)
+    }
+
+    pub(super) fn process_scope(&self) -> ProcessScope {
+        if matches!(self, Self::Waiting(_, options) if options.processes) {
+            ProcessScope::Storage
+        } else {
+            ProcessScope::None
+        }
+    }
+
+    pub(super) fn background_label(&self, reading: Option<&Reading>) -> Option<String> {
+        let Self::Waiting(rule, options) = *self else {
+            return None;
+        };
+        options
+            .across_tabs
+            .then(|| waiting_label(rule, options, reading))
+    }
+
+    pub(super) fn reset_progress(&mut self) {
+        if let Self::Waiting(_, options) = self {
+            options.streak.reset();
+        }
+    }
+
+    pub(super) fn edit(&mut self, edit: Edit) {
+        match (&mut *self, edit) {
+            (Self::Off, Edit::Open) => {
+                *self = Self::Editing(
+                    Rule {
+                        metric: Metric::Cpu,
+                        limit: Limit::BasisPoints(9000),
+                    },
+                    WatchOptions::default(),
+                    Draft::default(),
+                )
+            }
+            (Self::Waiting(rule, options), Edit::Open) => {
+                options.streak.reset();
+                options.phase = Phase::Watching;
+                let text = free_setting(*rule).map_or_else(String::new, |(unit, amount)| {
+                    format_free_limit(unit, amount)
+                });
+                *self = Self::Editing(
+                    *rule,
+                    *options,
+                    Draft {
+                        amount: text,
+                        scan: None,
+                    },
+                );
+            }
+            (Self::Editing(_, options, _), Edit::AcrossTabs(value)) => options.across_tabs = value,
+            (Self::Editing(_, options, _), Edit::Processes(value)) => options.processes = value,
+            (Self::Editing(rule, _, draft), Edit::Free(unit)) => {
+                if free_setting(*rule).is_some_and(|(current, _)| current == unit) {
+                    return;
+                }
+                let key = match rule.metric {
+                    Metric::Mount(_, key) => key,
+                    _ => None,
+                };
+                let amount = match unit {
+                    DiskUnit::Space => 5 << 30,
+                    DiskUnit::Inodes => 1000,
+                };
+                rule.metric = Metric::Mount(unit, key);
+                rule.limit = Limit::AtMost(amount);
+                draft.amount = format_free_limit(unit, amount);
+            }
+            (Self::Editing(rule, _, draft), Edit::Amount(unit, text))
+                if free_setting(*rule).is_some_and(|(current, _)| current == unit) =>
+            {
+                draft.amount = text;
+            }
+            (Self::Editing(rule, options, draft), Edit::Choose(metric)) => {
+                draft.amount.clear();
+                if metric == Metric::Oom {
+                    options.streak = Streak::default();
+                }
+                let pressure = matches!(metric, Metric::Pressure(_));
+                if matches!(rule.limit, Limit::AtMost(_))
+                    || pressure != matches!(rule.metric, Metric::Pressure(_))
+                {
+                    rule.limit = Limit::BasisPoints(if pressure { 500 } else { 9000 });
+                }
+                // Preserve the selection when changing the measurement.
+                rule.metric = match (rule.metric, metric) {
+                    (Metric::Mount(_, key), Metric::Mount(unit, None)) => Metric::Mount(unit, key),
+                    _ => metric,
+                };
+            }
+            (Self::Editing(rule, _, _), Edit::Mount(unit, key)) if matches!(rule.metric, Metric::Mount(current, _) if current == unit) =>
+            {
+                rule.metric = Metric::Mount(unit, Some(key));
+            }
+            (Self::Editing(rule, _, _), Edit::Limit(metric, value))
+                if matches!(rule.limit, Limit::BasisPoints(_))
+                    && rule.metric == metric
+                    && limits(metric).contains(&value) =>
+            {
+                rule.limit = Limit::BasisPoints(value)
+            }
+            (Self::Editing(rule, options, _), Edit::Consecutive(metric, n))
+                if metric == rule.metric && metric != Metric::Oom && COUNTS.contains(&n) =>
+            {
+                options.streak = Streak::new(n).expect("positive reading count");
+            }
+            (Self::Editing(rule, options, draft), Edit::Arm) => {
+                if let Some((unit, _)) = free_setting(*rule) {
+                    let Ok(value) = parse_free_limit(unit, &draft.amount) else {
+                        return;
+                    };
+                    rule.limit = Limit::AtMost(value);
+                }
+                *self = Self::Waiting(*rule, *options);
+            }
+            (_, Edit::Cancel) => self.cancel_wait(),
+            _ => {}
+        }
+    }
+
+    pub(super) fn cancel_wait(&mut self) {
+        if !matches!(self, Self::Held(_)) {
+            *self = Self::Off;
+        }
+    }
+
+    pub(super) fn release(&mut self) {
+        if matches!(self, Self::Held(_)) {
+            *self = Self::Off;
+        }
+    }
+
+    pub(super) fn observe(&mut self, reading: &Reading) -> Option<Trigger> {
+        let Self::Waiting(rule, options) = self else {
+            return None;
+        };
+        match options.phase {
+            Phase::Baseline => {
+                options.phase = if rule.metric == Metric::Oom {
+                    Phase::Watching
+                } else {
+                    Phase::Recovery
+                };
+                return None;
+            }
+            Phase::Recovery => {
+                if rule.recovered(&reading.snapshot, reading.cpu, &reading.core_usage) {
+                    options.phase = Phase::Watching;
+                }
+                return None;
+            }
+            Phase::Watching => {}
+        }
+        let hit = options.streak.observe(
+            *rule,
+            &reading.snapshot,
+            reading.previous_snapshot.as_deref(),
+            reading.cpu,
+            &reading.core_usage,
+        )?;
+        let trigger = Trigger {
+            hit,
+            rule: *rule,
+            options: *options,
+        };
+        *self = Self::Held(trigger);
+        Some(trigger)
+    }
+}
+
+impl Panel {
+    fn rearm_spike(&mut self) {
+        if let Watch::Held(trigger) = self.spike
+            && trigger.can_rearm(&self.recent)
+            && self.sampling.paused()
+        {
+            let previous = self.process_scope();
+            self.spike = trigger.rearm();
+            self.set_sampling_paused(false);
+            self.adjust_process_sampling(previous);
+        }
+    }
+
+    pub(super) fn open_scan_watch(&mut self, unit: DiskUnit, key: MountKey, ticket: Arc<()>) {
+        if !matches!(self.spike, Watch::Off) {
+            return;
+        }
+        self.edit_spike(Edit::Open);
+        self.edit_spike(Edit::Free(unit));
+        self.edit_spike(Edit::Mount(unit, key));
+        if let Watch::Editing(_, _, draft) = &mut self.spike {
+            draft.scan = Some(ticket);
+        }
+    }
+
+    pub(super) fn inline_scan_watch(&self) -> Option<&Arc<()>> {
+        let Watch::Editing(_, _, draft) = &self.spike else {
+            return None;
+        };
+        self.spike_source()?;
+        let ticket = draft.scan.as_ref()?;
+        self.disk.as_ref()?.is_visit(ticket).then_some(ticket)
+    }
+
+    pub(super) fn has_free_limit_editor(&self) -> bool {
+        self.spike_source().is_some()
+            && matches!(self.spike, Watch::Editing(rule, _, _) if free_setting(rule).is_some())
+    }
+
+    pub(super) fn edit_spike(&mut self, edit: Edit) {
+        let snapshot = self.reading.as_ref().map(|r| r.snapshot.as_ref());
+        // A newer reading may have replaced the mount since the callback was built.
+        match edit {
+            Edit::Mount(unit, key) => {
+                let Watch::Editing(rule, _, _) = self.spike else {
+                    return;
+                };
+                if !can_arm(
+                    Rule {
+                        metric: Metric::Mount(unit, Some(key)),
+                        ..rule
+                    },
+                    snapshot,
+                ) {
+                    return;
+                }
+            }
+            Edit::Arm if matches!(self.spike, Watch::Editing(rule, _, _) if !can_arm(rule, snapshot)) =>
+            {
+                return;
+            }
+            _ => {}
+        }
+        let previous = self.process_scope();
+        self.spike.edit(edit);
+        if self.spike.process_scope() == ProcessScope::Storage
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.processes != ProcessScope::Storage)
+        {
+            // A probe begun before opting in cannot satisfy the request.
+            self.pending = None;
+        }
+        self.adjust_process_sampling(previous);
+    }
+
+    pub(super) fn spike_source(&self) -> Option<flame_graph::Connection> {
+        let Connection { pane, generation } = self.connection?;
+        (self.section() == Some(Section::Overview) && !self.sampling.paused())
+            .then_some(flame_graph::Connection { pane, generation })
+    }
+
+    pub(super) fn spike_view(&self, ctx: &ViewContext<TerminalApp>) -> Option<KeyedView> {
+        let connection = self.connection?;
+        if let Watch::Held(trigger) = self.spike {
+            return Some(KeyedView::new(
+                "held-spike",
+                View::component::<logs::Actions>(logs::Input {
+                    source: connection,
+                    sample: Arc::downgrade(&self.reading.as_ref()?.snapshot),
+                    hit: trigger.hit,
+                    can_rearm: trigger.can_rearm(&self.recent),
+                    sender: ctx.sender(),
+                }),
+            ));
+        }
+        let source = self.spike_source()?;
+        let message = move |edit| Message::Health(Action::Spike(source, edit));
+        let cancel = title_tools::button("Cancel health watch")
+            .grid_column(if matches!(self.spike, Watch::Editing(..)) {
+                2
+            } else {
+                1
+            })
+            .width(30.)
+            .height(28.)
+            .on_click(ctx.callback(move |_| message(Edit::Cancel)))
+            .content(
+                FontIcon::new()
+                    .glyph("\u{e711}")
+                    .tooltip_with(title_tools::below("Cancel health watch")),
+            );
+        match self.spike {
+            Watch::Waiting(rule, options) => Some(KeyedView::new(
+                "waiting-spike",
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .children((
+                        caption(&format!(
+                            "{}{}",
+                            waiting_label(rule, options, self.reading.as_ref()),
+                            if options.across_tabs {
+                                " · Across tabs"
+                            } else {
+                                ""
+                            }
+                        ))
+                        .vertical_alignment(VerticalAlignment::Center),
+                        cancel,
+                    )),
+            )),
+            Watch::Editing(rule, options, ref draft) => {
+                let draft = &draft.amount;
+                let snapshot = self.reading.as_ref().map(|r| r.snapshot.as_ref());
+                let available = can_arm(rule, snapshot);
+                let free = free_setting(rule);
+                let error = free.and_then(|(unit, _)| parse_free_limit(unit, draft).err());
+                let ready = available && error.is_none();
+                let selected = if let Some((unit, _)) = free {
+                    FREE_CHOICES
+                        .iter()
+                        .position(|&u| u == unit)
+                        .map(|i| METRICS.len() + i)
+                } else {
+                    METRICS
+                        .iter()
+                        .position(|&m| m == metric_choice(rule.metric))
+                };
+                let metric = ComboBox::new()
+                    .automation_name("Health watch metric")
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .items_source(
+                        METRICS
+                            .map(label)
+                            .into_iter()
+                            .chain(FREE_CHOICES.map(|unit| free_label(unit).to_owned())),
+                    )
+                    .selected_index(selected)
+                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                        index
+                            .filter(|&i| Some(i) != selected)
+                            .map_or(Message::ControlIdle, |i| {
+                                if let Some(&metric) = METRICS.get(i) {
+                                    message(Edit::Choose(metric))
+                                } else {
+                                    FREE_CHOICES
+                                        .get(i - METRICS.len())
+                                        .map_or(Message::ControlIdle, |&unit| {
+                                            message(Edit::Free(unit))
+                                        })
+                                }
+                            })
+                    }));
+                let limits = limits(rule.metric);
+                let threshold: View = if limits.is_empty() || free.is_some() {
+                    View::empty()
+                } else {
+                    ComboBox::new()
+                        .grid_column(1)
+                        .automation_name("Health watch threshold")
+                        .items_source(
+                            limits
+                                .iter()
+                                .map(|&n| format!("≥ {}%", f64::from(n) / 100.)),
+                        )
+                        .selected_index(
+                            limits
+                                .iter()
+                                .position(|&n| Limit::BasisPoints(n) == rule.limit),
+                        )
+                        .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                            index
+                                .and_then(|i| limits.get(i))
+                                .map_or(Message::ControlIdle, |&n| {
+                                    message(Edit::Limit(rule.metric, n))
+                                })
+                        }))
+                        .into()
+                };
+                let free_editor: View = if let Some((unit, _)) = free {
+                    let (placeholder, guidance) = match unit {
+                        DiskUnit::Space => (
+                            "5 GiB",
+                            "Use whole bytes or a binary unit such as MiB or GiB.",
+                        ),
+                        DiskUnit::Inodes => (
+                            "1000",
+                            "Use a whole number of free inodes. Zero is allowed.",
+                        ),
+                    };
+                    let help = error.map(|error| error.to_string());
+                    StackPanel::new().spacing(3.).children((
+                        Grid::new()
+                            .columns([GridLength::Auto, GridLength::STAR])
+                            .column_spacing(6.)
+                            .children((
+                                TextBlock::new()
+                                    .text("At most")
+                                    .vertical_alignment(VerticalAlignment::Center),
+                                TextBox::new()
+                                    .grid_column(1)
+                                    .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
+                                    .automation_name("Health watch free limit")
+                                    .placeholder_text(placeholder)
+                                    .text(draft)
+                                    .on_text_changed(
+                                        ctx.callback(move |text| message(Edit::Amount(unit, text))),
+                                    ),
+                            )),
+                        caption(help.as_deref().unwrap_or(guidance)),
+                    ))
+                } else {
+                    View::empty()
+                };
+                let trigger: View = if rule.metric == Metric::Oom {
+                    caption("Pause on the next new OOM kill")
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .into()
+                } else {
+                    ComboBox::new()
+                        .automation_name("Health watch consecutive readings")
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .items_source(COUNTS.map(|n| {
+                            if n == 1 {
+                                "First match".to_owned()
+                            } else {
+                                format!("{n} in a row")
+                            }
+                        }))
+                        .selected_index(COUNTS.iter().position(|&n| n == options.streak.required()))
+                        .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                            index
+                                .and_then(|i| COUNTS.get(i))
+                                .map_or(Message::ControlIdle, |&n| {
+                                    message(Edit::Consecutive(rule.metric, n))
+                                })
+                        }))
+                        .into()
+                };
+                let hint: View = match rule.metric {
+                    Metric::Mount(unit, key) => {
+                        use std::hash::{DefaultHasher, Hash, Hasher};
+                        let mut labels = Vec::new();
+                        let mut keys = Vec::new();
+                        if let Some(snapshot) = snapshot {
+                            // The probe assigns capacity only to the visible mount per raw path.
+                            for mount in &snapshot.mounts {
+                                if measured(mount, unit, rule.limit) {
+                                    labels.push(format!("{} · ID {}", mount_path(mount), mount.id));
+                                    keys.push(MountKey::new(snapshot, mount));
+                                }
+                            }
+                        }
+                        let selected = keys.iter().position(|&k| Some(k) == key);
+                        let current = free.and_then(|_| {
+                            let value = key?.resolve(snapshot?)?.watch_free(unit)?;
+                            let amount = format_free_limit(unit, value);
+                            Some(match unit {
+                                DiskUnit::Space => format!("{amount} available now"),
+                                DiskUnit::Inodes => format!("{amount} free inodes now"),
+                            })
+                        });
+                        let hint = if keys.is_empty() {
+                            "No mounts have a reading for this metric."
+                        } else if key.is_some() && !available {
+                            "The selected mount is unavailable. Choose a measured mount."
+                        } else if free.is_some() {
+                            current
+                                .as_deref()
+                                .unwrap_or("Choose a mount to watch its remaining capacity.")
+                        } else if unit == DiskUnit::Inodes {
+                            "Choose a mount. 100% means no free inodes remain."
+                        } else {
+                            "Choose a mount to watch its disk space."
+                        };
+                        // Replacing the native items resets selection. Recreate the picker only
+                        // for inventory changes, never for ordinary percentage updates.
+                        let mut version = DefaultHasher::new();
+                        keys.hash(&mut version);
+                        let picker = ComboBox::new()
+                            .automation_name("Health watch mount")
+                            .placeholder_text("Choose a mount")
+                            .horizontal_alignment(HorizontalAlignment::Stretch)
+                            .is_enabled(!keys.is_empty())
+                            .items_source(labels)
+                            .selected_index(selected)
+                            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                                index
+                                    .filter(|&i| Some(i) != selected)
+                                    .and_then(|i| keys.get(i))
+                                    .map_or(Message::ControlIdle, |&key| {
+                                        message(Edit::Mount(unit, key))
+                                    })
+                            }));
+                        StackPanel::new().spacing(3.).keyed_children([
+                            KeyedView::new(format!("mount:{}", version.finish()), picker),
+                            KeyedView::new("mount-hint", caption(hint)),
+                        ])
+                    }
+                    Metric::RootInodes => {
+                        caption("Inodes on / · 100% means no free inodes remain").into()
+                    }
+                    Metric::Pressure(PressureSeries::MemoryFull | PressureSeries::IoFull) => {
+                        caption("10 s average · All active tasks stalled").into()
+                    }
+                    Metric::Pressure(_) => {
+                        caption("10 s average · At least one task stalled").into()
+                    }
+                    _ => View::empty(),
+                };
+                Some(KeyedView::new(
+                    "edit-spike",
+                    StackPanel::new().spacing(6.).children((
+                        Grid::new()
+                            .columns([GridLength::STAR, GridLength::Auto])
+                            .column_spacing(6.)
+                            .children((metric, threshold)),
+                        hint,
+                        free_editor,
+                        CheckBox::new()
+                            .automation_name("Include process CPU, memory and I/O")
+                            .is_checked(options.processes)
+                            .on_is_checked_changed(
+                                ctx.callback(move |enabled| message(Edit::Processes(enabled))),
+                            )
+                            .content("Include process CPU, memory and I/O"),
+                        CheckBox::new()
+                            .automation_name("Keep watching across tabs")
+                            .is_enabled(self.recent.has_watch_slot())
+                            .is_checked(options.across_tabs)
+                            .on_is_checked_changed(
+                                ctx.callback(move |enabled| message(Edit::AcrossTabs(enabled))),
+                            )
+                            .content(if self.recent.has_watch_slot() {
+                                "Keep watching across tabs"
+                            } else {
+                                "Three background watches active"
+                            }),
+                        Grid::new()
+                            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                            .column_spacing(4.)
+                            .children((
+                                trigger,
+                                Button::new()
+                                    .grid_column(1)
+                                    .automation_name("Start health watch")
+                                    .is_enabled(ready)
+                                    .on_click(ctx.callback(move |_| message(Edit::Arm)))
+                                    .content("Watch"),
+                                cancel,
+                            )),
+                    )),
+                ))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mount_watch_cannot_start_without_a_measured_selection() {
+        let mut panel = Panel::default();
+        panel.edit_spike(Edit::Open);
+        panel.edit_spike(Edit::Choose(Metric::Mount(DiskUnit::Space, None)));
+        panel.edit_spike(Edit::Arm);
+        assert!(matches!(panel.spike, Watch::Editing(..)));
+        panel.edit_spike(Edit::Choose(Metric::Mount(DiskUnit::Inodes, None)));
+        panel.edit_spike(Edit::Arm);
+        assert!(matches!(panel.spike, Watch::Editing(..)));
+        panel.edit_spike(Edit::Choose(Metric::RootInodes));
+        panel.edit_spike(Edit::Arm);
+        assert!(matches!(panel.spike, Watch::Waiting(..)));
+    }
+
+    #[test]
+    fn rearm_resumes_once_and_retains_collection_options_and_threshold() {
+        let mut panel = Panel::default();
+        panel.set_sampling_paused(true);
+        panel.spike = Watch::Held(Trigger {
+            hit: Hit::Ram {
+                percent: 81,
+                limit: 75,
+            },
+            rule: Rule {
+                metric: Metric::Ram,
+                limit: Limit::BasisPoints(7500),
+            },
+            options: WatchOptions {
+                across_tabs: true,
+                processes: true,
+                streak: Streak::new(3).unwrap(),
+                ..Default::default()
+            },
+        });
+        panel.rearm_spike();
+        assert!(!panel.sampling.paused());
+        assert_eq!(
+            panel.spike.background_label(None).unwrap(),
+            "Waiting for recovery · RAM used < 75%"
+        );
+        assert!(panel.spike.process_scope() == ProcessScope::Storage);
+        panel.spike.edit(Edit::Open);
+        panel.spike.edit(Edit::Arm);
+        panel.rearm_spike();
+        assert_eq!(
+            panel.spike.background_label(None).unwrap(),
+            "Watching · RAM used ≥ 75% · 0/3 in a row"
+        );
+    }
+
+    #[test]
+    fn rearm_keeps_the_root_inode_limit_and_waits_for_recovery() {
+        let trigger = Trigger {
+            hit: Hit::RootInodes {
+                percent: 100,
+                limit: 99,
+            },
+            rule: Rule {
+                metric: Metric::RootInodes,
+                limit: Limit::BasisPoints(9900),
+            },
+            options: WatchOptions {
+                across_tabs: true,
+                ..Default::default()
+            },
+        };
+        let mut watch = trigger.rearm();
+        assert_eq!(
+            watch.background_label(None).unwrap(),
+            "Waiting for recovery · Root inodes used < 99%"
+        );
+        watch.edit(Edit::Open);
+        watch.edit(Edit::Arm);
+        assert_eq!(
+            watch.background_label(None).unwrap(),
+            "Watching · Root inodes used ≥ 99%"
+        );
+    }
+
+    #[test]
+    fn rearm_interval_metrics_discard_the_paused_interval() {
+        for (metric, hit) in [
+            (
+                Metric::Cpu,
+                Hit::Cpu {
+                    percent: 82,
+                    limit: 80,
+                },
+            ),
+            (
+                Metric::Core,
+                Hit::Core {
+                    core: 0,
+                    percent: 82,
+                    limit: 80,
+                },
+            ),
+            (Metric::Oom, Hit::Oom { count: 1 }),
+        ] {
+            let trigger = Trigger {
+                hit,
+                rule: Rule {
+                    metric,
+                    limit: Limit::BasisPoints(if metric == Metric::Oom { 0 } else { 8000 }),
+                },
+                options: WatchOptions::default(),
+            };
+            assert!(matches!(
+                trigger.rearm(),
+                Watch::Waiting(
+                    _,
+                    WatchOptions {
+                        phase: Phase::Baseline,
+                        ..
+                    }
+                )
+            ));
+        }
+    }
+
+    #[test]
+    fn matching_count_is_bound_to_its_metric_and_never_delays_oom() {
+        let mut watch = Watch::Off;
+        for edit in [
+            Edit::Open,
+            Edit::Choose(Metric::Ram),
+            Edit::Consecutive(Metric::Ram, 3),
+            Edit::Consecutive(Metric::Ram, 0),
+            Edit::Consecutive(Metric::Cpu, 2),
+            Edit::AcrossTabs(true),
+            Edit::Arm,
+        ] {
+            watch.edit(edit);
+        }
+        assert_eq!(
+            watch.background_label(None).unwrap(),
+            "Watching · RAM used ≥ 90% · 0/3 in a row"
+        );
+        watch.edit(Edit::Open);
+        watch.edit(Edit::Choose(Metric::Oom));
+        watch.edit(Edit::Consecutive(Metric::Ram, 3));
+        watch.edit(Edit::Consecutive(Metric::Oom, 3));
+        watch.edit(Edit::Arm);
+        assert_eq!(
+            watch.background_label(None).unwrap(),
+            "Watching · New OOM kill"
+        );
+    }
+
+    #[test]
+    fn requesting_process_evidence_retires_a_light_probe_only_when_armed() {
+        let mut panel = Panel::default();
+        let (cancel, mut receiver) = oneshot::channel();
+        panel.pending = Some(Pending {
+            source: Connection {
+                pane: 1,
+                generation: 2,
+            },
+            ticket: Arc::new(()),
+            _cancel: cancel,
+            processes: ProcessScope::None,
+            slot_at: Instant::now(),
+            started_at: chrono::Local::now().fixed_offset(),
+        });
+        panel.edit_spike(Edit::Open);
+        panel.edit_spike(Edit::Processes(true));
+        assert!(panel.pending.is_some() && panel.process_scope() == ProcessScope::None);
+        panel.edit_spike(Edit::Arm);
+        assert!(panel.pending.is_none() && panel.process_scope() == ProcessScope::Storage);
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        panel.edit_spike(Edit::Open);
+        assert!(panel.process_scope() == ProcessScope::None);
+        panel.edit_spike(Edit::Arm);
+        assert!(panel.process_scope() == ProcessScope::Storage);
+        panel.edit_spike(Edit::Cancel);
+        assert!(panel.process_scope() == ProcessScope::None);
+    }
+
+    #[test]
+    fn switching_scales_does_not_accept_callbacks_from_an_old_threshold_picker() {
+        let mut watch = Watch::Off;
+        let pressure = Metric::Pressure(PressureSeries::IoFull);
+        for edit in [
+            Edit::Open,
+            Edit::Choose(pressure),
+            Edit::Limit(Metric::Cpu, 9000),
+        ] {
+            watch.edit(edit);
+        }
+        assert!(matches!(
+            watch,
+            Watch::Editing(
+                Rule {
+                    limit: Limit::BasisPoints(500),
+                    ..
+                },
+                ..
+            )
+        ));
+        watch.edit(Edit::Limit(pressure, 25));
+        watch.edit(Edit::Choose(Metric::Pressure(PressureSeries::MemorySome)));
+        assert!(matches!(
+            watch,
+            Watch::Editing(
+                Rule {
+                    limit: Limit::BasisPoints(25),
+                    ..
+                },
+                ..
+            )
+        ));
+        watch.edit(Edit::Choose(Metric::Ram));
+        watch.edit(Edit::Limit(pressure, 25));
+        assert!(matches!(
+            watch,
+            Watch::Editing(
+                Rule {
+                    limit: Limit::BasisPoints(9000),
+                    ..
+                },
+                ..
+            )
+        ));
+    }
+
+    #[test]
+    fn free_limit_edits_validate_the_latest_draft_and_ignore_stale_controls() {
+        let mut watch = Watch::Off;
+        for edit in [
+            Edit::Open,
+            Edit::Free(DiskUnit::Space),
+            Edit::Amount(DiskUnit::Space, "1025".into()),
+            Edit::Amount(DiskUnit::Space, "1.5 GiB".into()),
+            Edit::Free(DiskUnit::Space),
+            Edit::Arm,
+        ] {
+            watch.edit(edit);
+        }
+        assert!(matches!(&watch, Watch::Editing(_, _, draft) if draft.amount == "1.5 GiB"));
+        for edit in [
+            Edit::Amount(DiskUnit::Space, "1025".into()),
+            Edit::Amount(DiskUnit::Inodes, "10".into()),
+            Edit::Limit(Metric::Mount(DiskUnit::Space, None), 5000),
+            Edit::Arm,
+        ] {
+            watch.edit(edit);
+        }
+        assert!(
+            matches!(watch, Watch::Waiting(rule, _) if free_setting(rule) == Some((DiskUnit::Space, 1025)))
+        );
+        watch.edit(Edit::Open);
+        assert!(matches!(&watch, Watch::Editing(_, _, draft) if draft.amount == "1025 B"));
+        watch.edit(Edit::Choose(Metric::Mount(DiskUnit::Space, None)));
+        watch.edit(Edit::Amount(DiskUnit::Space, "0".into()));
+        assert!(matches!(
+            watch,
+            Watch::Editing(
+                Rule {
+                    limit: Limit::BasisPoints(9000),
+                    ..
+                },
+                _,
+                _
+            )
+        ));
+    }
+
+    #[test]
+    fn edits_disarm_and_stale_start_cannot_restore_a_canceled_watch() {
+        let mut watch = Watch::Off;
+        for edit in [
+            Edit::Open,
+            Edit::Choose(Metric::Swap),
+            Edit::Limit(Metric::Swap, 5000),
+            Edit::Arm,
+        ] {
+            watch.edit(edit);
+        }
+        watch.release();
+        assert!(matches!(
+            watch,
+            Watch::Waiting(
+                _,
+                WatchOptions {
+                    across_tabs: false,
+                    ..
+                }
+            )
+        ));
+        watch.edit(Edit::Open);
+        assert!(matches!(
+            watch,
+            Watch::Editing(
+                Rule {
+                    metric: Metric::Swap,
+                    limit: Limit::BasisPoints(5000)
+                },
+                WatchOptions {
+                    across_tabs: false,
+                    ..
+                },
+                _
+            )
+        ));
+        watch.edit(Edit::Cancel);
+        watch.edit(Edit::Arm);
+        assert!(matches!(watch, Watch::Off));
+        watch = Watch::Held(Trigger {
+            hit: Hit::Oom { count: 1 },
+            rule: Rule {
+                metric: Metric::Oom,
+                limit: Limit::BasisPoints(0),
+            },
+            options: WatchOptions::default(),
+        });
+        watch.cancel_wait();
+        assert!(matches!(watch, Watch::Held(_)));
+        watch.release();
+        assert!(matches!(watch, Watch::Off));
+    }
+
+    #[test]
+    fn pending_watch_only_follows_shells_of_one_verified_transport() {
+        let mut panel = Panel {
+            open: true,
+            ..Panel::default()
+        };
+        let first = Connection {
+            pane: 1,
+            generation: 1,
+        };
+        let second = Connection {
+            pane: 2,
+            generation: 2,
+        };
+        panel.select_live(first, "u@host".into(), 11);
+        panel.spike.edit(Edit::Open);
+        panel.spike.edit(Edit::Arm);
+        panel.suspend_live();
+        assert!(panel.spike_source().is_none());
+        panel.select_live(second, "u@host".into(), 11);
+        assert!(matches!(
+            panel.spike,
+            Watch::Waiting(
+                _,
+                WatchOptions {
+                    across_tabs: false,
+                    ..
+                }
+            )
+        ));
+        assert_eq!(panel.spike_source().unwrap().pane, 2);
+        panel.select_live(first, "u@host".into(), 12);
+        assert!(matches!(panel.spike, Watch::Off));
+        panel.set_sampling_paused(true);
+        assert!(panel.spike_source().is_none());
+    }
+}

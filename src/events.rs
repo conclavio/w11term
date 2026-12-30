@@ -18,6 +18,7 @@ pub mod activity;
 mod dotfile_sync;
 mod group_command;
 mod group_transcript;
+mod health_spike;
 mod inbox;
 mod kitty_notification;
 mod output_watch;
@@ -36,13 +37,14 @@ pub use group_transcript::{
     GroupTranscriptLine, GroupTranscriptOutput, GroupTranscriptRecording, GroupTranscriptSnapshot,
     GroupTranscriptStream, GroupWriteReceipt,
 };
+pub use health_spike::HealthSpike;
 pub(crate) use inbox::display_field;
 pub use inbox::{
     Inbox, InboxWake, Notice, NoticeCategory, NoticeSource, NoticeTarget, SshLoginResult,
 };
 pub use kitty_notification::{NotificationChoice, NotificationResponse};
-pub use output_watch::MatchWatch;
 pub use output_watch::{AutomaticAlerts, OutputTrigger, OutputWatch, PaneWatches};
+pub use output_watch::{MatchInterval, MatchWatch};
 pub use running_output::RunningOutputResult;
 pub(crate) use ssh_attempt::{AttemptGuard, RetryWait};
 pub use ssh_attempt::{
@@ -50,6 +52,13 @@ pub use ssh_attempt::{
     SshConnectionSnapshot, SshInterruption,
 };
 pub use tool_bundle::{ToolBundleSyncReport, ToolBundleSyncStatus, ToolPathSyncStatus};
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogMatchSource {
+    Health,
+    Sftp,
+}
 
 const CAPACITY: usize = 4096;
 #[cfg(test)]
@@ -384,6 +393,7 @@ impl CommandWatch {
             find: MatchWatch {
                 generation,
                 revision: 0,
+                repeat: None,
             },
             quiet_deadline: None,
             armed: None,
@@ -1724,19 +1734,45 @@ impl Events {
     /// Notify only the SSH generation whose accepted sample stopped the list.
     /// Process names, filters, command lines and PIDs stay out of the journal.
     pub fn record_process_match(&self, generation: u64, count: usize) {
+        if count != 0 {
+            self.record_health_match(
+                generation,
+                "ssh-process-match",
+                serde_json::json!({"connection": generation, "count": count}),
+            );
+        }
+    }
+
+    pub fn record_docker_activity_match(&self, generation: u64) {
+        self.record_health_match(
+            generation,
+            "ssh-docker-activity-match",
+            serde_json::json!({"connection": generation}),
+        );
+    }
+
+    /// The one-based line number is local to the followed stream or file.
+    /// Do not include the line text, filter, remote path or unit name.
+    pub fn record_log_match(&self, generation: u64, source: LogMatchSource, line: usize) {
+        if line > 0 {
+            self.record_health_match(
+                generation,
+                "ssh-log-match",
+                serde_json::json!({
+                    "connection": generation, "source": source, "line": line,
+                }),
+            );
+        }
+    }
+
+    fn record_health_match(&self, generation: u64, kind: &str, data: Value) {
         let state = self.state.lock().unwrap();
-        if count == 0
-            || state.connected_generation != Some(generation)
+        if state.connected_generation != Some(generation)
             || state.ssh_connection_phase != Some(SshConnectionPhase::Connected)
         {
             return;
         }
-        self.append(
-            state,
-            "ssh-process-match",
-            serde_json::json!({"connection": generation, "count": count}),
-            None,
-        );
+        self.append(state, kind, data, None);
     }
 
     pub fn push(&self, kind: &str, data: Value) {
@@ -2315,6 +2351,72 @@ mod tests {
         pane.pane_exited(1, Some(SshConnectionPhase::Disconnected), true);
         assert!(inbox.acknowledge_wake().activity_changed);
         assert_eq!(inbox.unread_count(), 0);
+    }
+
+    #[test]
+    fn log_match_alerts_are_scoped_to_a_login_and_only_identify_the_reader_and_row() {
+        let inbox = Inbox::new(|| {});
+        let pane = Events::default();
+        pane.connect_inbox(12, "Loopback", &inbox);
+        pane.terminal_connected(1, true);
+        pane.terminal_connected(2, true);
+        pane.record_log_match(1, LogMatchSource::Sftp, 99);
+        pane.record_log_match(2, LogMatchSource::Health, 0);
+        assert_eq!(inbox.unread_count(), 0);
+        pane.record_log_match(2, LogMatchSource::Health, 17);
+        pane.record_log_match(2, LogMatchSource::Sftp, 2);
+        let hits: Vec<_> = pane
+            .since(0)
+            .events
+            .into_iter()
+            .filter(|event| event.kind == "ssh-log-match")
+            .map(|event| event.data)
+            .collect();
+        assert_eq!(
+            hits,
+            [
+                serde_json::json!({"connection":2, "source":"health", "line":17}),
+                serde_json::json!({"connection":2, "source":"sftp", "line":2})
+            ]
+        );
+        assert!(inbox.acknowledge_wake().flash_taskbar);
+        let rows = inbox.rows();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.category == NoticeCategory::Ssh));
+        assert!(
+            rows.iter()
+                .any(|row| row.message == "SSH Health log paused · Match on line 17")
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.message == "SFTP log paused · Match on line 2")
+        );
+    }
+
+    #[test]
+    fn docker_activity_notifies_only_the_current_ssh_login_without_event_details() {
+        let inbox = Inbox::new(|| {});
+        let pane = Events::default();
+        pane.connect_inbox(12, "Loopback", &inbox);
+        pane.terminal_connected(1, false);
+        pane.record_docker_activity_match(1);
+        pane.terminal_connected(2, true);
+        pane.record_docker_activity_match(1);
+        assert_eq!(inbox.unread_count(), 0);
+        pane.record_docker_activity_match(2);
+        let matches: Vec<_> = pane
+            .since(0)
+            .events
+            .into_iter()
+            .filter(|event| event.kind == "ssh-docker-activity-match")
+            .collect();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].data, serde_json::json!({"connection":2}));
+        assert!(inbox.acknowledge_wake().flash_taskbar);
+        let rows = inbox.rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].category, NoticeCategory::Ssh);
+        assert_eq!(rows[0].message, "SSH Health paused · Matching Docker event");
     }
 
     #[test]

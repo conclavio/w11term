@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail, ensure};
 use chrono::{Local, TimeDelta, Utc};
 use std::{collections::HashSet, num::NonZeroU64, path};
 use w11term::{
-    control::{Request, WaitForSshLog, WatchJournalComparison},
+    control::{Request, WaitForDockerEvent, WaitForSshLog, WatchJournalComparison},
     ssh::health::{
         InvocationId, JournalSeverity, LogRange, ServiceUnit,
         group::watch::JournalWindow,
@@ -12,12 +12,19 @@ use w11term::{
 };
 
 pub(super) const VERB: &str = "ssh-health-log";
+pub(super) const WAIT_DOCKER_VERB: &str = "wait-for-docker-event";
+pub(super) const WAIT_DOCKER_HELP: &str = concat!(
+    "w11term-cli [--pid PID] wait-for-docker-event --pane ID [--connection-generation N] ",
+    "[--filter QUERY] [--timeout SECONDS]\n",
+    "Wait for the first new Docker event matching the activity filter, e.g. 'service:web exit:nonzero'. ",
+    "Default timeout is 30 seconds. Omit the filter for any new event."
+);
 pub(super) const WAIT_VERB: &str = "wait-for-ssh-log";
 pub(super) const WAIT_HELP: &str = concat!(
     "w11term-cli [--pid PID] wait-for-ssh-log --pane ID [--connection-generation N] ",
     "[--journal | --kernel | --service UNIT | --timer UNIT | --container FULL_ID] ",
     "[--severity all|notice|warning|error|critical] [--invocation ID] ",
-    "[--regex] [--match-case] [--original-timestamps] [--timeout SECONDS] [--output-file PATH] [--] PATTERN\n",
+    "[--regex] [--match-case] [--whole-word] [--original-timestamps] [--timeout SECONDS] [--output-file PATH] [--] PATTERN\n",
     "Wait for a new log line, excluding existing entries. The default timeout is 30 seconds."
 );
 pub(super) const OOM_VERB: &str = "ssh-health-oom-log";
@@ -353,6 +360,54 @@ pub(super) fn parse(args: impl Iterator<Item = String>, pane: Option<u64>) -> Re
     parse_log(args, pane, false)
 }
 
+pub(super) fn parse_docker_wait(
+    mut args: impl Iterator<Item = String>,
+    mut pane: Option<u64>,
+) -> Result<Request> {
+    let mut seen = HashSet::new();
+    let mut connection_generation = None;
+    let mut filter = String::new();
+    let mut timeout_seconds = 30;
+    while let Some(flag) = args.next() {
+        ensure!(seen.insert(flag.clone()), "Specify {flag} only once");
+        let mut value = || {
+            args.next()
+                .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
+                .with_context(|| format!("{flag} requires a value"))
+        };
+        match flag.as_str() {
+            "--pane" => {
+                ensure!(pane.is_none(), "Specify --pane only once");
+                pane = Some(
+                    value()?
+                        .parse()
+                        .context("--pane requires a positive integer")?,
+                );
+            }
+            "--connection-generation" => {
+                connection_generation = Some(
+                    value()?
+                        .parse()
+                        .context("--connection-generation requires a positive integer")?,
+                )
+            }
+            "--filter" => filter = value()?,
+            "--timeout" => {
+                timeout_seconds = value()?.parse().context("--timeout requires seconds")?
+            }
+            _ => bail!("Unknown option {flag} for {WAIT_DOCKER_VERB}"),
+        }
+    }
+    let request = WaitForDockerEvent {
+        pane: pane.context("Provide --pane ID")?,
+        connection_generation,
+        filter,
+        timeout_seconds,
+    };
+    request.validate()?;
+    Ok(Request::WaitForDockerEvent(request))
+}
+
 pub(super) fn parse_wait(args: impl Iterator<Item = String>, pane: Option<u64>) -> Result<Request> {
     parse_log(args, pane, true)
 }
@@ -364,6 +419,7 @@ fn parse_log(
 ) -> Result<Request> {
     let mut regex = false;
     let mut match_case = false;
+    let mut whole_word = false;
     let mut timeout_seconds = 30;
     let mut pattern = None;
     let mut args = args.peekable();
@@ -415,6 +471,7 @@ fn parse_log(
             "--output-file" => output_file = Some(path::absolute(value()?)?),
             "--regex" if wait => regex = true,
             "--match-case" if wait => match_case = true,
+            "--whole-word" if wait => whole_word = true,
             "--timeout" if wait => {
                 timeout_seconds = value()?.parse().context("--timeout requires seconds")?
             }
@@ -515,6 +572,7 @@ fn parse_log(
             pattern: pattern.context("Specify a log pattern")?,
             regex,
             match_case,
+            whole_word,
             original_timestamps,
             timeout_seconds,
         };
@@ -582,6 +640,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn docker_wait_has_the_same_filters_and_limits_on_the_cli_and_pipe() -> Result<()> {
+        let parse = |args: &[&str]| parse_docker_wait(args.iter().map(|v| v.to_string()), Some(9));
+        let value = serde_json::to_value(parse(&[
+            "--connection-generation",
+            "2",
+            "--filter",
+            "service:web exit:137",
+            "--timeout",
+            "3600",
+        ])?)?;
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "verb":"wait-for-docker-event", "pane":9, "connection_generation":2,
+                "filter":"service:web exit:137", "timeout_seconds":3600
+            })
+        );
+        let default: Request =
+            serde_json::from_value(serde_json::json!({"verb":WAIT_DOCKER_VERB,"pane":9}))?;
+        assert_eq!(
+            serde_json::to_value(default)?,
+            serde_json::to_value(parse(&[])?)?
+        );
+        for args in [
+            &["--filter", "exit:no"][..],
+            &["--filter", "id:"],
+            &["--timeout", "3601"],
+            &["--timeout", "0"],
+            &["--filter", " "],
+            &["--filter", "a", "--filter", "b"],
+            &["--connection-generation", "0"],
+            &["--pane", "9"],
+            &["--shell"],
+            &["--filter"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+        assert!(parse(&["--filter", &"x".repeat(4097)]).is_err());
+        assert!(parse_docker_wait(std::iter::empty(), None).is_err());
+        assert!(parse_docker_wait(std::iter::empty(), Some(0)).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn live_log_wait_accepts_a_snapshot_destination_and_rejects_historical_ranges() -> Result<()> {
         let parse = |args: &[&str]| parse_wait(args.iter().map(|v| v.to_string()), Some(9));
         let value = serde_json::to_value(parse(&[
@@ -597,6 +699,7 @@ mod tests {
             "matched tail.txt",
             "--regex",
             "--match-case",
+            "--whole-word",
             "--original-timestamps",
             "--",
             "--done.*",
@@ -612,9 +715,11 @@ mod tests {
         assert_eq!(value["timeout_seconds"], 17);
         assert_eq!(value["regex"], true);
         assert_eq!(value["match_case"], true);
+        assert_eq!(value["whole_word"], true);
         let _: Request = serde_json::from_value(value)?;
         let defaults = serde_json::to_value(parse(&["ready"])?)?;
         assert_eq!(defaults["source"]["kind"], "journal");
+        assert!(defaults.get("whole_word").is_none());
         assert!(defaults.get("output_file").is_none());
         assert_eq!(defaults["timeout_seconds"], 30);
         for invalid in [
@@ -631,6 +736,7 @@ mod tests {
             &["--command-id", "1", "x"],
             &["one", "two"],
             &["--match-case", "--match-case", "x"],
+            &["--whole-word", "--whole-word", "x"],
             &["--service", "a;bad.service", "x"],
         ] {
             assert!(parse(invalid).is_err(), "{invalid:?}");

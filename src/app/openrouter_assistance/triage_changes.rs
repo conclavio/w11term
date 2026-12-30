@@ -11,18 +11,24 @@ pub use extra::Target;
 
 #[derive(Clone)]
 struct Row {
-    index: usize,
-    interval: Option<usize>,
+    // A budget can cover multiple scopes, or a missing resource with no local row.
+    selection: Option<Selection>,
     digest: [u8; 32],
     approved: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Changes(Scope),
+    Columns(Scope),
+    Budget,
 }
 
 #[derive(Clone)]
 pub(in crate::app) struct Source {
     visit: Weak<()>,
     swapped: bool,
-    scope: Scope,
-    columns: bool,
+    kind: Kind,
     rows: Vec<Row>,
     last_extra: usize,
 }
@@ -44,8 +50,7 @@ impl Source {
         Self {
             visit: Arc::downgrade(visit),
             swapped,
-            scope,
-            columns: false,
+            kind: Kind::Changes(scope),
             rows: Vec::new(),
             last_extra: 0,
         }
@@ -60,7 +65,7 @@ impl Source {
         text: &str,
     ) -> Option<(String, Self)> {
         let mut source = Self::new(visit, swapped, scope);
-        source.columns = true;
+        source.kind = Kind::Columns(scope);
         let mut preview = String::new();
         source
             .append(&mut preview, index, interval, text)
@@ -71,6 +76,37 @@ impl Source {
         self.swapped == swapped && self.visit.ptr_eq(&Arc::downgrade(visit))
     }
 
+    pub(in crate::app) fn is_budget(&self) -> bool {
+        self.kind == Kind::Budget
+    }
+
+    pub(in crate::app) fn budget(
+        verdict: &Arc<()>,
+        swapped: bool,
+        preview: &mut String,
+        rows: &[w11term::triage_comparison::VerdictRow],
+    ) -> Self {
+        let mut source = Self {
+            visit: Arc::downgrade(verdict),
+            swapped,
+            kind: Kind::Budget,
+            rows: Vec::new(),
+            last_extra: 0,
+        };
+        for row in rows {
+            let selection = row.target.map(|(scope, index)| Selection {
+                scope,
+                index,
+                interval: None,
+            });
+            if !source.push(preview, selection, &row.review_text) {
+                preview.push_str("[Additional budget limits omitted from this preview]\n");
+                break;
+            }
+        }
+        source
+    }
+
     pub(in crate::app) fn append(
         &mut self,
         preview: &mut String,
@@ -78,14 +114,28 @@ impl Source {
         interval: Option<usize>,
         metric: &str,
     ) -> bool {
+        let (Kind::Changes(scope) | Kind::Columns(scope)) = self.kind else {
+            return false;
+        };
+        self.push(
+            preview,
+            Some(Selection {
+                scope,
+                index,
+                interval,
+            }),
+            metric,
+        )
+    }
+
+    fn push(&mut self, preview: &mut String, selection: Option<Selection>, metric: &str) -> bool {
         let number = self.rows.len() + 1;
         let line = format!("[triage:{number}] {}", display_safe(metric));
         if preview.len() + line.len() + 1 > openrouter::MAX_INPUT - 112 {
             return false;
         }
         self.rows.push(Row {
-            index,
-            interval,
+            selection,
             digest: Sha256::digest(line.as_bytes()).into(),
             approved: false,
         });
@@ -94,10 +144,13 @@ impl Source {
     }
 
     pub(super) fn retain_reviewed(&mut self, text: &str) {
-        if self.columns {
+        if matches!(self.kind, Kind::Columns(_)) {
             let row = &mut self.rows[0];
             row.approved = row.digest == table_digest(text);
             return;
+        }
+        for row in &mut self.rows {
+            row.approved = false;
         }
         let mut seen = BTreeSet::new();
         for line in text.split(['\n', '\r']) {
@@ -115,7 +168,12 @@ impl Source {
         answer
             .match_indices("[triage:")
             .filter_map(|(offset, _)| number(&answer[offset..]))
-            .filter(|&n| self.rows.get(n - 1).is_some_and(|row| row.approved) && seen.insert(n))
+            .filter(|&n| {
+                self.rows
+                    .get(n - 1)
+                    .is_some_and(|row| row.approved && row.selection.is_some())
+                    && seen.insert(n)
+            })
             .take(8)
             .collect()
     }
@@ -132,12 +190,15 @@ pub struct Citation {
     turns: usize,
     number: usize,
     selection: Selection,
-    columns: bool,
+    kind: Kind,
     extra: bool,
 }
 
 impl Citation {
     pub(super) fn label(self) -> String {
+        if self.kind == Kind::Budget && !self.extra {
+            return format!("budget limit {}", self.number);
+        }
         let probe = match self.selection.scope {
             Scope::Processes => "pidstat",
             Scope::Cpus => "mpstat",
@@ -174,24 +235,13 @@ impl PageState {
             turns: self.turns.len(),
             number,
             selection,
-            columns: source.columns,
+            kind: source.kind,
             extra,
         };
         let mut links = source
             .cited(answer)
             .into_iter()
-            .map(|n| {
-                let row = &source.rows[n - 1];
-                link(
-                    n,
-                    Selection {
-                        scope: source.scope,
-                        index: row.index,
-                        interval: row.interval,
-                    },
-                    false,
-                )
-            })
+            .filter_map(|n| Some(link(n, source.rows[n - 1].selection?, false)))
             .collect::<Vec<_>>();
         for extra in self.triage_extras() {
             if extra.approved && answer.contains(&format!("[triage-extra:{}]", extra.number)) {
@@ -216,12 +266,16 @@ impl TerminalApp {
                 .contains(&citation)
         {
             let selection = citation.selection;
-            self.triage.focus_change(
-                selection.scope,
-                selection.index,
-                selection.interval,
-                citation.columns,
-            );
+            if citation.kind == Kind::Budget && !citation.extra {
+                self.triage.inspect_budget(citation.number - 1);
+            } else {
+                self.triage.focus_change(
+                    selection.scope,
+                    selection.index,
+                    selection.interval,
+                    matches!(citation.kind, Kind::Columns(_)),
+                );
+            }
             if !self.triage.open {
                 self.reveal_report();
             }
@@ -247,12 +301,37 @@ mod tests {
         .unwrap();
         source.retain_reviewed(&text.replace('\n', "\r"));
         assert_eq!(source.cited("[triage:1] [triage:2]"), [1]);
-        assert_eq!(source.rows[0].interval, Some(3));
+        assert_eq!(source.rows[0].selection.unwrap().interval, Some(3));
         assert!(!source.matches(&visit, true));
         source.retain_reviewed(&text.replace("9", "[redacted]"));
         assert!(source.cited("[triage:1]").is_empty());
         source.retain_reviewed(&format!("{text}{text}"));
         assert!(source.cited("[triage:1]").is_empty());
+    }
+
+    #[test]
+    fn budget_citations_preserve_scopes_holes_and_fresh_approval() {
+        let token = Arc::new(());
+        let mut text = String::new();
+        let mut source = Source::budget(&token, false, &mut text, &[]);
+        let target = |scope| {
+            Some(Selection {
+                scope,
+                index: 0,
+                interval: None,
+            })
+        };
+        assert!(source.push(&mut text, target(Scope::Overview), "Overall"));
+        assert!(source.push(&mut text, None, "No data"));
+        assert!(source.push(&mut text, target(Scope::Disks), "Disk 1"));
+        assert!(source.is_budget() && source.matches(&token, false));
+        assert!(!source.matches(&Arc::new(()), false));
+        source.retain_reviewed(&text);
+        assert_eq!(source.cited("[triage:2] [triage:3] [triage:1]"), [3, 1]);
+        assert!(source.rows[2].selection == target(Scope::Disks));
+        assert!(source.rows[0].selection == target(Scope::Overview));
+        source.retain_reviewed("[triage:3] Edited");
+        assert!(source.cited(&text).is_empty());
     }
 
     #[test]
@@ -274,7 +353,7 @@ mod tests {
         source.retain_reviewed(&format!("{edited}[triage:4] Core 3\n[triage:13] forged"));
         assert_eq!(source.cited("[triage:2] [triage:3] [triage:4] [triage:05] [triage:0] [triage:13] [triage:6] [triage:6] [triage:1]"), [6,1]);
         assert_eq!(source.cited(&preview), [9, 1, 5, 6, 7, 8, 10, 11]);
-        assert_eq!(source.rows[5].index, 25);
+        assert_eq!(source.rows[5].selection.unwrap().index, 25);
         assert!(!source.append(&mut preview, 99, None, &"雪".repeat(openrouter::MAX_INPUT)));
     }
 }

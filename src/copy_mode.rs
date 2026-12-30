@@ -2,13 +2,16 @@
 //! even when the renderer reorders a row for bidirectional display.
 use crate::{
     interaction::{Point, Selection},
+    search::LineTarget,
     terminal::Snapshot,
 };
 use wezterm_term::{KeyModifiers as Mods, TerminalState};
 
+mod brackets;
 mod words;
-pub(crate) use words::counted_word_target;
-pub use words::{WordMotion, word_target};
+#[cfg(test)]
+use words::counted_word_target;
+pub use words::{WordAction, WordMotion, WordTarget, word_target};
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum Mark {
@@ -63,24 +66,35 @@ pub enum CopyKey {
     Right,
     Home,
     End,
+    FirstText,
+    LastText,
     PageUp,
     PageDown,
     First,
     Last,
     Word(WordMotion),
+    Field(WordMotion),
+    SelectWord { field: bool },
+    MatchBracket,
+    SelectPair { around: bool },
+    SelectQuote { around: bool },
+    FindMatch { previous: bool },
     Jump { mark: Mark, previous: bool },
     Character,
     Line,
     Block,
     SwapEnds,
     SelectOutput,
+    ToggleBookmark,
     Analyze,
     FollowUp,
     Copy,
     CopyOneLine,
+    CopyMarkdown,
     PinText,
     CompareText,
     SaveText,
+    Help,
     Cancel,
 }
 
@@ -111,6 +125,8 @@ impl CopyKey {
             0x30..=0x39 if !shift => Digit((vk - 0x30) as u8),
             0x60..=0x69 if !shift => Digit((vk - 0x60) as u8),
             0x08 if !shift => Backspace,
+            0x24 | 0x36 if shift => FirstText,
+            0x23 if shift => LastText,
             0x24 | 0x30 => Home,
             0x34 if shift => End,
             0x23 => End,
@@ -118,9 +134,20 @@ impl CopyKey {
             0x22 => PageDown,
             0x47 if shift => Last,
             0x47 => First,
-            0x57 if !shift => Word(WordMotion::NextStart),
-            0x42 if !shift => Word(WordMotion::PreviousStart),
-            0x45 if !shift => Word(WordMotion::NextEnd),
+            0x57 | 0x42 | 0x45 => {
+                let motion = match vk {
+                    0x57 => WordMotion::NextStart,
+                    0x42 => WordMotion::PreviousStart,
+                    _ => WordMotion::NextEnd,
+                };
+                if shift { Field(motion) } else { Word(motion) }
+            }
+            0x49 => SelectWord { field: shift },
+            0x35 if shift => MatchBracket,
+            0x54 if !shift => MatchBracket,
+            0x55 => SelectPair { around: shift },
+            0x51 => SelectQuote { around: shift },
+            0x4e => FindMatch { previous: shift },
             0xdb | 0xdd => Jump {
                 mark: if shift { Mark::Failure } else { Mark::Output },
                 previous: vk == 0xdb,
@@ -134,6 +161,8 @@ impl CopyKey {
             0x52 if !shift => Block,
             0x58 if !shift => SwapEnds,
             0x43 if !shift => SelectOutput,
+            0x4d if shift => CopyMarkdown,
+            0x4d => ToggleBookmark,
             0x41 if !shift => Analyze,
             0x46 if !shift => FollowUp,
             0x50 if !shift => PinText,
@@ -141,6 +170,8 @@ impl CopyKey {
             0x53 if !shift => SaveText,
             0x4f if !shift => CopyOneLine,
             0x0d | 0x59 => Copy,
+            0x70 if !shift => Help,
+            0xbf if shift => Help,
             0x1b => Cancel,
             _ => return None,
         })
@@ -154,13 +185,20 @@ impl CopyKey {
                 | Self::Block
                 | Self::SwapEnds
                 | Self::SelectOutput
+                | Self::SelectWord { .. }
+                | Self::MatchBracket
+                | Self::SelectPair { .. }
+                | Self::SelectQuote { .. }
+                | Self::ToggleBookmark
                 | Self::Analyze
                 | Self::FollowUp
                 | Self::Copy
                 | Self::CopyOneLine
+                | Self::CopyMarkdown
                 | Self::PinText
                 | Self::CompareText
                 | Self::SaveText
+                | Self::Help
                 | Self::Cancel
         )
     }
@@ -221,6 +259,7 @@ pub struct CopyMode {
     pub top: isize,
     pub original_top: Option<isize>,
     anchor: Option<(Point, Shape)>,
+    find_hit: Option<LineTarget>,
 }
 
 impl CopyMode {
@@ -245,6 +284,7 @@ impl CopyMode {
             top,
             original_top: (frame.scroll_offset != 0).then_some(top),
             anchor: None,
+            find_hit: None,
         }
     }
 
@@ -253,13 +293,28 @@ impl CopyMode {
     pub fn from_find_match(frame: &Snapshot) -> Option<Self> {
         let hit = frame.search.as_ref()?.line_target?;
         let mut mode = Self::new(frame);
-        mode.anchor = Some((hit.start, Shape::Character));
-        mode.cursor = hit.end;
-        if frame.prompt.is_some() || !mode.valid(frame) {
-            return None;
+        mode.select_match(hit, frame).then_some(mode)
+    }
+
+    pub fn find_hit(&self) -> Option<LineTarget> {
+        self.find_hit
+    }
+
+    pub fn select_match(&mut self, hit: LineTarget, frame: &Snapshot) -> bool {
+        let bottom =
+            frame.first_stable_row + frame.scroll_offset as isize + frame.rows.len() as isize;
+        if frame.prompt.is_some()
+            || !self.valid(frame)
+            || hit.start.row < frame.oldest_stable_row
+            || hit.end.row >= bottom
+        {
+            return false;
         }
-        mode.reveal_cursor(frame);
-        Some(mode)
+        self.find_hit = Some(hit);
+        self.anchor = Some((hit.start, Shape::Character));
+        self.cursor = hit.end;
+        self.reveal_cursor(frame);
+        true
     }
 
     pub fn select_output(&mut self, frame: &Snapshot) -> bool {
@@ -331,28 +386,43 @@ impl CopyMode {
             && self.anchor.is_none_or(|(p, _)| retained.contains(&p.row))
     }
 
-    pub fn instructions(&self) -> &'static str {
-        macro_rules! selection {
-            ($kind:literal) => {
-                concat!(
-                    "Copy mode · ",
-                    $kind,
-                    " · x swap ends · y copy · o one line · a analyze · f follow-up · s save · p pin · d compare · Esc cancel"
-                )
-            };
+    /// Use the pinned viewport, even when a scroll request is still in flight.
+    pub fn cursor_in_lower_half(&self) -> bool {
+        self.cursor.row.saturating_sub(self.top) >= self.screen.height.div_ceil(2) as isize
+    }
+
+    pub fn instructions(&self) -> String {
+        if let Some(hit) = self.find_hit
+            && self.anchor == Some((hit.start, Shape::Character))
+            && self.cursor == hit.end
+        {
+            let scope = if hit.truncated { " in window" } else { "" };
+            return format!(
+                "Copy mode · Match {} / {}{scope} · n next · N previous · y copy · F1 help",
+                hit.index + 1,
+                hit.total
+            );
         }
-        match self.anchor {
-            Some((_, Shape::All { .. })) if self.screen.alternate => {
-                selection!("Alternate screen text selected")
-            }
-            Some((_, Shape::All { .. })) => selection!("All retained text selected"),
-            Some((_, Shape::Character)) => selection!("Character selection"),
-            Some((_, Shape::Line)) => selection!("Line selection"),
-            Some((_, Shape::Block)) => selection!("Rectangular selection"),
-            None => {
-                "Copy mode · Arrows/hjkl · w/b/e words · 3j down 3 · [ ] outputs · c select output · { } failures · , . bookmarks · v select · Shift+V line · r block · Esc exit"
-            }
-        }
+        let Some((anchor, shape)) = self.anchor else {
+            return "Copy mode · v select · c output · F1 help · Esc exit".into();
+        };
+        let rows = anchor.row.abs_diff(self.cursor.row).saturating_add(1);
+        let kind = match shape {
+            Shape::All { .. } if self.screen.alternate => "Alternate screen text selected",
+            Shape::All { .. } => "All retained text selected",
+            Shape::Character => "Character selection",
+            Shape::Line => "Line selection",
+            Shape::Block => "Rectangular selection",
+        };
+        let size = if shape == Shape::Block {
+            let cols = anchor.col.abs_diff(self.cursor.col).saturating_add(1);
+            format!("{cols} × {rows}")
+        } else if rows == 1 {
+            "1 row".into()
+        } else {
+            format!("{rows} rows")
+        };
+        format!("Copy mode · {kind} · {size} · y copy · F1 help")
     }
 
     fn toggle_shape(&mut self, shape: Shape) {
@@ -411,6 +481,25 @@ impl CopyMode {
             }
             Home => self.cursor.col = 0,
             End => self.cursor.col = last_col,
+            FirstText | LastText => {
+                let Some(line) = line else { return };
+                let mut text = line
+                    .visible_cells()
+                    .take_while(|cell| cell.cell_index() <= last_col)
+                    .filter(|cell| {
+                        !crate::terminal::visible_cell_text(cell)
+                            .chars()
+                            .all(char::is_whitespace)
+                    });
+                // Land on a leading column even if the last grapheme is wide.
+                let edge = if key == FirstText {
+                    text.next()
+                } else {
+                    text.last()
+                };
+                let Some(cell) = edge else { return };
+                self.cursor.col = cell.cell_index();
+            }
             Character => self.toggle_shape(Shape::Character),
             Line => self.toggle_shape(Shape::Line),
             Block => self.toggle_shape(Shape::Block),
@@ -423,8 +512,27 @@ impl CopyMode {
                 }
                 return;
             }
-            Digit(_) | Backspace | Word(_) | SelectOutput | Analyze | FollowUp | Copy
-            | CopyOneLine | PinText | CompareText | SaveText | Cancel => return,
+            Digit(_)
+            | Backspace
+            | Word(_)
+            | Field(_)
+            | SelectWord { .. }
+            | MatchBracket
+            | SelectPair { .. }
+            | SelectQuote { .. }
+            | FindMatch { .. }
+            | SelectOutput
+            | ToggleBookmark
+            | Analyze
+            | FollowUp
+            | Copy
+            | CopyOneLine
+            | CopyMarkdown
+            | PinText
+            | CompareText
+            | SaveText
+            | Help
+            | Cancel => return,
         }
         self.move_to(self.cursor, frame);
     }
@@ -449,7 +557,7 @@ impl CopyMode {
         self.reveal_cursor(frame);
     }
 
-    fn reveal_cursor(&mut self, frame: &Snapshot) {
+    pub fn reveal_cursor(&mut self, frame: &Snapshot) {
         let height = frame.rows.len().max(1) as isize;
         let last_top = frame.first_stable_row + frame.scroll_offset as isize;
         self.top = self
@@ -620,6 +728,29 @@ mod tests {
         mode.navigate(SwapEnds, &frame);
         mode.navigate(Right, &frame);
         assert_eq!(read(&mode), "5ID-雪!");
+        search.open = false;
+        let next = search
+            .step_copy_match(&term, mode.find_hit().unwrap(), 1)
+            .unwrap();
+        assert!(mode.select_match(next, &frame));
+        assert_eq!(mode.top, 0);
+        assert_eq!(read(&mode), "ID-雪");
+        assert!(mode.instructions().contains("Match 1 / 2"));
+        let wrapped = search.step_copy_match(&term, next, -1).unwrap();
+        assert!(mode.select_match(wrapped, &frame));
+        assert_eq!(mode.cursor.row, 2);
+        assert_eq!(read(&mode), "ID-雪");
+        assert_eq!(mode.original_top, None);
+    }
+
+    #[test]
+    fn next_match_keys_are_local_motions() {
+        for (mods, previous) in [(Mods::NONE, false), (Mods::SHIFT, true)] {
+            let key = FindMatch { previous };
+            assert_eq!(CopyKey::from_vk(0x4e, mods), Some(key));
+            assert!(key.repeats());
+        }
+        assert_eq!(CopyKey::from_vk(0x4e, Mods::CTRL), None);
     }
 
     #[test]
@@ -984,6 +1115,39 @@ mod tests {
     }
 
     #[test]
+    fn copy_summary_tracks_the_active_end_and_inclusive_cell_bounds() {
+        let t = terminal("first\r\nsecond\r\nthird\r\nfourth\r\nfifth");
+        let frame = view(&t, 0);
+        let mut mode = CopyMode::new(&frame);
+        assert!(mode.cursor_in_lower_half());
+        mode.navigate(First, &frame);
+        assert!(!mode.cursor_in_lower_half());
+        assert!(mode.instructions().contains("F1 help"));
+        mode.navigate(Character, &frame);
+        assert!(mode.instructions().contains("1 row ·"));
+        mode.navigate(Last, &frame);
+        assert!(mode.cursor_in_lower_half());
+        assert!(mode.instructions().contains("5 rows"));
+        mode.navigate(SwapEnds, &frame);
+        assert!(!mode.cursor_in_lower_half());
+        mode.navigate(Line, &frame);
+        assert!(mode.instructions().contains("Line selection · 5 rows"));
+        mode.navigate(Block, &frame);
+        mode.move_to(
+            Point {
+                row: mode.top,
+                col: 2,
+            },
+            &frame,
+        );
+        let size = mode.instructions();
+        assert!(size.contains("× 5"));
+        mode.navigate(SwapEnds, &frame);
+        assert_eq!(mode.instructions(), size);
+        assert!(mode.cursor_in_lower_half());
+    }
+
+    #[test]
     fn changing_shape_keeps_the_original_anchor_and_toggling_it_off_releases_it() {
         let t = terminal("123456\r\nABCDEF");
         let frame = view(&t, 0);
@@ -994,7 +1158,10 @@ mod tests {
         mode.navigate(Character, &frame);
         mode.move_to(end, &frame);
         mode.navigate(Block, &frame);
-        assert!(mode.instructions().contains("Rectangular selection"));
+        assert!(
+            mode.instructions()
+                .contains("Rectangular selection · 3 × 2")
+        );
         assert_eq!(mode.selection().unwrap().anchor, anchor);
         mode.navigate(Line, &frame);
         let lines = mode.selection().unwrap();
@@ -1116,14 +1283,16 @@ mod tests {
             for row in frame.oldest_stable_row..frame.first_stable_row + 3 {
                 for col in 0..frame.cols {
                     let from = Point { row, col };
-                    let mut point = from;
-                    for steps in 1..=12 {
-                        point = word_target(&t, 0, id, point, motion, "/").unwrap();
-                        assert_eq!(
-                            counted_word_target(&t, 0, id, from, motion, steps, "/"),
-                            Some(point),
-                            "{motion:?} {steps} from {from:?}"
-                        );
+                    for delimiters in ["/", ""] {
+                        let mut point = from;
+                        for steps in 1..=12 {
+                            point = word_target(&t, 0, id, point, motion, delimiters).unwrap();
+                            assert_eq!(
+                                counted_word_target(&t, 0, id, from, motion, steps, delimiters),
+                                Some(point),
+                                "{motion:?} {steps} from {from:?} using {delimiters:?}"
+                            );
+                        }
                     }
                 }
             }
@@ -1271,10 +1440,22 @@ mod tests {
 
     #[test]
     fn selection_capture_keys_are_explicit_single_presses() {
+        assert_eq!(CopyKey::from_vk(0xbf, Mods::SHIFT), Some(Help));
+        assert_eq!(CopyKey::from_vk(0xbf, Mods::NONE), None);
+        assert_eq!(CopyKey::from_vk(0xbf, Mods::CTRL | Mods::SHIFT), None);
         assert_eq!(CopyKey::from_vk(0x43, Mods::NONE), Some(SelectOutput));
         assert_eq!(CopyKey::from_vk(0x43, Mods::CTRL), Some(Copy));
         assert!(!SelectOutput.repeats());
+        assert_eq!(CopyKey::from_vk(0x4d, Mods::NONE), Some(ToggleBookmark));
+        assert_eq!(CopyKey::from_vk(0x4d, Mods::SHIFT), Some(CopyMarkdown));
+        assert!(!ToggleBookmark.repeats());
+        assert!(!CopyMarkdown.repeats());
+        for modifier in [Mods::CTRL, Mods::ALT, Mods::SUPER] {
+            assert_eq!(CopyKey::from_vk(0x4d, modifier), None);
+            assert_eq!(CopyKey::from_vk(0x4d, modifier | Mods::SHIFT), None);
+        }
         for (key, action) in [
+            (0x70, Help),
             (0x41, Analyze),
             (0x46, FollowUp),
             (0x58, SwapEnds),
@@ -1292,6 +1473,51 @@ mod tests {
     }
 
     #[test]
+    fn text_edges_skip_indentation_concealed_cells_and_unused_columns() {
+        let t = terminal("  a 界  \r\n  \x1b[8mxx\x1b[28m\r\n\x1b[8mx\x1b[28me\u{301}  ");
+        let frame = view(&t, 0);
+        let mut mode = CopyMode::new(&frame);
+        mode.navigate(First, &frame);
+        mode.navigate(FirstText, &frame);
+        assert_eq!(mode.cursor.col, 2);
+        mode.navigate(Character, &frame);
+        mode.navigate(LastText, &frame);
+        assert_eq!(mode.cursor.col, 4);
+        assert_eq!(
+            selected_text(&t, 0, mode.screen, mode.selection().unwrap(), true).unwrap(),
+            "a 界"
+        );
+        mode.navigate(Down, &frame);
+        let selected = mode.selection().unwrap();
+        for key in [FirstText, LastText] {
+            mode.navigate(key, &frame);
+            assert_eq!(mode.cursor, selected.end);
+        }
+        mode.navigate(Down, &frame);
+        for key in [FirstText, LastText] {
+            mode.navigate(End, &frame);
+            assert_eq!(mode.cursor.col, 7);
+            mode.navigate(key, &frame);
+            assert_eq!(mode.cursor.col, 1);
+        }
+    }
+
+    #[test]
+    fn nonblank_edge_chords_keep_the_grid_and_history_shortcuts() {
+        for (vk, key, shifted, ctrl) in
+            [(0x24, Home, FirstText, First), (0x23, End, LastText, Last)]
+        {
+            assert_eq!(CopyKey::from_vk(vk, Mods::NONE), Some(key));
+            assert_eq!(CopyKey::from_vk(vk, Mods::SHIFT), Some(shifted));
+            assert_eq!(CopyKey::from_vk(vk, Mods::CTRL), Some(ctrl));
+            assert_eq!(CopyKey::from_vk(vk, Mods::CTRL | Mods::SHIFT), Some(ctrl));
+        }
+        assert_eq!(CopyKey::from_vk(0x36, Mods::NONE), Some(Digit(6)));
+        assert_eq!(CopyKey::from_vk(0x36, Mods::SHIFT), Some(FirstText));
+        assert_eq!(CopyKey::from_vk(0x34, Mods::SHIFT), Some(End));
+    }
+
+    #[test]
     fn typed_counts_do_not_repeat_or_intercept_modified_digits() {
         for vk in [0x30, 0x31, 0x39, 0x60, 0x69] {
             let key = CopyKey::from_vk(vk, Mods::NONE).unwrap();
@@ -1303,6 +1529,309 @@ mod tests {
         }
         assert_eq!(CopyKey::from_vk(0x34, Mods::SHIFT), Some(End));
         assert_eq!(CopyKey::from_vk(0x08, Mods::NONE), Some(Backspace));
+    }
+
+    #[test]
+    fn current_word_uses_the_cursor_grapheme_and_can_cross_retained_soft_wraps() {
+        for (content, cursor, count, delimiters, expected) in [
+            ("one twoABCDEFGHI\r\nJK", (1, 2), 1, "/", "twoABCDEFGHI"),
+            (
+                "one twoABCDEFGHI\r\nJK",
+                (0, 4),
+                2,
+                "",
+                "twoABCDEFGHI\r\nJK",
+            ),
+            ("a//界e\u{301} z", (0, 1), 1, "/", "//"),
+            ("a//界e\u{301} z", (0, 4), 1, "/", "界e\u{301}"),
+            ("a//界e\u{301} z", (0, 4), 1, "", "a//界e\u{301}"),
+            ("a//界e\u{301} z", (0, 0), 3, "/", "a//界e\u{301}"),
+            ("ab 界 x", (0, 4), 1, "", "界"),
+            ("ab 界 x", (0, 0), 99, "", "ab 界 x"),
+            ("aa\x1b[8mx/y\x1b[28mbb", (0, 5), 1, "", "bb"),
+        ] {
+            let t = terminal(content);
+            let frame = view(&t, 0);
+            let mut mode = CopyMode::new(&frame);
+            let target = WordAction::Select
+                .resolve(
+                    &t,
+                    0,
+                    mode.screen,
+                    Point {
+                        row: cursor.0,
+                        col: cursor.1,
+                    },
+                    count,
+                    delimiters,
+                )
+                .unwrap();
+            mode.apply_word_target(target, &frame);
+            let selection = mode.selection().unwrap();
+            if expected == "界" {
+                assert_eq!((selection.anchor.col, selection.end.col), (3, 4));
+            }
+            assert_eq!(
+                selected_text(&t, 0, mode.screen, selection, true).unwrap(),
+                expected,
+                "{content:?} {cursor:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn current_word_clears_stale_selections_on_gaps_and_rejects_changing_screens() {
+        let mut t = terminal("a \x1b[8mxy\x1b[28mb");
+        let frame = view(&t, 0);
+        let mut mode = CopyMode::new(&frame);
+        let id = mode.screen;
+        let select = |t: &TerminalState, generation, col| {
+            WordAction::Select.resolve(t, generation, id, Point { row: 0, col }, 1, "")
+        };
+        for col in [1, 2, 3, 7] {
+            mode.navigate(Block, &frame);
+            let blank = select(&t, 0, col).unwrap();
+            assert!(matches!(blank, WordTarget::NoSelection(_)));
+            mode.apply_word_target(blank, &frame);
+            assert!(mode.selection().is_none());
+        }
+        assert_eq!(select(&t, 1, 0), None);
+        assert_eq!(select(&t, 0, 8), None);
+        t.advance_bytes(b"\x1b[?2026h");
+        assert_eq!(select(&t, 0, 0), None);
+        t.advance_bytes(b"\x1b[?2026l\x1b[?1049h");
+        assert_eq!(select(&t, 0, 0), None);
+        for (mods, field) in [(Mods::NONE, false), (Mods::SHIFT, true)] {
+            let key = CopyKey::from_vk(0x49, mods).unwrap();
+            assert_eq!(key, SelectWord { field });
+            assert!(!key.repeats());
+        }
+        assert_eq!(CopyKey::from_vk(0x49, Mods::CTRL), None);
+    }
+
+    #[test]
+    fn bracket_jumps_reveal_both_ends_and_keep_the_selection_anchor() {
+        let text = "x({[界]}\r\nsecond\r\nthird\r\nfourth)!";
+        let t = terminal(text);
+        let frame = view(&t, 0);
+        let mut mode = CopyMode::new(&frame);
+        let start = Point { row: 0, col: 1 };
+        let end = Point { row: 3, col: 6 };
+        mode.move_to(start, &frame);
+        mode.navigate(Character, &frame);
+        for (expected, top, selected) in [
+            (end, 1, "({[界]}\r\nsecond\r\nthird\r\nfourth)"),
+            (start, 0, "("),
+        ] {
+            let target = WordAction::MatchBracket
+                .resolve(&t, 0, mode.screen, mode.cursor, 1, "")
+                .unwrap();
+            assert_eq!(target, WordTarget::Move(expected));
+            mode.apply_word_target(target, &frame);
+            assert_eq!((mode.cursor, mode.top), (expected, top));
+            assert_eq!(
+                selected_text(&t, 0, mode.screen, mode.selection().unwrap(), true).unwrap(),
+                selected
+            );
+        }
+    }
+
+    #[test]
+    fn bracket_jumps_handle_wraps_ignore_concealment_and_reject_crossed_pairs() {
+        for (text, col, dest) in [
+            ("1234567[雪]", 7, Some((1, 2))),
+            ("[a\x1b[8m]\x1b[28mb]", 0, Some((0, 4))),
+            ("[a\x1b[8m[\x1b[28mb]", 4, Some((0, 0))),
+            ("[a\x1b[8m]\x1b[28mb]", 2, None),
+            ("([)]", 0, None),
+            ("([)]", 3, None),
+            ("{abc", 0, None),
+            ("abc", 1, None),
+            ("(界)", 2, None),
+        ] {
+            let t = terminal(text);
+            let frame = view(&t, 0);
+            let mut mode = CopyMode::new(&frame);
+            mode.move_to(Point { row: 0, col }, &frame);
+            mode.navigate(Character, &frame);
+            let target = WordAction::MatchBracket
+                .resolve(&t, 0, mode.screen, mode.cursor, 1, "")
+                .unwrap();
+            if let Some((row, col)) = dest {
+                assert_eq!(target, WordTarget::Move(Point { row, col }), "{text:?}");
+            } else {
+                assert!(matches!(target, WordTarget::Unavailable(_)), "{text:?}");
+                let previous = (mode.cursor, mode.anchor);
+                mode.apply_word_target(target, &frame);
+                assert_eq!((mode.cursor, mode.anchor), previous);
+            }
+        }
+    }
+
+    #[test]
+    fn bracket_jumps_are_bounded_and_scoped_to_the_current_screen() {
+        let deep = "(".repeat(257) + &")".repeat(257);
+        let mut t = terminal(&deep);
+        let id = ScreenId::from(&view(&t, 0));
+        let jump = |t: &TerminalState, generation, id, col| {
+            WordAction::MatchBracket.resolve(t, generation, id, Point { row: 0, col }, 1, "")
+        };
+        assert!(matches!(
+            jump(&t, 0, id, 0),
+            Some(WordTarget::Unavailable(_))
+        ));
+        assert!(matches!(jump(&t, 0, id, 1), Some(WordTarget::Move(_))));
+        assert_eq!(jump(&t, 1, id, 0), None);
+        t.advance_bytes(b"\x1b[?2026h");
+        assert_eq!(jump(&t, 0, id, 0), None);
+        t.advance_bytes(b"\x1b[?2026l\x1b[?1049h\x1b[H[");
+        assert_eq!(jump(&t, 0, id, 0), None);
+        let alt = ScreenId::from(&view(&t, 0));
+        assert!(matches!(
+            jump(&t, 0, alt, 0),
+            Some(WordTarget::Unavailable(_))
+        ));
+        t.advance_bytes(b"]");
+        assert_eq!(
+            jump(&t, 0, alt, 0),
+            Some(WordTarget::Move(Point { row: 0, col: 1 }))
+        );
+        assert_eq!(CopyKey::from_vk(0x35, Mods::NONE), Some(Digit(5)));
+        assert_eq!(CopyKey::from_vk(0x35, Mods::SHIFT), Some(MatchBracket));
+        assert_eq!(CopyKey::from_vk(0x54, Mods::NONE), Some(MatchBracket));
+        assert!(!MatchBracket.repeats());
+        for extra in [Mods::CTRL, Mods::ALT, Mods::SUPER] {
+            assert_eq!(CopyKey::from_vk(0x35, Mods::SHIFT | extra), None);
+            assert_eq!(CopyKey::from_vk(0x54, extra), None);
+        }
+    }
+
+    #[test]
+    fn select_enclosing_pair_from_either_edge_or_inside_and_count_outward() {
+        for (text, row, col, depth, around, expected) in [
+            ("{[a](b)}", 0, 4, 1, false, "b"),
+            ("{[a](b)}", 0, 5, 1, true, "(b)"),
+            ("{[a](b)}", 0, 6, 1, false, "b"),
+            ("{[a](b)}", 0, 5, 2, false, "[a](b)"),
+            ("{[a](b)}", 0, 6, 2, true, "{[a](b)}"),
+            ("1234567(界界)", 1, 1, 1, false, "界界"),
+            ("a[  雪  ]", 0, 4, 1, false, "雪"),
+            ("a[  雪  ]", 0, 4, 1, true, "[  雪  ]"),
+            ("[a\x1b[8m)\x1b[28mb]", 0, 1, 1, false, "a b"),
+            ("{\r\n one\r\n  two\r\n}", 2, 3, 1, false, "one\r\n  two"),
+            (
+                "{\r\n one\r\n  two\r\n}",
+                1,
+                1,
+                1,
+                true,
+                "{\r\n one\r\n  two\r\n}",
+            ),
+            ("[]", 0, 1, 1, true, "[]"),
+        ] {
+            let t = terminal(text);
+            let frame = view(&t, 0);
+            let mut mode = CopyMode::new(&frame);
+            let target = WordAction::SelectPair { around }
+                .resolve(&t, 0, mode.screen, Point { row, col }, depth, "")
+                .unwrap();
+            mode.apply_word_target(target, &frame);
+            let result =
+                selected_text(&t, 0, mode.screen, mode.selection().unwrap(), true).unwrap();
+            assert_eq!(result, expected, "{text:?}, column {col}");
+        }
+    }
+
+    #[test]
+    fn failed_pair_selection_clears_previous_range_without_moving_cursor() {
+        for (text, col, depth) in [
+            ("(a)", 1, 2),
+            ("(a) xyz", 4, 1),
+            ("([a)]", 2, 1),
+            ("[]", 0, 1),
+            ("[  ]", 3, 1),
+            ("(\x1b[8mx\x1b[28m)", 1, 1),
+            ("[a\x1b[8m]", 1, 1),
+        ] {
+            let t = terminal(text);
+            let frame = view(&t, 0);
+            let mut mode = CopyMode::new(&frame);
+            let point = Point { row: 0, col };
+            mode.move_to(point, &frame);
+            mode.navigate(Character, &frame);
+            let target = WordAction::SelectPair { around: false }
+                .resolve(&t, 0, mode.screen, point, depth, "")
+                .unwrap();
+            assert!(matches!(target, WordTarget::NoSelection(_)), "{text:?}");
+            mode.apply_word_target(target, &frame);
+            assert!(mode.selection().is_none());
+            assert_eq!(mode.cursor, point);
+        }
+        for (mods, around) in [(Mods::NONE, false), (Mods::SHIFT, true)] {
+            let key = CopyKey::from_vk(0x55, mods).unwrap();
+            assert_eq!(key, SelectPair { around });
+            assert!(!key.repeats());
+        }
+        assert_eq!(CopyKey::from_vk(0x55, Mods::CTRL), None);
+    }
+
+    #[test]
+    fn quoted_text_under_cursor_handles_escapes_fields_and_soft_wraps() {
+        for (text, row, col, around, expected) in [
+            (r#"a="log file" b"#, 0, 2, false, "log file"),
+            (r#"a="log file" b"#, 1, 3, true, r#""log file""#),
+            (r#""a" "b""#, 0, 5, false, "b"),
+            (r#""a\"b""#, 0, 3, false, r#"a\"b"#),
+            (r#""a\\" "b""#, 0, 2, true, r#""a\\""#),
+            (r#"12345"x\"b""#, 1, 0, false, r#"x\"b"#),
+            ("don't 'use me'", 1, 1, false, "use me"),
+            ("'x\"y'", 0, 2, true, "'x\"y'"),
+            ("`界`", 0, 2, false, "界"),
+            ("\"x\x1b[8m\"\x1b[28my\"", 0, 1, false, "x y"),
+            ("''", 0, 0, true, "''"),
+        ] {
+            let t = terminal(text);
+            let frame = view(&t, 0);
+            let mut mode = CopyMode::new(&frame);
+            let target = WordAction::SelectQuote { around }
+                .resolve(&t, 0, mode.screen, Point { row, col }, 1, "")
+                .unwrap();
+            mode.apply_word_target(target, &frame);
+            let result =
+                selected_text(&t, 0, mode.screen, mode.selection().unwrap(), true).unwrap();
+            assert_eq!(result, expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn quoted_text_requires_a_visible_pair_on_one_logical_line() {
+        for (text, col) in [
+            ("''", 0),
+            ("'a' 'b'", 3),
+            ("'abc", 2),
+            ("'a\r\nb'", 1),
+            ("\\\"word\"", 2),
+            ("'a\x1b[8m'", 1),
+            ("'  '", 2),
+        ] {
+            let t = terminal(text);
+            let frame = view(&t, 0);
+            let mut mode = CopyMode::new(&frame);
+            mode.navigate(Character, &frame);
+            let target = WordAction::SelectQuote { around: false }
+                .resolve(&t, 0, mode.screen, Point { row: 0, col }, 1, "")
+                .unwrap();
+            assert!(matches!(target, WordTarget::NoSelection(_)), "{text:?}");
+            mode.apply_word_target(target, &frame);
+            assert!(mode.selection().is_none());
+        }
+        for (mods, around) in [(Mods::NONE, false), (Mods::SHIFT, true)] {
+            let key = CopyKey::from_vk(0x51, mods).unwrap();
+            assert_eq!(key, SelectQuote { around });
+            assert!(!key.repeats());
+        }
+        assert_eq!(CopyKey::from_vk(0x51, Mods::CTRL), None);
+        assert_eq!(CopyKey::from_vk(0x51, Mods::ALT), None);
     }
 
     #[test]
@@ -1318,7 +1847,13 @@ mod tests {
             assert_eq!(CopyKey::from_vk(vk, mods), Some(Word(expected)));
             assert!(Word(expected).repeats());
         }
-        assert_eq!(CopyKey::from_vk(0x57, Mods::SHIFT), None);
+        for (vk, motion) in [(0x57, NextStart), (0x42, PreviousStart), (0x45, NextEnd)] {
+            assert_eq!(CopyKey::from_vk(vk, Mods::SHIFT), Some(Field(motion)));
+            assert!(Field(motion).repeats());
+            for extra in [Mods::CTRL, Mods::ALT, Mods::SUPER] {
+                assert_eq!(CopyKey::from_vk(vk, Mods::SHIFT | extra), None);
+            }
+        }
         assert_eq!(CopyKey::from_vk(0x27, Mods::CTRL | Mods::SHIFT), None);
         assert_eq!(CopyKey::from_vk(0x57, Mods::ALT), None);
     }

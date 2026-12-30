@@ -11,11 +11,43 @@
 
 Open **SSH Health** from the tab menu, then choose **Systemd services**. The view combines installed service files and loaded units with failed services first. Filter by unit name, state, or description. Choose a service to read up to 200 recent journal entries, then use **Back to services** to return to the same filter.
 
+Before a deployment, choose **Use service list as baseline** beside the count. The pin covers every unit in the completed list, including other pages and filtered rows. Refresh the list, then select **Changes only**. The totals cover the full comparison. Search and status filters narrow the displayed results. **All states** includes read-only entries for units no longer listed. Absence from the two systemd queries alone does not establish that a unit was deleted.
+
+Each row shows changes to load, activity, substate or unit file state. **Start time changed** means both readings reported different start or activation timestamps. A missing timestamp does not count as a restart. The pin stays on this SSH connection across successful refreshes and sibling shells. A failed refresh leaves the previous result in place. **Clear service list baseline** returns to the current list.
+
+After a refresh, use **Journal between service lists** beside a service to read its journal for the comparison window. This works even for a unit that disappeared. **Find nearest log entry…** offers **Before** and **After** at the exact Windows receipt times. The query includes both boundary seconds. Adjust the range if the server clock differs. **Back to services** restores the filtered comparison.
+
 When you inspect a service from the list, switching to another shell on the same SSH connection keeps the loaded details and any dependency lists you followed. **Back to dependencies** restores the filter and page. **Back to services** reloads the list with your filters. A separate login starts with its own service list.
 
 If a recent journal exceeds the 256 KiB snapshot budget, the viewer keeps the newest complete lines that fit. The viewer and saved snapshots identify omitted lines, and search results keep their original line numbers.
 
 Use the inspect icon beside a service or **Inspect service** from its journal to see the main PID, last process exit, automatic restarts, resource accounting, and unit file. Start and exit times use the client’s Windows time zone. When a listed name is an alias, the inspector shows the canonical unit. **Refresh service details** checks the selected unit again. **Back** returns to the same list filter or journal search. [systemctl show](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html)
+
+Choose **Review service snapshot with OpenRouter…** beside **Recent service runs** to explain the readings already on screen. The editable draft includes recognized states, exit information, timestamps, restarts and available resource measurements. Unit and account names, process IDs, paths, service messages and journal entries stay local. Opening the draft runs no commands and sends nothing. Review the text before sending, or use **Back** to return to the inspection. For fresh data, use **Review service checks in SSH scratchpad**.
+
+After **Back**, use **Return to snapshot review** to reopen the same draft or conversation. To check what changed after a reply, choose **Refresh service details**, then **Review updated snapshot**. Choose **Attach snapshot to follow-up** to keep the conversation and your question, or **Start a new snapshot review**. You can edit the new reading and review the request before sending. Adding a reading clears any previous send approval.
+
+The follow-up option requires the same open inspection, SSH pane and connection, and canonical service. If a service alias now resolves to another unit, start a fresh review. Finish or remove any existing attachment first.
+
+For a quick local comparison, choose **Refresh service details** and expand **Changes since last inspection**. Read each change from left to right. The list covers state, main PID, process exit, restart count and policy, start and exit times, memory, swap, tasks and their limits. Times use the Windows time zone. Missing values appear as **Unavailable**. If the restart counter drops, the comparison flags the decrease without calculating a restart rate.
+
+Before changing a service, select the pin beside its name (**Use inspection as baseline**). Refresh as often as needed and open **Changes since pinned inspection** to check recovery against that same reading. **Clear inspection baseline** immediately restores the comparison of the two latest successful readings. The pin stays local to this inspection and clears if the alias resolves to a different unit.
+
+Use **Service journal between inspections** beside the pin to read the canonical unit’s journal across runs. The window includes the whole second of each reading on the Windows clock. A pin sets the start of the window until you clear it. **Back to service details** restores the comparison. If the Windows and server clocks differ, adjust the range in the viewer.
+
+In **Find nearest log entry…**, choose **Before** or **After** to jump to the entry closest to that reading. The offsets use the exact Windows receipt times, including fractions of a second. The same jumps work in **Other journals for this time window** while the original range is displayed. They search the downloaded log locally.
+
+Expand the changes and choose **Review comparison…** to draft a question about both readings. **Before** uses your pinned inspection or the previous successful one. **After** is the current inspection. The draft includes recognized states, exit data and resource counters. It excludes unit names, PIDs, paths, service messages and the journal. Review and edit the text before sending.
+
+**Return to comparison review** reopens edits for the same pair. After a reply, refresh and expand the new changes. **Review updated comparison** can attach the new pair to a follow-up or start a new comparison. Each send requires a separate review. Single-snapshot conversations stay separate.
+
+After the model answers a comparison, go back and open **Service journal between inspections**. Select a line and choose **Attach log line … to comparison review**. This also works in the related system and kernel journals for the same window. The shortcut requires one matching conversation for that exact pair on the original SSH connection, with room for an attachment.
+
+Review the numbered excerpt before sending. Log text can contain secrets or identifiers omitted from the comparison. Use **Trim context** or redact text, then review the follow-up. The local log stays beside the answer so you can inspect cited lines from that capture. **Back to inspection log** returns to the SSH log viewer with your selection intact.
+
+In **Redact text…**, **Use time offsets** replaces recognized leading timestamps in the draft with signed seconds from both Windows readings. For example, `[Before +0.5s, After -0.25s]` places an entry half a second after the first reading and a quarter second before the second, assuming the host clock agrees with Windows. Review unrecognized dates, dates inside messages and earlier turns separately. **Undo redaction** restores the prior draft.
+
+Only successful readings count. A failed refresh keeps the previous result for the next comparison. Changing the canonical service or opening a new inspection resets the comparison. No extra SSH or model request is needed.
 
 **Service message** shows up to 240 characters of the [status reported by the service](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html#StatusText). A service can also report an errno separately from its process exit code. Refresh the details to check for an update.
 
@@ -81,11 +113,13 @@ Choose **Dependencies** to see a service’s directly related units as reported 
 
 Choose **Timers** beside **System journal** to list loaded system timers and installed timer files, including disabled timers without a loaded schedule. File state is separate from the next and last timestamps reported by the system manager. Those timestamps use the Windows client’s time zone and the offset in effect at each timestamp. Filter by timer name, activated unit, or file state. Select an activated service to open its journal and use **Back to timers** to restore the list and filter. If the installed file listing fails, Health shows the loaded list with a coverage notice. The host’s `systemctl` needs to support JSON timer listings. [systemctl timer and unit-file listings](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html)
 
+To investigate a spike, change **Timer order** from **Next scheduled** to **Last triggered**. The most recent trigger appears first. **Name** sorts all units alphabetically. Use **Schedule** to narrow the results before paging. **Scheduled** requires a next trigger. **No next trigger** and **No last trigger** show loaded timers where systemd supplied no corresponding timestamp. A missing last trigger alone cannot tell you whether a timer has ever fired. **Not loaded** shows installed files outside the loaded list and is available only with a complete file listing. If a refresh loses that listing, this filter resets to **All timers**. Search and sorting run locally.
+
 Choose **Inspect schedule** on a concrete timer to see its calendar and elapsed-time rules, accuracy window, randomized delay, persistence settings, runtime state, and unit and drop-in file paths. An installed timer without a loaded schedule shows its configuration and the absence of schedule timestamps. **Refresh timer details** reads the selected timer again. Use **Open unit file in Files** or choose a path under **Drop-ins** to preview the reported configuration over SFTP on the same connection. The inspector also opens the activated service’s journal and returns to the same filtered timer list. [systemd timer settings](https://freedesktop.org/software/systemd/man/latest/systemd.timer.html)
 
 Choose **Preview calendar** to calculate up to five upcoming occurrences of an inspected calendar rule. Choose a rule when the timer has more than one. The SSH host evaluates the rule with its system timezone or the timezone named in the rule, and Windows displays the results with the offset in effect at each occurrence. Accuracy windows, random delays, and other trigger rules can affect when systemd actually fires the timer. [systemd-analyze calendar](https://www.freedesktop.org/software/systemd/man/latest/systemd-analyze.html)
 
-When you open **Timers** from the service list, switching between shells on that SSH connection keeps the loaded timer list, filter, inspected schedule and selected calendar preview. Use **Refresh** to recalculate the dates. If a read or change is still running, the other pane opens a fresh service list.
+When you open **Timers** from the service list, switching between shells on that SSH connection keeps the loaded timer list, search, schedule filter, order, inspected schedule and selected calendar preview. Use **Refresh** to recalculate the dates. If a read or change is still running, the other pane opens a fresh service list.
 
 Use `ssh-health-timers` and `ssh-health-timer` with `w11term-cli` to read the inventory, inspect a named unit, or preview a calendar rule on an existing SSH pane. [Timer control commands](../control/services.md#list-and-inspect-systemd-timers)
 

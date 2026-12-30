@@ -52,8 +52,11 @@ impl TerminalApp {
         ];
         let text = command_history::comparison_excerpt(
             diff,
-            &command_history::command_status(&before),
-            &command_history::command_status(&after),
+            [
+                &command_history::command_status(&before),
+                &command_history::command_status(&after),
+            ],
+            [before.timing.duration_ms, after.timing.duration_ms],
             outputs,
             limit,
         );

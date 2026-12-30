@@ -69,8 +69,10 @@ mod editor;
 #[doc(hidden)]
 pub mod editor_deletion;
 pub use editor::{export_editor_copy, export_editor_file, export_editor_text};
+mod byte_preview;
 mod file_tail;
 mod log_snapshot;
+pub use byte_preview::{BYTE_PAGE, BYTE_PATTERN_LIMIT, BytePreview, ByteSearch};
 pub use file_tail::FileTail;
 pub use log_snapshot::{LogChange, LogOutput, LogReport, LogVersion};
 mod find;
@@ -90,7 +92,7 @@ mod image_preview;
 pub(crate) use find::MAX_PATH_BYTES as MAX_SEARCH_PATH_BYTES;
 pub use find::{
     ContentMatch, ContentScan, FileSizeRange, FileTextMatch, FilenameFilter, FilenameMatch,
-    FilenameSearch, FilenameSort, FolderContents, ModifiedDateRange, SearchProgress,
+    FilenameSearch, FilenameSort, FolderContents, MeasuredFile, ModifiedDateRange, SearchProgress,
     valid_filename_query,
 };
 pub use image_preview::image_preview_name;
@@ -610,6 +612,19 @@ pub enum Operation {
         path: String,
     },
     #[serde(skip)]
+    PreviewBytes {
+        path: String,
+        offset: Option<u64>,
+    },
+    #[serde(skip)]
+    SearchBytes {
+        path: String,
+        start: u64,
+        forward: bool,
+        needle: Vec<u8>,
+        expected_size: u64,
+    },
+    #[serde(skip)]
     PreviewTail {
         path: String,
     },
@@ -1054,6 +1069,8 @@ pub(crate) async fn run(
                 }
                 Operation::PreviewText { .. } => Some("Missing SSH connection for text preview"),
                 Operation::PreviewImage { .. } => Some("Missing SSH connection for image preview"),
+                Operation::PreviewBytes { .. } => Some("Missing SSH connection for byte preview"),
+                Operation::SearchBytes { .. } => Some("Missing SSH connection for byte search"),
                 Operation::PreviewTail { .. } => Some("Missing SSH connection for file tail"),
                 Operation::CaptureLog { .. } => Some("Missing SSH connection for log snapshot"),
                 Operation::PutDrop { .. } => Some("Missing SSH connection for this dropped upload"),
@@ -1072,7 +1089,7 @@ pub(crate) async fn run(
                     Some("Missing SSH connection for folder comparison")
                 }
                 Operation::RevealComparedEntry { .. } => {
-                    Some("Missing SSH connection for the compared entry")
+                    Some("Missing SSH connection for the remote entry")
                 }
                 Operation::VerifyComparedFile { .. }
                 | Operation::VerifySavedComparedFile { .. } => {
@@ -1109,6 +1126,8 @@ pub(crate) async fn run(
             && let Some(message) = match operation {
                 Operation::PreviewText { .. } => Some("Text preview cancelled"),
                 Operation::PreviewImage { .. } => Some("Image preview cancelled"),
+                Operation::PreviewBytes { .. } => Some("Byte preview cancelled"),
+                Operation::SearchBytes { .. } => Some("Byte search cancelled"),
                 Operation::PreviewTail { .. } => Some("File tail cancelled"),
                 Operation::CaptureLog { .. } => Some("Log snapshot cancelled"),
                 Operation::EntryProperties { .. } => Some("File properties cancelled"),
@@ -1259,6 +1278,8 @@ pub(crate) async fn run(
                 Operation::PreviewImage { .. } => {
                     JobStage::Checking("Image preview did not finish")
                 }
+                Operation::PreviewBytes { .. } => JobStage::Checking("Byte preview did not finish"),
+                Operation::SearchBytes { .. } => JobStage::Checking("Byte search did not finish"),
                 Operation::PreviewTail { .. } => JobStage::Checking("File tail did not finish"),
                 Operation::CaptureLog { .. } => JobStage::Checking("Log snapshot did not finish"),
                 Operation::OpenLinkTarget { .. } => {
@@ -1283,7 +1304,7 @@ pub(crate) async fn run(
                     JobStage::Checking("Folder reference hashing did not finish")
                 }
                 Operation::RevealComparedEntry { .. } => {
-                    JobStage::Checking("Compared entry lookup did not finish")
+                    JobStage::Checking("Remote entry lookup did not finish")
                 }
                 Operation::VerifyComparedFile { .. }
                 | Operation::VerifySavedComparedFile { .. } => {
@@ -2096,6 +2117,19 @@ impl Engine {
                     .await?
             }
             PreviewImage { path } => self.read_preview_image(&path, cancel).await?,
+            PreviewBytes { path, offset } => {
+                serde_json::to_value(self.read_byte_page(&path, offset, cancel).await?)?
+            }
+            SearchBytes {
+                path,
+                start,
+                forward,
+                needle,
+                expected_size,
+            } => serde_json::to_value(
+                self.search_bytes(&path, start, forward, &needle, expected_size, cancel)
+                    .await?,
+            )?,
             CaptureLog {
                 path,
                 previous,

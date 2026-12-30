@@ -57,6 +57,7 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+windows-reactor = { version = "=0.100.0", features = ["test"] }
 
 [build-dependencies]
 windows-reactor-setup = "=0.100.0"

@@ -300,8 +300,8 @@ impl Editor {
                 " This includes the new attachment and question. Earlier messages stay unchanged."
             });
         }
-        if offsets.is_some() {
-            hint.push_str(" Choose Use time offsets to replace leading timestamps with seconds from the selected sample. Dates within messages stay visible.");
+        if let Some(offsets) = offsets {
+            hint.push_str(offsets.hint());
         }
         let input = |label: &str, value: &str, change: fn(String) -> Edit| {
             TextBox::new()

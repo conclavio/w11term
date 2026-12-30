@@ -14,8 +14,7 @@ pub(super) struct Hints {
     pub frame: Arc<Snapshot>,
     entries: Vec<Hint>,
     prefix: String,
-    selected: Option<usize>,
-    backend: HintBackend,
+    selected: Option<(usize, HintBackend)>,
     opening_explorer: Option<PendingExplore>,
     message: Option<String>,
 }
@@ -81,6 +80,32 @@ struct PendingExplore {
 }
 
 impl HintBackend {
+    // Resolve just the selected label, once, against its frozen frame. Two
+    // identical paths in that frame can come from different build trees.
+    fn for_hint(source: &Source, frame: &Snapshot, hint: &Hint) -> Self {
+        let report = frame.reported_directory.as_deref();
+        match source {
+            Source::Ssh(ssh) => Self::ssh(frame, &ssh.host, hint),
+            Source::Local(shell) if let Some(distribution) = shell.wsl_distribution() => {
+                Self::Wsl {
+                    executable: shell.executable.clone(),
+                    distribution: distribution.into(),
+                    directory: directory_split::reported_wsl_directory(report, distribution),
+                }
+            }
+            Source::Local(_) => Self::Local(directory_split::reported_local_directory(report)),
+            _ => Self::Other,
+        }
+    }
+
+    fn ssh(frame: &Snapshot, host: &str, hint: &Hint) -> Self {
+        let start = Point {
+            row: frame.first_stable_row.saturating_add_unsigned(hint.row),
+            col: hint.col,
+        };
+        Self::Ssh(ssh_path_directory(frame, host, start))
+    }
+
     fn reveal_instruction(&self, target: &Target) -> &'static str {
         match self.resolve(target) {
             Some(Reveal::Sftp(_, Some(file))) if DocumentView::File.is_image(&file) => {
@@ -137,6 +162,10 @@ impl HintBackend {
     }
 }
 
+pub(super) fn ssh_path_directory(frame: &Snapshot, host: &str, start: Point) -> Option<String> {
+    file_drawer::shell_directory(frame.path_directory_report(start), host)
+}
+
 fn drive_hint(path: &str, cwd: Option<&Path>) -> Option<Reveal> {
     let path = explorer::resolve(path, cwd)?;
     Some(Reveal::Explorer(ExplorerReveal::Location(
@@ -181,40 +210,47 @@ impl Hints {
             .filter(|h| h.label.starts_with(&self.prefix))
     }
 
-    fn selected(&self) -> Option<&Hint> {
-        self.selected.map(|i| &self.entries[i])
+    fn selected(&self) -> Option<(&Hint, &HintBackend)> {
+        self.selected
+            .as_ref()
+            .map(|(i, backend)| (&self.entries[*i], backend))
     }
 
     pub fn instructions(&self) -> String {
         if let Some(message) = &self.message {
             return message.clone();
         }
-        match self.selected().map(|hint| &hint.target) {
-            Some(Target::Url(uri)) => {
+        let Some((hint, backend)) = self.selected() else {
+            return if self.entries.is_empty() {
+                "No matching hints in this pane · Esc close".into()
+            } else {
+                format!("Type a hint label · Esc cancel   {}", self.prefix)
+            };
+        };
+        match &hint.target {
+            Target::Url(uri) => {
                 const PREVIEW_BYTES: usize = 160;
                 let end = uri.floor_char_boundary(uri.len().min(PREVIEW_BYTES));
                 let tail = if end < uri.len() { "…" } else { "" };
                 format!("Enter open · C copy · Esc cancel   {}{tail}", &uri[..end])
             }
-            Some(target @ Target::Path(path)) => {
-                let actions = self.backend.reveal_instruction(target);
-                if let Some(line) = self.selected().and_then(|hint| hint.position)
-                    && matches!(self.backend.resolve(target), Some(Reveal::Sftp(_, Some(_))))
+            target @ Target::Path(path) => {
+                let actions = backend.reveal_instruction(target);
+                if let Some(line) = hint.position
+                    && matches!(backend.resolve(target), Some(Reveal::Sftp(_, Some(_))))
                 {
                     return format!("Enter copy{actions} at line {line} · Esc cancel   {path}");
                 }
                 format!("Enter copy{actions} · Esc cancel   {path}")
             }
-            Some(target @ Target::Pattern { name, text }) => {
+            target @ Target::Pattern { name, text } => {
                 let action = if target.pattern_url().is_some() {
                     " · O open URL"
                 } else {
-                    self.backend.reveal_instruction(target)
+                    backend.reveal_instruction(target)
                 };
                 format!("{name} · Enter copy{action} · Esc cancel   {text}")
             }
-            None if self.entries.is_empty() => "No matching hints in this pane · Esc close".into(),
-            None => format!("Type a hint label · Esc cancel   {}", self.prefix),
         }
     }
 }
@@ -253,28 +289,12 @@ impl TerminalApp {
                 &settings.hint_patterns,
             )
         };
-        let report = frame.reported_directory.as_deref();
-        let backend = match &tab.source {
-            Source::Ssh(ssh) => HintBackend::Ssh(file_drawer::shell_directory(report, &ssh.host)),
-            Source::Local(shell) if let Some(distribution) = shell.wsl_distribution() => {
-                HintBackend::Wsl {
-                    executable: shell.executable.clone(),
-                    distribution: distribution.into(),
-                    directory: directory_split::reported_wsl_directory(report, distribution),
-                }
-            }
-            Source::Local(_) => {
-                HintBackend::Local(directory_split::reported_local_directory(report))
-            }
-            _ => HintBackend::Other,
-        };
         *self.hints.borrow_mut() = Some(Hints {
             pane: id,
             frame,
             entries,
             prefix: String::new(),
             selected: None,
-            backend,
             opening_explorer: None,
             message: None,
         });
@@ -332,11 +352,20 @@ impl TerminalApp {
             tab.surface.invalidator.invalidate();
             return;
         }
-        let Some(hint) = h.selected() else {
+        let Some((hint, backend)) = h.selected() else {
             if (0x41..=0x5a).contains(&vk) {
                 h.prefix.push((vk as u8 as char).to_ascii_lowercase());
                 if h.entries.iter().any(|e| e.label.starts_with(&h.prefix)) {
-                    h.selected = h.entries.iter().position(|e| e.label == h.prefix);
+                    h.selected = h
+                        .entries
+                        .iter()
+                        .position(|e| e.label == h.prefix)
+                        .map(|index| {
+                            (
+                                index,
+                                HintBackend::for_hint(&tab.source, &h.frame, &h.entries[index]),
+                            )
+                        });
                 } else {
                     h.prefix.pop();
                 }
@@ -360,7 +389,7 @@ impl TerminalApp {
                     return;
                 }
             }
-            (0x52 | 0x50 | 0x4c, _) => match h.backend.resolve(target) {
+            (0x52 | 0x50 | 0x4c, _) => match backend.resolve(target) {
                 Some(Reveal::Explorer(explorer)) if vk == 0x52 => {
                     let request = Arc::new(());
                     h.message = Some("Opening File Explorer… · Esc close".into());
@@ -386,6 +415,10 @@ impl TerminalApp {
                 Some(Reveal::Sftp(dir, name)) => {
                     let pane = tab.session.pane_id;
                     let generation = h.frame.connection_generation;
+                    if tab.session.ssh_connection_generation() != Some(generation) {
+                        h.message = Some("SSH connection changed · Esc close".into());
+                        return;
+                    }
                     let (key, action) = match (vk, name) {
                         (0x50 | 0x4c, Some(file)) => {
                             let view = if vk == 0x50 {
@@ -442,6 +475,89 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ssh_file(frame: &Snapshot, hint: &Hint) -> Option<(String, String)> {
+        match HintBackend::ssh(frame, "build", hint).resolve(&hint.target)? {
+            Reveal::Sftp(dir, Some(name)) => Some((dir, name)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn ssh_hints_follow_individual_commands_sharing_a_row_and_unmarked_text() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut term = w11term::terminal::create(Default::default(), tx);
+        term.advance_bytes(concat!(
+            "\x1b]7;file://build/first%20tree\x07\x1b]133;C\x07src/a.rs:12:3\x1b]133;D;1\x07 ",
+            "\x1b]7;file://build/second\x07\x1b]133;C\x07src/a.rs:42\x1b]133;D;0\x07 ",
+            "\x1b]7;file://build/current\x07src/a.rs",
+        ));
+        let frame = Snapshot::capture(&term, None, 1, 0, String::new(), 0);
+        term.advance_bytes(b"\x1b]7;file://build/later\x07");
+        let entries = hints::viewport(&frame, true);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].position.unwrap().to_string(), "12:3");
+        for (hint, expected) in
+            entries
+                .iter()
+                .zip(["/first tree/src", "/second/src", "/current/src"])
+        {
+            assert_eq!(
+                ssh_file(&frame, hint),
+                Some((expected.into(), "a.rs".into()))
+            );
+        }
+    }
+
+    #[test]
+    fn ssh_hints_never_replace_a_missing_or_invalid_command_directory_with_the_current_one() {
+        for report in [
+            "",
+            "\x1b]7;file://other/old\x07",
+            "\x1b]7;file://build/a%2Fb\x07",
+        ] {
+            let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+            let mut term = w11term::terminal::create(Default::default(), tx);
+            term.advance_bytes(report);
+            term.advance_bytes(
+                b"\x1b]133;C\x07src/a.rs /etc/hosts\x1b]133;D;0\x07\x1b]7;file://build/new\x07",
+            );
+            let frame = Snapshot::capture(&term, None, 1, 0, String::new(), 0);
+            let entries = hints::viewport(&frame, true);
+            assert_eq!(entries.len(), 2);
+            assert_eq!(ssh_file(&frame, &entries[0]), None);
+            assert_eq!(
+                ssh_file(&frame, &entries[1]),
+                Some(("/etc".into(), "hosts".into()))
+            );
+        }
+    }
+
+    #[test]
+    fn ssh_hints_do_not_rebase_old_output_after_history_eviction_or_reconnect() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut term = w11term::terminal::create(Default::default(), tx);
+        term.advance_bytes(
+            b"\x1b]7;file://build/old\x07\x1b]133;C\x07src/a.rs\r\n\x1b]133;D;0\x07",
+        );
+        term.advance_bytes(b"\x1b]7;file://build/new\x07");
+        for _ in 0..64 {
+            term.advance_bytes(b"\x1b]133;C\x07ok\r\n\x1b]133;D;0\x07");
+        }
+        let frame = Snapshot::capture(&term, None, 1, usize::MAX, String::new(), 0);
+        assert_eq!(ssh_file(&frame, &hints::viewport(&frame, true)[0]), None);
+        term.reset_connection();
+        term.advance_bytes(b"\x1b]7;file://build/another\x07src/b.rs");
+        let mut frame = Snapshot::capture(&term, None, 2, usize::MAX, String::new(), 0);
+        frame.connection_generation = 2;
+        assert_eq!(ssh_file(&frame, &hints::viewport(&frame, true)[0]), None);
+        let mut live = Snapshot::capture(&term, None, 2, 0, String::new(), 0);
+        live.connection_generation = 2;
+        assert_eq!(
+            ssh_file(&live, &hints::viewport(&live, true)[0]),
+            Some(("/another/src".into(), "b.rs".into()))
+        );
+    }
 
     #[test]
     fn wsl_hint_paths_use_the_captured_distribution_and_directory() {

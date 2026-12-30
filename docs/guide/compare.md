@@ -8,6 +8,10 @@
 
 ## Compare files
 
+To check a deployment while a file is open, choose the circular arrow (**Check for changes**) in its text or Markdown preview. w11term reads the same path once over SFTP and compares the whole file with the captured version, even when Find is showing an excerpt. **Compare again** keeps that original version as the reference. **Return to preview** shows the latest successful read. If the first read fails, the old preview and Find selection stay available for retry. Neither action changes your pane or window reference.
+
+When the file has changed, choose **Since last read** to check for the next change. For example, after comparing an initial configuration with a deployment, you can compare that deployment with a hotfix. A successful read makes the deployment the new baseline for **Compare again**. A failed read keeps the previous comparison and its baseline intact. This action is only available for **Check for changes**.
+
 Choose **Local diff…** above a text preview to see changed lines with their original remote and local line numbers. The comparison includes line endings, final newlines and UTF-8 byte order marks. It compares a local UTF-8 file up to 256 KiB with the remote snapshot already displayed. Choose **Return to preview** to go back to the remote file.
 
 To compare two remote text files, open the first preview and choose **Set** in the **Pane reference** row. Browse to the second file and choose **Compare selected with reference…**, or use **Compare with reference…** in the search results. The view shows both paths and uses the captured reference text. The reference belongs to the SSH pane and expires when it reconnects. Use **Clear comparison reference** when you’re done.
@@ -27,6 +31,8 @@ File preview diffs, saved comparisons, and the **Compare text** view in folder r
 With the filter focused, **Enter** opens the first change on the current page and **Shift+Enter** opens the last. Press them again to step forward or backward through the matching changes. Navigation stops at the ends.
 
 **Show context** starts at the first change on the current page. Step through changes across page boundaries to see the full selected line, its original number, and up to two neighboring lines on each side from the corresponding snapshot. **All changes** returns to the page containing that change. Navigation never rereads either file.
+
+Choose **Open line** on a change in the previewed file to explore that line in the captured source. You can search the file and use **Back to diff** to return to the same filtered change. **Return to preview** still restores your earlier Find selection. This shortcut applies to **+ Current** in remote comparisons and **− Remote** when comparing with a local file. It stays hidden if the preview uses different line numbering.
 
 In a text-preview comparison, choose **Analyze…** to review just the current page of changes or the context on screen. The editable copy keeps the side labels, line numbers and any ellipses. It leaves out the file names, paths, connection details and search query. [Analysis](analysis.md) lets you edit the copy before adding it to a new question or an eligible conversation. Sending requires a separate review.
 

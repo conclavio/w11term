@@ -325,6 +325,10 @@ try {
         $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     }
 
+    $word = Wait-Until 'whole words in the original log' {
+        Find-Element 'Whole word' ([System.Windows.Automation.ControlType]::CheckBox)
+    }
+    $word.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     $field = Wait-Until 'source snapshot search' { Find-Element 'Find in ssh log snapshot' }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('needle')
     Submit-LogField 'Find in ssh log snapshot'
@@ -339,6 +343,10 @@ try {
     try {
         $readerWindow = [IntPtr]$reader.Current.NativeWindowHandle
         $null = Wait-ReaderPage "Match 2 of 2${dot}Line 6" '3,4,5,6,7'
+        $word = Find-ReaderItem 'Whole word'
+        if ($word.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne 'On') {
+            throw 'Detached reader lost the whole word option'
+        }
         Assert-ReaderContrast $reader -CheckSearchHighlight
         Press-ReaderKey 0x72
         $null = Wait-ReaderPage "Match 1 of 2${dot}Line 3" '1,2,3,4,5,6,7'
@@ -348,6 +356,107 @@ try {
         $null = Wait-ReaderPage "Lines 3${dash}7 of 7" '3,4,5,6,7' ''
         if ((Read-DisplayedHealthLog $window) -cne $selected -or !(Find-Element "Match 2 of 2${dot}line 6")) {
             throw 'The reader changed the original search or selected line'
+        }
+
+        # A saved search is a navigation step, unlike typing into the live filter.
+        Set-ReaderFilter 'needle'
+        $null = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+        Invoke-ReaderAction 'Saved searches'
+        Invoke-ReaderAction ('Save current' + [char]0x2026)
+        $name = Wait-Until 'name this reader query' { Find-ReaderItem 'Saved search name' }
+        $name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Needles')
+        Invoke-ReaderAction 'Save search'
+        $null = Wait-Until 'reader saved current filter' { Find-ReaderItem 'Use saved search Needles' }
+        Press-ReaderKey 0x1b 'Filter saved searches'
+        $null = Wait-Until 'Escape closed only the saved library' { !(Find-ReaderItem 'Filter saved searches') }
+        $null = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+        Set-ReaderFilter 'running'
+        $null = Wait-ReaderPage 'Match 1 of 1' '5' 'running'
+        Press-ReaderKey 0x72
+        $null = Wait-Until 'previous search in context' { Find-ReaderItem "Match 1 of 1${dot}Line 5" }
+        Invoke-ReaderAction 'Saved searches'
+        Invoke-ReaderAction 'Use saved search Needles'
+        $null = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+        Send-NavigationButton Back -Target $readerWindow
+        $null = Wait-Until 'Back restored earlier search and exact context' {
+            (Find-ReaderItem "Match 1 of 1${dot}Line 5") -and
+            (Find-ReaderItem 'Filter log snapshot').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'running'
+        }
+        Send-NavigationButton Forward -Target $readerWindow
+        $filtered = Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6'
+        if ((Read-DisplayedHealthLog $window) -cne $selected) { throw 'Library navigation affected the original viewer' }
+
+        Invoke-ReaderAction '6'
+        Invoke-ReaderAction 'Next part'
+        $tail = Wait-Until 'the reader is on the second part of the matching entry' {
+            $body = Read-DisplayedHealthLog $readerWindow
+            if ((Find-ReaderItem 'Part 2 of 2') -and $body -like '*needle at end of full entry*') { $body }
+        }
+        Invoke-ReaderAction ('Explain full log entry' + [char]0x2026)
+        # Only the original window may host the draft. Find-Element also searches sibling windows.
+        $preview = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::NameProperty, 'OpenRouter request preview')
+        $readDraft = {
+            try {
+                $opener = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+                $field = $opener.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $preview)
+                $pattern = $null
+                if ($field -and $field.Current.IsEnabled -and
+                    $field.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern) -and
+                    !$pattern.Current.IsReadOnly -and $pattern.Current.Value) {
+                    $pattern.Current.Value -replace '\r\n?', [char]10
+                }
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+            }
+        }
+        $draft = Wait-Until 'an editable analysis draft in the original window' $readDraft
+        $header, $evidence = $draft -split "`n`n", 2
+        if (!$header.StartsWith("Detached log snapshot`nSelected log line 6`n") -or
+            !$header.Contains('Page excerpt, line 6.') -or $evidence -cne "6: $longEntry") {
+            throw 'The draft did not contain exactly the complete numbered entry from both parts'
+        }
+        if ($header.Contains($State) -or $header -match 'offline-journal|test@example|System journal' -or
+            (Find-Element 'Send reviewed request') -or (Control @('list')).sessions.Count -ne 0) {
+            throw 'The detached review included private source details, skipped approval or opened a terminal'
+        }
+        $null = Wait-Until 'the review keeps the reader on the original part' {
+            (Find-ReaderItem 'Part 2 of 2') -and (Read-DisplayedHealthLog $readerWindow) -ceq $tail
+        }
+        Invoke-ReaderAction 'Back to log'
+        if ((Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6') -cne $filtered) {
+            throw 'Returning from the reviewed entry lost the original filtered page'
+        }
+
+        Set-ReaderFilter 'running'
+        $running = Wait-ReaderPage 'Match 1 of 1' '5' 'running'
+        $returnAction = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::NameProperty, 'Return to reviewed log entry')
+        $null = Wait-Until 'invoke the return action in the original analysis window' {
+            try {
+                $opener = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+                $action = $opener.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $returnAction)
+                if (!$action -or !$action.Current.IsEnabled) { return }
+                Invoke-Button $action
+                $true
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+            }
+        }
+        $null = Wait-Until 'the same reader restores the reviewed line and exact part' {
+            (Find-ReaderItem 'Line 6') -and (Find-ReaderItem 'Part 2 of 2') -and
+                (Read-DisplayedHealthLog $readerWindow) -ceq $tail
+        }
+        Invoke-ReaderAction 'Back to log'
+        if ((Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6') -cne $filtered) {
+            throw 'The reviewed entry did not restore its original search results'
+        }
+        Send-NavigationButton Back -Target $readerWindow
+        if ((Wait-ReaderPage 'Match 1 of 1' '5' 'running') -cne $running) {
+            throw 'Reader Back lost the search that was open before the return action'
+        }
+        if ((Wait-Until 'the original analysis draft after reader navigation' $readDraft) -cne $draft) {
+            throw 'Returning to the log changed the analysis draft'
         }
     } finally {
         $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()

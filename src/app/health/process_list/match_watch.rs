@@ -43,7 +43,9 @@ impl Panel {
         if !self.sampling.paused()
             || self.inventory.is_some()
             || self.saved.is_some()
-            || !(list.watch.held() || list.review.upgrade().is_some())
+            || !(list.watch.held()
+                || matches!(self.spike, spike::Watch::Held(_))
+                || list.review.upgrade().is_some())
             || list.inspection.is_some()
             || !list.inspection_path.is_empty()
             || list.triage_return.is_some()
@@ -240,6 +242,71 @@ mod tests {
         panel.select_live(first, "same@host:22".into(), 10);
         assert!(!panel.sampling.paused());
         assert!(panel.processes.as_ref().unwrap().query.is_empty());
+    }
+
+    #[test]
+    fn a_spike_table_keeps_its_filter_and_order_only_on_the_same_login() {
+        use tokio::sync::watch;
+        use w11term::ssh::SshTransport;
+        let (login, membership) = watch::channel(Arc::new(SshTransport {
+            id: 31,
+            pane_ids: [1, 3].into(),
+        }));
+        let mut panel = Panel {
+            open: true,
+            ..Panel::default()
+        };
+        let source = Connection {
+            pane: 1,
+            generation: 1,
+        };
+        panel.select_live(source, "same@host:22".into(), 31);
+        panel.recent.observe(membership);
+        let mut list = Browser {
+            rows: [row(42, "worker", 10, None)].into(),
+            ..Browser::default()
+        };
+        list.filter("pid:42".into());
+        list.order(Order::Memory);
+        let visit = list.visit.clone();
+        panel.processes = Some(list);
+        panel.spike = spike::Watch::Held(spike::Trigger {
+            hit: spike::Hit::Ram {
+                percent: 90,
+                limit: 85,
+            },
+            rule: w11term::ssh::health::spike::Rule {
+                metric: spike::Metric::Ram,
+                limit: w11term::ssh::health::spike::Limit::BasisPoints(8500),
+            },
+            options: spike::WatchOptions::default(),
+        });
+        panel.set_sampling_paused(true);
+        panel.select_live(
+            Connection {
+                pane: 2,
+                generation: 1,
+            },
+            "same@host:22".into(),
+            32,
+        );
+        assert!(!panel.sampling.paused());
+        assert!(panel.processes.as_ref().unwrap().query.is_empty());
+        panel.select_live(
+            Connection {
+                pane: 3,
+                generation: 1,
+            },
+            "same@host:22".into(),
+            31,
+        );
+        let list = panel.processes.as_ref().unwrap();
+        assert!(panel.sampling.paused());
+        assert_eq!(list.query, "pid:42");
+        assert!(list.order == Order::Memory);
+        assert_eq!(list.rows[0].name, "worker");
+        assert!(!Arc::ptr_eq(&visit, &list.visit));
+        drop(login);
     }
 
     #[test]

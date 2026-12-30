@@ -493,6 +493,8 @@ mod tests {
             memory_used,
             memory_total: u64::MAX,
             load_one_minute: 0.17000000000000004,
+            root_space: None,
+            root_inodes: None,
             sampled_at: timestamp(),
         };
         let host = Host::new(1, "East", None, "ops@east:22", Ok(&reading));

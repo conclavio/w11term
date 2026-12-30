@@ -6,8 +6,38 @@ mod details;
 
 pub enum Action {
     Filter(String),
+    Schedule(Schedule),
+    Order(Order),
     Page(usize),
     Inspect(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Order {
+    Next,
+    Last,
+    Name,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Schedule {
+    All,
+    Scheduled,
+    NoNext,
+    NoLast,
+    NotLoaded,
+}
+
+impl Schedule {
+    fn matches(self, timer: &SystemdTimer) -> bool {
+        match self {
+            Self::All => true,
+            Self::Scheduled => timer.listed_by_manager && timer.next.is_some(),
+            Self::NoNext => timer.listed_by_manager && timer.next.is_none(),
+            Self::NoLast => timer.listed_by_manager && timer.last.is_none(),
+            Self::NotLoaded => !timer.listed_by_manager,
+        }
+    }
 }
 
 pub enum CalendarAction {
@@ -22,6 +52,8 @@ pub(super) struct Picker {
     rows: Option<Vec<SystemdTimer>>,
     installed_complete: bool,
     query: String,
+    schedule: Schedule,
+    order: Order,
     page: usize,
     service: Option<ServiceUnit>,
     details: Option<details::Inspector>,
@@ -36,6 +68,8 @@ impl Picker {
             rows: None,
             installed_complete: false,
             query: String::new(),
+            schedule: Schedule::All,
+            order: Order::Next,
             page: 0,
             service: None,
             details: None,
@@ -90,8 +124,16 @@ impl Picker {
         }
         self.rows = Some(rows);
         self.installed_complete = installed_complete;
+        if !self.has_installed_list() && self.schedule == Schedule::NotLoaded {
+            self.schedule = Schedule::All;
+            self.page = 0;
+        }
         self.error = None;
         self.set_page(self.page);
+    }
+
+    fn has_installed_list(&self) -> bool {
+        self.service.is_none() && self.installed_complete
     }
 
     pub fn update(&mut self, action: Action, pending: bool) {
@@ -101,6 +143,17 @@ impl Picker {
         match action {
             Action::Filter(text) if self.query != text => {
                 self.query = text;
+                self.page = 0;
+            }
+            Action::Order(order) if self.order != order => {
+                self.order = order;
+                self.page = 0;
+            }
+            Action::Schedule(schedule)
+                if self.schedule != schedule
+                    && (schedule != Schedule::NotLoaded || self.has_installed_list()) =>
+            {
+                self.schedule = schedule;
                 self.page = 0;
             }
             Action::Page(page) => self.set_page(page),
@@ -115,7 +168,7 @@ impl Picker {
             {
                 self.details = Some(details::Inspector::new(name));
             }
-            Action::Filter(_) | Action::Inspect(_) => {}
+            Action::Filter(_) | Action::Inspect(_) | Action::Order(_) | Action::Schedule(_) => {}
         }
     }
 
@@ -316,11 +369,22 @@ impl Picker {
 
     fn matches(&self) -> Vec<&SystemdTimer> {
         let query = filter::Filter::new(Kind::Systemd, &self.query);
-        self.rows
+        let mut rows: Vec<_> = self
+            .rows
             .iter()
             .flatten()
-            .filter(|timer| query.matches_timer(timer))
-            .collect()
+            .filter(|timer| self.schedule.matches(timer) && query.matches_timer(timer))
+            .collect();
+        match self.order {
+            // The SSH parser already puts the next trigger first, then loaded
+            // timers without a date, followed by installed-only unit files.
+            Order::Next => {}
+            Order::Last => rows.sort_unstable_by_key(|t| {
+                (!t.listed_by_manager, std::cmp::Reverse(t.last), &t.name)
+            }),
+            Order::Name => rows.sort_unstable_by_key(|t| &t.name),
+        }
+        rows
     }
 
     pub fn configuration_location<'a>(
@@ -414,6 +478,7 @@ impl Picker {
             body.push(KeyedView::new("empty", caption(empty)));
             return body;
         }
+        body.push(self.list_options(ctx));
         let matches = self.matches();
         body.push(KeyedView::new(
             "count",
@@ -436,6 +501,61 @@ impl Picker {
                 }),
         );
         body
+    }
+
+    fn list_options(&self, ctx: &ViewContext<TerminalApp>) -> KeyedView {
+        const SCHEDULES: &[(Schedule, &str)] = &[
+            (Schedule::All, "All timers"),
+            (Schedule::Scheduled, "Scheduled"),
+            (Schedule::NoNext, "No next trigger"),
+            (Schedule::NoLast, "No last trigger"),
+            (Schedule::NotLoaded, "Not loaded"),
+        ];
+        const ORDERS: &[(Order, &str)] = &[
+            (Order::Next, "Next scheduled"),
+            (Order::Last, "Last triggered"),
+            (Order::Name, "Name"),
+        ];
+        let schedules = if self.has_installed_list() {
+            SCHEDULES
+        } else {
+            &SCHEDULES[..SCHEDULES.len() - 1]
+        };
+        let visit = self.visit.clone();
+        let schedule = ComboBox::new()
+            .automation_name("Schedule")
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .items_source(schedules.iter().map(|&(_, label)| label))
+            .selected_index(schedules.iter().position(|&(s, _)| s == self.schedule))
+            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                index.and_then(|i| schedules.get(i)).map_or(Message::ControlIdle, |&(s, _)| {
+                    message(super::Action::TimerList(visit.clone(), Action::Schedule(s)))
+                })
+            }))
+            .tooltip("Missing trigger times refer to loaded timers only. A missing last trigger does not establish whether a timer has run.");
+        let visit = self.visit.clone();
+        let order = ComboBox::new()
+            .grid_column(1)
+            .automation_name("Timer order")
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .items_source(ORDERS.iter().map(|&(_, label)| label))
+            .selected_index(ORDERS.iter().position(|&(o, _)| o == self.order))
+            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                index
+                    .and_then(|i| ORDERS.get(i))
+                    .map_or(Message::ControlIdle, |&(o, _)| {
+                        message(super::Action::TimerList(visit.clone(), Action::Order(o)))
+                    })
+            }))
+            .tooltip("Show upcoming triggers first, recent triggers first, or sort by timer name.");
+        KeyedView::new(
+            "timer-options",
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::STAR])
+                // WinUI extends each combo's focus bounds past its grid cell.
+                .column_spacing(10.0)
+                .children((schedule, order)),
+        )
     }
 
     fn page_controls(&self, pages: usize, ctx: &ViewContext<TerminalApp>) -> KeyedView {
@@ -648,6 +768,103 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn timer(name: &str, next: Option<i64>, last: Option<i64>) -> SystemdTimer {
+        let time = |seconds| DateTime::from_timestamp(seconds, 0);
+        SystemdTimer {
+            name: format!("{name}.timer"),
+            listed_by_manager: true,
+            installed: Some("enabled".into()),
+            next: next.and_then(time),
+            last: last.and_then(time),
+            activates: vec![],
+        }
+    }
+
+    fn names(picker: &Picker) -> Vec<&str> {
+        picker
+            .matches()
+            .into_iter()
+            .map(|t| t.name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn timer_sort_distinguishes_missing_trigger_times_from_unloaded_files() {
+        let mut picker = Picker::new();
+        let mut file = timer("a", None, None);
+        file.listed_by_manager = false;
+        picker.loaded(SystemdTimerList {
+            rows: vec![
+                timer("b", Some(10), None),
+                timer("c", Some(20), Some(4)),
+                timer("e", Some(30), Some(9)),
+                timer("d", None, Some(9)),
+                file,
+            ],
+            installed_complete: true,
+        });
+        assert_eq!(
+            names(&picker),
+            ["b.timer", "c.timer", "e.timer", "d.timer", "a.timer"]
+        );
+        picker.update(Action::Order(Order::Last), false);
+        assert_eq!(
+            names(&picker),
+            ["d.timer", "e.timer", "c.timer", "b.timer", "a.timer"]
+        );
+        picker.update(Action::Schedule(Schedule::Scheduled), false);
+        assert_eq!(names(&picker), ["e.timer", "c.timer", "b.timer"]);
+        picker.update(Action::Filter("unit:c.timer".into()), false);
+        assert_eq!(names(&picker), ["c.timer"]);
+        picker.update(Action::Filter(String::new()), false);
+        for (schedule, name) in [
+            (Schedule::NoNext, "d.timer"),
+            (Schedule::NoLast, "b.timer"),
+            (Schedule::NotLoaded, "a.timer"),
+        ] {
+            picker.update(Action::Schedule(schedule), false);
+            assert_eq!(names(&picker), [name]);
+        }
+        picker.update(Action::Schedule(Schedule::All), false);
+        picker.update(Action::Order(Order::Name), false);
+        assert_eq!(
+            names(&picker),
+            ["a.timer", "b.timer", "c.timer", "d.timer", "e.timer"]
+        );
+    }
+
+    #[test]
+    fn timer_options_apply_before_paging_and_handle_partial_refreshes() {
+        let mut picker = Picker::new();
+        let list = |n: usize, installed_complete| SystemdTimerList {
+            rows: (0..n)
+                .map(|i| timer(&i.to_string(), Some(i as i64), Some(i as i64)))
+                .collect(),
+            installed_complete,
+        };
+        picker.loaded(list(PAGE + 1, true));
+        picker.update(Action::Page(1), false);
+        assert_eq!(picker.page, 1);
+        picker.update(Action::Order(Order::Last), false);
+        assert_eq!(picker.page, 0);
+        assert_eq!(names(&picker)[0], format!("{PAGE}.timer"));
+        picker.update(Action::Page(1), false);
+        picker.update(Action::Schedule(Schedule::Scheduled), false);
+        assert_eq!(picker.page, 0);
+        picker.update(Action::Page(1), false);
+        picker.loaded(list(2, false));
+        assert_eq!(picker.page, 0);
+        assert_eq!(names(&picker), ["1.timer", "0.timer"]);
+        assert!(picker.schedule == Schedule::Scheduled);
+        picker.loaded(list(2, true));
+        picker.update(Action::Schedule(Schedule::NotLoaded), false);
+        assert!(names(&picker).is_empty());
+        picker.loaded(list(2, false));
+        picker.update(Action::Schedule(Schedule::NotLoaded), false);
+        assert!(picker.schedule == Schedule::All);
+        assert_eq!(names(&picker), ["1.timer", "0.timer"]);
+    }
 
     #[test]
     fn only_a_completed_standalone_timer_list_changes_shells() {

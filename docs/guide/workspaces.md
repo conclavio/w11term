@@ -35,6 +35,14 @@ For automation, preview the second tab with `w11term-cli get-workspace --name Op
 
 To build a workspace without connecting first, open **Workspaces → New from profile…**. Choose the first profile, select **Start layout** and enter a new workspace name. Add more tabs or split panes before choosing **Create workspace**. Cancel leaves the catalog untouched. Existing workspaces keep their names and contents, even if another window takes your chosen name while you edit.
 
+### Save the folders you are working in
+
+On **Workspaces**, enter a new or existing name and choose the folder icon beside Save or Update. **Save workspace with current folders…** shows the reported paths before writing them to the workspace file. Check them before confirming, especially if you plan to export the workspace. Changing folders during review leaves the proposed paths alone. Cancel and review again to capture newer paths.
+
+Ordinary SSH shells, PowerShell and named WSL distributions can provide folders through shell integration. Panes without a usable report, durable or game sessions, and SSH panes with a startup command keep their launch settings. If no pane qualifies, use the regular save button. Either way, profiles and running sessions stay unchanged.
+
+Windows folders must exist when you confirm. SSH and WSL check their directories when they start. SSH shells launched with an explicit directory skip login-time dotfile and tool sync.
+
 ## Organize tabs, panes and startup actions
 
 Choose **Manage… → Organize tabs…** to edit the saved layout without opening sessions. Pick a tab, edit its title or clear it for automatic naming, then use the arrow, pin and remove controls to arrange the layout. Pinned tabs open first. The arrows move tabs within their pin group. **Select on open** chooses the tab that will have focus when the workspace opens. The last tab must stay. **Save tab changes** checks for changes from other windows and leaves live sessions untouched. **Reset tab changes** discards the draft and keeps the editor open.

@@ -11,6 +11,7 @@ const MENU: &str = "Batch budget actions";
 
 pub struct Verdict {
     settings: PathBuf,
+    limits: Vec<Budget>,
     outcome: BudgetOutcome,
     rows: Vec<Row>,
     json: Vec<u8>,
@@ -18,6 +19,7 @@ pub struct Verdict {
 
 struct Row {
     outcome: BudgetOutcome,
+    fingerprint: Option<[u8; 32]>,
     notes: Vec<String>,
 }
 
@@ -50,6 +52,7 @@ impl Verdict {
                     .collect();
                 Row {
                     outcome: row.outcome(),
+                    fingerprint: row.report_fingerprint(),
                     notes,
                 }
             })
@@ -59,9 +62,28 @@ impl Verdict {
         Ok(Self {
             settings,
             outcome: report.outcome,
+            limits: budgets,
             rows,
             json,
         })
+    }
+
+    pub(super) fn apply_to_host(
+        &self,
+        index: usize,
+        view: &mut compare::Comparison,
+    ) -> anyhow::Result<()> {
+        let expected = self.rows.get(index).and_then(|row| row.fingerprint);
+        anyhow::ensure!(
+            expected == Some(view.model.report_fingerprint()?),
+            "Reports changed since the fleet budget check. Check budgets again to inspect the current reports."
+        );
+        let verdict = compare::budget::Verdict::evaluate(&view.model, self.limits.clone())?;
+        view.set_budgets(
+            Arc::new(verdict),
+            compare::budget::Settings::File(self.settings.clone()),
+        );
+        Ok(())
     }
 
     pub(super) fn summary(&self) -> [KeyedView; 2] {
@@ -95,7 +117,7 @@ impl Verdict {
             .chain((more > 0).then(|| {
                 detail(
                     "budget-more",
-                    format!("More limits in saved verdict · {more}"),
+                    format!("More results in Compare reports · {more}"),
                 )
             })),
         )
@@ -208,9 +230,9 @@ impl Panel {
         ctx.spawn_background_with_rejection(
             move |scope| {
                 let result = (|| -> anyhow::Result<_> {
-                    let purpose = file_picker::Purpose::CheckTriageBatchBudget(
+                    let purpose = file_picker::Purpose::CheckTriageBudget(Some(
                         comparison.paths()[1].to_owned(),
-                    );
+                    ));
                     let Some(selected) = file_picker::pick(owner, purpose)? else {
                         return Ok(None);
                     };

@@ -38,6 +38,8 @@ Use `is:watched` to list panes waiting for a matching line, output, silence or c
 
 Use `notify:any` in **Find pane** or **Move pane** to see panes with [automatic alerts](alerts.md#watch-output-commands-and-disconnections). Use `notify:failed` for failed commands, `notify:long` for long commands or `notify:disconnect` for SSH disconnects and recoveries. Each result shows the enabled rules and the minimum duration in seconds where applicable. The list follows live overrides across windows. Command rules apply only while the shell is connected. The disconnect rule stays visible during a reconnect.
 
+Use `is:line-watch` to [manage matching line alerts](alerts.md#watch-output-commands-and-disconnections) or `notify:match` for recurring line alerts and their minimum intervals. One-shot line watches also appear under `is:watched`. The pattern stays private. In Find Pane, use the bell beside a result to stop its line watch without switching panes. With two or more eligible results, the top bell offers to stop the filtered set.
+
 Combine rules to require all of them. Try `ssh:here notify:failed notify:long` or `notify:disconnect ssh:offline`. Use `'notify:long` to search for that literal text.
 
 Start **Find pane** or **Move pane** with `has:status` to see live program reports across windows. Use `is:waiting` for requests for input, `is:working` for running jobs, `is:paused` for paused progress, `is:error` for errors or `is:done` for completed work. Try `is:waiting approval`, `is:error Tab 2` or `ssh:here is:working`. Results follow the status shown for each pane and update while the picker is open. These filters use reported states, so an ordinary shell prompt or a pane named “Error” does not count. Start with an apostrophe to search for a literal filter name.
@@ -86,9 +88,15 @@ Use the copy icon or **Ctrl+Shift+C** to copy just the bold match as plain text.
 
 To widen a search you already have open, choose the panes icon beside the arrows in the Find bar, use **More → Find → Find in all panes…**, or press your assigned shortcut. The wider search starts with the current text and the **Match case**, **Regex** and **Whole word** settings. Edit it freely and press Escape to return to the original search.
 
+The **star** in Find in all panes opens the same saved searches as the Find bar. Save a query here or reuse one in the current scope. Your pane filter and newest-first setting stay in place. A saved query never chooses a host for you. Press **Esc** in the library to return to the same results and selection without rescanning.
+
 With the Find bar closed, select a phrase and open **Find in all panes** to search for it literally. This works with mouse selections and keyboard copy mode and reads the text directly from the terminal. Soft wraps are fine. A selection with a hard line break, an oversized selection or no selection leaves the field empty. The wider search ignores options from a closed Find bar.
 
 Use the scope selector or press **F7** to cycle through **All windows**, **This window**, **This tab**, **This pane**, **This SSH login**, **This SSH address**, **This profile** and **This folder** when available. The search runs again with the same text and options. **This tab** includes every split, even when one pane is zoomed. **This pane** shows a list of occurrences in just the focused split. Starting **Find in all panes** normally selects **All windows**.
+
+Choose the **bell** beside the scope to watch new matching lines across the displayed number of live shells. This includes panes with zero matches so you can catch the first error. Choose a single alert per pane or set a minimum repeat interval of 10 seconds, 1 minute or 5 minutes per pane. Changing or closing the search leaves the watches running. Each alert takes you back to its own pane and line.
+
+Only panes in that scan can be armed. Existing line watches stay in place. A moved, reconnected, unavailable or unresponsive pane can reduce the confirmed count. Press **F5** to refresh. To see pending one-shot watches use `is:watched` in Find Pane. For repeated watches use `notify:match`. Use **Cancel matching line notification** in the relevant pane to stop a watch.
 
 Press **F8** or use the arrow beside the scope to switch between oldest and newest matches first. This changes the order within each pane and keeps the panes in place. For long logs, **Newest first** searches from the bottom and retains the latest 10,000 matches per pane. Opening a result preserves that range in the Find bar, where the arrows still follow screen order. **Ctrl+Enter** reopens the list at that match with the same ordering.
 
@@ -112,6 +120,20 @@ Find, search excerpts, `find-text`, **Notify on next matching line**, pane previ
 
 In the Find text box, press **Up** for an older search and **Down** for a newer one. Down past the newest search restores the draft you were editing. Each pane remembers up to 16 distinct queries with their **Match case**, **Regex** and **Whole word** settings. Navigate to a match or close Find after the results appear to keep a search. Invalid expressions and unedited selections stay out of the list. History lives in memory until the pane closes.
 
+For a query you want to keep, choose the **star** in Find → **Save current…**, give it a name and press **Enter**. The search can have zero matches. Open the star in any terminal pane, filter by name or pattern, and click a result or press **Enter** to restore the exact query and all three options. **Esc** goes back without applying a search. Use the trash button and **Confirm removal** to forget one.
+
+To distinguish several patterns in live output, enter one in Find, open the **star** and choose a color under **Keep highlighted in this pane**. Press **Esc** twice to return to the terminal. For example, mark `error|failed` with **Regex** in coral and `recovered` in mint. Each color keeps its own Find options. You can mark a valid query before the first match arrives. Hover over a colored **×** to check its pattern or click to clear that color. Choosing a new color for the same search moves it. The most recently added color wins where patterns overlap.
+
+For a quick mark, select a word or trace ID and run **Toggle selected text highlight** in the command palette. It uses the first free color for an exact, case-sensitive literal. Repeat with the same text to remove that mark. When all four colors are busy, clear one in Find or use **Clear pane highlights**. Both commands have optional shortcuts (`toggle_selection_highlight` and `clear_pane_highlights`) that also work during keyboard copy mode. The selection must be visible and fit on one logical line, including soft wraps, within Find’s 4 KiB limit.
+
+In the pane’s saved searches, click the **circle** beside a search or press **Ctrl+Enter** to highlight it without changing your current Find query. A filled circle shows the active color. Toggle again to remove it. A highlight keeps the pattern and options you chose, even if you later edit or delete the saved entry.
+
+These four colors stay in memory. Clearing them, reconnecting or closing the pane removes them. They do not change copied text or control-pipe screenshots. A background scan uses complete logical lines in the visible area and up to 10,000 matches per color. Scroll to show the whole line if an end is outside the viewport. The usual 64 KiB per-line regex limit applies.
+
+Up to 64 named searches are shared across sessions in `find-searches.dpapi` in the w11term data folder. Windows protects the names, patterns and options for your account. Only explicit saves go into this file. It contains no match output, pane identifiers or connection details.
+
+Use the pencil to rename a search. To revise the pattern, adjust it in Find first, open the star and choose the pencil beside the saved version. Review both patterns, select **Use current Find query and options**, then **Save changes**. Leaving that box clear keeps the original pattern and options. If another window changed the saved search first, reopen the library to review its latest version.
+
 Select a filename or error code and open **Find in scrollback** to search for it. Mouse, keyboard copy mode, and accessibility selections work. Find uses the selected text literally, including punctuation, and keeps the pane’s **Match case** setting. A single line can wrap across several displayed rows. With no eligible selection, Find restores the pane’s previous query and options. **Find next** and **Find previous** continue the previous search.
 
 Turn on **Whole word** to find `error` in `error: denied` while skipping `errors` and `error_count`. It also works with regular expressions, terms starting with punctuation like `--debug`, and **Notify on next matching line**. A soft wrap never creates a word break. Opening Find from a selection clears **Regex** and **Whole word** so you can find that exact text again.
@@ -126,6 +148,8 @@ When a pane has scrollback, drag the scrollbar at its right edge to browse histo
 
 To adjust a match before copying, press **Ctrl+Shift+X** in Find or choose **Find copy options → Select match in copy mode**. The [keyboard copy mode](controls.md#keyboard-copy-mode) shortcut follows your remapping. Find closes with the matched text selected, including soft wraps. Extend the end with the arrow keys, press **x** to adjust the other end, or use **Shift+V** to select whole rows. Press **y** to copy or **Esc** to leave the clipboard unchanged.
 
+In that selection, **n** or **F3** selects the next match. **Shift+N** or **Shift+F3** selects the previous one. The Find shortcuts follow your keyboard settings. Type **3n** to advance three hits. Each step replaces the selection with the complete match, even after you adjusted an endpoint. Navigation wraps within the original results, including the chosen 10,000-match window for a capped search. Reopen Find to include new output or refresh a result that was overwritten.
+
 Press **Ctrl+Enter** in **Find in scrollback** to browse results in one pane. With multiple matches you can also click the match count. The list opens at the current occurrence and keeps your search options. Move with **Up**, **Down**, **Page Up** or **Page Down**. Press **Enter** to reveal the selected match or **Esc** to return to the original Find bar. You can edit the query in the list without changing the original search until you choose a result.
 
 Press **F4** in the Find box to preview the lines around the current match. When there is one match, you can also click **1 / 1**. Use **F3** or **Shift+F3** to inspect another match and **Shift+F4** to change the number of nearby lines. Press **Enter** to jump there. **Esc** or **F4** returns to the original Find occurrence. A shortcut assigned to F4 that works in Find takes priority.
@@ -133,6 +157,24 @@ Press **F4** in the Find box to preview the lines around the current match. When
 In **Find in scrollback**, choose **Copy current match** or press **Ctrl+Shift+C** to copy the selected occurrence as plain text. For example, searching for `id=[0-9]+` with Regex on and Match case off can copy `ID=123`. Soft wraps add no newlines. Concealed cells contribute spaces. Matches larger than 64 KiB leave the clipboard unchanged. **Ctrl+C** copies selected text in the search field.
 
 Open the arrow beside the copy icon for **Copy current line**, **Copy all matching lines** or **Save all matching lines…**. Each log entry appears once in screen order even if it wraps or contains several matches. Repeated entries on separate lines stay separate. Both routes mask concealed text and trim trailing spaces.
+
+To extract a list of values, open **Find copy options → Only matching text**. For example, enable **Regex** and search for `job-[0-9]+`. **Copy each match** puts each job ID on its own line in screen order, including multiple IDs in the same log entry. **Copy unique matches** keeps the first occurrence of each exact spelling. With case-insensitive search, `JOB-7` and `job-7` stay distinct.
+
+**Save each match…** and **Save unique matches…** write the same plain text to a timestamped UTF-8 file and leave your clipboard unchanged. Both copy and save include offscreen matches beyond the navigation limit. Unique lists support up to 100,000 distinct values. A skipped regex line or an exceeded size limit stops the entire export.
+
+To extract part of a match, put parentheses around the field in your regular expression. For example, search for `job-(?<id>[0-9]+)` and choose **Only matching text → Group 1 · id → Copy group 1** to get just the numbers. Each of the first eight capture groups has copy, save and unique options. Empty groups and groups that did not match are skipped. If no values remain, Find leaves the clipboard unchanged.
+
+Use **Copy match counts** or **Save match counts…** to see which values recur most often. The plain text has two tab-separated columns, **Count** and **Value**. Ties keep their first-seen order. To count status codes across different requests, search for `status=([0-9]{3})` and choose **Group 1 → Copy counts for group 1**. Each occurrence counts, even when a line contains several matches.
+
+For a quick look, choose **Only matching text → Browse match counts…** or **Browse counts for group 1…** in a capture group. The list is a snapshot. Type to filter by literal text, use ↑/↓ or Page Up/Page Down, and press **Ctrl+Shift+C** to copy one value. **Share** is the percentage of all occurrences in the snapshot, including rows hidden by the filter.
+
+Press **Esc** to go back to your original search. **Enter** or a click starts a case-sensitive literal search for the chosen value anywhere in the same pane. Press **Up** in Find to recall the previous pattern and its options. You can copy a value longer than Find’s 4,096-byte query limit if it fits on the clipboard.
+
+Choose **Pin counts as reference** to keep the complete snapshot in this window, even if you have filtered the list. Run another command, or open Find in a different pane, and browse its counts. **Compare with pinned counts** shows only changed values, ordered by the size of the change. Exact spellings are compared, and missing values count as zero. The filter applies to the comparison without changing either snapshot.
+
+**Show current counts** returns to the latest list. **Clear pinned counts** releases the reference. The pin stays in memory until cleared or the window closes, separately from a pane text reference.
+
+In the count view, **Export counted values** copies or saves all listed rows across every page, respecting your filter. Choose **Copy listed counts** or **Save listed counts…** for the count and value. In a comparison choose **Copy listed changes** or **Save listed changes…** for the before count, current count, signed change and value. Both formats are tab-separated plain text with headers. The text uses the full values even when the display shortens them. The clipboard limit is 1 MiB and the file limit is 32 MiB.
 
 For a log error with useful details nearby, open **With context (2 lines each side)**. Copy the current line, copy all matches, or save all matches with up to two lines before and after each hit. Wrapped lines count as one. Overlapping excerpts share their common lines. A line containing `--` separates excerpts when rows were skipped. These choices apply once. The usual copy and save actions still include just the matching lines.
 

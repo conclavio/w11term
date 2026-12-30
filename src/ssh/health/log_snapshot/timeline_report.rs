@@ -57,6 +57,8 @@ fn is_zero(value: &usize) -> bool {
 pub struct SavedSearch {
     pub regex: bool,
     pub match_case: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole_word: bool,
     pub timestamps: TimestampFormat,
     pub from: Option<String>,
     pub before: Option<String>,
@@ -69,6 +71,7 @@ impl SavedSearch {
             text: text.to_owned(),
             regex: self.regex,
             match_case: self.match_case,
+            whole_word: self.whole_word,
         }
     }
 
@@ -342,11 +345,10 @@ impl Report {
         )
     }
 
-    pub fn continuation(&self) -> Option<(&SavedSearch, Key)> {
+    /// A complete report can still seed a new search, even without a next page.
+    pub fn search_settings(&self) -> Option<&SavedSearch> {
         let search = self.search.as_ref()?;
-        let token = self.next_after_entry.as_deref()?;
         if !(1..=QUERY_LIMIT).contains(&self.query.len())
-            || token.len() > 128
             || [&search.from, &search.before]
                 .into_iter()
                 .flatten()
@@ -357,6 +359,15 @@ impl Report {
         {
             return None;
         }
+        Some(search)
+    }
+
+    pub fn continuation(&self) -> Option<(&SavedSearch, Key)> {
+        let search = self.search_settings()?;
+        let token = self
+            .next_after_entry
+            .as_deref()
+            .filter(|t| t.len() <= 128)?;
         let cursor = Key::parse(token).ok()?;
         let last = self.timeline.last()?;
         (self.match_count > self.timeline.len() as u64 && cursor.identifies(last))

@@ -129,7 +129,9 @@ impl PageState {
                     Some(Task::LogEntry),
                     None | Some(Attachment::LogEntry { .. })
                 ) | (
-                    Some(Task::HealthInterval),
+                    Some(
+                        Task::HealthInterval | Task::ServiceComparison | Task::ContainerComparison
+                    ),
                     Some(Attachment::HealthLog { .. })
                 )
             )
@@ -283,6 +285,29 @@ mod tests {
             format!("{text}\nnotes"),
         ] {
             assert!(Draft::parse(&edited).is_none());
+        }
+    }
+
+    #[test]
+    fn comparison_trimming_requires_a_log_attachment_and_preserves_the_pair() {
+        for task in [Task::ServiceComparison, Task::ContainerComparison] {
+            let mut page = PageState::default();
+            page.task = Some(task);
+            page.set_evidence(Ok("Before and After".into()));
+            page.stage_excerpt(Attachment::InspectionComparison {
+                inspection_comparison: excerpt(),
+            });
+            assert!(page.log_draft().is_none());
+            page.stage_health_log(18, &excerpt());
+            page.trim_log(Trim {
+                sequence: page.sequence,
+                turns: 0,
+                span: page.log_draft().unwrap().span,
+                radius: 0,
+            });
+            assert!(page.draft_text().starts_with("Health log 1 · SSH journal"));
+            assert!(page.draft_text().ends_with("\r\r7: 改 [redacted]"));
+            assert_eq!(page.evidence, "Before and After");
         }
     }
 

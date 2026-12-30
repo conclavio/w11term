@@ -74,6 +74,8 @@ pub enum Action {
     CompareBatch(Arc<TriageBatch>),
     CompareBatchReports(Arc<TriageBatchComparison>, usize),
     CheckBatchBudgets(Arc<TriageBatchComparison>),
+    ComparisonBudget(compare::budget::Request),
+    BudgetMeasurement(Weak<()>, Result<String, &'static str>),
     SaveBatchVerdict(Arc<TriageBatchComparison>, Arc<batch_budget::Verdict>),
     BackToBatch,
     OpenBundle(PathBuf),
@@ -82,7 +84,7 @@ pub enum Action {
     SwapComparison(Arc<TriageComparison>),
     BackFromComparison,
     ExportComparison,
-    SaveComparisonBundle,
+    SaveComparisonBundle(Option<Arc<compare::budget::Verdict>>),
     ComparisonChange(Arc<[usize]>, usize),
     InspectComparison(compare::Inspect),
     ComparisonPage(Arc<[usize]>, usize),
@@ -115,6 +117,7 @@ pub enum Action {
     ReturnToReview(Weak<TriagePlan>, diagnostics::SourceLink),
     OpenRouter,
     OpenRouterComparison,
+    ReviewBudget(Arc<compare::budget::Verdict>),
     Finished(Arc<()>, Result<Option<Outcome>, String>),
 }
 
@@ -150,6 +153,13 @@ pub enum Outcome {
         endpoint: String,
     },
     CheckedBatchBudgets(Arc<batch_budget::Verdict>),
+    CheckedBudgets(
+        Arc<TriageComparison>,
+        Arc<compare::budget::Verdict>,
+        Option<PathBuf>,
+    ),
+    SavedBudgetSettings(Arc<compare::budget::Verdict>, PathBuf),
+    SavedBudgetVerdict,
     SavedBatchVerdict,
     Saved(PathBuf),
     Compared {
@@ -342,6 +352,7 @@ impl Panel {
             self.search = None;
             if let Some(view) = &mut self.comparison {
                 view.inspection = None;
+                view.cancel_limit();
             }
             if let Some(source) = &mut self.source {
                 source.search = None;
@@ -422,7 +433,12 @@ impl Panel {
     }
 
     pub(super) fn keyboard_search(&self) -> Option<SearchField> {
-        if self.inspecting_comparison() {
+        if self.inspecting_comparison()
+            || self
+                .comparison
+                .as_ref()
+                .is_some_and(compare::Comparison::editing_budget)
+        {
             return None;
         }
         if self.open && self.comparison.is_some() {
@@ -796,7 +812,11 @@ impl Panel {
         }
         let close = send(|| Action::Close);
         let heading = if let Some(comparison) = &self.comparison {
-            let back = if matches!(self.content, Some(Content::BatchComparison { .. })) {
+            let back = if comparison.editing_budget() {
+                "Cancel limit"
+            } else if comparison.inspecting_budget() {
+                "Back to budget results"
+            } else if matches!(self.content, Some(Content::BatchComparison { .. })) {
                 "Back to batch comparison"
             } else {
                 "Back to report"
@@ -1445,21 +1465,31 @@ impl TerminalApp {
             self.open_triage_journal(request, ctx);
             return;
         }
-        // Keep comparison inspection independent of any underlying live
-        // report, its source selection and its SSH or analysis actions.
+        // Hidden list controls can still send selection events as they unmount.
+        // Guard the comparison only. Saved diagnostics must still open normally.
         if let Some(view) = &mut self.triage.comparison
-            && let Some(inspection) = &mut view.inspection
+            && (view.inspection.is_some() || view.editing_budget())
         {
             match &action {
                 Action::StepSource(step) => {
-                    inspection.selection.apply(step);
+                    if let Some(inspection) = &mut view.inspection {
+                        inspection.selection.apply(step);
+                    }
                     return;
                 }
                 Action::BackToSample => {
                     view.inspection = None;
                     return;
                 }
+                Action::ComparisonBudget(_) | Action::BackFromComparison
+                    if view.inspection.is_some() =>
+                {
+                    return;
+                }
                 Action::ComparisonChange(..)
+                | Action::InspectComparison(_)
+                | Action::SaveComparisonBundle(_)
+                | Action::ExportComparison
                 | Action::ComparisonPage(..)
                 | Action::ComparisonScope(..)
                 | Action::ComparisonFilter(..)
@@ -1469,7 +1499,7 @@ impl TerminalApp {
                 | Action::ReviewComparisonColumns(..)
                 | Action::ComparisonIntervalSelected(..)
                 | Action::SwapComparison(_)
-                | Action::BackFromComparison
+                | Action::ReviewBudget(_)
                 | Action::OpenRouterComparison => return,
                 _ => {}
             }
@@ -1488,6 +1518,16 @@ impl TerminalApp {
                 && self.can_review_triage_columns()
                 && let Some(comparison) = &self.triage.comparison
                 && let Some((evidence, source)) = comparison.column_preview(&target)
+            {
+                self.review_triage_comparison_with_openrouter(evidence, source, ctx);
+            }
+            return;
+        }
+        if let Action::ReviewBudget(verdict) = action {
+            if self.triage.open
+                && self.triage.pending.is_none()
+                && let Some(view) = &self.triage.comparison
+                && let Some((evidence, source)) = view.budget_preview(&verdict)
             {
                 self.review_triage_comparison_with_openrouter(evidence, source, ctx);
             }
@@ -1800,6 +1840,13 @@ impl TerminalApp {
                 }
             }
             Action::BackFromComparison if panel.pending.is_none() => {
+                if panel
+                    .comparison
+                    .as_mut()
+                    .is_some_and(|view| view.cancel_limit() || view.return_to_budgets())
+                {
+                    return;
+                }
                 if let Some(comparison) = panel.comparison.take() {
                     if matches!(panel.content, Some(Content::BatchComparison { .. })) {
                         panel.status = Some(batch::COMPARED_BATCHES.into());
@@ -1826,14 +1873,29 @@ impl TerminalApp {
                     );
                 }
             }
-            Action::SaveComparisonBundle if panel.pending.is_none() => {
+            Action::SaveComparisonBundle(requested) if panel.pending.is_none() && panel.open => {
                 if let Some(view) = panel.comparison.as_ref() {
+                    let limits = if let Some(verdict) = requested {
+                        let Some(limits) = view.bundle_limits(&verdict) else {
+                            return;
+                        };
+                        Some(limits)
+                    } else {
+                        None
+                    };
                     let comparison = view.model.clone();
                     let filter = view.filter.clone();
                     let position = view.bundle_position();
                     self.begin_text_export(
                         text_export::Subject::TriageComparisonBundle,
-                        move |output| comparison.write_bundle_at(&filter, position, output),
+                        move |output| {
+                            comparison.write_bundle_with_budgets(
+                                &filter,
+                                position,
+                                limits.as_deref(),
+                                output,
+                            )
+                        },
                         ctx,
                     );
                 }
@@ -1909,6 +1971,16 @@ impl TerminalApp {
                     && matches!(&panel.content, Some(Content::BatchComparison { model, .. }) if Arc::ptr_eq(&comparison, model)) =>
             {
                 panel.compare_batch_reports(comparison, index, ctx);
+            }
+            Action::BudgetMeasurement(token, value) => {
+                if let Some(view) = &mut panel.comparison {
+                    view.set_measurement(&token, value);
+                }
+            }
+            Action::ComparisonBudget(request) if panel.pending.is_none() && panel.open => {
+                if let Some(owner) = self.keyboard.hwnd() {
+                    panel.budget_request(request, owner.0 as usize, ctx);
+                }
             }
             Action::CheckBatchBudgets(comparison)
                 if panel.pending.is_none()
@@ -2024,11 +2096,9 @@ impl TerminalApp {
                                     Outcome::Saved(file)
                                 }
                                 None if bundle => {
-                                    let (model, filter) = TriageComparison::load_bundle(&file)?;
+                                    let comparison = compare::Comparison::open_bundle(&file)?;
                                     Outcome::OpenedBundle {
-                                        comparison: Box::new(compare::Comparison::restore(
-                                            model, filter,
-                                        )),
+                                        comparison: Box::new(comparison),
                                         path: file,
                                     }
                                 }
@@ -2133,6 +2203,21 @@ impl TerminalApp {
                         panel.comparison = Some(*comparison);
                         panel.status =
                             Some(format!("Compared Linux triage reports for {endpoint}"));
+                    }
+                    Ok(Some(Outcome::CheckedBudgets(model, result, settings))) => {
+                        if let Some(view) = &mut panel.comparison
+                            && Arc::ptr_eq(&model, &view.model)
+                        {
+                            view.set_budgets(result, settings.into());
+                        }
+                    }
+                    Ok(Some(Outcome::SavedBudgetSettings(result, path))) => {
+                        if let Some(view) = &mut panel.comparison {
+                            view.settings_saved(&result, path);
+                        }
+                    }
+                    Ok(Some(Outcome::SavedBudgetVerdict)) => {
+                        panel.status = Some("Saved triage budget verdict".into());
                     }
                     Ok(Some(Outcome::CheckedBatchBudgets(result))) => {
                         if let Some(Content::BatchComparison { verdict, .. }) = &mut panel.content {

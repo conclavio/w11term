@@ -1,4 +1,4 @@
-use super::{Point, Search, Terminal};
+use super::{Cell, Point, Search, Terminal, ValueSet};
 use crate::interaction::{TextShape, TextVisibility, plain_text};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -6,6 +6,8 @@ pub enum LineRequest {
     CopyCurrent,
     CopyAll,
     SaveAll,
+    CopyValues(ValueSet),
+    SaveValues(ValueSet),
     PinAll,
     CompareAll,
     ReviewCurrent,
@@ -19,13 +21,15 @@ pub struct LineTarget {
     seqno: usize,
     row_epoch: u64,
     alternate: bool,
-    index: usize,
+    pub(crate) truncated: bool,
+    pub(crate) index: usize,
+    pub(crate) total: usize,
     pub(crate) start: Point,
     pub(crate) end: Point,
 }
 
-const STALE: &str = "Results changed. Try again.";
-const PARTIAL: &str = "Regex skipped long lines. Use a literal search to include them.";
+pub(super) const STALE: &str = "Results changed. Try again.";
+pub(super) const PARTIAL: &str = "Regex skipped long lines. Use a literal search to include them.";
 
 impl Search {
     pub(super) fn line_target(&self, term: &Terminal) -> Option<LineTarget> {
@@ -37,7 +41,10 @@ impl Search {
         {
             return None;
         }
-        let index = self.selected?;
+        self.target_at(self.selected?)
+    }
+
+    fn target_at(&self, index: usize) -> Option<LineTarget> {
         let hit = self.matches.get(index)?;
         // The highlight stores exclusive right edges. Copy mode uses an
         // inclusive endpoint, even when the match ends on a different row.
@@ -47,12 +54,113 @@ impl Search {
             row_epoch: self.match_row_epoch,
             alternate: self.alternate,
             index,
+            total: self.matches.len(),
+            truncated: self.truncated,
             start: hit.start(),
             end: Point {
                 row: last.row,
                 col: right.checked_sub(1)?,
             },
         })
+    }
+
+    /// SearchClose hides Find but keeps its bounded, ordered scan on this
+    /// worker. Only read that scan. Never change Find's own selected index.
+    pub(crate) fn step_copy_match(
+        &self,
+        term: &Terminal,
+        from: LineTarget,
+        direction: isize,
+    ) -> Option<LineTarget> {
+        if self.open
+            || term.synchronized_output()
+            || self.alternate != term.is_alt_screen_active()
+            || self.match_row_epoch != term.screen().row_epoch()
+            || self.target_at(from.index)? != from
+        {
+            return None;
+        }
+        let count = self.matches.len() as isize;
+        let index = (from.index as isize + direction.rem_euclid(count)).rem_euclid(count) as usize;
+        let hit = &self.matches[index];
+        // Later output elsewhere on the screen is fine. Never reuse a
+        // destination that scrolled out of retention or has been rewritten.
+        if super::panes::hit_rows(term, hit)?.any(|line| line.current_seqno() > from.seqno) {
+            return None;
+        }
+        self.target_at(index)
+    }
+
+    // Visit hits in screen order, with exclusive right edges. Navigation's
+    // 10,000-hit window must never truncate a clipboard or file export.
+    pub(super) fn visit_hits(
+        &self,
+        term: &Terminal,
+        cancelled: &impl Fn() -> bool,
+        mut visit: impl FnMut(Point, Point) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        if self.incomplete {
+            return Err(PARTIAL);
+        }
+        if !self.truncated {
+            for hit in &self.matches {
+                if cancelled() {
+                    return Err(STALE);
+                }
+                let &(last, right) = hit.spans.last().ok_or(STALE)?;
+                visit(
+                    hit.start(),
+                    Point {
+                        row: last.row,
+                        col: right,
+                    },
+                )?;
+            }
+            return Ok(());
+        }
+        let rows = 0..term.screen().scrollback_rows();
+        let mut result = Ok(());
+        let mut emit = |first: &Cell, last: &Cell| {
+            result = visit(
+                first.point,
+                Point {
+                    row: last.point.row,
+                    col: last.point.col + last.width,
+                },
+            );
+            result.is_ok()
+        };
+        let stopped = if let Some(pattern) = &self.compiled {
+            let (stopped, skipped) = super::scan_regex(term, rows, pattern, cancelled, |cells| {
+                cells
+                    .first()
+                    .zip(cells.last())
+                    .is_some_and(|(a, b)| emit(a, b))
+            });
+            if skipped {
+                return Err(PARTIAL);
+            }
+            stopped
+        } else {
+            super::literal::scan(
+                term,
+                rows,
+                &self.query,
+                self.sensitive,
+                self.whole_word,
+                cancelled,
+                |mut cells| {
+                    cells
+                        .next()
+                        .is_some_and(|first| emit(first, cells.next_back().unwrap_or(first)))
+                },
+            )
+        };
+        result?;
+        if stopped || cancelled() {
+            return Err(STALE);
+        }
+        Ok(())
     }
 
     pub(crate) fn matching_lines(
@@ -66,6 +174,42 @@ impl Search {
         if self.line_target(term) != Some(target) || cancelled() {
             return Err(STALE);
         }
+        let (limit, error) = match request {
+            LineRequest::CopyValues(set) => {
+                return set.extract(
+                    self,
+                    term,
+                    &cancelled,
+                    crate::clipboard::MAX_TEXT,
+                    "Matches exceed 1 MiB. Save them to a file instead.",
+                );
+            }
+            LineRequest::SaveValues(set) => {
+                return set.extract(
+                    self,
+                    term,
+                    &cancelled,
+                    crate::terminal::TEXT_EXPORT_LIMIT,
+                    "Matches exceed the 32 MiB file limit",
+                );
+            }
+            LineRequest::SaveAll => (
+                crate::terminal::TEXT_EXPORT_LIMIT,
+                "Matching lines exceed the 32 MiB file limit",
+            ),
+            LineRequest::PinAll | LineRequest::CompareAll => (
+                crate::sftp::TEXT_PREVIEW_MAX_BYTES,
+                "Matching lines exceed the 256 KiB comparison limit. Narrow the search.",
+            ),
+            LineRequest::ReviewCurrent | LineRequest::ReviewAll => (
+                crate::openrouter::HARD_INPUT,
+                "Matching lines exceed 1 MiB. Narrow the search before reviewing.",
+            ),
+            LineRequest::CopyCurrent | LineRequest::CopyAll => (
+                crate::clipboard::MAX_TEXT,
+                "Matching lines exceed 1 MiB. Save them to a file instead.",
+            ),
+        };
         let screen = term.screen();
         let cols = screen.physical_cols;
         let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
@@ -85,41 +229,19 @@ impl Search {
             }
             true
         };
-        let complete = if matches!(
+        if matches!(
             request,
             LineRequest::CopyCurrent | LineRequest::ReviewCurrent
         ) {
-            collect(target.start)
-        } else if self.incomplete {
-            return Err(PARTIAL);
-        } else if !self.truncated {
-            self.matches.iter().all(|hit| collect(hit.start()))
-        } else {
-            // The 10,000-hit limit applies to navigation. For export, repeat
-            // the scan without allocating a Match for each occurrence.
-            let rows = 0..screen.scrollback_rows();
-            if let Some(pattern) = &self.compiled {
-                let (stopped, skipped) =
-                    super::scan_regex(term, rows, pattern, &cancelled, |cells| {
-                        cells.first().is_some_and(|cell| collect(cell.point))
-                    });
-                if skipped {
-                    return Err(PARTIAL);
-                }
-                !stopped
-            } else {
-                !super::literal::scan(
-                    term,
-                    rows,
-                    &self.query,
-                    self.sensitive,
-                    self.whole_word,
-                    &cancelled,
-                    |mut cells| cells.next().is_some_and(|cell| collect(cell.point)),
-                )
+            if !collect(target.start) {
+                return Err(STALE);
             }
-        };
-        if !complete || cancelled() {
+        } else {
+            self.visit_hits(term, &cancelled, |start, _| {
+                collect(start).then_some(()).ok_or(STALE)
+            })?;
+        }
+        if cancelled() {
             return Err(STALE);
         }
         // Resolve full logical lines before adding neighbors. A match that falls
@@ -148,24 +270,6 @@ impl Search {
                 true
             });
         }
-        let (limit, error) = match request {
-            LineRequest::SaveAll => (
-                crate::terminal::TEXT_EXPORT_LIMIT,
-                "Matching lines exceed the 32 MiB file limit",
-            ),
-            LineRequest::PinAll | LineRequest::CompareAll => (
-                crate::sftp::TEXT_PREVIEW_MAX_BYTES,
-                "Matching lines exceed the 256 KiB comparison limit. Narrow the search.",
-            ),
-            LineRequest::ReviewCurrent | LineRequest::ReviewAll => (
-                crate::openrouter::HARD_INPUT,
-                "Matching lines exceed 1 MiB. Narrow the search before reviewing.",
-            ),
-            LineRequest::CopyCurrent | LineRequest::CopyAll => (
-                crate::clipboard::MAX_TEXT,
-                "Matching lines exceed 1 MiB. Save them to a file instead.",
-            ),
-        };
         let read = |ranges: &[std::ops::Range<usize>], remaining| {
             let rows = ranges
                 .iter()
@@ -210,6 +314,47 @@ impl Search {
 mod tests {
     use super::*;
     use crate::search::{LIMIT, MAX_REGEX_LINE_BYTES, tests::screen};
+
+    #[test]
+    fn copy_navigation_checks_destination_rows_without_rescanning_new_output() {
+        let mut term = screen(20, 5, "hit1 hit2\r\nhit3\r\nunrelated");
+        let mut search = Search::default();
+        search.configure_with_mode("hit[0-9]".into(), true, true, &term, 0);
+        let first = search.line_target(&term).unwrap();
+        assert!(search.step_copy_match(&term, first, 1).is_none());
+        search.open = false;
+        let second = search.step_copy_match(&term, first, 4).unwrap();
+        assert_eq!(second.start, Point { row: 0, col: 5 });
+        assert_eq!(search.step_copy_match(&term, second, -4), Some(first));
+        let third = search.step_copy_match(&term, first, -1).unwrap();
+        assert_eq!(third.index, 2);
+        term.advance_bytes("\r\nhit4");
+        assert_eq!(search.step_copy_match(&term, third, 1), Some(first));
+        assert_eq!(search.selected, Some(first.index));
+        term.advance_bytes("\x1b[2;1Hgone");
+        assert_eq!(search.step_copy_match(&term, first, 1), Some(second));
+        assert!(search.step_copy_match(&term, first, 2).is_none());
+        term.advance_bytes("\x1b[?1049h");
+        assert!(search.step_copy_match(&term, first, 1).is_none());
+    }
+
+    #[test]
+    fn copy_navigation_wraps_within_the_chosen_find_window() {
+        let term = screen(100, 4, &"x".repeat(LIMIT + 7));
+        let mut search = Search::default();
+        for newest in [false, true] {
+            search.configure("x".into(), true, &term, 0);
+            search.jump_to_edge(newest, &term, 0);
+            let hit = search.line_target(&term).unwrap();
+            assert!(hit.truncated);
+            search.open = false;
+            let step = if newest { 1 } else { -1 };
+            let wrapped = search.step_copy_match(&term, hit, step).unwrap();
+            assert_eq!(wrapped.index, if newest { 0 } else { LIMIT - 1 });
+            assert_eq!(wrapped.start.col, if newest { 7 } else { 99 });
+            assert_eq!(search.step_copy_match(&term, wrapped, -step), Some(hit));
+        }
+    }
 
     #[test]
     fn context_counts_logical_lines_and_merges_windows_without_leaking_distant_rows() {

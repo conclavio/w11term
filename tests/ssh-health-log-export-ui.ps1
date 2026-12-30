@@ -85,6 +85,24 @@ try {
     if ([IO.File]::Exists((Join-Path $State $suggested))) { throw 'Cancel wrote a snapshot' }
 
     Set-RangeField 'Find in container logs' 'arrived'
+    Click-Log 'Saved searches'
+    Click-Log ('Save current' + [char]0x2026)
+    Set-RangeField 'Saved search name' 'Track arrival'
+    Click-Log 'Save search'
+    $null = Wait-Until 'save without stopping live logs' {
+        (Find-Element 'Use saved search Track arrival' $button) -and (Find-Element 'Pause follow' $button)
+    }
+    Click-Log 'Close saved searches'
+    Set-RangeField 'Find in container logs' 'unrelated'
+    (Wait-CheckBox 'Whole word' 'Off').Toggle()
+    $null = Wait-CheckBox 'Whole word' 'On'
+    Click-Log 'Saved searches'
+    Click-Log 'Use saved search Track arrival'
+    $null = Wait-CheckBox 'Whole word' 'Off'
+    $null = Wait-Until 'using a named query keeps the log live' {
+        (Find-Element 'Find in container logs').GetCurrentPattern($value).Current.Value -ceq 'arrived' -and
+            (Find-Element 'Pause follow' $button)
+    }
     Click-Log 'Show only matching live lines'
     $null = Wait-Until 'the filtered view starts empty' { Find-Element 'No matching lines in the live log' }
     $dialog = Open-Save
@@ -168,7 +186,12 @@ try {
         Find-Element 'Regex' ([System.Windows.Automation.ControlType]::CheckBox)
     }
     $regex.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
-    Set-RangeField 'Find in container logs' '^retained event (2|68)$'
+    # Without whole-word matching, the same expression also finds events 20 to 29.
+    $word = Wait-Until 'whole word checkbox' {
+        Find-Element 'Whole word' ([System.Windows.Automation.ControlType]::CheckBox)
+    }
+    $word.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Set-RangeField 'Find in container logs' 'retained event (2|68)'
     Click-Log 'Find'
     $null = Wait-Until 'live search spans both ends of the buffer' {
         Find-Element "Match 1 of 2${dot}line 3"
@@ -178,7 +201,7 @@ try {
     $matching = Save-To $matchDialog (Join-Path $State 'docker-matches.txt') 'ssh-log-matches.txt'
     $matchHeader, $matchRows = $matching -split "\n\n", 2
     foreach ($expected in 'w11term SSH log matches', "SSH $endpoint", "Container ID $containerId",
-              "Search${dot}Regex${dot}Ignore case", 'Query ^retained event (2|68)$', '2 matching lines') {
+              "Search${dot}Regex${dot}Whole word${dot}Ignore case", 'Query retained event (2|68)', '2 matching lines') {
         if (!$matchHeader.Contains($expected)) { throw "Match export omitted '$expected'" }
     }
     if ($matchRows -cne "Line`tText`n3`tretained event 2`n69`tretained event 68`n") {

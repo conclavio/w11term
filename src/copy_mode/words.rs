@@ -9,6 +9,141 @@ pub enum WordMotion {
     NextEnd,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum WordAction {
+    Move(WordMotion),
+    Select,
+    MatchBracket,
+    SelectPair { around: bool },
+    SelectQuote { around: bool },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WordTarget {
+    Move(Point),
+    Select { start: Point, end: Point },
+    NoSelection(&'static str),
+    Unavailable(&'static str),
+}
+
+impl WordAction {
+    pub(crate) fn resolve(
+        self,
+        terminal: &TerminalState,
+        generation: u64,
+        id: ScreenId,
+        cursor: Point,
+        count: u16,
+        delimiters: &str,
+    ) -> Option<WordTarget> {
+        if terminal.synchronized_output()
+            || !id.matches(terminal, generation)
+            || cursor.col >= id.cols
+        {
+            return None;
+        }
+        match self {
+            Self::Move(motion) => {
+                counted_word_target(terminal, generation, id, cursor, motion, count, delimiters)
+                    .map(WordTarget::Move)
+            }
+            Self::Select => select_run(terminal, id.cols, cursor, count, delimiters),
+            Self::MatchBracket => super::brackets::jump(terminal, cursor),
+            Self::SelectPair { around } => super::brackets::select(terminal, cursor, count, around),
+            Self::SelectQuote { around } => super::brackets::select_quote(terminal, cursor, around),
+        }
+    }
+}
+
+impl super::CopyMode {
+    pub fn apply_word_target(&mut self, target: WordTarget, frame: &super::Snapshot) {
+        match target {
+            WordTarget::Move(point) => self.move_to(point, frame),
+            WordTarget::Select { start, end } => {
+                self.anchor = Some((start, super::Shape::Character));
+                self.cursor = end;
+                self.reveal_cursor(frame);
+            }
+            WordTarget::NoSelection(_) => self.anchor = None,
+            WordTarget::Unavailable(_) => {}
+        }
+    }
+}
+
+/// Select the run containing either column of the cursor's grapheme. A count
+/// extends through further runs, retaining the separators in the selection.
+/// Walk only the wrapped prefix and the requested runs, without joining rows.
+fn select_run(
+    terminal: &TerminalState,
+    cols: usize,
+    cursor: Point,
+    count: u16,
+    delimiters: &str,
+) -> Option<WordTarget> {
+    const BLANK: WordTarget = WordTarget::NoSelection("No word here · Move to text and try again");
+    let screen = terminal.screen();
+    let origin = screen.stable_row_to_phys(cursor.row)?;
+    let prefix = screen
+        .physical_lines()
+        .take(origin)
+        .rev()
+        .take_while(|line| line.last_cell_was_wrapped())
+        .count();
+    let mut previous = WordClass::Whitespace;
+    let mut start = cursor;
+    let mut end = None;
+    let mut remaining = count.max(1);
+    for (physical, line) in screen.physical_lines().enumerate().skip(origin - prefix) {
+        let row = screen.phys_to_stable_row_index(physical);
+        let limit = (cols / wezterm_term::line_width_scale(line)).max(1);
+        for cell in line
+            .visible_cells()
+            .take_while(|cell| cell.cell_index() < limit)
+        {
+            let point = Point {
+                row,
+                col: cell.cell_index(),
+            };
+            let last = Point {
+                row,
+                col: (point.col + cell.width().max(1)).min(limit) - 1,
+            };
+            let class = cell_word_class(&cell, delimiters);
+            if class != previous {
+                if let Some(end) = end {
+                    if remaining == 1 {
+                        return Some(WordTarget::Select { start, end });
+                    }
+                    if class != WordClass::Whitespace {
+                        remaining -= 1;
+                    }
+                } else {
+                    start = point;
+                }
+                previous = class;
+            }
+            if last >= cursor {
+                if end.is_none() && (point > cursor || class == WordClass::Whitespace) {
+                    return Some(BLANK);
+                }
+                if class != WordClass::Whitespace {
+                    end = Some(last);
+                }
+            }
+        }
+        if physical == origin && end.is_none() {
+            return Some(BLANK);
+        }
+        if !line.last_cell_was_wrapped() {
+            if remaining == 1 {
+                break;
+            }
+            previous = WordClass::Whitespace;
+        }
+    }
+    end.map(|end| WordTarget::Select { start, end })
+}
+
 struct Scan {
     motion: WordMotion,
     previous: WordClass,

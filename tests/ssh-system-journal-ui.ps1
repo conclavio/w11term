@@ -293,6 +293,14 @@ try {
             $copy -and $copy.Current.IsEnabled -and (Find-Element 'Follow log' $button)
     }
     Confirm-Shell $remote '/paused-journal-shell-active/'
+    $matchJournal = Control @('events','--pane',"$remote",'--kind','ssh-log-match','--timeout','0')
+    $matchesFound = @($matchJournal.journal.events)
+    if ($matchesFound.Count -ne 1 -or $matchesFound[0].data.line -ne 5 -or
+        $matchesFound[0].data.source -cne 'health' -or
+        $matchesFound[0].data.connection -ne $login.connection_generation -or
+        (($matchesFound[0].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,line,source') {
+        throw 'Expected one SSH Health log alert for line 5, excluding cancelled and edited rules'
+    }
 
     Set-NativeExpansion 'Journal boots' $true
     Select-NativeComboItem 'Journal boot' ('Boot -2' + $dot + $bootTime) -Close

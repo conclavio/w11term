@@ -111,7 +111,10 @@ pub enum Command {
     },
     Inspect(bool),
     WatchRunningCommand(RunningCommandTarget, bool),
-    WatchFind(crate::events::MatchWatch),
+    WatchFind(
+        crate::events::MatchWatch,
+        Option<crate::events::MatchInterval>,
+    ),
     WatchOutput(
         crate::events::OutputWatch,
         Option<crate::events::OutputTrigger>,
@@ -207,6 +210,10 @@ pub enum Command {
     },
     ScrollViewport(crate::terminal::ScrollbackTarget),
     ToggleScrollbackBookmark(crate::terminal::BookmarkTarget),
+    ToggleCopyBookmark(
+        crate::terminal::BookmarkTarget,
+        tokio::sync::oneshot::Sender<bool>,
+    ),
     ToggleMatchBookmark {
         target: crate::search::MatchBookmark,
         query: String,
@@ -234,13 +241,19 @@ pub enum Command {
         reply: tokio::sync::oneshot::Sender<bool>,
     },
     ScrollRange(RangeScrollRequest),
+    StepCopyMatch {
+        screen: crate::copy_mode::ScreenId,
+        from: crate::search::LineTarget,
+        direction: isize,
+        reply: tokio::sync::oneshot::Sender<Option<crate::search::LineTarget>>,
+    },
     CopyWord {
         screen: crate::copy_mode::ScreenId,
         cursor: crate::interaction::Point,
-        motion: crate::copy_mode::WordMotion,
+        action: crate::copy_mode::WordAction,
         count: u16,
         delimiters: String,
-        reply: tokio::sync::oneshot::Sender<Option<crate::interaction::Point>>,
+        reply: tokio::sync::oneshot::Sender<Option<crate::copy_mode::WordTarget>>,
     },
     SelectAll {
         screen: crate::copy_mode::ScreenId,
@@ -273,11 +286,22 @@ pub enum Command {
         tokio::sync::oneshot::Sender<Option<String>>,
     ),
     SearchClose,
+    SearchReadCounts {
+        target: crate::search::LineTarget,
+        group: usize,
+        reply: tokio::sync::oneshot::Sender<Result<Vec<crate::search::ValueCount>, &'static str>>,
+    },
     SearchReadLines {
         target: crate::search::LineTarget,
         request: crate::search::LineRequest,
         with_context: bool,
         reply: tokio::sync::oneshot::Sender<Result<String, &'static str>>,
+    },
+    WatchPaneSearch {
+        expected: crate::events::MatchWatch,
+        query: std::sync::Arc<crate::search::PaneSearchQuery>,
+        repeat: Option<crate::events::MatchInterval>,
+        reply: tokio::sync::oneshot::Sender<bool>,
     },
     SearchPreview {
         query: crate::search::PaneSearchQuery,
@@ -1197,6 +1221,7 @@ async fn run(
         }
     };
     let mut presentation = Presentation::new(frames.clone(), live_frames.clone());
+    let mut copy_mark_reply: Option<tokio::sync::oneshot::Sender<bool>> = None;
     let mut search = crate::search::Search::default();
     let mut search_origin = Arc::new(());
     let mut search_dirty = false;
@@ -1294,6 +1319,11 @@ async fn run(
                     connection: connection_generation,
                 },
             );
+            // A queued bookmark jump must see the result of the preceding
+            // toggle. Only acknowledge it once the new snapshot is readable.
+            if let Some(reply) = copy_mark_reply.take() {
+                let _ = reply.send(true);
+            }
             if live_commands && !terminal.synchronized_output() {
                 events.publish_review_change();
             }
@@ -1805,8 +1835,8 @@ async fn run(
                         events.set_output_watch(expected, trigger);
                         Ok(())
                     }
-                    Some(Command::WatchFind(expected)) => {
-                        search.toggle_watch(&mut terminal, &events, expected);
+                    Some(Command::WatchFind(expected, repeat)) => {
+                        search.toggle_watch(&mut terminal, &events, expected, repeat);
                         Ok(())
                     }
                     Some(Command::WatchRunningCommand(target, armed)) => {
@@ -1996,9 +2026,25 @@ async fn run(
                         }
                         Ok(())
                     }
-                    Some(Command::CopyWord { screen, cursor, motion, count, delimiters, reply }) => {
+                    Some(Command::StepCopyMatch { screen, from, direction, reply }) => {
                         if !reply.is_closed() {
-                            let target = crate::copy_mode::counted_word_target(&terminal, connection_generation, screen, cursor, motion, count, &delimiters);
+                            let hit = if screen.matches(&terminal, connection_generation)
+                                && !playback.as_ref().is_some_and(|reader| reader.in_group) {
+                                search.step_copy_match(&terminal, from, direction)
+                            } else {
+                                None
+                            };
+                            let _ = reply.send(hit);
+                        }
+                        continue;
+                    }
+                    Some(Command::CopyWord { screen, cursor, action, count, delimiters, reply }) => {
+                        if !reply.is_closed() {
+                            let target = if playback.as_ref().is_some_and(|reader| reader.in_group) {
+                                None
+                            } else {
+                                action.resolve(&terminal, connection_generation, screen, cursor, count, &delimiters)
+                            };
                             let _ = reply.send(target);
                         }
                         Ok(())
@@ -2080,6 +2126,17 @@ async fn run(
                     }
                     Some(Command::ToggleScrollbackBookmark(target)) => {
                         presentation.dirty |= target.toggle(&mut terminal, connection_generation);
+                        Ok(())
+                    }
+                    Some(Command::ToggleCopyBookmark(target, reply)) => {
+                        if playback.as_ref().is_none_or(|reader| !reader.in_group)
+                            && target.toggle(&mut terminal, connection_generation)
+                        {
+                            presentation.dirty = true;
+                            copy_mark_reply = Some(reply);
+                        } else {
+                            let _ = reply.send(false);
+                        }
                         Ok(())
                     }
                     Some(Command::ReadScrollbackBookmarks { screen, reply }) => {
@@ -2170,10 +2227,23 @@ async fn run(
                         scroll_offset=search.jump_to_edge(newest,&terminal,scroll_offset);Ok(())
                     }
                     Some(Command::SearchClose) => {search.open=false;Ok(())}
+                    Some(Command::SearchReadCounts { target, group, reply }) => {
+                        if !reply.is_closed() {
+                            let result = search.inspect_values(&terminal, target, group, || reply.is_closed());
+                            let _ = reply.send(result);
+                        }
+                        Ok(())
+                    }
                     Some(Command::SearchReadLines { target, request, with_context, reply }) => {
                         if !reply.is_closed() {
                             let result = search.matching_lines(&terminal, target, request, with_context, || reply.is_closed());
                             let _ = reply.send(result);
+                        }
+                        Ok(())
+                    }
+                    Some(Command::WatchPaneSearch { expected, query, repeat, reply }) => {
+                        if !reply.is_closed() {
+                            let _ = reply.send(query.watch_lines(&mut terminal, &events, expected, repeat));
                         }
                         Ok(())
                     }

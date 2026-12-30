@@ -104,9 +104,9 @@ function Start-Paste([string]$Route) {
         [FixtureMessages]::GetForegroundWindow() -eq $window
     }
     if ($realClipboard -and $Route -eq 'Right') { [PastePointer]::RightClick($window); return }
-    if ($realClipboard -and $Route -in 'CtrlV','CtrlAltV') {
+    if ($realClipboard -and $Route -in 'CtrlV','CtrlAltV','CtrlShiftV') {
         if ([FixtureMessages]::GetForegroundWindow() -ne $window) { throw 'Fixture does not own keyboard input' }
-        $chord = if ($Route -eq 'CtrlAltV') { '^%v' } else { '^v' }
+        $chord = if ($Route -eq 'CtrlAltV') { '^%v' } elseif ($Route -eq 'CtrlShiftV') { '^+v' } else { '^v' }
         [Windows.Forms.SendKeys]::SendWait($chord)
         return
     }
@@ -234,6 +234,18 @@ function Back-ToSsh {
     $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-Focus $remote
     Wait-TerminalInput
+}
+
+function Toggle-CtrlV([bool]$Enabled) {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $byName = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,'Send Ctrl+V to the terminal')
+    $canToggle = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsTogglePatternAvailableProperty,$true)
+    $condition = [System.Windows.Automation.AndCondition]::new($byName,$canToggle)
+    $toggle = Wait-Until 'Ctrl+V switch' { $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition) }
+    $toggle.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    $null = Wait-Until "saved Ctrl+V forwarding set to $Enabled" {
+        (Read-InteractionSettings).sendCtrlVToTerminal -eq $Enabled
+    }
 }
 
 function Set-OneLineShortcut([switch]$Clear) {
@@ -414,7 +426,15 @@ try {
     $null = Wait-Until 'saved Always multiline preference' {
         (Read-InteractionSettings).multiLinePasteWarning -ceq 'always'
     }
+    Toggle-CtrlV $true
     Back-ToSsh
+    if ($realClipboard) {
+        Set-FixtureClipboard 'shift-paste'
+        Start-Paste 'CtrlV'
+        Expect-Bytes ([string][char]0x16)
+        Start-Paste 'CtrlShiftV'
+        Expect-Bytes ($esc + '[200~shift-paste' + $esc + '[201~')
+    }
     Set-FixtureClipboard $wrapped
     Start-Paste 'Normal'
     Wait-Prompt 'Paste' 'multiple lines'
@@ -478,6 +498,7 @@ try {
     $null = Wait-Until 'saved Always multiline paste option restored in Settings' {
         (Get-SelectedMultilinePasteChoice) -ceq 'Always'
     }
+    Toggle-CtrlV $false
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $byName = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,'Warn about large pastes')
     $canToggle = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsTogglePatternAvailableProperty,$true)

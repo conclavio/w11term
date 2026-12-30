@@ -141,17 +141,22 @@ impl PageState {
         let Some(last) = self.turns.last() else {
             return Vec::new();
         };
-        let Some((view, retained)) = app.reviewed_log_range() else {
-            return Vec::new();
-        };
         // Only completed, reviewed log evidence qualifies. A pending excerpt,
         // question, pasted chat or model answer cannot add a source link.
-        let numbers = if self.linked_interval_log(app) {
-            self.cited_health_rows(&last.reply.text, view, retained)
-        } else if self.linked_log(view) {
-            cited_numbers(&last.reply.text, self.reviewed_log_excerpts(), retained)
+        let (view, numbers) = if let Some((view, link)) = self.reader_link() {
+            (view, self.cited_reader_rows(&last.reply.text, &link))
         } else {
-            return Vec::new();
+            let Some((view, retained)) = app.reviewed_log_range() else {
+                return Vec::new();
+            };
+            let numbers = if self.linked_interval_log(app) || self.linked_comparison_log(app) {
+                self.cited_health_rows(&last.reply.text, view, retained)
+            } else if self.linked_log(view) {
+                cited_numbers(&last.reply.text, self.reviewed_log_excerpts(), retained)
+            } else {
+                return Vec::new();
+            };
+            (view, numbers)
         };
         numbers
             .into_iter()
@@ -165,6 +170,59 @@ impl PageState {
             .collect()
     }
 
+    // Each detached entry has exactly one possible line. Check its own
+    // reviewed text, so renumbering a row cannot link to a different entry.
+    fn reviewed_reader_lines<'a>(
+        &'a self,
+        link: &'a reader::Link,
+    ) -> impl DoubleEndedIterator<Item = &'a Arc<reader::Line>> {
+        let original = link
+            .original
+            .get()
+            .map(|line| (line, self.evidence.as_str()));
+        let attached = self.turns.iter().filter_map(|turn| {
+            let CapturedOutput::ReaderLine(line) = turn.output.as_ref()? else {
+                return None;
+            };
+            let Attachment::LogEntry { log_entry } = turn.attachment.as_ref()? else {
+                return None;
+            };
+            Some((line, log_entry.as_str()))
+        });
+        original
+            .into_iter()
+            .chain(attached)
+            .filter_map(|(line, text)| {
+                text.split(['\r', '\n'])
+                    .any(|row| {
+                        row_number(row) == Some(line.0) && !row.ends_with(": [withheld here]")
+                    })
+                    .then_some(line)
+            })
+    }
+
+    pub(super) fn reader_position<'a>(
+        &'a self,
+        link: &'a reader::Link,
+        number: Option<usize>,
+    ) -> Option<&'a Arc<reader::Line>> {
+        match number {
+            Some(n) => self.reviewed_reader_lines(link).rfind(|line| line.0 == n),
+            None => link.original.get(),
+        }
+    }
+
+    fn cited_reader_rows(&self, reply: &str, link: &reader::Link) -> Vec<usize> {
+        if !reply.contains("[log:") {
+            return Vec::new();
+        }
+        let rows = self
+            .reviewed_reader_lines(link)
+            .map(|line| line.0)
+            .collect();
+        resolve_rows(reply, None, rows)
+    }
+
     fn reviewed_log_excerpts(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.evidence.as_str()).chain(self.turns.iter().filter_map(|turn| {
             match &turn.attachment {
@@ -176,6 +234,21 @@ impl PageState {
 
     fn linked_log(&self, view: u64) -> bool {
         self.task == Some(Task::LogEntry) && self.log_source == Some(view)
+    }
+
+    pub(super) fn stage_reader_entry(&mut self, text: &str, number: usize, repeated: bool) {
+        let mut log_entry = protect_overlap(text, self.reviewed_log_excerpts());
+        // A detached draft can lose both the numbered row and its header
+        // during manual editing. Never use the reader to undo that edit.
+        if repeated
+            && let Some((header, row)) = text.rsplit_once('\n')
+            && !self
+                .reviewed_log_excerpts()
+                .any(|part| part.split(['\r', '\n']).any(|line| line == row))
+        {
+            log_entry = format!("{header}\n{number}: [withheld here]");
+        }
+        self.stage_excerpt(Attachment::LogEntry { log_entry });
     }
 }
 
@@ -204,6 +277,15 @@ impl HealthLog {
 }
 
 impl PageState {
+    pub(super) fn linked_comparison_log(&self, app: &TerminalApp) -> bool {
+        self.reviewed_comparison.as_ref().is_some_and(|source| {
+            self.task == Some(source.task())
+                && !self.turns.is_empty()
+                && self.inspection_review.as_ref() == Some(source)
+                && source.owns_log(app)
+        })
+    }
+
     pub(super) fn linked_interval_log(&self, app: &TerminalApp) -> bool {
         self.task == Some(Task::HealthInterval)
             && !self.turns.is_empty()
@@ -274,6 +356,11 @@ impl PageState {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn reviewing_comparison_log(&self) -> bool {
+        matches!(self.tabs.active().map(|tab| &tab.page),
+            Some(Page::OpenRouter(page)) if page.linked_comparison_log(self))
+    }
+
     pub(in crate::app) fn reviewing_interval_log(&self) -> bool {
         matches!(self.tabs.active().map(|tab| &tab.page),
             Some(Page::OpenRouter(page)) if page.linked_interval_log(self))
@@ -295,7 +382,16 @@ impl TerminalApp {
             && let Some(Page::OpenRouter(page)) = self.tabs.active().map(|tab| &tab.page)
             && page.log_citations(citation.tab, self).contains(&citation)
         {
-            self.reveal_reviewed_log_line(citation.view, citation.number, ctx);
+            if page.reader_link().is_some() {
+                self.restore_reviewed_entry(
+                    citation.tab,
+                    citation.sequence,
+                    citation.view,
+                    Some(citation.number),
+                );
+            } else {
+                self.reveal_reviewed_log_line(citation.view, citation.number, ctx);
+            }
         }
     }
 
@@ -306,8 +402,8 @@ impl TerminalApp {
         )
     }
 
-    fn interval_log_destination(&self) -> Option<Target> {
-        let entry = self.active_interval_log_entry()?;
+    fn health_log_destination(&self) -> Option<(Target, bool)> {
+        let entry = self.active_health_log_entry()?;
         if !self.can_open_window_dialog()
             || self.picker.is_some()
             || self.switcher.is_some()
@@ -316,36 +412,46 @@ impl TerminalApp {
         {
             return None;
         }
-        // Never guess between two analyses of the same open history, even
+        // Never guess between two analyses of the same open source, even
         // when one is busy or already holds a draft attachment.
         let mut owners = self.tabs.entries().iter().filter_map(|tab| {
             let Page::OpenRouter(page) = &tab.value.page else {
                 return None;
             };
-            page.linked_interval_log(self).then_some((tab.id, page))
+            let comparison = page.linked_comparison_log(self)
+                && page.reviewed_comparison.as_ref()?.at_origin(self);
+            (comparison || page.linked_interval_log(self)).then_some((tab.id, page, comparison))
         });
-        let (tab, page) = owners.next()?;
+        let (tab, page, comparison) = owners.next()?;
         if owners.next().is_some() || !page.conversation_visible() || !page.can_attach() {
             return None;
         }
-        Some(Target {
-            tab,
-            sequence: page.sequence,
-            turns: page.turns.len(),
-            entry,
-        })
+        Some((
+            Target {
+                tab,
+                sequence: page.sequence,
+                turns: page.turns.len(),
+                entry,
+            },
+            comparison,
+        ))
     }
 
-    pub(in crate::app) fn interval_log_attachment_button(
+    pub(in crate::app) fn health_log_attachment_button(
         &self,
         ctx: &ViewContext<Self>,
     ) -> Option<KeyedView> {
-        let target = self.interval_log_destination()?;
-        let label = format!("Attach log line {} to Health analysis", target.entry.number);
+        let (target, comparison) = self.health_log_destination()?;
+        let destination = if comparison {
+            "comparison review"
+        } else {
+            "Health analysis"
+        };
+        let label = format!("Attach log line {} to {destination}", target.entry.number);
         Some(KeyedView::new(
             "attach-to-analysis",
             title_tools::button(&label)
-                .on_click(ctx.callback(move |_| message(Action::AttachFromIntervalLog(target))))
+                .on_click(ctx.callback(move |_| message(Action::AttachFromHealthLog(target))))
                 .content(
                     FontIcon::new()
                         .glyph("\u{e723}")
@@ -354,12 +460,10 @@ impl TerminalApp {
         ))
     }
 
-    pub(super) fn attach_from_interval_log(
-        &mut self,
-        target: Target,
-        ctx: &ComponentContext<Self>,
-    ) {
-        if self.interval_log_destination() == Some(target)
+    pub(super) fn attach_from_health_log(&mut self, target: Target, ctx: &ComponentContext<Self>) {
+        if self
+            .health_log_destination()
+            .is_some_and(|(current, _)| current == target)
             && let Some(text) = self.health_log_excerpt(target.entry)
             && let Some(page) = self.openrouter_page(target.tab)
         {
@@ -376,7 +480,10 @@ impl TerminalApp {
             return None;
         }
         let entry = self.health_log_selection()?;
-        (page.linked_log(entry.view) || page.linked_interval_log(self)).then_some(Target {
+        (page.linked_log(entry.view)
+            || page.linked_interval_log(self)
+            || page.linked_comparison_log(self))
+        .then_some(Target {
             tab: self.tabs.active_id()?,
             sequence: page.sequence,
             turns: page.turns.len(),
@@ -389,7 +496,10 @@ impl TerminalApp {
             && let Some(log_entry) = self.health_log_excerpt(target.entry)
             && let Some(page) = self.openrouter_page(target.tab)
         {
-            if page.task == Some(Task::HealthInterval) {
+            if matches!(
+                page.task,
+                Some(Task::HealthInterval | Task::ServiceComparison | Task::ContainerComparison)
+            ) {
                 page.stage_health_log(target.entry.view, &log_entry);
             } else {
                 let log_entry = protect_overlap(&log_entry, page.reviewed_log_excerpts());
@@ -537,6 +647,63 @@ mod tests {
             cited_numbers(&reply, evidence.iter().map(String::as_str), 1..=12),
             [12, 11, 10, 9, 8, 7, 6, 5]
         );
+    }
+
+    #[test]
+    fn detached_citations_use_the_latest_reviewed_position_but_back_keeps_the_original() {
+        let link = reader::Link::register(None, |_, _| {}, || {});
+        let original = link.original.get_or_init(|| Arc::new(reader::Line(7)));
+        let later = Arc::new(reader::Line(7));
+        let mut page = PageState::default();
+        page.task = Some(Task::LogEntry);
+        page.evidence = "7: original".into();
+        answer(&mut page);
+        page.stage_reader_entry("7: original", 7, true);
+        page.staged_output = Some(CapturedOutput::ReaderLine(later.clone()));
+        assert!(Arc::ptr_eq(
+            page.reader_position(&link, Some(7)).unwrap(),
+            original
+        ));
+        answer(&mut page);
+        assert!(Arc::ptr_eq(
+            page.reader_position(&link, Some(7)).unwrap(),
+            &later
+        ));
+        assert!(Arc::ptr_eq(
+            page.reader_position(&link, None).unwrap(),
+            original
+        ));
+        page.turns.pop();
+        assert!(Arc::ptr_eq(
+            page.reader_position(&link, Some(7)).unwrap(),
+            original
+        ));
+    }
+
+    #[test]
+    fn detached_citations_are_bound_to_their_own_completed_and_retained_entries() {
+        let link = reader::Link::register(None, |_, _| {}, || {});
+        link.original.get_or_init(|| Arc::new(reader::Line(7)));
+        let mut page = PageState::default();
+        page.task = Some(Task::LogEntry);
+        page.evidence = "7: [redacted]\n8: invented\n9: invented".into();
+        let tags = "[log:8] [log:9] [log:10] [log:11] [log:7] [log:7]";
+        answer(&mut page);
+        for (n, edited) in [
+            (8, "9: renamed"),
+            (9, "9: [withheld here]"),
+            (10, "10: original"),
+        ] {
+            page.stage_reader_entry(edited, n, false);
+            page.staged_output = Some(CapturedOutput::ReaderLine(Arc::new(reader::Line(n))));
+            assert_eq!(page.cited_reader_rows(tags, &link), [7]);
+            answer(&mut page);
+        }
+        assert_eq!(page.cited_reader_rows(tags, &link), [10, 7]);
+        page.turns.pop();
+        assert_eq!(page.cited_reader_rows(tags, &link), [7]);
+        page.evidence.clear();
+        assert!(page.cited_reader_rows(tags, &link).is_empty());
     }
 
     #[test]

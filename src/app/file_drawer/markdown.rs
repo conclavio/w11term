@@ -25,7 +25,7 @@ const MAX_WEB_LINK_BYTES: usize = 2_048;
 #[derive(Clone)]
 pub enum Action {
     Show(bool),
-    Parsed(Result<Arc<Document>, String>),
+    Parsed(Arc<()>, Result<Arc<Document>, String>),
     Jump(Arc<()>, usize),
     RevealMatch(Arc<()>),
     SourceLine(Arc<()>, usize),
@@ -37,7 +37,7 @@ pub(super) type PreviewResult = Result<Arc<Document>, String>;
 pub(super) struct Preview {
     pub(super) shown: bool,
     pub(super) result: Option<PreviewResult>,
-    pub(super) parsing: bool,
+    pub(super) parsing: Option<Arc<()>>,
     rendered: std::cell::OnceCell<Rendered>,
     selection: Option<usize>,
 }
@@ -55,6 +55,20 @@ struct Rendered {
 const TOP: &str = "Top of file";
 
 impl Preview {
+    // A successful reread can replace the document under the same dialog serial.
+    pub(super) fn finish_parse(&mut self, ticket: &Arc<()>, result: PreviewResult) -> bool {
+        if !self
+            .parsing
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(pending, ticket))
+        {
+            return false;
+        }
+        self.parsing = None;
+        self.result = Some(result);
+        true
+    }
+
     pub(super) fn set_shown(&mut self, shown: bool) {
         self.shown = shown;
         if !shown {

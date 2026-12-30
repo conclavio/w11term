@@ -25,6 +25,10 @@ w11term-cli --pid 12345 ssh-group-health-snapshot --window 1 --tab 9 --output-fi
 
 Without `--output-file`, the control reply includes the report in `result.snapshot`. Saving returns `result.snapshot_path` and requires a new destination. Both forms produce the same versioned report as **Save Health report…**. The command samples up to four hosts at once. Use `--timeout SECONDS` to set the shared collection deadline from 1 to 300 seconds. The default is 30 seconds. Failed or unfinished hosts appear as error rows alongside completed readings.
 
+When the probe reports capacity for the visible root mount (`/`), `reading.root_space` contains `total_bytes`, `used_bytes` and `available_bytes`. Use `available_bytes` directly because the filesystem may reserve blocks. The displayed percentage rounds `100 × used_bytes / (used_bytes + available_bytes)` up to a whole number and is omitted when the denominator is zero. Older reports and hosts without a root reading omit `root_space`. Reports saved from Windows with `sort` set to `root_available` list the smallest available byte counts first and missing readings last.
+
+`reading.root_inodes` contains `total` and `free` counts for the visible root mount. Zero free inodes means exhaustion. A missing field means no usable count was available. Windows reports with `sort` set to `root_free_inodes` list the fewest free inodes first and missing readings last.
+
 Direct clients can send `"verb":"ssh-group-health-snapshot"` with `window_id`, `tab_id`, optional `timeout_seconds`, and an optional absolute Windows `output_file`.
 
 An inline reply also includes `result.roster_token`. Send that value as `expected_roster` on a later request to require the same selected panes and SSH endpoints before probes begin. A token is scoped to the running process and survives a change in display order or host labels.
@@ -47,7 +51,9 @@ w11term-cli compare-ssh-group-health .\before.json .\after.json
 w11term-cli compare-ssh-group-health .\before.json .\after.json --format markdown --output-file .\health-comparison.md
 ```
 
-JSON is the default. The versioned comparison lists hosts in the current report's order, followed by baseline-only hosts. For matched readings, it reports `cpu_delta_percent_points`, `memory_used_delta_bytes`, and `load_one_minute_delta` as current minus baseline. A missing CPU measurement produces `null`. Separate statuses identify failed readings, ambiguous endpoints, and hosts present on only one side. Markdown displays completion times in Windows local time. `--output-file` requires a new path and returns it in a JSON reply on success.
+JSON is the default. The versioned comparison lists hosts in the current report's order, followed by baseline-only hosts. For matched readings, it reports `cpu_delta_percent_points`, `memory_used_delta_bytes`, and `load_one_minute_delta` as current minus baseline. A missing CPU measurement produces `null`. When both readings include root capacity, comparisons and check reports also include `root_available_delta_bytes`. A negative delta means less space is available on `/`. When both readings include inode counts, `root_free_delta_inodes` reports the signed change in free inodes. An omitted delta means the counts could not be compared.
+
+Separate statuses identify failed readings, ambiguous endpoints, and hosts present on only one side. Markdown displays completion times in Windows local time. `--output-file` requires a new path and returns it in a JSON reply on success.
 
 ## Check saved SSH group Health reports
 
@@ -58,6 +64,14 @@ w11term-cli check-ssh-group-health .\before.json .\after.json --max-cpu-increase
 ```
 
 CPU limits are in percentage points, RAM limits are in whole MiB of used memory, and load limits accept up to three decimal places. The check treats a decrease as zero increase and rounds load increases to the nearest thousandth. An increase equal to its limit passes.
+
+Use `--max-root-space-drop-mib 512` to allow a rollout to consume up to 512 MiB of available space on `/` per host. The CLI takes a whole number of MiB. Checks compare the exact bytes in `reading.root_space.available_bytes` before and after. A gain in space counts as a zero drop. A missing reading is inconclusive. No disk limit applies unless requested.
+
+In the JSON result, `limits.root_available_drop_bytes` is the maximum loss and `hosts[].checks.root_available_drop_bytes` records `maximum`, `observed` and `outcome`. The signed `root_available_delta_bytes` still reports the current value minus the baseline, so a negative delta means space was consumed.
+
+Use `--max-root-inode-drop 500` to allow up to 500 fewer free inodes per host on `/`. A loss above that limit fails the check. A gain counts as zero consumption. Set the limit to 0 to catch any loss. If either reading lacks counts, the inode check is inconclusive. Omit the flag to leave inode counts out of the verdict.
+
+Policies store this whole count in `limits.root_free_drop_inodes`. The same field under `hosts[].checks` records the observed drop, maximum and outcome. Watch comparisons report the peak drop and coverage under `peaks.root_free_drop_inodes`. The signed `root_free_delta_inodes` still describes the change in free inodes, so a decrease is negative.
 
 Exit code 0 means every requested measurement was present and met its limit. Exit code 2 means a limit was exceeded, even if some other readings were inconclusive. Exit code 1 covers an inconclusive check or an input or output error. Checks are inconclusive when a requested measurement is missing, an endpoint occurs more than once in either input, or a host appears in only one input. A valid check always emits a JSON report, including per-host limits, observations, and outcomes. With `--output-file`, the report goes to a new file and the JSON reply identifies its path.
 
@@ -166,7 +180,7 @@ Both commands validate the complete evidence file offline. The summary lists the
 
 Choose **Host history…** on a host in a saved or rechecked watch round to follow that SSH endpoint across all recorded rounds. The view shows the current review policy, completion times in your Windows time zone, and measured changes from the baseline. Select a round to open it with the host first. **Back to watch round** restores the round you were already viewing.
 
-Choose CPU, RAM used, or one-minute load in the history chart. Each column represents a recorded round in order. Bars show the change from the zero baseline, blank columns indicate missing measurements, and a separate line marks the selected metric's limit when the active policy sets one.
+Choose CPU, RAM used, one-minute load, **Root (/) space drop** or **Root (/) inode drop** in the history chart. Each column represents a recorded round in order. Bars show the change from the zero baseline, blank columns indicate missing measurements, and a separate line marks the selected metric's limit when the active policy sets one. For space and inode drops, bars above zero show consumption and bars below zero show recovery.
 
 ```powershell
 w11term-cli ssh-group-health-watch-host-history .\watch.json --host ops@web:22
@@ -308,7 +322,7 @@ w11term-cli compare-ssh-group-health-watches .\comparison.json --policy .\revise
 
 **Show peak increases** in Diagnostics displays each host's highest observed increase for every metric covered by the watch's policy. The JSON `peaks` object and Markdown report include the same data. A zero is a measured result. An unmeasured metric shows a null peak and its zero coverage. Each peak records how many of the completed rounds measured that metric, the earliest round that reached the peak, and that round's completion time. Select a peak in Diagnostics to inspect its original round, even if the host passed that round.
 
-Choose **Compare host history…** on a host in the comparison to view its Before and After readings on the same scale. Select CPU, RAM used, or one-minute load, then choose a round to read both local timestamps and verdicts. Columns align by recorded round number. Each watch keeps its own baseline and schedule, and a missing round or reading leaves a gap. An active shared policy applies to both charts. With recorded policies selected, each chart marks its own limit.
+Choose **Compare host history…** on a host in the comparison to view its Before and After readings on the same scale. Select CPU, RAM used, one-minute load, **Root (/) space drop** or **Root (/) inode drop**, then choose a round to read both local timestamps and verdicts. Columns align by recorded round number. Each watch keeps its own baseline and schedule, and a missing round or reading leaves a gap. An active shared policy applies to both charts. With recorded policies selected, each chart marks its own limit.
 
 Choose **Save host comparison as JSON…** to export both watch histories for that host. In the CLI, add `--host` to the comparison command. The report includes both schedules, original timestamps, exact measurement deltas, and the effective policy for each watch. With a shared policy, each host entry also includes its recorded verdict. A recorded round with no matching host has `"host":null`. Use `--require-passing-repeat` on the whole group comparison to evaluate the rollout gate.
 
@@ -342,11 +356,11 @@ w11term-cli check-ssh-group-health .\before.json .\after.json --policy .\rollout
 w11term-cli --pid 12345 check-live-ssh-group-health --window 1 --tab 9 --baseline .\before.json --policy .\rollout-policy.json
 ~~~
 
-Version 1 policies use the kind `w11term-ssh-group-health-policy`. The policy file and the resulting check report both record the effective `limits` in hundredths of a CPU percentage point, bytes of used memory, and thousandths of one-minute load.
+Version 1 policies use the kind `w11term-ssh-group-health-policy`. The policy file and the resulting check report both record the effective `limits` in hundredths of a CPU percentage point, bytes of used memory, bytes of root space lost, counts of free inodes lost, and thousandths of one-minute load.
 
 The Windows group Health comparison also accepts this file through **Open policy…**. It evaluates the two reports already shown and displays each metric's limit and outcome. Choose **Change policy…** to apply a different saved policy to the same comparison.
 
-Use **New policy…** or **Edit policy…** in the comparison to create or revise a policy. The editor accepts CPU percentage points with up to two decimals, whole MiB or exact bytes for RAM, and load with up to three decimals. Leave a field blank to skip that metric. **Save and apply…** saves a policy that the CLI can also read with `--policy` and applies it to the reports already shown.
+Use **New policy…** or **Edit policy…** in the comparison to create or revise a policy. The editor accepts CPU percentage points with up to two decimals, whole MiB or exact bytes for RAM and root space, a whole count for the inode drop, and load with up to three decimals. Leave a field blank to skip that metric. **Save and apply…** saves a policy that the CLI can also read with `--policy` and applies it to the reports already shown.
 
 In the comparison, **Save check report…** writes the displayed policy result in the `w11term-ssh-group-health-check` JSON format described above. It uses the readings and limits that were in view when you opened the Save dialog.
 

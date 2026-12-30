@@ -14,12 +14,16 @@ mod copy_match;
 pub use copy_match::MatchText;
 mod copy_lines;
 pub use copy_lines::{LineRequest, LineTarget};
+mod values;
+pub use values::{ValueCount, ValueSet};
 mod line_watch;
 pub use line_watch::MatchLocation;
+pub mod highlights;
 mod literal;
 mod newest;
 mod panes;
 pub mod query;
+pub mod saved;
 pub use panes::{PaneSearchAnchor, PaneSearchPreview, PaneSearchQuery};
 
 const LIMIT: usize = 10_000;
@@ -75,6 +79,8 @@ impl Match {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SearchSnapshot {
     pub query: String,
+    /// Named and unnamed groups in the Find export menu, starting at group 1.
+    pub capture_names: Arc<[Option<String>]>,
     pub sensitive: bool,
     pub regex: bool,
     pub whole_word: bool,
@@ -100,6 +106,7 @@ pub struct Search {
     regex: bool,
     whole_word: bool,
     compiled: Option<Regex>,
+    capture_names: Arc<[Option<String>]>,
     error: Option<String>,
     incomplete: bool,
     matches: Vec<Match>,
@@ -119,7 +126,8 @@ struct Cell {
     width: usize,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct SearchOptions {
     pub sensitive: bool,
     pub regex: bool,
@@ -137,36 +145,39 @@ impl SearchOptions {
         if !self.whole_word {
             return compile_regex(query, self.sensitive).map(Some);
         }
-        // Parse first so a malformed group cannot close the wrapper. A final
-        // extended-mode comment would otherwise eat its closing parenthesis.
-        let parsed = regex_syntax::ast::parse::Parser::new()
-            .parse_with_comments(query)
-            .map_err(|error| {
-                error
-                    .kind()
-                    .to_string()
-                    .chars()
-                    .take(160)
-                    .collect::<String>()
-            })?;
-        let newline = if parsed
-            .comments
-            .last()
-            .is_some_and(|c| c.span.end.offset == query.len())
-        {
-            "\n"
-        } else {
-            ""
-        };
-        // Half boundaries test only the outside characters, so CLI flags
-        // and paths can start or end with punctuation. Keep both assertions
-        // inside the regex engine so it can try a longer alternative.
-        compile_regex(
-            &format!(r"\b{{start-half}}(?:{query}{newline})\b{{end-half}}"),
-            self.sensitive,
-        )
-        .map(Some)
+        compile_regex(&whole_word_pattern(query)?, self.sensitive).map(Some)
     }
+}
+
+/// Wrap regex source (including escaped literals) for terminal and log searches.
+pub(crate) fn whole_word_pattern(query: &str) -> Result<String, String> {
+    // Parse first so a malformed group cannot close the wrapper. A final
+    // extended-mode comment would otherwise eat its closing parenthesis.
+    let parsed = regex_syntax::ast::parse::Parser::new()
+        .parse_with_comments(query)
+        .map_err(|error| {
+            error
+                .kind()
+                .to_string()
+                .chars()
+                .take(160)
+                .collect::<String>()
+        })?;
+    let newline = if parsed
+        .comments
+        .last()
+        .is_some_and(|c| c.span.end.offset == query.len())
+    {
+        "\n"
+    } else {
+        ""
+    };
+    // Half boundaries test only the outside characters, so CLI flags
+    // and paths can start or end with punctuation. Keep both assertions
+    // inside the regex engine so it can try a longer alternative.
+    Ok(format!(
+        r"\b{{start-half}}(?:{query}{newline})\b{{end-half}}"
+    ))
 }
 
 impl Search {
@@ -221,16 +232,31 @@ impl Search {
         self.regex = options.regex;
         self.whole_word = options.whole_word;
         if changed {
-            self.compiled = None;
             self.error = None;
             match options.compile(&self.query) {
-                Ok(pattern) => self.compiled = pattern,
-                Err(error) => self.error = Some(error),
+                Ok(pattern) => self.set_pattern(pattern),
+                Err(error) => {
+                    self.set_pattern(None);
+                    self.error = Some(error);
+                }
             }
         }
         self.refresh(terminal, offset);
         self.reveal(terminal, offset)
     }
+
+    // Direct Find and a result revealed from all panes must carry the same
+    // groups. Compute their names once per query, never on a rendering pass.
+    fn set_pattern(&mut self, pattern: Option<Regex>) {
+        self.capture_names = pattern
+            .iter()
+            .flat_map(|pattern| pattern.capture_names().skip(1))
+            .take(8)
+            .map(|name| name.map(str::to_owned))
+            .collect();
+        self.compiled = pattern;
+    }
+
     pub fn refresh(&mut self, terminal: &Terminal, offset: usize) {
         let previous = self
             .selected
@@ -413,6 +439,7 @@ impl Search {
             .take_while(|m| rows != 0 && m.start().row < end);
         Some(SearchSnapshot {
             query: self.query.clone(),
+            capture_names: self.capture_names.clone(),
             sensitive: self.sensitive,
             regex: self.regex,
             whole_word: self.whole_word,
@@ -466,22 +493,63 @@ fn scan_regex(
     cancelled: impl Fn() -> bool,
     mut emit: impl FnMut(&[Cell]) -> bool,
 ) -> (bool, bool) {
+    scan_regex_lines(terminal, rows, &cancelled, |text, cells| {
+        for found in pattern.find_iter(text) {
+            if cancelled() {
+                break;
+            }
+            if !found.is_empty() && !emit(regex_cells(cells, found)) {
+                return false;
+            }
+        }
+        true
+    })
+}
+
+// Regex and capture boundaries can split a grapheme. Use the full terminal
+// cell on either side, including its wide columns.
+fn regex_cells<'a>(cells: &'a [Cell], found: regex::Match<'_>) -> &'a [Cell] {
+    let first = cells.partition_point(|c| c.end <= found.start());
+    let end = cells.partition_point(|c| c.start < found.end());
+    &cells[first..end]
+}
+
+fn scan_regex_lines(
+    terminal: &Terminal,
+    rows: std::ops::Range<usize>,
+    cancelled: &impl Fn() -> bool,
+    visit: impl FnMut(&str, &[Cell]) -> bool,
+) -> (bool, bool) {
     let screen = terminal.screen();
-    let mut text = String::new();
-    let mut cells = Vec::new();
-    let mut skip_line = false;
-    let mut incomplete = false;
-    for (row, line) in screen
+    let lines = screen
         .physical_lines()
         .enumerate()
         .take(rows.end)
         .skip(rows.start)
-    {
+        .map(|(i, line)| {
+            (
+                screen.phys_to_stable_row_index(i),
+                line,
+                i + 1 < screen.scrollback_rows(),
+            )
+        });
+    scan_regex_rows(lines, cancelled, visit)
+}
+
+fn scan_regex_rows<'a>(
+    lines: impl Iterator<Item = (isize, &'a wezterm_term::Line, bool)>,
+    cancelled: &impl Fn() -> bool,
+    mut visit: impl FnMut(&str, &[Cell]) -> bool,
+) -> (bool, bool) {
+    let mut text = String::new();
+    let mut cells = Vec::new();
+    let mut skip_line = false;
+    let mut incomplete = false;
+    for (stable, line, has_next) in lines {
         if cancelled() {
             break;
         }
         if !skip_line {
-            let stable = screen.phys_to_stable_row_index(row);
             for cell in line.visible_cells() {
                 let value = visible_text(&cell);
                 if value.is_empty() {
@@ -505,25 +573,11 @@ fn scan_regex(
                 });
             }
         }
-        if line.last_cell_was_wrapped() && row + 1 < screen.scrollback_rows() {
+        if line.last_cell_was_wrapped() && has_next {
             continue;
         }
-        if !skip_line {
-            for found in pattern.find_iter(&text) {
-                if cancelled() {
-                    return (false, incomplete);
-                }
-                if found.is_empty() {
-                    continue;
-                }
-                // The regexp can start or end inside a grapheme. Include the
-                // full terminal cell on either side, including its wide columns.
-                let first = cells.partition_point(|c| c.end <= found.start());
-                let end = cells.partition_point(|c| c.start < found.end());
-                if !emit(&cells[first..end]) {
-                    return (true, incomplete);
-                }
-            }
+        if !skip_line && !visit(&text, &cells) {
+            return (true, incomplete);
         }
         skip_line = false;
         text.clear();

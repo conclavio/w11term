@@ -152,6 +152,7 @@ impl Page {
             search: Some(SavedSearch {
                 regex: query.regex,
                 match_case: query.match_case,
+                whole_word: query.whole_word,
                 timestamps: request.timestamps,
                 from: request.window.from.map(local_time),
                 before: request.window.before.map(local_time),

@@ -803,6 +803,63 @@ fn correlates_a_continued_timeline_entry_across_all_sources() {
 }
 
 #[test]
+fn whole_word_comparison_filters_counts_order_and_check_limits_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    write_snapshot(&path.join("old"), "", "ready\n");
+    write_snapshot(
+        &path.join("new"),
+        "",
+        "already\nready\nready_count\nready雪\n",
+    );
+    let filter = [
+        "old",
+        "new",
+        "--filter",
+        "read|ready",
+        "--regex",
+        "--whole-word",
+    ];
+    let default = report(run(path, &["old", "new", "--filter", "ready"]));
+    assert_eq!(default["rows"].as_array().unwrap().len(), 3);
+    assert!(
+        default["metadata"]["view"]["filter"]
+            .get("whole_word")
+            .is_none()
+    );
+    let compared = report(run(path, &filter));
+    assert_eq!(compared["rows"], json!([]));
+    let options = &compared["metadata"]["view"]["filter"];
+    assert_eq!(options["whole_word"], true);
+    assert_eq!(options["regex"], true);
+    let order = report(run(
+        path,
+        &[filter.as_slice(), &["--first-difference"]].concat(),
+    ));
+    assert_eq!(order["equal"], true);
+    assert_eq!(order["matched_pairs"], 1);
+    assert_eq!(&order["filter"], options);
+    let limits = ["--max-new", "0", "--require-same-order"];
+    let verdict = check(path, &[filter.as_slice(), &limits].concat(), 0);
+    assert_eq!(verdict["matched_changes"], 0);
+    assert_eq!(&verdict["filter"], options);
+    let failed = check(path, &[&filter[..5], &limits].concat(), 2);
+    assert_eq!(failed["matched_changes"], 3);
+    for extra in [
+        &["--whole-word"][..],
+        &["--filter", "x", "--whole-word", "--whole-word"],
+    ] {
+        let args = [&["old", "new"][..], extra].concat();
+        assert!(!run(path, &args).status.success());
+        assert!(
+            !run_verb(path, "check-ssh-logs", &[args.as_slice(), &limits].concat())
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
 fn first_difference_detects_reordered_duplicates_with_unchanged_counts() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
@@ -1580,6 +1637,14 @@ fn saved_log_search_rejects_invalid_input_before_reporting_results() {
             "case-sensitive",
         ),
         (
+            &["snap.txt", "--exact-message", "--whole-word", "log"],
+            "case-sensitive",
+        ),
+        (
+            &["snap.txt", "--whole-word", "--whole-word", "log"],
+            "only once",
+        ),
+        (
             &["snap.txt", "--group-regex", "x", "log"],
             "require --exact-message",
         ),
@@ -2312,6 +2377,74 @@ fn saves_a_reopenable_partial_timeline_without_replacing_an_existing_report() {
             .to_string()
             .contains("source index")
     );
+}
+
+#[test]
+fn whole_word_log_search_retains_boundaries_across_resumed_timeline_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    write_snapshot(
+        &path.join("app.txt"),
+        "",
+        concat!(
+            "2026-11-01T08:30:00Z errors\n",
+            "2026-11-01T08:31:00Z ERROR: first\n",
+            "2026-11-01T08:32:00Z error_count\n",
+            "2026-11-01T08:33:00Z 雪error\n",
+            "2026-11-01T08:34:00Z (error)\n",
+        ),
+    );
+    let search = |flags: &[&str]| report(run_verb(path, "search-ssh-log", flags));
+    assert_eq!(search(&["app.txt", "error"])["result"]["match_count"], 5);
+    let matches = search(&["app.txt", "--whole-word", "error"]);
+    assert_eq!(matches["result"]["match_count"], 2);
+    assert_eq!(matches["result"]["matches"][0]["line"], 2);
+    assert_eq!(matches["result"]["matches"][1]["line"], 5);
+
+    report(run_verb(
+        path,
+        "search-ssh-logs",
+        &[
+            "app.txt",
+            "--whole-word",
+            "--regex",
+            "--timeline",
+            "--limit",
+            "1",
+            "--output-file",
+            "search.w11timeline",
+            "err|error",
+        ],
+    ));
+    let resume = || {
+        report(run_verb(
+            path,
+            "resume-ssh-log-timeline",
+            &["search.w11timeline"],
+        ))
+    };
+    let next = resume();
+    assert_eq!(next["result"]["timeline"][0]["line"], 5);
+    assert_eq!(next["result"]["timeline"].as_array().unwrap().len(), 1);
+    let md = run_verb(
+        path,
+        "export-ssh-log-timeline-markdown",
+        &["search.w11timeline"],
+    );
+    assert!(md.status.success());
+    assert!(
+        String::from_utf8(md.stdout)
+            .unwrap()
+            .contains("· whole word")
+    );
+
+    // Reports produced before this option existed continue to use substring matching.
+    let file = path.join("search.w11timeline");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let options = saved["result"]["search"].as_object_mut().unwrap();
+    assert_eq!(options.remove("whole_word"), Some(json!(true)));
+    fs::write(file, serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert_eq!(resume()["result"]["timeline"][0]["line"], 3);
 }
 
 #[test]

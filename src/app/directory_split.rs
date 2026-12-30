@@ -95,7 +95,7 @@ impl DirectorySource {
 }
 
 impl Directory {
-    fn into_local_shell(self, shell: &LocalOptions) -> Option<LocalOptions> {
+    pub(super) fn into_local_shell(self, shell: &LocalOptions) -> Option<LocalOptions> {
         match self {
             Directory::Local(cwd) => Some(LocalOptions {
                 cwd: Some(cwd),

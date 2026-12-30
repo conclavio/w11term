@@ -27,7 +27,7 @@ const WATCH_VERB: &str = "watch-live-ssh-group-health";
 pub(crate) const HELP: &str = concat!(
     "w11term-cli [--pid PID] check-live-ssh-group-health --window ID --tab ID ",
     "(--retained-setup | --setup FILE | --baseline FILE [--policy PATH | LIMITS]) [--timeout SECONDS] [--output-file PATH]\n",
-    "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
+    "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N, --max-root-space-drop-mib N, --max-root-inode-drop N.\n",
     "A rollout setup requires matching checked, shown SSH addresses. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
 );
 pub(crate) use watch::HELP as WATCH_HELP;

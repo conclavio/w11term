@@ -1,15 +1,9 @@
 //! Recent scrollback searches belong to one live pane and never go to disk.
 use super::Find;
 use std::collections::VecDeque;
-use w11term::search::{SearchOptions, SearchSnapshot};
+use w11term::search::{SearchSnapshot, saved::Query as Entry};
 
 const LIMIT: usize = 16;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Entry {
-    query: String,
-    options: SearchOptions,
-}
 
 #[derive(Default)]
 pub(super) struct History {
@@ -26,7 +20,7 @@ impl History {
 }
 
 impl Find {
-    fn entry(&self) -> Entry {
+    pub(super) fn entry(&self) -> Entry {
         Entry {
             query: self.query.clone(),
             options: self.options(),
@@ -83,13 +77,17 @@ impl Find {
                 self.history.recent[index - 1].clone()
             }
         };
+        self.restore_entry(entry);
+        true
+    }
+
+    pub(super) fn restore_entry(&mut self, entry: Entry) {
         self.query = entry.query;
         self.sensitive = entry.options.sensitive;
         self.regex = entry.options.regex;
         self.whole_word = entry.options.whole_word;
         // Invalidate any delayed edit or selection from the previous query.
         self.epoch += 1;
-        true
     }
 }
 

@@ -7,6 +7,9 @@ pub(super) fn add_to(report: &mut Value, watches: PaneWatches) {
     let automatic = watches.automatic;
     if automatic != AutomaticAlerts::default() {
         let rules = &mut report["notifications"]["automatic"];
+        if let Some(interval) = automatic.matching_line {
+            rules["matching_line_seconds"] = interval.seconds().into();
+        }
         if automatic.failed_commands {
             rules["failed_commands"] = true.into();
         }
@@ -56,6 +59,7 @@ mod tests {
                 matching_line: true,
                 command: true,
                 automatic: AutomaticAlerts {
+                    matching_line: None,
                     failed_commands: true,
                     long_commands: Some(95.try_into().unwrap()),
                     ssh_disconnects: true,
@@ -68,6 +72,18 @@ mod tests {
                 "automatic":{"failed_commands":true,"long_command_seconds":95,"ssh_disconnects":true},
                 "one_shot":{"command_finish":true,"matching_line":true,"output":"quiet","quiet_seconds":60}
             }})
+        );
+    }
+
+    #[test]
+    fn repeated_line_watches_report_only_the_interval() {
+        let mut report = json!({});
+        let mut watches = PaneWatches::default();
+        watches.automatic.matching_line = Some(crate::events::MatchInterval::Minute);
+        add_to(&mut report, watches);
+        assert_eq!(
+            report,
+            json!({"notifications":{"automatic":{"matching_line_seconds":60}}})
         );
     }
 

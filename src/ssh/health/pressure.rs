@@ -1,5 +1,51 @@
 use std::time::Duration;
 
+/// The five system-wide series, in Health history column order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PressureSeries {
+    CpuSome,
+    MemorySome,
+    MemoryFull,
+    IoSome,
+    IoFull,
+}
+
+impl PressureSeries {
+    pub const ALL: [Self; 5] = [
+        Self::CpuSome,
+        Self::MemorySome,
+        Self::MemoryFull,
+        Self::IoSome,
+        Self::IoFull,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::CpuSome => "CPU some",
+            Self::MemorySome => "Memory some",
+            Self::MemoryFull => "Memory full",
+            Self::IoSome => "I/O some",
+            Self::IoFull => "I/O full",
+        }
+    }
+
+    pub fn readings(self, pressure: &PressureStalls) -> Option<[f64; 3]> {
+        match self {
+            Self::CpuSome => pressure.cpu_some,
+            Self::MemorySome => pressure.memory.some,
+            Self::MemoryFull => pressure.memory.full,
+            Self::IoSome => pressure.io.some,
+            Self::IoFull => pressure.io.full,
+        }
+    }
+
+    pub fn ten_second_basis_points(self, pressure: &PressureStalls) -> Option<u16> {
+        self.readings(pressure)
+            .map(|[short, ..]| (short * 100.0).round() as u16)
+    }
+}
+
 /// System-wide pressure stall averages reported by Linux. Each set contains
 /// percentages for the 10-, 60-, and 300-second windows, in that order.
 #[derive(Debug, Default, PartialEq)]

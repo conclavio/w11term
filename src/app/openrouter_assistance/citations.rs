@@ -207,7 +207,7 @@ impl PageState {
         };
         let interval_log = self.linked_interval_log(app);
         let mut original = View::empty();
-        if self.task == Some(Task::LogEntry) || interval_log {
+        if self.task == Some(Task::LogEntry) || interval_log || self.linked_comparison_log(app) {
             for citation in self.log_citations(id, app) {
                 add(
                     format!("log line {}", citation.number),
@@ -338,6 +338,8 @@ impl PageState {
         let title = format!("Cited evidence · {}", buttons.len());
         let hint = if interval_log {
             "Inspect the original log locally, including any text removed before sending. Choose Back to interval to see chart citations."
+        } else if self.linked_comparison_log(app) {
+            "Inspect the cited log entry locally. The original can include text removed before sending."
         } else if self.task == Some(Task::LogComparison) {
             "Open the original local log, including any redacted text. Before and After use the order in the reviewed request."
         } else if self.task == Some(Task::LogTimeline) {

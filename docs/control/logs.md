@@ -4,6 +4,7 @@
 
 - [Capture SSH log snapshots](#capture-ssh-log-snapshots)
 - [Wait for a new SSH log line](#wait-for-a-new-ssh-log-line)
+- [Wait for a new Docker event](#wait-for-a-new-docker-event)
 - [Search a saved SSH log](#search-a-saved-ssh-log)
 - [Find gaps between matching entries](#find-gaps-between-matching-entries)
 - [Exchange saved SSH log bookmarks](#exchange-saved-ssh-log-bookmarks)
@@ -52,7 +53,7 @@ The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connecti
 
 ## Wait for a new SSH log line
 
-`w11term-cli wait-for-ssh-log --pane ID [--connection-generation N] [--journal | --kernel | --service UNIT | --timer UNIT | --container FULL_ID] [--severity LEVEL] [--invocation ID] [--regex] [--match-case] [--original-timestamps] [--timeout SECONDS] [--output-file PATH] [--] PATTERN`
+`w11term-cli wait-for-ssh-log --pane ID [--connection-generation N] [--journal | --kernel | --service UNIT | --timer UNIT | --container FULL_ID] [--severity LEVEL] [--invocation ID] [--regex] [--match-case] [--whole-word] [--original-timestamps] [--timeout SECONDS] [--output-file PATH] [--] PATTERN`
 
 Use this for a new event on an already connected SSH pane. The request opens a separate tool channel with zero initial history. It never types into the terminal. Use `ssh-health-log` to check for an event that may already have happened. A wait can only observe events after the remote follow command starts.
 
@@ -67,11 +68,40 @@ With `--output-file`, the snapshot ends at the first matching entry, even when m
 
 The default source is the system journal. Journal sources accept the severity levels used by `ssh-health-log`. Only a service accepts an invocation ID. Boot IDs, completed commands and historical time ranges are excluded. For a container use its full ID. Timestamped Docker standard error counts as log output. The pattern stays on Windows. Search uses Windows local timestamps and case-insensitive literal matching by default. It skips entries shortened at the 16 KiB live line limit.
 
-The pipe verb is `wait-for-ssh-log`. Supply `pane`, `source` (as in `ssh-health-log`) and `pattern`. Optional fields are `connection_generation`, `regex`, `match_case`, `original_timestamps` and `timeout_seconds` (1–3600, default 30). The reply includes the pane, connection generation, source, timestamp preference, first matching `line`, one-based `line_number` since this wait started and zero-based `match_start_byte` in that UTF-8 line. Timeout, stream failure and a changed connection return an error.
+Add `--whole-word` to wait for a distinct value. For example, `--whole-word 'job 12'` accepts `job 12:` and skips `job 123`. You can combine it with `--regex` and `--match-case`.
+
+The pipe verb is `wait-for-ssh-log`. Supply `pane`, `source` (as in `ssh-health-log`) and `pattern`. Optional fields are `connection_generation`, `regex`, `match_case`, `whole_word`, `original_timestamps` and `timeout_seconds` (1–3600, default 30). The reply includes the pane, connection generation, source, timestamp preference, first matching `line`, one-based `line_number` since this wait started and zero-based `match_start_byte` in that UTF-8 line. Timeout, stream failure and a changed connection return an error.
+
+## Wait for a new Docker event
+
+`w11term-cli wait-for-docker-event --pane ID [--connection-generation N] [--filter QUERY] [--timeout SECONDS]`
+
+Wait on a separate SSH channel for the first new Docker event. This leaves the pane and any open activity view alone. Docker starts a fresh stream without replaying retained entries. The [Docker and Compose activity filters](../guide/docker.md#container-details-and-activity) run locally. Omit the filter to accept the first event. A timeout or a closed connection ends the wait with an error.
+
+```powershell
+$reply = w11term-cli wait-for-docker-event --pane 4 --filter 'service:web action:die exit:nonzero' --timeout 120 | ConvertFrom-Json
+if ($reply.ok) {
+    $hit = $reply.result
+    $hit.event
+    if ($hit.event.time -and $hit.event.container_id) {
+        $time = $hit.event.time
+        if ($time -is [datetime]) { $time = $time.ToUniversalTime().ToString('o') }
+        $path = Join-Path $PWD ("web-" + [guid]::NewGuid().ToString('N') + ".txt")
+        w11term-cli ssh-health-log --pane $hit.pane --connection-generation $hit.connection_generation `
+            --container $hit.event.container_id --around $time --output-file $path
+    }
+}
+```
+
+The pipe verb is `wait-for-docker-event`. Supply `pane` and optionally `connection_generation`, `filter` (up to 4096 UTF-8 bytes) and `timeout_seconds` (1–3600, default 30). The result contains the pane, connection generation and an `event` object with `kind`, `action`, `id`, `name`, `scope`, `compose_project`, `compose_service`, `time` (UTC RFC 3339), `exit_code`, `signal` and `container_id`. Unavailable fields are null. Only container events with a full ID and an action other than destroy supply a log target in `container_id`. The container may have been removed since the event.
+
+If Docker cannot start, the wait reports the remote exit status and guidance for a missing CLI, denied access or an unreachable daemon. Check that the SSH account can run `docker` from a non-interactive session. The interactive shell stays open, so you can retry on the same connection.
 
 ## Search a saved SSH log
 
-`w11term-cli search-ssh-log FILE [--side before|after] [--exact-message [--group-regex PATTERN | --clear-grouping]] [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--after-line N] [--limit N] [--context N] [--] TEXT` reads one saved SSH log offline, including Compose snapshots and snapshots from the SFTP full-log viewer. It searches the same text as the viewer, using case-insensitive literal matching and the Windows client's local time zone by default. Use `--original-timestamps` to search the timestamps as saved in the file. Use `--` before search text that starts with `--`.
+`w11term-cli search-ssh-log FILE [--side before|after] [--exact-message [--group-regex PATTERN | --clear-grouping]] [--regex] [--match-case] [--whole-word] [--original-timestamps] [--from TIME] [--before TIME] [--after-line N] [--limit N] [--context N] [--] TEXT` reads one saved SSH log offline, including Compose snapshots and snapshots from the SFTP full-log viewer. It searches the same text as the viewer, using case-insensitive literal matching and the Windows client's local time zone by default. Use `--original-timestamps` to search the timestamps as saved in the file. Use `--` before search text that starts with `--`.
+
+Use `--whole-word` for the same boundaries as terminal Find. `error` matches `(error)` and skips `errors`, `error_count` and `雪error`. This works with regexes, archived logs, gap rankings and multi-file searches. `--exact-message` already compares the entire message and cannot be combined with `--whole-word`.
 
 For a saved comparison, run `w11term-cli search-ssh-log pair.w11log --side after --context 3 'request failed'`. Choose `before` or `after` in the order stored in the archive. This works even if both snapshots have the same filename or the originals are unavailable. The result adds `archive.side`, `archive.file_name` and `archive.grouping_regex`. Searches use the selected snapshot’s original entries. Neither matching nor context crosses into the other snapshot or an attached watch. Use the same side when resuming with `--after-line`.
 
@@ -94,7 +124,7 @@ $key = $pair.rows[0].message
 w11term-cli search-ssh-log pair.w11log --side after --exact-message --context 2 -- $key
 ```
 
-For a standalone snapshot or to override the saved rule, add `--group-regex PATTERN`. Use `--clear-grouping` to ignore a saved rule. The response records the applied rule in `exact_message.grouping_regex`, or `null` when grouping is off. Omit `--regex` and `--match-case` in this mode. `--original-timestamps` controls how returned lines look and leaves message matching unchanged.
+For a standalone snapshot or to override the saved rule, add `--group-regex PATTERN`. Use `--clear-grouping` to ignore a saved rule. The response records the applied rule in `exact_message.grouping_regex`, or `null` when grouping is off. Omit `--regex`, `--match-case` and `--whole-word` in this mode. `--original-timestamps` controls how returned lines look and leaves message matching unchanged.
 
 ```powershell
 $search = w11term-cli search-ssh-log journal.txt --regex 'request .* failed' | ConvertFrom-Json
@@ -168,7 +198,7 @@ Choose **Open original log line** to see the entry in context. Opening or relink
 
 ## Search several saved SSH logs
 
-`w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--limit N] [--context N] [--timeline [--after-entry TOKEN] [--output-file PATH]] [--] TEXT` applies a single search to up to 32 saved logs offline. List the snapshot paths before the search options. In file order, the match limit and context apply separately to each capture.
+`w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--whole-word] [--original-timestamps] [--from TIME] [--before TIME] [--limit N] [--context N] [--timeline [--after-entry TOKEN] [--output-file PATH]] [--] TEXT` applies a single search to up to 32 saved logs offline. List the snapshot paths before the search options. In file order, the match limit and context apply separately to each capture.
 
 ```powershell
 $search = w11term-cli search-ssh-logs 'web journal.txt' 'app-log.txt' --from '2026-11-01 03:15' --before '2026-11-01 03:45' --regex --limit 5 --context 2 'request .* failed' | ConvertFrom-Json
@@ -192,7 +222,7 @@ Add `--output-file incident.w11timeline` to save the current timeline page and i
 
 Open the report with `w11term --open-health-log-timeline incident.w11timeline`, **Open saved diagnostic…**, or the control command `open-diagnostic --kind health-log-timeline --file incident.w11timeline`. You can inspect the saved context without the original snapshots. **Open original log line** uses the recorded source path and line number.
 Reports with stored search options offer **Continue SSH log search** when more hits remain. Continuation uses the
-original source order, query, match options, time bounds, and context size. It verifies the last saved line's
+original source order, query, match options (including whole words), time bounds, and context size. It verifies the last saved line's
 position and timestamp in the original snapshot before returning later hits. In **Timeline sources**, use
 **Locate…** to select a moved snapshot. w11term checks its SSH source, retained coverage, and the report's
 saved entries for that file. **Export → Save relinked copy…** saves the updated locations in a separate report.
@@ -286,7 +316,7 @@ Use `w11term-cli compare-ssh-logs before.txt after.txt --first-difference` or `w
 
 The JSON report gives `matched_pairs` and `equal`. Each of `before` and `after` includes the source filename, dropped line count, original `previous_line` of the last matched pair if any, and the first mismatched `entry` with its original `line`, saved `text` and normalized `message`. A null entry means that side ran out of matching lines. Both are null for equal sequences. The result covers retained lines only. A line over 64 KiB encountered during the scan fails the comparison.
 
-Use `--filter TEXT` with optional `--regex` and `--match-case` to select messages independently in each log. The report records the filter and `grouping_regex`. You can override grouping with `--group-regex PATTERN`, clear saved grouping with `--clear-grouping`, reverse the roles with `--swap`, or save the JSON with `--output-file PATH`. Archive members keep their stored `archive_side` even when swapped. Use that side and the original line when opening the source.
+Use `--filter TEXT` with optional `--regex`, `--match-case` and `--whole-word` to select messages independently in each log. The report records the filter and `grouping_regex`. You can override grouping with `--group-regex PATTERN`, clear saved grouping with `--clear-grouping`, reverse the roles with `--swap`, or save the JSON with `--output-file PATH`. Archive members keep their stored `archive_side` even when swapped. Use that side and the original line when opening the source.
 
 ```powershell
 $file = 'incident.w11log'
@@ -318,11 +348,13 @@ Generate the same report without a running window using `w11term-cli compare-ssh
 w11term-cli compare-ssh-logs before.txt after.txt --filter 'request .* failed' --regex --category all --sort change --output-file report.json
 ```
 
-Use `--category all|new|missing|frequency|timing`, `--sort message|change|last`, and `--filter TEXT` with optional `--regex` and `--match-case` to select rows. A saved bundle supplies its grouping rule. `--group-regex PATTERN` applies a rule to either input form, and `--clear-grouping` clears an archive's rule. `--swap` exchanges Before and After before applying the category and reporting signed deltas.
+Use `--category all|new|missing|frequency|timing`, `--sort message|change|last`, and `--filter TEXT` with optional `--regex`, `--match-case` and `--whole-word` to select rows. A saved bundle supplies its grouping rule. `--group-regex PATTERN` applies a rule to either input form, and `--clear-grouping` clears an archive's rule. `--swap` exchanges Before and After before applying the category and reporting signed deltas.
 
 Use `--sort last` to list changes from the bottom of the After file up. Messages absent from After follow in reverse order of their last Before line. Swapping the inputs reverses their roles. This order uses original line numbers even for grouped messages and ignores timestamps. The JSON view reports `order` as `last_occurrence`.
 
 Select **JSON report** when exporting all changes or current results from the log comparison. The report has `kind` equal to `w11term-ssh-log-comparison` and an integer `version` of `1`. Its `metadata` contains the Before and After source names and capture coverage, totals for the comparison, the applied grouping regex if present, and the export scope, sort order, and filter.
+
+Use `--filter 'job 2' --whole-word` to skip values such as `job 20`. Matching applies to the message after timestamp removal and any grouping. The same filter works with `--first-difference` and `check-ssh-logs`. The filter object includes `"whole_word": true` when enabled.
 
 Each entry in `rows` contains `category`, `message`, numeric `before_count` and `after_count`, and a signed numeric `delta` equal to After minus Before. `before_line` and `after_line` give the first original line numbers. `before_last_line` and `after_last_line` give the final occurrence in each snapshot, in file order. Both numbers on a side are the same for a single match and `null` for no match. Grouped rows use the first and last entries that matched the group. Count-change category values are `new`, `missing`, and `frequency`. Time range endpoints use ISO 8601 timestamps with the viewing machine’s Windows offsets. **Export current results** includes every matching page in the displayed order.
 

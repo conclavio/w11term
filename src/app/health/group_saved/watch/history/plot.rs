@@ -29,17 +29,26 @@ pub enum Metric {
     Cpu,
     Ram,
     Load,
+    RootDrop,
+    InodeDrop,
 }
 
 impl Metric {
-    pub(in crate::app::health::group_saved) const ALL: [Self; 3] =
-        [Self::Cpu, Self::Ram, Self::Load];
+    pub(in crate::app::health::group_saved) const ALL: [Self; 5] = [
+        Self::Cpu,
+        Self::Ram,
+        Self::Load,
+        Self::RootDrop,
+        Self::InodeDrop,
+    ];
 
     pub(in crate::app::health::group_saved) fn label(self) -> &'static str {
         match self {
             Self::Cpu => "CPU",
             Self::Ram => "RAM used",
             Self::Load => "1 min load",
+            Self::RootDrop => "Root (/) space drop",
+            Self::InodeDrop => "Root (/) inode drop",
         }
     }
 
@@ -48,6 +57,8 @@ impl Metric {
             Self::Cpu => 0,
             Self::Ram => 1,
             Self::Load => 2,
+            Self::RootDrop => 3,
+            Self::InodeDrop => 4,
         }
     }
 
@@ -55,6 +66,9 @@ impl Metric {
         self,
         sample: HostDeltas,
     ) -> Option<String> {
+        if matches!(self, Self::InodeDrop) {
+            return sample.root_free_inodes.map(|delta| inode_count(-delta));
+        }
         self.value(sample).map(|value| self.format(value))
     }
 
@@ -63,6 +77,9 @@ impl Metric {
             Self::Cpu => sample.cpu_percent_points.map(f64::from),
             Self::Ram => Some(sample.memory_used_bytes as f64),
             Self::Load => Some(sample.load_one_minute),
+            // Positive bars consume space. A negative drop means the host freed space.
+            Self::RootDrop => sample.root_available_bytes.map(|delta| -delta as f64),
+            Self::InodeDrop => sample.root_free_inodes.map(|delta| (-delta) as f64),
         }
         .filter(|value| value.is_finite())
     }
@@ -76,17 +93,23 @@ impl Metric {
             Self::Load => limits
                 .load_increase_thousandths
                 .map(|value| value as f64 / 1000.0),
+            Self::RootDrop => limits.root_available_drop_bytes.map(|bytes| bytes as f64),
+            Self::InodeDrop => limits.root_free_drop_inodes.map(|count| count as f64),
         }
     }
 
     fn format(self, value: f64) -> String {
         match self {
             Self::Cpu => format!("{value:+.2} pp"),
-            Self::Ram => {
+            Self::Ram | Self::RootDrop => {
                 let sign = if value < 0.0 { "−" } else { "+" };
                 format!("{sign}{}", bytes(value.abs() as u64))
             }
             Self::Load => format!("{value:+.3}"),
+            // The overview uses floating point for the shared chart scale.
+            // Keep the exact integer in the selected round and policy caption.
+            Self::InodeDrop if value.abs() >= (1_u64 << 53) as f64 => format!("≈{value:+.6e}"),
+            Self::InodeDrop => inode_count(value as i128),
         }
     }
 
@@ -124,7 +147,7 @@ impl Metric {
         Self::preferred(available, limited)
     }
 
-    fn preferred(available: [bool; 3], limited: [bool; 3]) -> Self {
+    fn preferred(available: [bool; Self::ALL.len()], limited: [bool; Self::ALL.len()]) -> Self {
         Self::ALL
             .into_iter()
             .find(|metric| available[metric.index()] && limited[metric.index()])
@@ -136,6 +159,11 @@ impl Metric {
             .or_else(|| Self::ALL.into_iter().find(|metric| limited[metric.index()]))
             .unwrap_or(Self::Cpu)
     }
+}
+
+fn inode_count(value: i128) -> String {
+    let sign = if value < 0 { "−" } else { "+" };
+    format!("{sign}{}", value.unsigned_abs())
 }
 
 struct Scale {
@@ -192,13 +220,13 @@ pub(super) fn view(history: &HostHistory<'_>, metric: Metric) -> View {
     let Some((min, max)) = range(points.iter().copied().flatten()) else {
         return StackPanel::new().spacing(4.0).children((
             caption("No readings in the recorded rounds"),
-            caption(&limit_caption(limit, metric)),
+            caption(&limit_caption(history.limits, metric)),
         ));
     };
     StackPanel::new().spacing(4.0).max_width(560.0)
         .horizontal_alignment(HorizontalAlignment::Left)
         .children((
-            draw(metric, &points, limit, &Scale::new(min, max, limit), Axis::Rounds {
+            draw(metric, &points, history.limits, &Scale::new(min, max, limit), Axis::Rounds {
                 columns: points.len(),
                 selected: None,
             }, ""),
@@ -223,13 +251,16 @@ pub(in crate::app::health::group_saved) fn compare(
             .iter()
             .map(|sample| metric.value((*sample)?))
             .collect();
-        (points, metric.limit(limits))
+        (points, limits)
     });
     let columns = before.0.len().max(after.0.len());
     let (min, max) = range(before.0.iter().chain(&after.0).copied().flatten()).unwrap_or_default();
-    let upper_limit = before.1.into_iter().chain(after.1).reduce(f64::max);
+    let upper_limit = [before.1, after.1]
+        .into_iter()
+        .filter_map(|limits| metric.limit(limits))
+        .reduce(f64::max);
     let scale = Scale::new(min, max, upper_limit);
-    [("Before ", before, 0), ("After ", after, 1)].map(|(label, (points, limit), side)| {
+    [("Before ", before, 0), ("After ", after, 1)].map(|(label, (points, limits), side)| {
         let axis = elapsed.map_or(
             Axis::Rounds {
                 columns,
@@ -237,7 +268,7 @@ pub(in crate::app::health::group_saved) fn compare(
             },
             |axes| Axis::Elapsed(axes[side]),
         );
-        draw(metric, &points, limit, &scale, axis, label)
+        draw(metric, &points, limits, &scale, axis, label)
     })
 }
 
@@ -249,8 +280,13 @@ fn range(values: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
     })
 }
 
-fn limit_caption(limit: Option<f64>, metric: Metric) -> String {
-    limit.map_or_else(
+fn limit_caption(limits: Limits, metric: Metric) -> String {
+    if let Metric::InodeDrop = metric
+        && let Some(count) = limits.root_free_drop_inodes
+    {
+        return format!("Policy limit · +{count}");
+    }
+    metric.limit(limits).map_or_else(
         || "No policy limit for this metric".into(),
         |value| format!("Policy limit · {}", metric.format(value)),
     )
@@ -259,13 +295,13 @@ fn limit_caption(limit: Option<f64>, metric: Metric) -> String {
 fn draw(
     metric: Metric,
     points: &[Option<f64>],
-    limit: Option<f64>,
+    limits: Limits,
     scale: &Scale,
     axis: Axis<'_>,
     prefix: &str,
 ) -> View {
     let baseline = scale.y(0.0);
-    let limit_line = limit.map_or_else(View::empty, |value| {
+    let limit_line = metric.limit(limits).map_or_else(View::empty, |value| {
         mark(scale.y(value) - 0.5, 1.0, Color::rgb(254, 192, 106)).into()
     });
     let (bars, axis_name) = match axis {
@@ -301,7 +337,7 @@ fn draw(
     StackPanel::new().spacing(4.0).children((
         caption(&coverage),
         plot,
-        caption(&limit_caption(limit, metric)),
+        caption(&limit_caption(limits, metric)),
     ))
 }
 
@@ -406,15 +442,66 @@ mod tests {
     }
 
     #[test]
+    fn inode_watch_uses_count_limits_keeps_gaps_and_distinguishes_recovery() {
+        let mut point = HostDeltas {
+            cpu_percent_points: None,
+            memory_used_bytes: 0,
+            root_available_bytes: None,
+            root_free_inodes: None,
+            load_one_minute: 0.0,
+        };
+        let limits = Limits {
+            root_free_drop_inodes: Some(u64::MAX),
+            ..Limits::default()
+        };
+        let metric = Metric::InodeDrop;
+        assert_eq!(metric.value(point), None);
+        assert_eq!(
+            limit_caption(limits, metric),
+            "Policy limit · +18446744073709551615"
+        );
+        point.root_free_inodes = Some(-9007199254740993);
+        assert_eq!(metric.review_value(point).unwrap(), "+9007199254740993");
+        point.root_free_inodes = Some(2);
+        assert_eq!(metric.review_value(point).unwrap(), "−2");
+        assert!(matches!(
+            Metric::initial_pair([(&[Some(point)], limits), (&[None], limits)]),
+            Metric::InodeDrop
+        ));
+    }
+
+    #[test]
     fn zero_has_a_visible_mark_and_missing_cpu_stays_unmeasured() {
         let scale = Scale::new(0.0, 0.0, Some(0.0));
         assert_eq!(scale.bar(0.0), (HEIGHT / 2.0 - MARK / 2.0, MARK));
         let sample = HostDeltas {
             cpu_percent_points: None,
             memory_used_bytes: 0,
+            root_available_bytes: None,
+            root_free_inodes: None,
             load_one_minute: 0.0,
         };
         assert_eq!(Metric::Cpu.value(sample), None);
         assert_eq!(Metric::Ram.value(sample), Some(0.0));
+        assert_eq!(Metric::RootDrop.value(sample), None);
+        let loss = HostDeltas {
+            root_available_bytes: Some(-2048),
+            ..sample
+        };
+        let gain = HostDeltas {
+            root_available_bytes: Some(1024),
+            ..sample
+        };
+        assert_eq!(Metric::RootDrop.review_value(loss).unwrap(), "+2.0 KiB");
+        assert_eq!(Metric::RootDrop.review_value(gain).unwrap(), "−1.0 KiB");
+        let limits = Limits {
+            root_available_drop_bytes: Some(2048),
+            ..Limits::default()
+        };
+        assert_eq!(Metric::RootDrop.limit(limits), Some(2048.0));
+        assert!(matches!(
+            Metric::initial_pair([(&[Some(loss)], limits), (&[Some(gain)], limits)]),
+            Metric::RootDrop
+        ));
     }
 }

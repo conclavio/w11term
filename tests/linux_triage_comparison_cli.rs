@@ -736,8 +736,12 @@ fn triage_batch_selected_report_pair_exports_and_reopens_without_its_inputs() {
     assert_eq!(text.stdout, direct_text.stdout);
 
     let saved_name = "selected report pair.w11triage";
+    let settings = save_budget_settings(path, &["--max-cpu-busy-increase-pp", "31.99"]);
+    assert!(settings.status.success(), "{settings:?}");
+    fs::write(path.join("limits.json"), settings.stdout).unwrap();
     let export = [
         selected.as_slice(),
+        &["--settings-file", "limits.json"],
         &["--format", "bundle", "--output-file", saved_name],
     ]
     .concat();
@@ -750,6 +754,12 @@ fn triage_batch_selected_report_pair_exports_and_reopens_without_its_inputs() {
     for folder in ["batch before", "batch after"] {
         fs::rename(path.join(folder), path.join(format!("moved {folder}"))).unwrap();
     }
+    fs::remove_file(path.join("limits.json")).unwrap();
+    let verdict = cli(path)
+        .args(["check-linux-triage", saved_name])
+        .output()
+        .unwrap();
+    assert_eq!(verdict.status.code(), Some(2), "{verdict:?}");
     let reopened = cli(path)
         .args(["compare-linux-triage", saved_name])
         .output()
@@ -933,6 +943,195 @@ fn comparison_bundle_reopens_without_sources_and_keeps_the_saved_scope() {
     assert!(
         String::from_utf8_lossy(&rejected.stderr).contains("Validating the After triage report")
     );
+}
+
+#[test]
+fn triage_bundle_rechecks_embedded_limits_and_only_reexports_them_on_request() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    reports(path, fixture(true));
+    let flags = [
+        "--max-cpu-busy-increase-pp",
+        "31.99",
+        "--max-io-latency-increase-ms",
+        "sda=0.15",
+    ];
+    let expected = checked(path, &flags, 2);
+    let settings = save_budget_settings(path, &flags);
+    assert!(settings.status.success(), "{settings:?}");
+    let policy = "private settings.json";
+    fs::write(path.join(policy), &settings.stdout).unwrap();
+    let name = "pair.w11triage";
+    let saved = compare(
+        path,
+        &[
+            "--format",
+            "bundle",
+            "--settings-file",
+            policy,
+            "--scope",
+            "disks",
+            "--query",
+            "busy",
+            "--output-file",
+            name,
+        ],
+    );
+    assert!(saved.status.success(), "{saved:?}");
+    let bytes = fs::read(path.join(name)).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains(policy));
+    let mut contents: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(contents["version"], 1);
+    assert_eq!(
+        contents["budget_settings"],
+        serde_json::from_slice::<Value>(&settings.stdout).unwrap()
+    );
+    assert!(contents.get("verdict").is_none());
+    let override_flags = ["--max-cpu-busy-increase-pp", "32"];
+    let passing = checked(path, &override_flags, 0);
+    for input in [policy, "before report.json", "after report.json"] {
+        fs::remove_file(path.join(input)).unwrap();
+    }
+    let check = |args: &[&str], exit: i32| {
+        let output = cli(path)
+            .args(["check-linux-triage", name])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(exit), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    assert_eq!(check(&[], 2), expected);
+    assert_eq!(check(&override_flags, 0), passing);
+    let replacement = save_budget_settings(path, &override_flags);
+    assert!(replacement.status.success(), "{replacement:?}");
+    fs::write(path.join(policy), replacement.stdout).unwrap();
+    assert_eq!(check(&["--settings-file", policy], 0), passing);
+    assert_eq!(check(&[], 2), expected);
+
+    let export = |options: &[&str]| {
+        let output = cli(path)
+            .args(["compare-linux-triage", name, "--format", "bundle"])
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let plain = export(&[]);
+    assert!(plain.get("budget_settings").is_none());
+    assert_eq!(plain["filter"], contents["filter"]);
+    assert_eq!(
+        export(&["--settings-file", policy])["budget_settings"]["options"]["limits"],
+        json!([{"metric": "cpu_busy", "maximum": "32.00"}])
+    );
+
+    // Check the actual reports again, even when the bundle carries a verdict-like field.
+    contents["verdict"] = json!("passed");
+    contents["sources"][1]["report"]["target"]["host_key_fingerprint"] = json!("SHA256:rotated");
+    fs::write(path.join(name), contents.to_string()).unwrap();
+    assert_eq!(check(&[], 1)["limits"][0]["reason"], "different_endpoint");
+}
+
+#[test]
+fn triage_bundle_validates_embedded_settings_even_when_replaced_or_omitted_from_export() {
+    use w11term::triage_comparison::Comparison;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    reports(path, fixture(true));
+    let plain = compare(path, &["--format", "bundle"]);
+    assert!(plain.status.success(), "{plain:?}");
+    let mut contents: Value = serde_json::from_slice(&plain.stdout).unwrap();
+    assert!(contents.get("budget_settings").is_none());
+    let name = "untrusted.w11triage";
+    let file = path.join(name);
+    fs::write(&file, plain.stdout).unwrap();
+    let (model, filter, limits) = Comparison::load_bundle_with_budgets(&file).unwrap();
+    assert!(limits.is_none());
+    let mut output = Vec::new();
+    assert!(
+        model
+            .write_bundle_with_budgets(&filter, None, Some(&[]), &mut output)
+            .is_err()
+    );
+    assert!(output.is_empty());
+    let missing = cli(path)
+        .args(["check-linux-triage", name])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(missing.stdout.is_empty());
+
+    let limit = json!({"metric":"cpu_busy", "maximum":"32.00"});
+    for settings in [
+        Value::Null,
+        json!({"schema_version":2,"options":{"limits":[limit]}}),
+        json!({"schema_version":1,"options":{"limits":[]}}),
+        json!({"schema_version":1,"options":{"limits":[limit,limit]}}),
+        json!({"schema_version":1,"options":{"limits":[{"metric":"cpu_busy","maximum":"32.001"}]}}),
+        json!({"schema_version":1,"options":{"limits":[limit]},"path":"policy.json"}),
+    ] {
+        contents["budget_settings"] = settings;
+        fs::write(&file, contents.to_string()).unwrap();
+        assert!(Comparison::load_bundle(&file).is_err());
+    }
+    contents["budget_settings"] = json!({"schema_version":1,"options":{"limits":[limit]}});
+    let valid = contents.to_string();
+    assert!(valid.contains("\"schema_version\":1"));
+    let duplicate = valid.replace(
+        "\"schema_version\":1",
+        "\"schema_version\":2,\"schema_version\":1",
+    );
+    fs::write(&file, duplicate).unwrap();
+    assert!(Comparison::load_bundle(&file).is_err());
+    let padded = valid.replace(
+        "\"schema_version\":1",
+        &format!("\"schema_version\":{}1", " ".repeat(16 * 1024)),
+    );
+    fs::write(&file, padded).unwrap();
+    let error = Comparison::load_bundle(&file).err().unwrap();
+    assert!(format!("{error:#}").contains("exceed 16 KiB"), "{error:#}");
+    let rejected = cli(path)
+        .args([
+            "check-linux-triage",
+            name,
+            "--max-cpu-busy-increase-pp",
+            "32",
+            "--output-file",
+            "verdict.json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+    assert!(rejected.stdout.is_empty());
+    assert!(!path.join("verdict.json").exists());
+
+    fs::write(path.join("bad.json"), b"null").unwrap();
+    fs::write(
+        path.join("policy.json"),
+        contents["budget_settings"].to_string(),
+    )
+    .unwrap();
+    for args in [
+        &["--settings-file", "policy.json"][..],
+        &["--format", "bundle", "--settings-file", "bad.json"],
+        &[
+            "--format",
+            "bundle",
+            "--settings-file",
+            "policy.json",
+            "--settings-file",
+            "policy.json",
+        ],
+    ] {
+        let rejected = compare(
+            path,
+            &[args, &["--output-file", "invalid.w11triage"]].concat(),
+        );
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        assert!(rejected.stdout.is_empty());
+        assert!(!path.join("invalid.w11triage").exists());
+    }
 }
 
 #[test]
@@ -1157,6 +1356,117 @@ fn named_disk_budgets_keep_their_peaks_when_the_busiest_disk_changes() {
     assert_eq!(limits[2]["outcome"], "exceeded");
     assert_eq!(limits[3]["observed"], 0.16);
     assert_eq!(limits[3]["outcome"], "passed");
+}
+
+#[test]
+fn disk_rate_budgets_keep_independent_peaks_and_round_trip_with_queue_depth() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][5]["stdout"]["text"] = json!(concat!(
+        "Device rkB/s wkB/s r/s w/s avgqu-sz\nsda 900 1 10 2 0.50\n",
+        "Device rkB/s wkB/s r/s w/s avgqu-sz\nsda 500 500 4 9 0.40\n",
+    ));
+    let mut after = fixture(true);
+    after["collection"]["samples"][5]["stdout"]["text"] = json!(concat!(
+        "Device r/s w/s rMB/s wMB/s aqu-sz\n",
+        "sda 12.25 1 0.25 0.75 0.75\n",
+        "sdb 50 20 1 2 3\n",
+        "Device wkB/s rkB/s w/s r/s aqu-sz\n",
+        "sda 0 950 9.75 6 0.25\n",
+    ));
+    reports(path, after);
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let throughput = "--max-disk-throughput-increase-kib-per-second";
+    let iops = "--max-disk-iops-increase";
+    let flags = [
+        "--max-disk-read-increase-kib-per-second",
+        "sda=50",
+        "--max-disk-write-increase-kib-per-second",
+        "sda=268",
+        throughput,
+        "sda=24",
+        "--max-disk-read-iops-increase",
+        "sda=2.25",
+        "--max-disk-write-iops-increase",
+        "sda=0.75",
+        iops,
+        "sda=2.75",
+        "--max-disk-queue-increase",
+        "sda=0.25",
+    ];
+    let passed = checked(path, &flags, 0);
+    let rows = passed["limits"].as_array().unwrap();
+    assert_eq!(rows.len(), 7);
+    for (row, amount) in rows.iter().zip([50., 268., 24., 2.25, 0.75, 2.75, 0.25]) {
+        assert_eq!(row["observed"], amount);
+        assert_eq!(row["device"], "sda");
+        assert_eq!(row["outcome"], "passed");
+    }
+    assert_eq!(rows[2]["unit"], "kibibytes_per_second");
+    assert_eq!(rows[2]["after"]["stdout_line"], 2);
+    assert_eq!(rows[5]["unit"], "operations_per_second");
+    assert_eq!(rows[5]["after"]["stdout_line"], 5);
+    let saved = save_budget_settings(path, &flags);
+    assert!(saved.status.success(), "{saved:?}");
+    fs::write(path.join("disks.json"), saved.stdout).unwrap();
+    assert_eq!(checked(path, &["--settings-file", "disks.json"], 0), passed);
+    let checks = checked(
+        path,
+        &[
+            throughput,
+            "23",
+            throughput,
+            "sda=23.99",
+            iops,
+            "sda=2.74",
+            iops,
+            "sdb=1",
+        ],
+        2,
+    );
+    assert_eq!(checks["limits"][0]["reason"], "different_subject");
+    assert_eq!(checks["limits"][1]["outcome"], "exceeded");
+    assert_eq!(checks["limits"][2]["outcome"], "exceeded");
+    assert_eq!(checks["limits"][3]["reason"], "device_not_observed");
+}
+
+#[test]
+fn disk_rate_budgets_require_both_directions_and_complete_reports() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let flags = [
+        "--max-disk-iops-increase",
+        "0",
+        "--max-disk-throughput-increase-kib-per-second",
+        "sda=0",
+    ];
+    let mut before = fixture(false);
+    before["collection"]["samples"][5]["stdout"]["text"] =
+        json!("Device rkB/s wkB/s r/s w/s\nsda 0 0 0 0\n");
+    for (text, limited, reason) in [
+        (
+            "Device r/s rkB/s\nsda 1 2\n",
+            false,
+            "measurement_unavailable",
+        ),
+        (
+            "Device rkB/s wkB/s r/s w/s\nsda 1 2 3 4\n",
+            true,
+            "incomplete_probe",
+        ),
+    ] {
+        let mut after = fixture(true);
+        after["collection"]["samples"][5]["stdout"] = json!({"text":text,"at_byte_limit":limited});
+        reports(path, after);
+        fs::write(path.join("before report.json"), before.to_string()).unwrap();
+        let report = checked(path, &flags, 1);
+        for row in report["limits"].as_array().unwrap() {
+            assert_eq!(row["reason"], reason);
+            assert_eq!(row["before"]["value"], 0.);
+            assert!(row["observed"].is_null());
+        }
+    }
 }
 
 #[test]
@@ -3091,7 +3401,11 @@ fn disk_comparison_reports_paired_peaks_unchanged_rows_and_one_sided_devices() {
     assert!(output.status.success(), "{output:?}");
     let disks: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(disks["scope"], "disks");
-    assert_eq!(disks["changes"].as_array().unwrap().len(), 9);
+    assert_eq!(disks["changes"].as_array().unwrap().len(), 12);
+    let reads = change(&disks, "sda · Peak read IOPS");
+    assert_eq!(reads["before"]["value"], "3.00 IOPS");
+    assert_eq!(reads["after"]["value"], "3.00 IOPS");
+    assert!(reads["delta"].is_null());
     assert_eq!(disks["changed_checks"].as_array().unwrap().len(), 1);
     assert_eq!(disks["changed_checks"][0]["id"], "iostat");
 
@@ -3120,7 +3434,7 @@ fn disk_comparison_reports_paired_peaks_unchanged_rows_and_one_sided_devices() {
     let text = compare(path, &["--scope", "disks", "--format", "text"]);
     assert!(text.status.success(), "{text:?}");
     let text = String::from_utf8(text.stdout).unwrap();
-    assert!(text.contains("Disk measurements · 9"));
+    assert!(text.contains("Disk measurements · 12"));
     assert!(text.contains("After · 26.0% · iostat stdout line 3"));
     assert!(text.contains("Delta · +6.0 pp"));
 
@@ -3140,6 +3454,84 @@ fn disk_comparison_reports_paired_peaks_unchanged_rows_and_one_sided_devices() {
         assert!(busy["delta"].is_null());
         assert_eq!(busy["after"]["value"], "26.0%");
     }
+}
+
+#[test]
+fn disk_iops_keeps_interval_gaps_and_distinguishes_operation_and_byte_rates() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][5]["stdout"]["text"] =
+        json!("Device w/s r/s rkB/s wkB/s\nsda 1 1 300 300\n");
+    let mut after = fixture(true);
+    after["collection"]["samples"][5]["stdout"]["text"] = json!(concat!(
+        "Device r/s w/s rkB/s wkB/s\nsda 0 0 0 0\n",
+        "Device r/s w/s rkB/s wkB/s\n\n",
+        "Device r/s w/s rkB/s wkB/s\nsda 7.25 1.25 128 16\n",
+        "Device r/s\nsda 12\n",
+    ));
+    reports(path, after);
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let output = compare(path, &["--scope", "disks"]);
+    assert!(output.status.success(), "{output:?}");
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let total = change(&result, "sda · Peak disk IOPS");
+    assert_eq!(total["disk"]["metric"], "disk_iops");
+    assert_eq!(
+        total["delta"],
+        json!({"amount":6.5,"unit":"operations_per_second"})
+    );
+    assert_eq!(total["after"]["evidence"]["stdout_line"], 6);
+    let series = &total["after"]["intervals"];
+    assert_eq!(series["unit"], "IOPS");
+    assert_eq!(series["reported"], 4);
+    assert_eq!(series["mean"], 4.25);
+    assert_eq!(series["observations"][1]["interval"], 3);
+    assert_eq!(
+        change(&result, "sda · Peak read IOPS")["after"]["value"],
+        "12.00 IOPS"
+    );
+    assert_eq!(
+        change(&result, "sda · Peak disk throughput")["delta"]["amount"],
+        -456.
+    );
+}
+
+#[test]
+fn disk_throughput_compares_normalized_peaks_with_their_original_rows() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let mut before = fixture(false);
+    before["collection"]["samples"][5]["stdout"]["text"] = json!(concat!(
+        "Device rkB/s wkB/s\nsda 900 1\n",
+        "Device wkB/s rkB/s\nsda 600 400\nsdb 0 0\n",
+    ));
+    let mut after = fixture(true);
+    after["collection"]["samples"][5]["stdout"]["text"] =
+        json!("Device wMB/s rMB/s\nsda 0.75 0.25\n");
+    reports(path, after.clone());
+    fs::write(path.join("before report.json"), before.to_string()).unwrap();
+    let disks = || {
+        let output = compare(path, &["--scope", "disks"]);
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let result = disks();
+    let row = change(&result, "sda · Peak disk throughput");
+    assert_eq!(row["disk"]["metric"], "disk_throughput");
+    assert_eq!(row["before"]["value"], "1000.00 KiB/s");
+    assert_eq!(row["before"]["evidence"]["stdout_line"], 4);
+    assert_eq!(row["after"]["value"], "1024.00 KiB/s");
+    assert_eq!(row["delta"]["amount"], 24.);
+    assert_eq!(row["delta"]["unit"], "kibibytes_per_second");
+    let gap = change(&result, "sdb · Peak disk throughput");
+    assert_eq!(gap["before"]["value"], "0.00 KiB/s");
+    assert!(gap["delta"].is_null());
+    assert_eq!(gap["disk"]["comparable"], false);
+    after["target"]["host_key_fingerprint"] = json!("SHA256:other");
+    fs::write(path.join("after report.json"), after.to_string()).unwrap();
+    let result = disks();
+    assert!(change(&result, "sda · Peak disk throughput")["delta"].is_null());
 }
 
 #[test]

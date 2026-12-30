@@ -35,12 +35,15 @@ mod recent;
 mod recording;
 mod report;
 mod resource_history;
+pub(super) use resource_history::chart as history_chart;
 mod saved;
 mod saved_docker_usage;
 mod saved_logs;
 mod selection;
+mod spike;
 mod width;
 pub(super) use inventory::LogDestination;
+pub(super) use inventory::snapshot;
 pub(super) use process_list::review::ReviewedProcesses;
 pub(super) use resource_history::saved_view::{IntervalReview, review_offset};
 pub(super) use saved::artifact_kind as saved_artifact_kind;
@@ -129,6 +132,10 @@ pub enum Action {
     Poll,
     Refresh(flame_graph::Connection),
     PauseSampling(flame_graph::Connection, bool),
+    Spike(flame_graph::Connection, spike::Edit),
+    FocusBackgroundWatch(TabId, Arc<()>),
+    CancelBackgroundWatch(Arc<()>),
+    InspectSpike(spike::Request),
     Expanded(usize, bool),
     CorePage(usize),
     Sample(Arc<()>, Result<Box<Snapshot>, String>),
@@ -202,6 +209,7 @@ pub enum Action {
     ReviewSavedHistoryInterval(Arc<()>, resource_history::saved_view::IntervalReview),
     SavedIntervalLogs(resource_history::saved_view::LogRequest),
     BackFromIntervalLog(u64),
+    BackFromComparisonLog(u64),
     SavedLogLoaded(
         Arc<()>,
         Result<Option<Box<inventory::saved_log::Loaded>>, String>,
@@ -225,6 +233,11 @@ pub enum Action {
     LogTimeline(log_timeline::Action),
     ReturnFromSavedLog(Arc<()>),
     Resize(u64, width::Action),
+}
+
+enum SampleMatch {
+    Processes(usize),
+    Spike(spike::Hit),
 }
 
 struct Pending {
@@ -362,6 +375,7 @@ pub(super) struct Panel {
     timer: Option<crate::ui_timer::RetryTimer>,
     pending: Option<Pending>,
     sampling: live_sampling::Schedule,
+    spike: spike::Watch,
     history: resource_history::History,
     recording: recording::State,
     network_history: Option<network::InterfaceId>,
@@ -417,7 +431,9 @@ impl Panel {
             )
             || (self.saved.is_none()
                 && self.connection.is_some()
-                && (self.handles.is_some()
+                && (self.has_free_limit_editor()
+                    || self.has_mount_filter()
+                    || self.handles.is_some()
                     || self
                         .process_inspection
                         .as_ref()
@@ -617,6 +633,12 @@ impl Panel {
     // A new split receives focus before SSH has acknowledged its shell. Hide
     // the old sample until we know whether the new pane reused its transport.
     fn suspend_live(&mut self) {
+        // Login can take a long time. Keep an opted-in watch sampling on
+        // the known transport while the new tab is still authenticating.
+        if self.spike.across_tabs() {
+            self.change_transport(None, None, None);
+            return;
+        }
         self.suspended_reading = self.reading.take().map(Box::new);
         self.suspended_view = self.take_shared_view();
         self.pending = None;
@@ -633,6 +655,7 @@ impl Panel {
     fn can_control_sampling(&self, source: flame_graph::Connection) -> bool {
         self.open
             && self.saved.is_none()
+            && self.spike_scan().is_none()
             && self.inventory.is_none()
             && self
                 .processes
@@ -661,10 +684,11 @@ impl Panel {
     }
 
     fn process_scope(&self) -> ProcessScope {
-        if self
-            .processes
-            .as_ref()
-            .is_some_and(process_list::Browser::wants_storage)
+        if self.spike.process_scope() == ProcessScope::Storage
+            || self
+                .processes
+                .as_ref()
+                .is_some_and(process_list::Browser::wants_storage)
         {
             ProcessScope::Storage
         } else if self.processes.is_some()
@@ -680,7 +704,14 @@ impl Panel {
     fn set_expanded(&mut self, index: usize, open: bool) {
         let was_sampling_processes = self.process_scope();
         self.expanded[index] = open;
-        if index == Resource::Disk as usize && !open && self.device_mounts.is_none() {
+        if index == Resource::Disk as usize
+            && !open
+            && self.device_mounts.is_none()
+            && self.spike_scan().is_none()
+        {
+            if self.inline_scan_watch().is_some() {
+                self.spike.cancel_wait();
+            }
             self.disk = None;
         }
         self.adjust_process_sampling(was_sampling_processes);
@@ -787,7 +818,7 @@ impl Panel {
         result: Result<Box<Snapshot>, String>,
         pending: Pending,
         ctx: &ComponentContext<TerminalApp>,
-    ) -> Option<(Connection, usize)> {
+    ) -> Option<(Connection, SampleMatch)> {
         let connection = self.connection?;
         let mut matched = None;
         let now = Instant::now();
@@ -835,11 +866,17 @@ impl Panel {
                 }) {
                     self.disk_history = None;
                 }
+                if self.section() == Some(Section::Overview)
+                    && let Some(trigger) = self.spike.observe(&reading)
+                {
+                    matched = Some((connection, SampleMatch::Spike(trigger.hit)));
+                    self.set_sampling_paused(true);
+                }
                 self.reading = Some(reading);
                 if let Some(browser) = &mut self.processes {
                     browser.replace(self.reading.as_ref());
                     if let Some(count) = browser.hold_match() {
-                        matched = Some((connection, count));
+                        matched = Some((connection, SampleMatch::Processes(count)));
                         self.set_sampling_paused(true);
                     }
                 }
@@ -850,13 +887,17 @@ impl Panel {
             }
             // Closing the original shell can invalidate its sample lease while
             // a sibling is still connected. Retry on the current pane.
-            Err(_) if pending.source != connection => self.refresh_live_sample(),
+            Err(_) if pending.source != connection => {
+                self.spike.reset_progress();
+                self.refresh_live_sample();
+            }
             Err(error) => self.sample_failed(error, now),
         }
         matched
     }
 
     fn sample_failed(&mut self, error: String, now: Instant) {
+        self.spike.reset_progress();
         self.history.interrupt();
         self.error = Some(error);
         self.sampling.failed(now);
@@ -983,6 +1024,7 @@ impl Panel {
             || self.log_inspection.is_some()
             || self.command_logs.is_some()
             || self.device_mounts.is_some()
+            || self.spike_scan().is_some()
         {
             return None;
         }
@@ -1333,6 +1375,11 @@ impl TerminalApp {
         if let Some(saved) = &panel.saved {
             return Some(saved.back_message(panel.log_comparison_origin));
         }
+        if self.reviewing_comparison_log() {
+            return Some(Message::Health(Action::BackFromComparisonLog(
+                panel.log_search_id()?,
+            )));
+        }
         if panel.sftp_review.is_some() || self.reviewing_local_log() {
             return None;
         }
@@ -1352,6 +1399,8 @@ impl TerminalApp {
             } else {
                 process_list::Action::Back(processes.visit.clone())
             })
+        } else if let Some(ticket) = panel.inline_scan_watch() {
+            Action::Disk(disk::Action::CancelWatch(ticket.clone()))
         } else if let Some(disk) = &panel.disk {
             Action::Disk(disk.back_action())
         } else if let Some(mounts) = &panel.device_mounts {
@@ -1431,6 +1480,13 @@ impl TerminalApp {
             Action::Open if !self.health.open || self.health.saved.is_some() => {
                 self.start_live_health(ctx);
             }
+            Action::Close if self.reviewing_comparison_log() => {
+                // Closing just the local preview leaves the existing Back
+                // route to the exact log and its parent inspection intact.
+                if let Some(id) = self.tabs.active_id() {
+                    self.preserve_health_for_capture(Capture::Inspection(id));
+                }
+            }
             Action::Close => {
                 let saved = self.health.showing_snapshot();
                 self.close_health();
@@ -1462,23 +1518,45 @@ impl TerminalApp {
                     ),
                 }
             }
-            Action::Poll => self.health.recent.prune(),
+            Action::Poll => {
+                self.health.recent.prune();
+                if self.health.section() == Some(Section::Overview) {
+                    self.poll_background_watches(ctx);
+                }
+            }
+            Action::FocusBackgroundWatch(from, visit)
+                if self.tabs.active_id() == Some(from)
+                    && self.health.section() == Some(Section::Overview) =>
+            {
+                self.focus_background_watch(&visit, ctx);
+            }
+            Action::CancelBackgroundWatch(id) => self.health.recent.cancel_watch(&id),
             Action::Refresh(source)
                 if self.health.can_control_sampling(source) && self.health.pending.is_none() =>
             {
                 self.health.sampling.request_reading();
+                self.health.spike.release();
                 if let Some(browser) = &mut self.health.processes {
                     browser.unlink_review();
                     browser.release_match();
                 }
             }
             Action::PauseSampling(source, paused) if self.health.can_control_sampling(source) => {
+                self.health.spike = Default::default();
                 if let Some(browser) = &mut self.health.processes {
                     browser.clear_watch();
                     browser.unlink_review();
                 }
                 self.health.set_sampling_paused(paused);
             }
+            Action::Spike(source, edit) if self.health.spike_source() == Some(source) => {
+                if !matches!(edit, spike::Edit::AcrossTabs(true))
+                    || self.health.recent.has_watch_slot()
+                {
+                    self.health.edit_spike(edit);
+                }
+            }
+            Action::InspectSpike(request) => self.inspect_spike(request, ctx),
             Action::Expanded(index, open) => self.health.set_expanded(index, open),
             Action::CorePage(page) => self.health.core_page = page,
             Action::Disk(action)
@@ -1701,6 +1779,15 @@ impl TerminalApp {
             Action::SavedHistorySource(visit, source) => {
                 self.select_saved_history_source(&visit, source)
             }
+            Action::BackFromComparisonLog(view) => {
+                if self.reviewing_comparison_log()
+                    && self.health.log_search_id() == Some(view)
+                    && let Some(id) = self.tabs.active_id()
+                {
+                    self.preserve_health_for_capture(Capture::Inspection(id));
+                    self.resume_after_capture(ctx);
+                }
+            }
             Action::BackFromIntervalLog(view) => {
                 if self.reviewing_interval_log() && self.health.log_search_id() == Some(view) {
                     self.return_from_saved_health_logs();
@@ -1752,16 +1839,22 @@ impl TerminalApp {
                     .is_some_and(|pending| Arc::ptr_eq(&pending.ticket, &ticket)) =>
             {
                 let pending = self.health.pending.take().unwrap();
-                if let Some((source, count)) = self.health.finish(result, pending, ctx)
+                if let Some((source, matched)) = self.health.finish(result, pending, ctx)
                     && let Some(session) = self.triage_session()
                     && session.pane_id == source.pane
                     && session.health_connection_generation() == Some(source.generation)
                 {
-                    session
-                        .events
-                        .record_process_match(source.generation, count);
+                    match matched {
+                        SampleMatch::Processes(count) => session
+                            .events
+                            .record_process_match(source.generation, count),
+                        SampleMatch::Spike(hit) => {
+                            session.events.record_health_spike(source.generation, hit)
+                        }
+                    }
                 }
             }
+            Action::Sample(ticket, result) => self.finish_background_watch(&ticket, result, ctx),
             _ => {}
         }
     }
@@ -1812,6 +1905,10 @@ impl TerminalApp {
     }
 
     pub(super) fn reconcile_health(&mut self, ctx: &ComponentContext<Self>) {
+        if self.health.section() != Some(Section::Overview) {
+            self.health.spike.cancel_wait();
+            self.health.recent.cancel_watches();
+        }
         self.reconcile_scratchpad_visit(ctx);
         self.release_stale_capture();
         // Closing or moving the source pane can bypass Files' close action.
@@ -2003,18 +2100,34 @@ impl TerminalApp {
                 return;
             }
         };
+        let processes = self.health.process_scope();
+        self.health.pending = Some(Self::start_health_probe(
+            connection,
+            target,
+            processes,
+            &mut self.health.sampling,
+            ctx,
+        ));
+    }
+
+    fn start_health_probe(
+        connection: Connection,
+        target: w11term::ssh::health::Target,
+        processes: ProcessScope,
+        sampling: &mut live_sampling::Schedule,
+        ctx: &ComponentContext<Self>,
+    ) -> Pending {
         let (cancel, canceled) = oneshot::channel();
         let ticket = Arc::new(());
-        let processes = self.health.process_scope();
-        let slot_at = self.health.sampling.begin(processes, Instant::now());
-        self.health.pending = Some(Pending {
+        let slot_at = sampling.begin(processes, Instant::now());
+        let pending = Pending {
             source: connection,
             ticket: ticket.clone(),
             _cancel: cancel,
             processes,
             slot_at,
             started_at: chrono::Local::now().fixed_offset(),
-        });
+        };
         let rejected = Message::Health(Action::Sample(
             ticket.clone(),
             Err("SSH Health worker is unavailable".into()),
@@ -2029,6 +2142,7 @@ impl TerminalApp {
             },
             rejected,
         );
+        pending
     }
 
     fn health_view(&self, ctx: &ViewContext<Self>) -> View {
@@ -2053,6 +2167,7 @@ impl TerminalApp {
             .process_inspection
             .as_ref()
             .filter(|_| !reviewing_journal);
+        let spike_scan = health.spike_scan();
         let (title, refresh) = if handles.is_some() {
             (process_handles::TITLE, process_handles::REFRESH)
         } else if let Some(tool) = process_tool {
@@ -2065,6 +2180,8 @@ impl TerminalApp {
             (process_list::TITLE, process_list::REFRESH)
         } else if health.device_mounts.is_some() {
             ("Device mounts", "Refresh SSH Health")
+        } else if spike_scan.is_some() {
+            ("Current disk use", "Refresh SSH Health")
         } else {
             ("Health", "Refresh SSH Health")
         };
@@ -2108,8 +2225,20 @@ impl TerminalApp {
                 "device-mounts",
                 device_mounts.view(health, files_allowed, ctx),
             ));
+        } else if let Some(scan) = spike_scan {
+            body.push(KeyedView::new(
+                "spike-scan",
+                StackPanel::new().spacing(6.).children((
+                    caption("Live directory scan · The spike reading stays paused"),
+                    scan.view(health, files_allowed, ctx),
+                )),
+            ));
         } else {
             body.extend(sampling_label(health, can_export, true, ctx));
+            if health.inline_scan_watch().is_none() {
+                body.extend(health.spike_view(ctx));
+            }
+            body.extend(self.background_watch_rows(ctx));
             body.extend(self.interruption_journals(ctx));
             if let Some(reading) = &health.reading {
                 body.extend(health_resources(
@@ -2160,6 +2289,8 @@ impl TerminalApp {
                             handles.export_menu(can_export, ctx)
                         } else if let Some(tool) = process_tool {
                             tool.header_buttons(&health.recording, can_export, ctx)
+                        } else if spike_scan.is_some() {
+                            View::empty()
                         } else {
                             inventory.map_or_else(
                                 || {
@@ -2185,6 +2316,8 @@ impl TerminalApp {
                             inspection.filter(|_| inventory.is_none() && handles.is_none())
                         {
                             details.refresh_button(ctx)
+                        } else if spike_scan.is_some() {
+                            View::empty()
                         } else {
                             title_tools::button(refresh)
                                 .grid_column(2)
@@ -2233,6 +2366,7 @@ impl TerminalApp {
                                 self.workspace_width(),
                                 self.appearance.read().unwrap().ssh_health_width,
                                 self.health_triage_source(),
+                                health.spike_source(),
                                 ctx,
                             )
                         },
@@ -2406,17 +2540,13 @@ fn health_resources(
         )
     };
     let memory = &snapshot.memory;
-    let mut disk = snapshot
-        .mounts
-        .iter()
-        .rev()
-        .find(|item| item.path.is_root())
-        .and_then(|item| item.space.as_ref())
-        .and_then(|space| space.used_percent())
-        .map_or_else(
-            || format!("{} mountpoints", snapshot.mounts.len()),
-            |used| format!("/ · {used}% used"),
-        );
+    let mut disk = reading.snapshot.root_used_percent().map_or_else(
+        || format!("{} mountpoints", snapshot.mounts.len()),
+        |used| format!("/ · {used}% used"),
+    );
+    if let Some(inodes) = snapshot.root_inodes() {
+        disk.push_str(&format!(" · {}% inodes used", inodes.used_percent()));
+    }
     if disk::coverage_incomplete(snapshot) {
         disk.push_str(" · Incomplete coverage");
     }
@@ -2484,12 +2614,8 @@ fn health_resources(
         ),
         expand(Resource::Disk, "Disk", disk, &|| {
             let body = health.disk.as_ref().map_or_else(
-                || {
-                    ItemsRepeater::new()
-                        .virtual_source(reading.mounts.all.clone())
-                        .into()
-                },
-                |disk| disk.view(files_allowed, ctx),
+                || reading.mounts.all.view(ctx),
+                |disk| disk.view(health, files_allowed, ctx),
             );
             disk::with_coverage(snapshot, body)
         }),

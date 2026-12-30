@@ -35,6 +35,8 @@ impl Row {
         }
         let action = match &self.id {
             CommandId::Menu(label) => return Some((Kind::Menu, label)),
+            CommandId::Shortcut(Shortcut::SshHealth) => return Some((Kind::Menu, health::LABEL)),
+            CommandId::Shortcut(Shortcut::SftpFiles) => return Some((Kind::Menu, "SFTP files")),
             CommandId::WatchOutput(_, choice) => return Some((Kind::Menu, choice.label)),
             // Preserve pins and history saved before rename actions had bindings.
             CommandId::TabAction(Shortcut::RenameTab, _)
@@ -165,6 +167,9 @@ impl Row {
             CommandId::CopySelection(_, keyboard_copy::Format::Original) => "copy_selection",
             CommandId::CopySelection(_, keyboard_copy::Format::OneLine) => {
                 "copy_selection_one_line"
+            }
+            CommandId::CopySelection(_, keyboard_copy::Format::Markdown) => {
+                KeyAction::CopySelectionMarkdown.binding().id
             }
             CommandId::SharedFolders(_) => "shared_folders",
             CommandId::LocalForward(_) => "local_forward",
@@ -449,8 +454,10 @@ mod tests {
     }
 
     #[test]
-    fn rename_actions_still_match_their_original_pins() {
+    fn remappable_actions_still_match_their_original_pins() {
         for (id, key) in [
+            (CommandId::Shortcut(Shortcut::SshHealth), "SSH Health"),
+            (CommandId::Shortcut(Shortcut::SftpFiles), "SFTP files"),
             (
                 CommandId::TabAction(Shortcut::RenameTab, Some(8)),
                 "Rename tab…",

@@ -373,10 +373,14 @@ impl LineIndex {
             Metric::RunnableTasks | Metric::BlockedTasks => "tasks",
             Metric::SwapIn
             | Metric::SwapOut
+            | Metric::DiskRead
+            | Metric::DiskWrite
+            | Metric::DiskThroughput
             | Metric::InterfaceReceive
             | Metric::InterfaceTransmit
             | Metric::InterfaceTraffic => "KiB/s",
             Metric::DiskQueue => "requests",
+            Metric::DiskReadIops | Metric::DiskWriteIops | Metric::DiskIops => "IOPS",
             Metric::IoLatency => "ms",
             Metric::TcpRetransmits | Metric::TcpInputErrors => "/s",
             Metric::ProcessCpu

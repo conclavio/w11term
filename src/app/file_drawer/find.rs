@@ -1141,6 +1141,7 @@ impl Panel {
                         "Preview text"
                     };
                     entry_actions.push(preview("preview", label, PreviewKind::Text(None)));
+                    entry_actions.push(preview("bytes", "Preview bytes", PreviewKind::Bytes));
                     entry_actions.push(preview(
                         "full-log",
                         "Open full log",

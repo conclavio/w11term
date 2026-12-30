@@ -32,6 +32,8 @@ mod explorer_menu;
 mod group_files;
 #[path = "w11term-cli/health.rs"]
 mod health;
+#[path = "w11term-cli/health_wait.rs"]
+mod health_wait;
 #[path = "w11term-cli/local_forwards.rs"]
 mod local_forwards;
 #[path = "w11term-cli/log_capture.rs"]
@@ -79,6 +81,7 @@ struct Invocation {
 enum SuccessCheck {
     Command,
     TextMatch,
+    TimedTextMatch,
     SshGroup,
     OomEvidence,
     DockerUsageRepeat,
@@ -173,6 +176,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "copy-tab-layout"
             | "resize-split"
             | "list-commands"
+            | "command-runs"
             | "find-command-output"
             | "get-command"
             | "get-running-output"
@@ -225,6 +229,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 if matches!(
                     arg.as_str(),
                     "check-diagnostic-tools"
+                        | "command-runs"
                         | "arrange-panes"
                         | "undo-pane-layout"
                         | "redo-pane-layout"
@@ -381,6 +386,16 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 invocation.deployment_inputs = prepared;
                 return Ok(invocation);
             }
+            health_wait::VERB if verb.is_none() => {
+                ensure!(
+                    payload.is_none()
+                        && path.is_none()
+                        && !no_paste
+                        && connection_generation.is_none(),
+                    "SSH Health waits accept --pid and --pane before the command"
+                );
+                return Ok(Invocation::new(pid, health_wait::parse(args, pane)?));
+            }
             timers::LIST_VERB | timers::INSPECT_VERB if verb.is_none() => {
                 ensure!(
                     payload.is_none()
@@ -393,6 +408,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             }
             log_capture::VERB
             | log_capture::WAIT_VERB
+            | log_capture::WAIT_DOCKER_VERB
             | log_capture::OOM_VERB
             | log_capture::SERVICE_RUNS_VERB
             | log_capture::COMPARE_SERVICE_RUNS_VERB
@@ -409,6 +425,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 let request = match arg.as_str() {
                     log_capture::VERB => log_capture::parse(args, pane)?,
                     log_capture::WAIT_VERB => log_capture::parse_wait(args, pane)?,
+                    log_capture::WAIT_DOCKER_VERB => log_capture::parse_docker_wait(args, pane)?,
                     log_capture::OOM_VERB => log_capture::parse_oom(args, pane)?,
                     log_capture::COMPARE_WATCH_JOURNALS_VERB => {
                         log_capture::parse_watch_journals(args, pane)?
@@ -628,6 +645,7 @@ async fn main() -> ExitCode {
         println!("{}", triage::MANY_HELP);
         println!("{}", pane_text::HELP);
         println!("{}", compare_command_output::HELP);
+        println!("{}", automation::RUNS_HELP);
         println!("{}", text_files::COMPARE_HELP);
         println!("{}", text_files::CHECK_HELP);
         println!(
@@ -703,6 +721,8 @@ async fn main() -> ExitCode {
         println!("{}", log_capture::COMPARE_WATCH_JOURNALS_HELP);
         println!("{}", log_capture::HELP);
         println!("{}", log_capture::WAIT_HELP);
+        println!("{}", health_wait::HELP);
+        println!("{}", log_capture::WAIT_DOCKER_HELP);
         println!("{}", log_capture::OOM_HELP);
         println!("{}", health::CHECK_HELP);
         println!("{}", health::CHECK_GROUP_HELP);
@@ -812,6 +832,10 @@ async fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
+    if args == ["command-runs", "--help"] || args == ["command-runs", "-h"] {
+        println!("{}", automation::RUNS_HELP);
+        return ExitCode::SUCCESS;
+    }
     if args == ["fetch-tool-bundle", "--help"] || args == ["fetch-tool-bundle", "-h"] {
         println!("{}", tool_bundles::HELP);
         return ExitCode::SUCCESS;
@@ -859,6 +883,16 @@ async fn main() -> ExitCode {
             && matches!(help.as_str(), "--help" | "-h")
     ) {
         println!("{}", sftp_folder_capture::HELP);
+        return ExitCode::SUCCESS;
+    }
+    if args == [health_wait::VERB, "--help"] || args == [health_wait::VERB, "-h"] {
+        println!("{}", health_wait::HELP);
+        return ExitCode::SUCCESS;
+    }
+    if args == [log_capture::WAIT_DOCKER_VERB, "--help"]
+        || args == [log_capture::WAIT_DOCKER_VERB, "-h"]
+    {
+        println!("{}", log_capture::WAIT_DOCKER_HELP);
         return ExitCode::SUCCESS;
     }
     if args == [log_capture::WAIT_VERB, "--help"] || args == [log_capture::WAIT_VERB, "-h"] {
@@ -986,6 +1020,9 @@ fn cli_exit_code(reply: &Reply, success_check: Option<SuccessCheck>) -> ExitCode
     let Some(result) = reply.result.as_ref() else {
         return ExitCode::FAILURE;
     };
+    if success_check == SuccessCheck::TimedTextMatch {
+        return compare_command_output::timed_exit(result);
+    }
     if success_check == SuccessCheck::TextMatch {
         return match result["matches"].as_bool() {
             Some(true) => ExitCode::SUCCESS,
@@ -3955,6 +3992,34 @@ mod tests {
             "wait-pane-exit --pane 7 --after-generation 1",
             "wait-pane-exit --pane 7 --timeout 3601",
             "wait-ssh-connected --pane 7 --after-exit-token 1",
+        ] {
+            assert!(parse_line(line).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn command_runs_requires_one_positive_capture_and_connection() {
+        let parse_line = |line: &str| parse(line.split_ascii_whitespace().map(str::to_owned));
+        let (pid, request) =
+            parse_line("--pane 2 command-runs --id 5 --pid 7 --connection-generation 0").unwrap();
+        assert_eq!(pid, Some(7));
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({
+                "verb":"command-runs","pane":2,"id":5,"connection_generation":0
+            })
+        );
+        for line in [
+            "command-runs --id 1 --connection-generation 0",
+            "command-runs --pane 0 --id 1 --connection-generation 0",
+            "command-runs --pane 1 --id 0 --connection-generation 0",
+            "command-runs --pane 1 --connection-generation 0",
+            "command-runs --pane 1 --id 1",
+            "command-runs --pane 1 --id 1 --connection-generation 0 --connection-generation 1",
+            "command-runs --pane 1 --id 1 --connection-generation 0 --id 2",
+            "command-runs --pane 1 --id 1 --connection-generation 0 --status failed",
+            "command-runs --pane 1 --id 1 --connection-generation 0 --output-file x",
+            "--pid 1 command-runs --pane 1 --id 1 --connection-generation 0 --pid 2",
         ] {
             assert!(parse_line(line).is_err(), "{line}");
         }

@@ -10,6 +10,8 @@
 
 ## Open the SFTP drawer
 
+In **Settings → Keyboard**, assign a shortcut to **SFTP files** to show or hide the drawer from a connected SSH terminal. It starts unassigned. The shortcut leaves active transfers and dialogs alone. **Open files here** is a separate command that navigates to the shell’s current directory.
+
 You can jump here from terminal output. Hold **Ctrl** and click an underlined SSH path to select it, or click a diagnostic like `src/worker.rs:42` to preview the indicated line. [Keyboard hints and links](controls.md#keyboard-hints-and-links) also work with quoted paths and soft wraps.
 
 On an SSH pane, open **SFTP files** from the title bar or **More → Panes**. The drawer keeps Back, Forward, Up, Refresh, Find, Upload, and Download available above the file list. Select a directory and choose **Open folder**, or select a file and choose **Download…**. **More folder actions** opens bookmarks, folder creation and upload, and folder reports. You can also drag files and folders together from Explorer onto the drawer to upload them into the displayed directory. The footer shows confirmed bytes and cancellation during a transfer. Transfers stay attached to the originating pane when you switch tabs.
@@ -32,7 +34,13 @@ The **Sort files** dropdown below the list shows the current sort. Expand **File
 
 Choose **More folder actions → Filesystem space…** to check the filesystem containing the displayed remote folder. The report shows total and used capacity, space available to unprivileged users, any reserved free space, and the server’s read-only flag when set. **Refresh space** reads a new snapshot over the same SSH connection. The server must support the OpenSSH `statvfs` extension. [OpenSSH filesystem statistics](https://github.com/openssh/openssh-portable/blob/V_10_2_P1/PROTOCOL#L2206-L2262)
 
+If creating a file fails despite free space, check **Inodes available to unprivileged users**. New files and directories need inodes. The report shows available, used and total counts, plus any reserved inodes. A zero available count triggers a warning. **Inode counts unavailable** means the server supplied no usable inode limit or returned inconsistent counts. The byte totals remain available.
+
 Choose **More folder actions → Folder contents…** to total the reported lengths of regular files in the displayed folder and its subfolders. The scan reads SFTP metadata and skips symbolic links. Sparse files count by their logical length, and each hard-linked name counts separately. The scan reports missing sizes and unreadable folders, and labels the total partial if it skips unmeasurable entries or reaches the existing scan bounds of 128 folders, 16,384 entries, or 24 nested levels. **Stop scan** keeps the partial totals, and **Measure again** starts a fresh scan.
+
+**Largest files measured** lists up to ten regular files from the entire scan, largest first. Each row shows the path relative to the folder you measured and the file’s logical size. Equal sizes sort by path. A partial scan ranks only the files it measured.
+
+Choose the folder icon **Show in drawer** to select a file in its containing folder. w11term checks the folder and file type again before navigating. If the path no longer leads to a regular file, the report stays open so you can **Measure again**. When you open a subfolder this way, **Back** returns to the folder you measured.
 
 Choose **Select entries…** to mark files or folders across pages, sorts, and filters. **Mark all matches** adds every file and folder that matches the current filter across all pages. The drawer shows how many existing marks are outside the filter. **Clear marks** clears the whole selection. **Download marked** saves the selected entries to a local folder. An existing destination, transfer error, or cancellation stops the batch and keeps items already saved. **Move marked entries…** moves them to another folder on the same SSH connection. The drawer refreshes the source listing and keeps untouched entries marked. Use **Stop after current move** to skip the remaining queued moves.
 

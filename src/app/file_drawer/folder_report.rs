@@ -1,6 +1,8 @@
 use super::*;
 use russh_sftp::extensions::Statvfs;
-use w11term::sftp::{FolderComparison, FolderContents, FolderOrigin, capture_local_folder};
+use w11term::sftp::{
+    FolderComparison, FolderContents, FolderOrigin, MeasuredFile, capture_local_folder,
+};
 
 pub(super) mod archive;
 mod comparison;
@@ -15,13 +17,19 @@ pub(super) use reveal::Listing as ComparedListing;
 
 const READ_ONLY: u64 = 1;
 
+#[derive(Clone, Copy)]
+pub enum RevealRow {
+    Comparison(comparison::Row),
+    Measured(usize),
+}
+
 #[derive(Clone)]
 pub enum Action {
     Refresh,
     Stop,
     Close,
     Browse(comparison::Action),
-    Reveal { revision: u64, row: comparison::Row },
+    Reveal { revision: u64, row: RevealRow },
     Verify(verify::Action),
     ArchiveDigests(digests::Action),
     Text(text::Action),
@@ -128,6 +136,7 @@ struct Capacity {
     used: u128,
     available: u128,
     reserved: u128,
+    inodes: String,
     read_only: bool,
 }
 
@@ -149,9 +158,31 @@ impl Capacity {
             used: bytes(stats.blocks - stats.blocks_free),
             available: bytes(stats.blocks_avail),
             reserved: bytes(stats.blocks_free - stats.blocks_avail),
+            inodes: inode_summary(&stats),
             read_only: stats.flags & READ_ONLY != 0,
         })
     }
+}
+
+fn inode_summary(stats: &Statvfs) -> String {
+    // Filesystems without a fixed inode pool can report zero or all ones.
+    // Invalid inode counters must not hide a valid block-space reading.
+    let total = stats.inodes;
+    let free = stats.inodes_free;
+    let available = stats.inodes_avail;
+    if matches!(total, 0 | u64::MAX) || free > total || available > free {
+        return "Inode counts unavailable".into();
+    }
+    let used = total - free;
+    let mut text =
+        format!("Inodes available to unprivileged users  {available}\n{used} used · {total} total");
+    if free > available {
+        text.push_str(&format!(" · {} reserved", free - available));
+    }
+    if available == 0 {
+        text.push_str("\nCreating files may fail even with free disk space.");
+    }
+    text
 }
 
 fn size_value(label: &str, bytes: u128) -> String {
@@ -306,6 +337,13 @@ impl Panel {
                             .text_wrapping(TextWrapping::Wrap),
                     ));
                 }
+                rows.push(KeyedView::new(
+                    "inodes",
+                    TextBlock::new()
+                        .automation_id("sftp-space-inodes")
+                        .text(capacity.inodes.clone())
+                        .text_wrapping(TextWrapping::Wrap),
+                ));
                 if capacity.read_only {
                     rows.push(KeyedView::new(
                         "read-only",
@@ -315,6 +353,22 @@ impl Panel {
             }
             State::Loaded(Ok(Report::Contents(counts, bytes))) => {
                 rows.extend(contents_rows(counts, *bytes));
+                if !counts.largest_files.is_empty() {
+                    rows.push(KeyedView::new(
+                        "largest-heading",
+                        TextBlock::new().text("Largest files measured"),
+                    ));
+                    rows.push(KeyedView::new(
+                        format!("largest-{}", self.revision),
+                        largest_files(
+                            &counts.largest_files,
+                            self.revision,
+                            !self.reveal.checking(),
+                            context,
+                            message,
+                        ),
+                    ));
+                }
             }
             State::Loaded(Ok(Report::Saved(entries))) => {
                 rows.push(KeyedView::new(
@@ -336,15 +390,6 @@ impl Panel {
                     },
                     &self.verification.checks,
                 ));
-                if let Some(status) = self.reveal.text() {
-                    rows.push(KeyedView::new(
-                        "reveal-status",
-                        TextBlock::new()
-                            .automation_id("sftp-comparison-reveal-status")
-                            .text(status)
-                            .text_wrapping(TextWrapping::Wrap),
-                    ));
-                }
                 let target = text_export::FolderComparisonTarget {
                     pane,
                     generation,
@@ -372,6 +417,19 @@ impl Panel {
                 }
             }
         }
+        if let Some(status) = self.reveal.text() {
+            rows.push(KeyedView::new(
+                "reveal-status",
+                TextBlock::new()
+                    .automation_id(if self.kind == Kind::Contents {
+                        "sftp-contents-reveal-status"
+                    } else {
+                        "sftp-comparison-reveal-status"
+                    })
+                    .text(status)
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+        }
         if let Some(refresh) = refresh {
             rows.push(KeyedView::new(
                 "refresh",
@@ -394,6 +452,49 @@ impl Panel {
                     .keyed_children(rows),
             )
     }
+}
+
+fn largest_files(
+    files: &[MeasuredFile],
+    revision: u64,
+    enabled: bool,
+    context: &ViewContext<TerminalApp>,
+    message: impl Fn(Action) -> Message + Copy + 'static,
+) -> View {
+    let entries = files.iter().enumerate().map(|(index, file)| {
+        let path = w11term::diagnostic_text::approval_text(&file.path);
+        let size = size_value("Size", u128::from(file.size));
+        let rank = index + 1;
+        KeyedView::new(
+            format!("file-{rank}"),
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .column_spacing(8.0)
+                .children((
+                    TextBlock::new()
+                        .automation_id(format!("sftp-contents-largest-{rank}"))
+                        .text(format!("{path}\n{size}"))
+                        .text_wrapping(TextWrapping::Wrap),
+                    // Reactor rejects tooltips inside a ContentDialog. Keep the action
+                    // name on the button and the glyph as its only visual content.
+                    crate::app::title_tools::button(&format!("Show remote entry {path}"))
+                        .grid_column(1)
+                        .is_enabled(enabled)
+                        .on_click(context.callback(move |_| {
+                            message(Action::Reveal {
+                                revision,
+                                row: RevealRow::Measured(index),
+                            })
+                        }))
+                        .content(FontIcon::new().glyph("\u{e838}")),
+                )),
+        )
+    });
+    ScrollViewer::new()
+        .automation_name("Largest files measured")
+        .max_height(180.0)
+        .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+        .content(StackPanel::new().spacing(6.0).keyed_children(entries))
 }
 
 fn contents_rows(counts: &FolderContents, bytes: u128) -> Vec<KeyedView> {
@@ -745,6 +846,47 @@ mod tests {
             size_value("Total", capacity.total),
             "Total  4 GiB (4294967296 bytes)"
         );
+    }
+
+    #[test]
+    fn inode_counts_distinguish_reserved_space_from_exhaustion_for_regular_users() {
+        let mut reply = statistics(4096, 10, 8, 7);
+        reply["inodes"] = json!(100);
+        reply["inodes_free"] = json!(30);
+        reply["inodes_avail"] = json!(30);
+        let capacity = Capacity::from_reply(reply.clone()).unwrap();
+        assert_eq!(
+            capacity.inodes,
+            "Inodes available to unprivileged users  30\n70 used · 100 total"
+        );
+        reply["inodes_avail"] = json!(0);
+        let capacity = Capacity::from_reply(reply).unwrap();
+        assert_eq!(capacity.available, 7 * 4096);
+        assert!(
+            capacity
+                .inodes
+                .contains("70 used · 100 total · 30 reserved")
+        );
+        assert!(capacity.inodes.contains("Creating files may fail"));
+    }
+
+    #[test]
+    fn unavailable_inode_counts_preserve_space_without_an_exhaustion_warning() {
+        for (total, free, available) in [
+            (0, 0, 0),
+            (u64::MAX, 0, 0),
+            (100, 101, 0),
+            (100, 5, 6),
+            (100, 5, u64::MAX),
+        ] {
+            let mut reply = statistics(4096, 10, 8, 7);
+            reply["inodes"] = json!(total);
+            reply["inodes_free"] = json!(free);
+            reply["inodes_avail"] = json!(available);
+            let capacity = Capacity::from_reply(reply).unwrap();
+            assert_eq!(capacity.available, 7 * 4096);
+            assert_eq!(capacity.inodes, "Inode counts unavailable");
+        }
     }
 
     #[test]

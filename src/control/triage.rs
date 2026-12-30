@@ -3,8 +3,9 @@ use crate::sftp::TransferCancel;
 use crate::ssh::{
     CaptureStop, TriageReport, TriageTarget,
     health::{
-        ContainerId, InvocationId, JournalBootId, JournalSeverity, LogRange, OomIncrease,
-        ProcessScope, ServiceRunList, ServiceUnit, SystemdTimer, Target as HealthTarget, TimerUnit,
+        ContainerId, DockerActivityFilter, InvocationId, JournalBootId, JournalSeverity, LogRange,
+        OomIncrease, ProcessScope, ServiceRunList, ServiceUnit, SystemdTimer,
+        Target as HealthTarget, TimerUnit,
         group::{
             SnapshotPlan,
             report::Report as GroupHealthReport,
@@ -31,6 +32,7 @@ use crate::ssh::{
             oom::{latest_increase, select_increase},
             oom_bundle,
         },
+        spike::{Rule as HealthRule, Streak},
         validate_record_duration,
     },
     triage::{cpu_profile::Recording, diagnostic_destination},
@@ -121,6 +123,158 @@ fn timer_value(timer: &SystemdTimer, state: Option<&str>) -> Value {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct WaitForSshHealth {
+    pub pane: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_generation: Option<NonZeroU64>,
+    pub metric: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_basis_points: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_most: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consecutive: Option<u16>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub processes: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub process_io: bool,
+    #[serde(default = "super::default_wait_timeout")]
+    pub timeout_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_file: Option<PathBuf>,
+}
+
+impl WaitForSshHealth {
+    fn prepare(&self) -> Result<(HealthRule, Streak)> {
+        use crate::ssh::health::{
+            DiskUnit, HISTORY_INTERVAL, PressureSeries, RemotePath,
+            spike::{Limit, Metric},
+        };
+        ensure!(self.pane != 0, "Provide a positive pane ID");
+        ensure!(
+            (1..=3600).contains(&self.timeout_seconds),
+            "Health wait timeout must be 1..=3600 seconds"
+        );
+        ensure!(
+            !(self.processes || self.process_io) || self.output_file.is_some(),
+            "Include --output-file to save process details with a health match"
+        );
+        let metric = match self.metric.as_str() {
+            "cpu" => Metric::Cpu,
+            "core" => Metric::Core,
+            "ram" => Metric::Ram,
+            "swap" => Metric::Swap,
+            "root" => Metric::Root,
+            "root-inodes" => Metric::RootInodes,
+            "mount" | "mount-free" => Metric::Mount(DiskUnit::Space, None),
+            "mount-inodes" | "mount-free-inodes" => Metric::Mount(DiskUnit::Inodes, None),
+            "oom" => Metric::Oom,
+            "cpu-some" => Metric::Pressure(PressureSeries::CpuSome),
+            "memory-some" => Metric::Pressure(PressureSeries::MemorySome),
+            "memory-full" => Metric::Pressure(PressureSeries::MemoryFull),
+            "io-some" => Metric::Pressure(PressureSeries::IoSome),
+            "io-full" => Metric::Pressure(PressureSeries::IoFull),
+            _ => anyhow::bail!("Unknown SSH Health metric"),
+        };
+        if matches!(metric, Metric::Mount(..)) {
+            let path = self
+                .mount
+                .as_deref()
+                .context("Provide --mount with the exact Linux mount path")?;
+            RemotePath::from_utf8(path).context("Invalid --mount path")?;
+        } else {
+            ensure!(self.mount.is_none(), "--mount requires a mount metric");
+        }
+        let limit = if matches!(self.metric.as_str(), "mount-free" | "mount-free-inodes") {
+            ensure!(
+                self.limit_basis_points.is_none(),
+                "Use --at-most for free mount capacity"
+            );
+            Limit::AtMost(
+                self.at_most
+                    .context("Provide --at-most for free mount capacity")?,
+            )
+        } else {
+            ensure!(
+                self.at_most.is_none(),
+                "--at-most requires --metric mount-free or mount-free-inodes"
+            );
+            Limit::BasisPoints(match (metric, self.limit_basis_points) {
+                (Metric::Oom, None) => 0,
+                (Metric::Oom, Some(_)) => anyhow::bail!("A new OOM kill does not take a threshold"),
+                (Metric::Pressure(_), Some(n @ 1..=10000)) => n,
+                (Metric::Pressure(_), _) => {
+                    anyhow::bail!("Provide --at-least from 0.01 to 100 percent for pressure")
+                }
+                (_, Some(n @ 100..=10000)) if n % 100 == 0 => n,
+                _ => anyhow::bail!("Provide --at-least as a whole percent from 1 through 100"),
+            })
+        };
+        let streak = Streak::new(self.consecutive.unwrap_or(1))?;
+        if streak.required() > 1 {
+            ensure!(
+                metric != Metric::Oom,
+                "A new OOM kill is an event. Omit --consecutive"
+            );
+            // The first CPU reading is a baseline. Gauges can match immediately.
+            let intervals = u64::from(streak.required() - 1)
+                + u64::from(matches!(metric, Metric::Cpu | Metric::Core));
+            let minimum = intervals * HISTORY_INTERVAL.as_secs();
+            ensure!(
+                self.timeout_seconds > minimum,
+                "Use --timeout greater than {minimum} seconds for this many consecutive readings"
+            );
+        }
+        Ok((HealthRule { metric, limit }, streak))
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        self.prepare().map(drop)
+    }
+}
+
+async fn save_health_snapshot(
+    path: PathBuf,
+    report: crate::ssh::health::Report,
+) -> Result<PathBuf> {
+    tokio::task::spawn_blocking(move || {
+        crate::transcript::save_with(&path, false, |file| report.write(file))?;
+        Ok(path)
+    })
+    .await?
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaitForDockerEvent {
+    pub pane: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_generation: Option<NonZeroU64>,
+    #[serde(default)]
+    pub filter: String,
+    #[serde(default = "super::default_wait_timeout")]
+    pub timeout_seconds: u64,
+}
+
+impl WaitForDockerEvent {
+    fn prepare(&self) -> Result<DockerActivityFilter> {
+        ensure!(self.pane != 0, "Provide a positive pane ID");
+        ensure!(
+            (1..=3600).contains(&self.timeout_seconds),
+            "Docker event wait timeout must be 1..=3600 seconds"
+        );
+        DockerActivityFilter::checked(&self.filter)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        self.prepare().map(drop)
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WaitForSshLog {
     pub pane: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -133,6 +287,8 @@ pub struct WaitForSshLog {
     pub regex: bool,
     #[serde(default)]
     pub match_case: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole_word: bool,
     #[serde(default)]
     pub original_timestamps: bool,
     #[serde(default = "super::default_wait_timeout")]
@@ -150,6 +306,7 @@ impl WaitForSshLog {
             text: self.pattern.clone(),
             regex: self.regex,
             match_case: self.match_case,
+            whole_word: self.whole_word,
         };
         Ok((
             self.source.new_entries_command()?,
@@ -764,6 +921,66 @@ impl Registry {
         }))
     }
 
+    pub(super) async fn wait_for_ssh_health(&self, request: WaitForSshHealth) -> Result<Value> {
+        let (rule, streak) = request.prepare()?;
+        if let Some(path) = &request.output_file {
+            diagnostic_destination(path, "SSH Health snapshot")?;
+        }
+        let target = self
+            .ssh_health_target(request.pane, request.connection_generation)
+            .await?;
+        let processes = if request.process_io {
+            ProcessScope::Storage
+        } else {
+            request.processes.into()
+        };
+        let matched = target
+            .wait_for_spike(
+                rule,
+                streak,
+                Duration::from_secs(request.timeout_seconds),
+                processes,
+                request.mount.as_deref(),
+            )
+            .await?;
+        let mut result = json!({
+            "pane": request.pane,
+            "connection_generation": target.connection_generation(),
+            "samples": matched.samples,
+            "sampled_at": matched.sampled_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, false),
+            "hit": matched.hit,
+        });
+        if streak.required() > 1 {
+            result["consecutive"] = json!(streak.required());
+        }
+        if let Some(path) = request.output_file {
+            result["snapshot_path"] = json!(save_health_snapshot(path, matched.report).await?);
+        }
+        Ok(result)
+    }
+
+    pub(super) async fn wait_for_docker_event(&self, request: WaitForDockerEvent) -> Result<Value> {
+        let filter = request.prepare()?;
+        let target = self
+            .ssh_health_target(request.pane, request.connection_generation)
+            .await?;
+        let generation = target.connection_generation();
+        let row = target
+            .wait_for_new_docker_event(filter, Duration::from_secs(request.timeout_seconds))
+            .await?;
+        Ok(json!({
+            "pane": request.pane,
+            "connection_generation": generation,
+            "event": {
+                "kind": row.kind, "action": row.event.action, "id": row.id, "name": row.name,
+                "scope": row.scope, "compose_project": row.compose_project, "compose_service": row.compose_service,
+                "time": row.event.time.map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)),
+                "exit_code": row.event.exit_code, "signal": row.event.signal,
+                "container_id": row.container_id().as_ref().map(ContainerId::full),
+            }
+        }))
+    }
+
     pub(super) async fn wait_for_ssh_log(&self, request: WaitForSshLog) -> Result<Value> {
         use crate::ssh::health::log_snapshot::text::TimestampFormat;
         let ((command, docker), pattern) = request.prepare()?;
@@ -945,11 +1162,7 @@ impl Registry {
         let connection_generation = target.connection_generation();
         let report = target.collect_report(processes).await?;
         if let Some(path) = output_file {
-            let path = tokio::task::spawn_blocking(move || -> Result<_> {
-                crate::transcript::save_with(&path, false, |file| report.write(file))?;
-                Ok(path)
-            })
-            .await??;
+            let path = save_health_snapshot(path, report).await?;
             Ok(
                 json!({ "pane": pane, "connection_generation": connection_generation, "snapshot_path": path }),
             )

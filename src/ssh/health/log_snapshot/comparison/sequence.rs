@@ -12,7 +12,7 @@ pub struct FirstDifference {
     pub after: SequenceSide,
     pub step_timing: StepTiming,
     pub grouping_regex: Option<String>,
-    filter: Option<Filter>,
+    filter: Option<serde_json::Value>,
 }
 
 /// Durations between consecutive matching pairs, up to the first divergence.
@@ -91,13 +91,6 @@ impl StepTiming {
             delta_ms,
         });
     }
-}
-
-#[derive(Serialize)]
-struct Filter {
-    text: String,
-    regex: bool,
-    match_case: bool,
 }
 
 #[derive(Serialize)]
@@ -306,11 +299,7 @@ impl FirstDifference {
                     before: before.finish(left),
                     after: after.finish(right),
                     grouping_regex: pattern.map(str::to_owned),
-                    filter: filter.map(|_| Filter {
-                        text: query.text.clone(),
-                        regex: query.regex,
-                        match_case: query.match_case,
-                    }),
+                    filter: json::filter_metadata(query),
                 });
             }
             let current = Pair {

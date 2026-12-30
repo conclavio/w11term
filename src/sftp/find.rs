@@ -1,5 +1,6 @@
 use super::folder_comparison::InventoryBuilder;
 use super::*;
+use crate::byte_count::parse as parse_size_bound;
 use chrono::{DateTime, Local, NaiveDate};
 use std::{
     cmp::Ordering,
@@ -10,6 +11,7 @@ use std::{
 pub(super) const MAX_DIRECTORIES: usize = 128;
 pub(super) const MAX_ENTRIES: usize = 16_384;
 const MAX_RESULTS: usize = 200;
+const LARGEST_FILES: usize = 10;
 const MAX_CONTENT_READS: usize = 256;
 pub(super) const MAX_DEPTH: usize = 24;
 pub(crate) const MAX_PATH_BYTES: usize = 4096;
@@ -159,32 +161,6 @@ impl FileSizeRange {
                     && self.maximum.is_none_or(|max| size <= max)
             })
     }
-}
-
-fn parse_size_bound(text: &str) -> Result<Option<u64>> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(None);
-    }
-    let boundary = text.bytes().take_while(u8::is_ascii_digit).count();
-    let (number, suffix) = text.split_at(boundary);
-    let bytes: u64 = number
-        .parse()
-        .context("Expected a whole, nonnegative file size")?;
-    let scale = match suffix.trim().to_ascii_lowercase().as_str() {
-        "" | "b" => 1,
-        "kib" => 1 << 10,
-        "mib" => 1 << 20,
-        "gib" => 1 << 30,
-        "tib" => 1 << 40,
-        "pib" => 1 << 50,
-        "eib" => 1 << 60,
-        _ => bail!("Use bytes or a binary unit such as KiB, MiB, or GiB"),
-    };
-    bytes
-        .checked_mul(scale)
-        .map(Some)
-        .context("File size is too large")
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -375,8 +351,17 @@ pub struct FilenameSearch {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+pub struct MeasuredFile {
+    /// Exact path relative to the measured folder, using SFTP separators.
+    pub path: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 pub struct FolderContents {
     pub logical_bytes: String,
+    #[serde(default)]
+    pub largest_files: Vec<MeasuredFile>,
     pub files: usize,
     pub files_without_size: usize,
     pub links: usize,
@@ -390,10 +375,33 @@ pub struct FolderContents {
 #[derive(Default)]
 struct Measurement {
     logical_bytes: u128,
+    largest_files: Vec<MeasuredFile>,
     files: usize,
     files_without_size: usize,
     links: usize,
     unclassified_entries: usize,
+}
+
+impl Measurement {
+    fn record_size(&mut self, relative: &str, size: u64) {
+        self.logical_bytes += u128::from(size);
+        // Keep only the largest measured files. SFTP directory order can vary.
+        let position = self.largest_files.partition_point(|file| {
+            file.size > size || (file.size == size && file.path.as_str() < relative)
+        });
+        if position < LARGEST_FILES {
+            if self.largest_files.len() == LARGEST_FILES {
+                self.largest_files.pop();
+            }
+            self.largest_files.insert(
+                position,
+                MeasuredFile {
+                    path: relative.to_owned(),
+                    size,
+                },
+            );
+        }
+    }
 }
 
 /// A snapshot of a running scan. Totals are unknown until the search ends.
@@ -562,6 +570,7 @@ impl<'a> Search<'a> {
     async fn measure_entry(
         &mut self,
         path: &str,
+        relative: &str,
         attrs: &FileAttributes,
         missing_type: bool,
     ) -> Result<()> {
@@ -583,7 +592,7 @@ impl<'a> Search<'a> {
                     }
                 }
                 if let Some(size) = size {
-                    measurement.logical_bytes += u128::from(size);
+                    measurement.record_size(relative, size);
                 } else {
                     measurement.files_without_size += 1;
                 }
@@ -819,7 +828,7 @@ impl<'a> Search<'a> {
                         }
                     } else if self.measurement.is_some() {
                         if !directory && self.matched.insert(child.clone()) {
-                            self.measure_entry(&child, &attrs, missing_type).await?;
+                            self.measure_entry(&child, relative_path, &attrs, missing_type).await?;
                         }
                     } else if self.kind.is_none_or(|want| Some(want) == kind)
                         && self.pattern.matches(candidate)
@@ -943,12 +952,14 @@ impl Engine {
         ensure!(root.len() <= MAX_PATH_BYTES, "The folder path is too long");
         let mut scan = Search {
             measurement: Some(Measurement::default()),
+            match_path: true,
             ..Search::new(self, root, cancel, progress)
         };
         scan.run().await?;
         let measurement = scan.measurement.unwrap();
         Ok(FolderContents {
             logical_bytes: measurement.logical_bytes.to_string(),
+            largest_files: measurement.largest_files,
             files: measurement.files,
             files_without_size: measurement.files_without_size,
             links: measurement.links,
@@ -995,5 +1006,28 @@ impl Engine {
             .finish(scan.result.root, FolderOrigin::Remote);
         inventory.inventory_scope = scope.cloned();
         Ok(inventory)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn largest_measured_files_keep_exact_totals_and_break_ties_by_relative_path() {
+        let mut measurement = Measurement::default();
+        measurement.record_size("empty", 0);
+        assert_eq!(measurement.largest_files[0].size, 0);
+        for i in (0..20).rev() {
+            measurement.record_size(&format!("nested/{i:02}"), u64::MAX - 1);
+        }
+        measurement.record_size("雪.log", u64::MAX);
+        assert_eq!(measurement.logical_bytes, 21 * u128::from(u64::MAX) - 20);
+        assert_eq!(measurement.largest_files.len(), 10);
+        assert_eq!(measurement.largest_files[0].path, "雪.log");
+        for (i, file) in measurement.largest_files[1..].iter().enumerate() {
+            assert_eq!(file.path, format!("nested/{i:02}"));
+            assert_eq!(file.size, u64::MAX - 1);
+        }
     }
 }

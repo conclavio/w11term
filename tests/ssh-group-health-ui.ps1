@@ -60,7 +60,8 @@ function Click([string]$Name, [switch]$Scroll, [switch]$AllowOffscreen) {
                 Invoke-Button $control
                 return $true
             }
-            if ($Scroll) { Move-NativeControlIntoView (Find-Element $Name $button) $search }
+            # Watch comparisons can be several viewports tall at high DPI.
+            if ($Scroll) { Move-NativeControlIntoView (Find-Element $Name $button) $search -HalfPage }
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
         }
@@ -79,7 +80,7 @@ function Set-WatchComparisonOption([string]$Name, [bool]$Enabled) {
                 if ($toggle.Current.ToggleState -ne $expected) { $toggle.Toggle() }
                 return $true
             }
-            Move-NativeControlIntoView (Find-Element $Name $type) $search
+            Move-NativeControlIntoView (Find-Element $Name $type) $search -HalfPage
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
         }
@@ -198,7 +199,7 @@ function Select-WatchJournalService([string]$Label) {
     $search = @{ scroll = $null }
     $null = Wait-Until 'the discovered watch services are within the viewport' {
         if (Find-Element $name $type -Visible) { return $true }
-        Move-NativeControlIntoView (Find-Element $name $type) $search
+        Move-NativeControlIntoView (Find-Element $name $type) $search -HalfPage
     }
     Select-NativeComboItem $name $Label -Close
 }
@@ -297,7 +298,8 @@ $launch = @('--profiles', ('"' + $profiles + '"'), '--profile','"Fleet West"',
 Write-Sample $false
 $southSample = @('w11term-health-v1', "uptime`t60", "load`t0.20`t0.15`t0.10",
     "cpu`tcpu`t50`t0`t0`t60", "memory`tMemTotal`t2097152", "memory`tMemAvailable`t262144",
-    "memory`tMemFree`t131072", 'end')
+    "memory`tMemFree`t131072", "mount`t4`t/`text4`t8:1", "mount-end`tcomplete",
+    "space-inodes`t8589934592`t4294967296`t2147483648`t4096`t0`t/", "space-end`tcomplete", 'end')
 [IO.File]::WriteAllText((Join-Path $south 'health-sample'), ($southSample -join "`n") + "`n")
 $app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru `
     -RedirectStandardError (Join-Path $State 'gui.log')
@@ -348,6 +350,20 @@ try {
     Select-NativeComboItem 'Sort Health readings' 'Highest one-minute load' -Close
     Wait-HealthOrder 'Fleet West' 'Fleet South'
     Wait-HealthOrder 'Fleet South' 'Fleet East'
+    Select-NativeComboItem 'Sort Health readings' 'Least available space on /' -Close
+    Wait-HealthOrder 'Fleet South' 'Fleet West'
+    Wait-HealthOrder 'Fleet South' 'Fleet East'
+    $null = Wait-Until 'measured root space, reserved blocks and unavailable capacity' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -like '*Root (/) 2.0 GiB available (67% used)*') -and ($labels -like '*Root (/) unavailable*')
+    }
+    Select-NativeComboItem 'Sort Health readings' 'Fewest free inodes on /' -Close
+    Wait-HealthOrder 'Fleet South' 'Fleet West'
+    Wait-HealthOrder 'Fleet South' 'Fleet East'
+    $null = Wait-Until 'inode exhaustion despite available bytes, distinct from missing counts' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -like '*2.0 GiB available*inodes exhausted*0 of 4096 free*') -and ($labels -like '*inodes unavailable*')
+    }
     Select-NativeComboItem 'Sort Health readings' 'Highest RAM utilization' -Close
     Wait-HealthOrder 'Fleet South' 'Fleet West'
     Wait-HealthOrder 'Fleet West' 'Fleet East'
@@ -378,6 +394,8 @@ try {
         $savedWest.reading.cpu_percent -ne 25 -or $savedWest.reading.memory_used_bytes -ne 3221225472 -or
         $savedWest.reading.memory_total_bytes -ne 8589934592 -or $savedWest.reading.load_one_minute -ne 0.5 -or
         $savedSouth.status -cne 'sampled' -or $savedSouth.profile -cne 'Fleet South' -or
+        $savedSouth.reading.root_space.available_bytes -ne 2GB -or
+        $savedSouth.reading.root_inodes.total -ne 4096 -or $savedSouth.reading.root_inodes.free -ne 0 -or
         $savedSouth.endpoint -cne $southEndpoint -or $null -ne $savedSouth.reading.cpu_percent -or
         $savedSouth.reading.memory_used_bytes -ne 1879048192 -or $savedEast.status -cne 'error' -or
         $null -ne $savedEast.reading -or $savedEast.error -notlike '*server rejected the SSH exec request for SSH Health*') {
@@ -699,6 +717,8 @@ try {
         $snapshot.group -cne $roster.label -or ($snapshot.hosts.pane_id -join ',') -ne $expectedOrder -or
         $cliWest.status -cne 'error' -or $cliWest.error -notlike '*timed out*' -or
         $cliEast.status -cne 'error' -or $cliEast.error -notlike '*server rejected*' -or
+        $cliSouth.reading.root_space.available_bytes -ne 2GB -or
+        $cliSouth.reading.root_inodes.total -ne 4096 -or $cliSouth.reading.root_inodes.free -ne 0 -or
         $cliSouth.status -cne 'sampled' -or $cliSouth.reading.memory_used_bytes -ne 1879048192) {
         throw "The background snapshot did not preserve the requested hosts, successful reading, and errors. $savedText"
     }
@@ -745,7 +765,7 @@ try {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains 'SSH group Health comparison') -and
             ($labels -contains "Baseline $dot $($report.group) $dot $baselineTime") -and
-            ($labels -contains "CPU unavailable $dot RAM 0 B used $dot 1 min load +0.75")
+            ($labels -contains "CPU unavailable $dot RAM 0 B used $dot 1 min load +0.75 $dot Root (/) available space unchanged $dot Root (/) free inodes unchanged")
     }
     $null = Wait-Until 'apply the retained policy from memory to the new comparison' {
         (Find-Element "retained-rollout-policy.json $dot Exceeded" $text) -and
@@ -841,7 +861,7 @@ try {
     $null = Wait-Until 'the first restored check applies the setup policy to readings from new pane IDs' {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains "Baseline $dot Saved before rollout $dot $baselineTime") -and
-            ($labels -contains "CPU unavailable $dot RAM 0 B used $dot 1 min load +0.75") -and
+            ($labels -contains "CPU unavailable $dot RAM 0 B used $dot 1 min load +0.75 $dot Root (/) available space unchanged $dot Root (/) free inodes unchanged") -and
             ($labels -contains "retained-rollout-policy.json $dot Exceeded") -and
             ($labels -like '*1 min load 0.750, limit 0.100 (Exceeded)*')
     }
@@ -1404,8 +1424,8 @@ try {
             $target -and $west -and !$target.Current.IsOffscreen -and !$west.Current.IsOffscreen) {
             return $target.Current.BoundingRectangle.Top -lt $west.Current.BoundingRectangle.Top
         }
-        if ($west -and $west.Current.IsOffscreen) { Move-NativeControlIntoView $west $roundOrderScroll }
-        elseif ($target -and $target.Current.IsOffscreen) { Move-NativeControlIntoView $target $roundOrderScroll }
+        if ($west -and $west.Current.IsOffscreen) { Move-NativeControlIntoView $west $roundOrderScroll -HalfPage }
+        elseif ($target -and $target.Current.IsOffscreen) { Move-NativeControlIntoView $target $roundOrderScroll -HalfPage }
     }
     Click 'Back to watch comparison'
     $comparisonArchive = Join-Path $State 'ssh-group-health-watch-comparison.json'

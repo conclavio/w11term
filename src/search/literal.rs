@@ -15,6 +15,24 @@ pub(super) fn scan(
     sensitive: bool,
     whole_word: bool,
     cancelled: impl Fn() -> bool,
+    on_match: impl FnMut(Hit<'_>) -> bool,
+) -> bool {
+    let screen = terminal.screen();
+    let lines = screen
+        .physical_lines()
+        .enumerate()
+        .take(rows.end)
+        .skip(rows.start)
+        .map(|(i, line)| (screen.phys_to_stable_row_index(i), line));
+    scan_rows(lines, query, sensitive, whole_word, cancelled, on_match)
+}
+
+pub(super) fn scan_rows<'a>(
+    lines: impl Iterator<Item = (isize, &'a wezterm_term::Line)>,
+    query: &str,
+    sensitive: bool,
+    whole_word: bool,
+    cancelled: impl Fn() -> bool,
     mut on_match: impl FnMut(Hit<'_>) -> bool,
 ) -> bool {
     let folded;
@@ -37,7 +55,6 @@ pub(super) fn scan(
         prefix[i] = j + usize::from(query[i] == query[j]);
     }
 
-    let screen = terminal.screen();
     let mut cells = VecDeque::new();
     let mut position = 0usize;
     let mut matched = 0;
@@ -45,16 +62,10 @@ pub(super) fn scan(
     // just one scalar of lookahead, possibly on the next wrapped row.
     let mut words = whole_word.then(|| VecDeque::with_capacity(query.len()));
     let mut pending = None;
-    for (row, line) in screen
-        .physical_lines()
-        .enumerate()
-        .take(rows.end)
-        .skip(rows.start)
-    {
+    for (row, line) in lines {
         if cancelled() {
             return true;
         }
-        let row = screen.phys_to_stable_row_index(row);
         for (i, cell) in line.visible_cells().enumerate() {
             if i % 256 == 255 && cancelled() {
                 return true;

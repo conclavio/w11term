@@ -265,6 +265,7 @@ impl PageState {
         self.health_history = Default::default();
         self.interval_source = None;
         self.memory_source = None;
+        self.inspection_review = None;
         self.process_key = None;
         self.syscall_source = None;
         self.timing_source = None;
@@ -275,6 +276,7 @@ impl PageState {
         self.watch_source = None;
         self.packet_source = None;
         self.cpu_source = None;
+        self.reader_slot.clear();
         self.log_source = None;
         self.output_source = None;
         self.scrollback = None;

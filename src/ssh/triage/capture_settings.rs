@@ -19,12 +19,16 @@ pub(crate) fn load<T: DeserializeOwned>(path: &Path, kind: &str, max_kib: u64) -
     file.take(max_bytes + 1)
         .read_to_end(&mut bytes)
         .with_context(|| format!("Reading {kind} settings"))?;
+    parse(&bytes, kind, max_kib)
+}
+
+pub(crate) fn parse<T: DeserializeOwned>(bytes: &[u8], kind: &str, max_kib: u64) -> Result<T> {
     ensure!(
-        bytes.len() as u64 <= max_bytes,
+        bytes.len() as u64 <= max_kib * 1024,
         "The {kind} settings exceed {max_kib} KiB"
     );
     let settings: Settings<T> =
-        serde_json::from_slice(&bytes).with_context(|| format!("Reading {kind} settings JSON"))?;
+        serde_json::from_slice(bytes).with_context(|| format!("Reading {kind} settings JSON"))?;
     ensure!(
         settings.schema_version == SETTINGS_VERSION,
         "Unsupported {kind} settings version {}",

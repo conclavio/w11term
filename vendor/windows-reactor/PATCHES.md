@@ -34,6 +34,10 @@ The explicit `button_context_menu` attachment uses the same native
 ContextFlyout for sidebar buttons so their main click action still selects
 the tab or pane. Regular button menus keep the primary flyout behavior.
 
+Regular button flyouts retain queued clicks when a native property update
+revisits the same button, menu items and callback. Changing the target,
+items or callback still invalidates clicks from the old menu.
+
 Border queues PointerReleased before releasing capture so a synchronous
 PointerCaptureLost cannot cancel a completed chart selection.
 

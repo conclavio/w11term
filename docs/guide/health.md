@@ -3,6 +3,7 @@
 [All guides](../README.md) · [CLI reference](../../CONTROL.md) · [w11term](../../README.md)
 
 - [Read SSH Health](#read-ssh-health)
+- [Pause on a spike](#pause-on-a-spike)
 - [Resize SSH Health](#resize-ssh-health)
 - [Check recent CPU usage](#check-recent-cpu-usage)
 - [Check memory and swap](#check-memory-and-swap)
@@ -11,6 +12,8 @@
 - [Inspect Linux disk activity](#inspect-linux-disk-activity)
 
 ## Read SSH Health
+
+In **Settings → Keyboard**, assign a shortcut to **SSH Health** to open the live dashboard from a connected SSH terminal. The shortcut starts unassigned and skips game sessions. The tab menu and command palette show your chosen keys and remain available for browsing saved snapshots offline.
 
 Choose **Pause SSH Health sampling** beside the sample time to hold the current graphs and process list still. You can search, sort, expand a tree or pin a memory baseline. **Refresh** collects one reading and leaves the panel paused. Choose **Resume SSH Health sampling** to take a fresh reading and restart polling. If you just enabled storage I/O, collect two readings within 30 seconds to see rates.
 
@@ -53,6 +56,44 @@ Triage also shows the before and after lines for the busiest CPU and overall CPU
 If `tcpdump` is missing, you can copy the suggested install command. After installing it on the host, refresh the interface list to continue.
 
 Review the filter, duration and size limit before choosing **Capture and save…**. Opening the draft does not start recording. Use **Back** to return to the report and again to return to Health.
+
+## Pause on a spike
+
+On the live **Overview**, open **SSH Health options → Pause on health spike…**. Choose a metric and a threshold, then **Watch**. For example, set **Any CPU core** to **≥ 95%** to catch a busy worker even when the host average is low. With **First match**, the first new reading that meets the limit freezes the graphs and identifies the busiest core. Expand **CPU** or **Memory** before arming the watch if you also want process rankings.
+
+To ignore short spikes, change **First match** to **2**, **3**, **6** or **12 in a row**. Health normally checks every five seconds. The active and background rows show progress, such as **2/3 in a row**. A nonmatching or missing reading, failed probe, reboot, repeated uptime or gap of ten seconds or more resets progress. For **Any CPU core**, different cores can meet the limit in successive readings. The last match freezes the graphs and triggers one alert. **New OOM kill** always fires on the first increase. The [CLI](../control/health.md#wait-for-an-ssh-health-threshold) has the same option.
+
+You can also watch total CPU, RAM, swap or root filesystem usage. The limits use the same whole percentages as the display. **New OOM kill** checks for an increase in the Linux counter on the same boot. Missing measurements and old peaks in history cannot trigger a watch. It uses regular Health samples, including manual refreshes, and can miss a spike between samples.
+
+Choose **Root inodes used** to catch a filesystem filling up with small files while plenty of disk space remains. It watches the visible mount at `/`. Choose **≥ 95%** for an early warning or **≥ 100%** to pause only when no inodes remain free. The watch shows **No reading** when the server omits a usable inode count. **Root disk used** continues to check space in bytes.
+
+For a separate volume, select **Mount disk used** or **Mount inodes used**. Choose the mount point and its Linux ID from the list. Only mounts with a reading for the selected metric appear. The watch follows that mount across samples, including while watching across tabs. A missing or replaced mount cannot trigger the watch or clear an existing alert. If you remount a volume, select it again to watch the new mount.
+
+To keep a specific reserve, choose **Mount space available** or **Mount inodes free**. Select the filesystem and enter the **At most** limit. The editor shows the current reading and starts with `5 GiB` or `1000` inodes. Enter whole bytes or a whole number of binary units such as `1536 MiB`. Available space excludes reserved blocks. A value of `0` watches for exhaustion. A reading at or below your limit counts as a match.
+
+To catch resource contention, select a **PSI** metric. The watch checks the same 10-second average as [Pressure stalls](#inspect-linux-pressure-stalls). **Some** means at least one task stalled. **Full** means all non-idle tasks stalled. For example, **PSI · I/O full** at **≥ 0.5%** ignores a reading of 0.49% even if the I/O **some** value is much higher. **No reading** means the last sample lacked that series. The watch keeps waiting.
+
+Keep the overview open. By default, changing SSH connections cancels a pending watch. Shells sharing the same connection keep it. A hit runs once and sends an [Attention alert](alerts.md). Inspect **Last sampled** for the preceding two minutes, or choose **Resume SSH Health sampling** to collect new readings.
+
+To catch the next incident with the same settings, choose **Watch for next health spike** beside the frozen reading. Sampling resumes and **Waiting for recovery** stays visible until usage drops below the limit or free capacity rises above it. Missing data cannot clear an incident. A fresh run of matching readings then fires one new alert. For **Any CPU core**, all reported cores must have readings below the limit. CPU and OOM watches first take a new baseline so activity during the pause is excluded. **Resume SSH Health sampling** clears the watch.
+
+Select **Keep watching across tabs** before starting to monitor a host while working in PowerShell or a different SSH session. Each background watch shows the verified SSH address, pane and threshold. Select its row to return to the live graphs with the watch still armed. The adjacent **×** cancels just that watch. If the original pane closes, a surviving split on the same SSH connection can take over.
+
+Up to three inactive connections can be watched. By default the background probe skips process rankings. A hit freezes that host's graphs without changing focus. Choose its alert to return.
+
+Select **Include process CPU, memory and I/O** to collect process details on every watch sample, even with charts collapsed or another tab active. This adds work on the host and includes process names and IDs in saved snapshots. The alert itself only describes the metric. With no comparable previous reading, resident memory is still useful but CPU and I/O rates are unavailable.
+
+For a frozen storage alert, choose **Scan current inode use** or **Scan current disk use** beside the log menu. The tooltip names the mount point. The scan ranks directories on the filesystem that triggered the alert. It checks the mount identity and uses the same time and output limits as the **Disk** view. The directory counts reflect the time of the scan. Files may have changed since the alert. Use **Back** to return to the frozen reading.
+
+When a frozen sample has a process list, choose **Processes at health spike** beside the log menu. Memory and OOM spikes sort by resident memory. Disk space, inode and I/O pressure alerts sort by storage activity when available. Other spikes use CPU usage. The list shows processes present at sampling time. A task that was killed or already exited may be absent. **Back** returns to the frozen graphs without another SSH request.
+
+Leave the table open to keep its filter, sort order and page when you switch to PowerShell or another host and back. Health keeps these results with the original SSH connection. A second login to the same address has its own measurements.
+
+Closing Health or leaving **Overview** cancels pending watches. Canceling or pausing one host stops its own watch. A watch can follow a surviving shell on the same authenticated connection in this window. It never follows a reconnect, even to the same host.
+
+After a hit, you can switch to PowerShell or another host. Leave **Overview** selected and choose the alert to return to the frozen reading on the original connection. Health keeps up to three inactive connections. Closing Health, disconnecting, resuming or refreshing releases the captured result. The alert remains in the inbox.
+
+Select the **Paused** spike reading to open logs around the observation. Choose the system journal, kernel journal, a service journal or Docker logs. The viewer opens the five-minute window centered on the time Windows received that sample and selects the nearest timestamped entry. Journal requests use the recorded Linux boot when available. A host clock difference can shift the results. **Back** returns to the frozen graphs.
 
 ## Resize SSH Health
 
@@ -116,9 +157,23 @@ Expand **Disk I/O** in SSH Health to see per-device read and write rates, time s
 
 The **Disk** section flags partial or unavailable mount inventories and filesystem capacity readings. Valid capacity rows and the rest of the Health sample stay visible when a filesystem probe fails, times out, or reaches its output limit.
 
+In **Disk** or a device’s **Disk I/O** mount list, filter by path, filesystem type or device number. For example, `xfs 259:0` finds XFS mounts on that device. All words must match, in any order and regardless of case. Filtering and sorting use the existing sample. Clearing the filter brings back the other mounts in the same list.
+
+Use **Disk used** or **Inodes used** for the highest percentages first. **Least free space** and **Fewest free inodes** put the lowest available counts first, which can bring smaller volumes to the top. Unmeasured entries come last. **Path** restores the original order. Each device list and the main list keep separate choices while you inspect directories or switch between shells on the same connection.
+
+If a new file fails with `No space left on device` while bytes are still free, check **Disk** for exhausted inodes. A filesystem needs an inode for each new file or directory. The summary shows inode use on `/`, and each measured mount shows the free and total counts. w11term rounds usage down so 100% means zero free. Filesystems without a usable count still show their byte readings. Saved snapshots and comparisons include these counts when available.
+
 Choose a mount in **Disk** or **Disk I/O** to scan its largest directories. Switching between shells on the same SSH connection keeps the selected device, directory and scan. A running scan continues on its original channel while that shell stays connected. A stopped scan stays stopped. Choose **Rescan** for fresh results.
 
-**Back** or **Up** scans the parent directory. At the root, **Back** returns to the mount list. **Mounts** goes straight to that list from any depth. A separate SSH login starts without your directory scan.
+**Space** ranks immediate subdirectories by allocated bytes. If a filesystem has space left but cannot create files, choose **Inodes** to find directories with many entries. Each row counts the inodes in that whole subtree. The total includes the current directory and files directly inside it. A scan counts hard links to the same file once and counts a symbolic link without following it. Scanning a child separately can count a hard-linked file that the parent scan attributed to a sibling.
+
+From a finished **Overview → Disk** directory scan, choose the bell (**Watch this filesystem**). Even in a subdirectory, the alert watches the entire mount. **Space** starts with an available-space limit and **Inodes** with a free-inode limit. Adjust the value and choose **Watch**, or use **Back** to return to the same listing without another scan. The bell appears during live sampling when the selected measurement is available and no other watch is set.
+
+The inode scan needs `du --inodes` on Linux. It stays on the same filesystem and uses the same time and output limits as **Space**. Partial results may omit directories or undercount their contents. Opening a child, going up or rescanning keeps the selected measurement. Switch back to **Space** at any time, including after a scan stops or fails.
+
+Directory scans stop after three seconds. If the scan times out, w11term keeps any complete rows it received. Choose **Retry for up to 20 seconds** to give that directory a longer scan. The same mount check, 1,025-row limit and 512 KiB output limit still apply. You can stop the scan at any time. **Rescan** and navigating to another directory use the three-second limit again.
+
+**Back** or **Up** scans the parent directory. At the root, **Back** returns to the frozen alert or the mount list, depending on where you started. From a mount scan, **Mounts** goes straight to that list from any depth. A separate SSH login starts without your directory scan.
 
 **Read wait** and **Write wait** show how long completed requests spent in the Linux block layer on average. A dash means the interval had no completed requests in that direction or Linux did not provide a comparable timing. **Avg queue** estimates the average number of requests in flight over the sample interval. Saved SSH Health snapshots and their comparisons carry all three measurements. [Snapshot fields](../control/health.md#collect-an-ssh-health-snapshot)
 
@@ -140,7 +195,7 @@ Use **Browse mountpoints** beside a device to see filesystems with that device n
 
 In **Disk** or **Disk I/O**, drill into a directory and choose **Largest files** to check the regular files directly inside it. Results are ranked by allocated space. A sparse file can have a large logical size while occupying very little disk space. A partial scan ranks only the files it could read within the limits.
 
-**Rescan** refreshes the current list. **Directories** or the toolbar **Back** arrow returns to the previous directory results without scanning again. You can switch to another shell sharing the SSH connection while a scan runs.
+**Rescan** refreshes the current list. From **Largest files**, use the toolbar **Back** arrow or select the previous tab (**Space** or **Inodes**) to restore its directory results without scanning again. Choosing the other measurement starts a fresh scan. You can switch to another shell sharing the SSH connection while a scan runs.
 
 Choose the folder icon beside a file to select its name in a fresh SSH Files listing. Close Files to return to your ranked results. If the name has disappeared, Files tells you. The icon is available only for paths that Files can represent exactly. Opening the listing does not download the file.
 

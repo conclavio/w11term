@@ -638,8 +638,9 @@ impl Renderer {
 
     pub fn draw_interaction(
         &self,
-        ctx: &DrawContext<'_>,
+        ctx: &DrawingSession<'_>,
         frame: &Snapshot,
+        highlights: Option<&w11term::search::highlights::Overlay>,
         selection: Option<&Selection>,
         link: Option<&w11term::interaction::LinkSpans>,
     ) -> windows_canvas::Result<()> {
@@ -664,6 +665,13 @@ impl Renderer {
                 }
             }
         };
+        if let Some(overlay) = highlights {
+            overlay.paint(frame, |row, span, ink| {
+                let [r, g, b] = ink.rgb().map(|n| n as f32 / 255.0);
+                brush.set_color(ColorF::new(r, g, b, 0.33));
+                highlight(row, span, 0.0, ch);
+            });
+        }
         if let Some(search) = &frame.search {
             for (selected, matched) in &search.visible {
                 brush.set_color(if *selected {
@@ -1550,6 +1558,86 @@ mod tests {
                 windows::Win32::System::Com::CoUninitialize();
             }
         }
+    }
+
+    #[test]
+    fn find_highlights_tint_only_the_requested_columns_on_the_gpu() {
+        use w11term::search::{
+            highlights::{Ink, Rules},
+            saved::Query,
+        };
+        let _com = Apartment::new();
+        let mut renderer = Renderer::with_size("Cascadia Code", true, 18.0).unwrap();
+        let device = windows_canvas::GpuDevice::new_or_warp().unwrap();
+        let (width, height) = (360u32, 180u32);
+        let target = device.create_render_target(width, height).unwrap();
+        let metrics = renderer.measure(width as f32, height as f32, 1.0);
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut terminal = w11term::terminal::create(
+            wezterm_term::TerminalSize {
+                cols: metrics.cols,
+                rows: metrics.rows,
+                ..Default::default()
+            },
+            tx,
+        );
+        terminal.advance_bytes("\x1b[?25l\x1b]11;#000000\x07a界Xb");
+        let frame = Snapshot::capture(&terminal, None, 1, 0, String::new(), 0);
+        let mut rules = Rules::default();
+        for (ink, text) in [(Ink::Coral, "界"), (Ink::Sky, "X")] {
+            rules.assign(
+                ink,
+                Query {
+                    query: text.into(),
+                    options: Default::default(),
+                },
+            );
+        }
+        let colors = rules.scan(&frame, || false);
+        let mut render = |overlay| {
+            target
+                .draw(|ctx| {
+                    NativeDrawing::new(ctx)?.set_dpi(96.0);
+                    renderer.paint(
+                        ctx,
+                        (width as f32, height as f32),
+                        false,
+                        &frame,
+                        CursorDisplay::Live,
+                        None,
+                    )?;
+                    renderer.draw_interaction(ctx, &frame, overlay, None, None)
+                })
+                .unwrap();
+            target.read_pixels().unwrap()
+        };
+        let normal = render(None);
+        let marked = render(Some(&colors));
+        let cw = metrics.cell_width as usize;
+        let stride = width as usize;
+        let pad = PADDING as usize;
+        let mut changed = [0; 5];
+        for (index, (a, b)) in normal
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(marked.as_chunks::<4>().0)
+            .enumerate()
+        {
+            if a == b {
+                continue;
+            }
+            let (x, y) = (index % stride, index / stride);
+            assert!(
+                (pad + cw..pad + 4 * cw).contains(&x)
+                    && (pad..pad + metrics.cell_height as usize).contains(&y)
+            );
+            changed[(x - pad) / cw] += 1;
+        }
+        assert!(changed[1..4].iter().all(|n| *n > 0));
+        let pixel = |col: usize| 4 * (pad * stride + pad + col * cw);
+        assert!(marked[pixel(1) + 2] > marked[pixel(1)]); // BGRA
+        assert!(marked[pixel(3)] > marked[pixel(3) + 2]);
     }
 
     #[test]

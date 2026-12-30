@@ -54,6 +54,7 @@ impl Reader {
                     text: String::new(),
                     regex: self.query.regex,
                     match_case: self.query.match_case,
+                    whole_word: self.query.whole_word,
                 },
             },
             first: self.page.first,
@@ -73,6 +74,80 @@ impl Reader {
             _ => Read::Restore(target),
         };
         Some((self.begin(Some(travel)), read))
+    }
+
+    pub(super) fn recall(
+        &mut self,
+        view: u64,
+        location: Box<Location>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if !self.reviews.iter().any(|link| link.matches(view))
+            || self.pending.is_some()
+            || self.library.is_open()
+            || self.location() == *location
+        {
+            return;
+        }
+        let ticket = self.begin(Some(Travel::Visit));
+        let Some(pending) = self.pending.as_ref() else {
+            return;
+        };
+        let cancel = pending.cancel.clone();
+        let source = self.source.clone();
+        let rejected = Edit::Recalled(
+            ticket.clone(),
+            location.clone(),
+            Err("The log reader is busy. Try again.".into()),
+        );
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                let result = source
+                    .read_location(
+                        Read::Restore((*location).clone()),
+                        location.entry.clone(),
+                        &cancel,
+                    )
+                    .map_err(|error| format!("{error:#}"));
+                Edit::Recalled(ticket, location, result)
+            },
+            rejected,
+        );
+    }
+
+    pub(super) fn finish_recall(
+        &mut self,
+        ticket: Arc<()>,
+        location: Location,
+        result: Result<Arrival, String>,
+    ) {
+        if !self.current(&ticket) {
+            return;
+        }
+        // Only a successful read is a visit. Keep the previous position
+        // available via Back, including its own filter and entry selection.
+        let (page, detail) = match result {
+            Ok((page, Some(detail))) => (page, detail),
+            _ => {
+                self.arrival(
+                    ticket,
+                    Err("Could not restore the reviewed log entry.".into()),
+                );
+                return;
+            }
+        };
+        let from = self.location();
+        self.pending = None;
+        self.travel = None;
+        self.error = None;
+        self.jump.clear();
+        self.position = location.position;
+        self.focus = location.focus;
+        self.query = location.query;
+        self.page = page;
+        self.detail = Some(detail);
+        self.revision = self.revision.wrapping_add(1);
+        self.history.commit(from, Travel::Visit, self.location());
     }
 
     pub(super) fn arrive(&mut self, travel: Travel, page: Page) {

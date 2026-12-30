@@ -3,6 +3,7 @@
 [All guides](../README.md) · [CLI reference](../../CONTROL.md) · [w11term](../../README.md)
 
 - [Read text and Markdown](#read-text-and-markdown)
+- [Inspect file bytes](#inspect-file-bytes)
 - [Preview images](#preview-images)
 - [Edit a remote text file](#edit-a-remote-text-file)
 - [Open in VS Code](#open-in-vs-code)
@@ -44,6 +45,20 @@ In **Preview**, use **Jump to heading** to move to a section or return to **Top 
 After choosing a heading, select the **Line** link beside it to see the original Markdown at that line. This sets **Find in preview** to the heading’s line number so you can copy the location, pin it or open it in VS Code.
 
 When you have a search match or source line selected, **Preview** scrolls to the corresponding block and marks it with a blue bar. A line inside a list, table or fenced code block selects the whole block. **Source** returns to your selection, including any column number. Choose **Show full file** to read from the beginning.
+
+## Inspect file bytes
+
+Select a regular file in Files or Find files and choose **Preview bytes…**. The read-only viewer reads up to 256 bytes at a time on the current SSH connection. It works with binary files and text in any encoding. Each row shows the hexadecimal offset, eight bytes in hex, and printable ASCII. Dots stand in for other bytes.
+
+Use the arrows to page through the file. Enter a zero-based decimal or hexadecimal offset such as `509` or `0x1FD` and press **Enter** to put that exact byte first. **Last byte page** starts at the final 256-byte boundary. **Refresh byte page** rereads the current offset. Each request opens the file again, so a changing file can give different results between pages. If a read fails, the previous page stays visible.
+
+Choose the magnifying glass to search from the displayed offset. Type hex pairs such as `7F 45 4C 46` or `7f454c46`, or check **UTF-8** for exact, case-sensitive text. **Enter** finds the next match and **Shift+Enter** searches backward. From offset zero, a first backward search starts at the end. The first byte of the match becomes the first byte on the page. Use **Back to byte offsets** to return to paging.
+
+Each step checks up to 1 MiB of starting positions, including matches across page boundaries. If the viewer reports more data, step again to continue. A search pattern can be up to 64 bytes. If the size changes, refresh the page before continuing.
+
+Choose **Pin bytes** to keep the displayed page in this window. Navigate to another offset, refresh the file, or open a byte preview on another SSH connection in the same window. **Compare** pairs the pinned page (A) and current page (B) from their respective first bytes. Each row keeps its original file offset. The comparison uses only the captured bytes and makes no SSH requests.
+
+**Changes only** hides equal rows. A dash pair marks a missing byte on the shorter side. Counts cover only the two pages. **Back to bytes** returns to the current file and search. **Unpin** or closing the window releases the saved page.
 
 ## Preview images
 
@@ -163,4 +178,4 @@ Use **Explain…** beside the copy action to review a highlighted SFTP log row w
 
 Choose **Follow log** to jump to the end and read appended bytes as the log grows. **Pause follow** keeps your current position and cancels an in-progress download while checks for new output continue. Paging or searching also pauses follow. A shorter file or a changed byte sample at the saved boundaries marks a log change. Resuming follow after such a change opens the current file and restarts line numbering. The viewer uses a temporary local file and supports up to 256 MiB. Long lines are shortened for display. When you open a match, the preview shows the matching part. **Copy log entry** includes the selected line up to 64 KiB, even when the preview is shorter. Longer lines are skipped during search and labeled **Copy shortened entry** when selected by number or time. The lightweight **Follow tail** view continues to work for larger files.
 
-While following an SFTP file, enter text or a regex and choose **Pause on next match**. This watches newly completed lines in each download using the current case and timestamp settings. A partial line waits for its newline. Truncation or replacement restarts the watch at the first line of the new file. The first match opens in context, and the rest of that download stays searchable. **Cancel pause on match** or editing the search disarms the watch without stopping follow.
+While following an SFTP file, enter text or a regex and choose **Pause on next match**. This watches newly completed lines in each download using the current case and timestamp settings. A partial line waits for its newline. Truncation or replacement restarts the watch at the first line of the new file. The first match opens in context, and the rest of that download stays searchable. **Cancel pause on match** or editing the search disarms the watch without stopping follow. Each accepted pause sends one [Attention alert](alerts.md) with the line number in that version of the file.

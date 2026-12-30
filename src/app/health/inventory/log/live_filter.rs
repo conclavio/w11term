@@ -360,6 +360,7 @@ mod tests {
             text: r"error \d+$".into(),
             regex: true,
             match_case: false,
+            whole_word: false,
         })
         .unwrap();
         let Lines::InMemory(lines) = &doc.snapshot.lines else {

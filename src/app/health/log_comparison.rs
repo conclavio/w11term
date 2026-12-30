@@ -63,6 +63,8 @@ pub enum Change {
     EditFilter(String),
     FilterRegex(bool),
     FilterCase(bool),
+    FilterWholeWord(bool),
+    Library(saved_searches::Action),
     GroupingExpanded(bool),
     OrderExpanded(bool),
     EditGrouping(String),
@@ -333,6 +335,7 @@ pub struct Browser {
     model: Arc<Comparison>,
     page: Page,
     draft: Query,
+    library: saved_searches::LogLibrary,
     grouping_open: bool,
     grouping_draft: String,
     expanded: Option<Expanded>,
@@ -362,6 +365,7 @@ impl Browser {
     pub(super) fn renew_visit(&mut self) {
         self.view_id = log_text::next_view_id();
         self.visit = Arc::new(());
+        self.library.close();
     }
 
     fn open(visit: Arc<()>, source: Source, cancel: &TransferCancel) -> anyhow::Result<Box<Self>> {
@@ -399,6 +403,7 @@ impl Browser {
             model,
             page,
             draft: Query::default(),
+            library: saved_searches::LogLibrary::default(),
             grouping_open: false,
             grouping_draft,
             expanded: None,
@@ -415,19 +420,8 @@ impl Browser {
 
     fn filter_changed(&self) -> bool {
         let applied = &self.page.selection.filter;
-        let text = self.filter_text();
-        text != applied.text
-            || !text.is_empty()
-                && (self.draft.regex != applied.regex
-                    || self.draft.match_case != applied.match_case)
-    }
-
-    fn filter_text(&self) -> &str {
-        if self.draft.regex {
-            &self.draft.text
-        } else {
-            self.draft.text.trim()
-        }
+        // Preserve literal spacing exactly as it was entered or saved in Find.
+        (!self.draft.text.is_empty() || !applied.text.is_empty()) && &self.draft != applied
     }
 
     fn grouping_text(&self) -> Option<&str> {
@@ -495,14 +489,28 @@ impl Browser {
 
     fn filter_controls(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let text_visit = self.visit.clone();
-        let regex_visit = self.visit.clone();
-        let case_visit = self.visit.clone();
+        let ticket = self.visit.clone();
+        let library =
+            move |action| message(Action::Navigate(ticket.clone(), Change::Library(action)));
+        let option =
+            |label: &'static str, checked: bool, change: fn(bool) -> Change| {
+                let visit = self.visit.clone();
+                CheckBox::new()
+                    .min_width(0.0)
+                    .is_enabled(idle)
+                    .is_checked(checked)
+                    .on_is_checked_changed(ctx.callback(move |value| {
+                        message(Action::Navigate(visit.clone(), change(value)))
+                    }))
+                    .content(label)
+            };
         StackPanel::new().spacing(3.0).children((
             Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                 .column_spacing(5.0)
                 .children((
                     TextBox::new()
+                        .min_width(0.0)
                         .automation_name("Filter log messages")
                         .automation_id(crate::input::LOG_COMPARISON_FILTER_TAG)
                         .placeholder_text("Filter messages")
@@ -514,8 +522,11 @@ impl Browser {
                                 Change::EditFilter(text),
                             ))
                         })),
+                    self.library
+                        .button(1, ctx, library.clone())
+                        .tooltip_with(title_tools::below("Saved searches")),
                     Button::new()
-                        .grid_column(1)
+                        .grid_column(2)
                         .automation_name("Apply message filter")
                         .is_enabled(idle && self.filter_changed())
                         .on_click(self.callback(Change::ApplyFilter, ctx))
@@ -525,29 +536,13 @@ impl Browser {
                 .orientation(Orientation::Horizontal)
                 .spacing(6.0)
                 .children((
-                    CheckBox::new()
-                        .min_width(0.0)
-                        .is_enabled(idle)
-                        .is_checked(self.draft.regex)
-                        .on_is_checked_changed(ctx.callback(move |value| {
-                            message(Action::Navigate(
-                                regex_visit.clone(),
-                                Change::FilterRegex(value),
-                            ))
-                        }))
-                        .content("Regex"),
-                    CheckBox::new()
-                        .min_width(0.0)
-                        .is_enabled(idle)
-                        .is_checked(self.draft.match_case)
-                        .on_is_checked_changed(ctx.callback(move |value| {
-                            message(Action::Navigate(
-                                case_visit.clone(),
-                                Change::FilterCase(value),
-                            ))
-                        }))
-                        .content("Match case"),
+                    option("Regex", self.draft.regex, Change::FilterRegex),
+                    option("Match case", self.draft.match_case, Change::FilterCase),
+                    option("Whole word", self.draft.whole_word, Change::FilterWholeWord),
                 )),
+            self.library
+                .panel(&self.draft, ctx, library)
+                .unwrap_or_else(View::empty),
         ))
     }
 
@@ -949,6 +944,16 @@ impl Browser {
             Change::EditFilter(text) => self.draft.text = text,
             Change::FilterRegex(value) => self.draft.regex = value,
             Change::FilterCase(value) => self.draft.match_case = value,
+            Change::FilterWholeWord(value) => self.draft.whole_word = value,
+            Change::Library(action) => {
+                let visit = self.visit.clone();
+                let Some(query) = self.library.update(action, &self.draft, ctx, move |a| {
+                    message(Action::Navigate(visit.clone(), Change::Library(a)))
+                }) else {
+                    return;
+                };
+                self.draft = query;
+            }
             Change::EditGrouping(text) => self.grouping_draft = text,
             Change::OrderExpanded(open) => return self.toggle_order(open, ctx),
             Change::GroupingExpanded(open) => {
@@ -1017,11 +1022,8 @@ impl Browser {
                 false
             }
             Change::ApplyFilter if self.filter_changed() => {
-                selection.filter = Query {
-                    text: self.filter_text().into(),
-                    regex: self.draft.regex,
-                    match_case: self.draft.match_case,
-                };
+                selection.filter = self.draft.clone();
+                self.library.close();
                 false
             }
             Change::ApplyGrouping if grouping != self.model.grouping => false,

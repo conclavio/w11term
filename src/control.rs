@@ -70,7 +70,10 @@ pub use sftp_folder_comparison::{
 };
 pub use sftp_transfers::{SftpCancelState, SftpTransferStatus};
 pub use ssh_groups::{SshGroupHealthLaunch, SshGroupHealthLaunchSource};
-pub use triage::{LinuxTriageBatchReceipt, RetainedGroupRollout, WaitForSshLog};
+pub use triage::{
+    LinuxTriageBatchReceipt, RetainedGroupRollout, WaitForDockerEvent, WaitForSshHealth,
+    WaitForSshLog,
+};
 
 pub const VERSION: u32 = 1;
 pub const MAX_BYTES: usize = 1024 * 1024;
@@ -414,6 +417,8 @@ pub enum Request {
         output_file: Option<PathBuf>,
     },
     WaitForSshLog(WaitForSshLog),
+    WaitForDockerEvent(WaitForDockerEvent),
+    WaitForSshHealth(WaitForSshHealth),
     SshHealthLog {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1240,6 +1245,11 @@ pub enum Request {
         pane: u64,
         #[serde(default, skip_serializing_if = "CommandStatus::is_all")]
         status: CommandStatus,
+    },
+    CommandRuns {
+        pane: NonZeroU64,
+        connection_generation: u64,
+        id: NonZeroU64,
     },
     FindCommandOutput(FindCommandOutput),
     CompareCommandOutput(CommandOutputComparison),
@@ -2797,6 +2807,8 @@ impl Registry {
                     .await
             }
             Request::WaitForSshLog(wait) => self.wait_for_ssh_log(wait).await,
+            Request::WaitForDockerEvent(wait) => self.wait_for_docker_event(wait).await,
+            Request::WaitForSshHealth(wait) => self.wait_for_ssh_health(wait).await,
             Request::SshHealthLog {
                 pane,
                 connection_generation,
@@ -3959,6 +3971,14 @@ impl Registry {
                     .await
             }
             Request::ListCommands { pane, status } => self.list_commands(pane, status).await,
+            Request::CommandRuns {
+                pane,
+                connection_generation,
+                id,
+            } => {
+                self.command_runs(pane.get(), connection_generation, id.get())
+                    .await
+            }
             Request::FindCommandOutput(query) => self.find_command_output(query).await,
             Request::CompareCommandOutput(query) => self.compare_command_output(query).await,
             Request::GetRunningOutput { pane, start_token } => {
@@ -4376,6 +4396,8 @@ fn uses_wait_capacity(request: &Request) -> bool {
             | Request::SshHealthHistory { .. }
             | Request::SshHealthLog { .. }
             | Request::WaitForSshLog(_)
+            | Request::WaitForDockerEvent(_)
+            | Request::WaitForSshHealth(_)
             | Request::SshHealthOomLog { .. }
             | Request::SshHealthServiceRuns { .. }
             | Request::SshHealthTimers { .. }
@@ -4946,6 +4968,12 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
                 timeout_seconds, ..
             }
             | Request::WaitForSshLog(WaitForSshLog {
+                timeout_seconds, ..
+            })
+            | Request::WaitForDockerEvent(WaitForDockerEvent {
+                timeout_seconds, ..
+            })
+            | Request::WaitForSshHealth(WaitForSshHealth {
                 timeout_seconds, ..
             })
             | Request::WaitCommand {

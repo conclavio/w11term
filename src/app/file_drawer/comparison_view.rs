@@ -264,6 +264,16 @@ struct Displayed {
 }
 
 impl Snapshots<'_> {
+    /// Resolve the actual changed line in the selected alignment and filter.
+    /// A position in the change list is not a source line number.
+    pub(super) fn context_change(&self, state: &State) -> Option<(Edit, usize)> {
+        let diff = state.visible(self.difference).ok()?;
+        if !state.position.is_context() || !state.position.valid(diff.len()) {
+            return None;
+        }
+        diff.source_at(state.position.index())
+    }
+
     fn displayed(&self, diff: &FileChanges, position: ChangePosition) -> Displayed {
         let side = |edit| match edit {
             Edit::Removed => self.labels.0,
@@ -356,6 +366,7 @@ impl Snapshots<'_> {
         &self,
         state: &State,
         send: impl Fn(Action) -> Message + Clone + 'static,
+        source: View,
         context: &ViewContext<TerminalApp>,
     ) -> View {
         let revision = state.revision;
@@ -416,7 +427,7 @@ impl Snapshots<'_> {
         if let Some(heading) = heading {
             sections.push(KeyedView::new(
                 "context-heading",
-                change_navigation(heading, position, diff.len(), go, context),
+                change_navigation(heading, position, diff.len(), go, source, context),
             ));
         } else if position.previous().is_some() || position.next(diff.len()).is_some() {
             sections.push(KeyedView::new(
@@ -465,6 +476,7 @@ fn change_navigation(
     position: ChangePosition,
     total: usize,
     go: impl Fn(ChangePosition) -> Message + Clone + 'static,
+    jump: View,
     context: &ViewContext<TerminalApp>,
 ) -> View {
     let step = |name: &'static str, glyph: &'static str, target: Option<ChangePosition>| {
@@ -474,15 +486,22 @@ fn change_navigation(
             .on_click(context.callback(move |_| go(target.unwrap_or(position))))
             .content(FontIcon::new().glyph(glyph))
     };
-    StackPanel::new()
-        .orientation(Orientation::Horizontal)
-        .spacing(6.0)
+    Grid::new()
+        .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+        .column_spacing(6.0)
         .children((
-            step("Previous change", "\u{e70e}", position.previous()),
-            step("Next change", "\u{e70d}", position.next(total)),
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .children((
+                    step("Previous change", "\u{e70e}", position.previous()),
+                    step("Next change", "\u{e70d}", position.next(total)),
+                )),
             TextBlock::new()
+                .grid_column(1)
+                .text_wrapping(TextWrapping::Wrap)
                 .vertical_alignment(VerticalAlignment::Center)
                 .text(format!("{} of {total} · {source}", position.index() + 1)),
+            Border::new().grid_column(2).content(jump),
         ))
 }
 

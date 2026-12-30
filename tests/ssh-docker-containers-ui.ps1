@@ -52,13 +52,6 @@ function Get-DockerHealthOutput {
     Read-NativeDocumentText $element
 }
 
-function Get-DockerEventHistory {
-    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-    $id = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'docker-container-events')
-    Read-NativeDocumentText ($root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id))
-}
-
 function Get-SelectedHealthRun {
     $selector = Find-Element 'Health check run' ([System.Windows.Automation.ControlType]::ComboBox)
     if ($selector) {
@@ -1596,10 +1589,14 @@ try {
     $null = Wait-Until 'the live replay keeps the same scope' {
         (Find-Element '1 of 1 captured events') -and (Find-Element 'Inspect container web-shadow' $button)
     }
+    Click-Docker 'Pause on next matching Docker event'
+    $null = Wait-Until 'watching new activity for this Compose service' { Find-Element 'Cancel Docker activity watch' $button }
     $composeLiveEvent = '{"id":"worker-old","name":"retired-worker","kind":"container","action":"destroy","time":1782864310,"time_nano":0,"compose_project":"edge-prod","compose_service":"worker"}'
-    [IO.File]::AppendAllText((Join-Path $fixture 'docker-compose-activity-live-output'), $composeLiveEvent + "`n")
+    $unrelated = $composeLiveEvent.Replace('worker','unrelated')
+    [IO.File]::AppendAllText((Join-Path $fixture 'docker-compose-activity-live-output'), "$unrelated`n$composeLiveEvent`n")
     $null = Wait-Until 'a destroyed worker appears even after it leaves the container roster' {
-        (Find-Element '2 of 2 captured events') -and (Find-Element "container${dot}retired-worker")
+        (Find-Element 'Paused on matching Docker event') -and
+            (Find-Element '2 of 2 captured events') -and (Find-Element "container${dot}retired-worker")
     }
     Click-Docker 'Back to service containers'
     Wait-LiveLogClose $followTrace $composeActivityChannel
@@ -1770,11 +1767,37 @@ try {
     }
     if (@(Read-LiveLogTrace $healthTrace).Count -ne 1) { throw 'Selecting a cached run contacted Docker' }
 
+    $checkLogTrace = Join-Path $fixture 'log-history-trace'
+    $checkLogMode = Join-Path $fixture 'log-history-mode'
+    $checkId = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
+    [IO.File]::WriteAllText($checkLogTrace, '')
+    [IO.File]::WriteAllText($checkLogMode, 'docker-windows')
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-docker-windows'),
+        "LC_ALL=C docker container logs --timestamps --since=2026-01-01T00:02:30Z --until=2026-01-01T00:07:29.999999999Z -- $checkId")
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-docker-0-stderr'), '')
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-docker-0-stdout'),
+        "2026-01-01T00:04:59.900Z starting probe`n2026-01-01T00:05:00.005Z probe succeeded")
+    $checkMenu = 'Logs around selected health check'
+    Invoke-Button (Get-ScrollableMenuAction $checkMenu 'Container logs' -VisibleItem)
+    $null = Wait-Until 'the selected older check opens at completion, not its start or the latest run' {
+        (Find-Element 'Back to health checks' $button) -and (Find-Element '5 ms after event') -and
+            (Find-Element 'Showing line 2') -and (Get-ContainerLog) -like '*probe succeeded*'
+    }
+    Click-Docker 'Back to health checks'
+    $null = Wait-Until 'the same older check and output are still selected' {
+        (Get-SelectedHealthRun) -ceq $olderRun -and (Get-DockerHealthOutput) -like '*earlier probe passed*'
+    }
+    if (@(Read-LiveLogTrace $checkLogTrace).Count -ne 1 -or @(Read-LiveLogTrace $healthTrace).Count -ne 1) {
+        throw 'Opening one log window should not repeat the health check request'
+    }
+    Remove-Item -LiteralPath $checkLogMode
+
     $healthMode = Join-Path $fixture 'docker-health-mode'
     [IO.File]::WriteAllText($healthMode, 'replaced')
     Click-Docker 'Refresh health checks'
     $null = Wait-Until 'a different container ID cannot replace the selected check' {
         (Find-Element "Previous result${dot}Docker no longer reports the selected container ID") -and
+            !(Find-Element $checkMenu $button) -and
             (Get-SelectedHealthRun) -ceq $olderRun -and (Get-DockerHealthOutput) -like '*earlier probe passed*'
     }
     [IO.File]::WriteAllText($healthMode, 'newer')
@@ -1786,7 +1809,8 @@ try {
     [IO.File]::WriteAllText($healthMode, 'empty')
     Click-Docker 'Refresh health checks'
     $null = Wait-Until 'a configured health check can have no completed runs yet' {
-        (Find-Element 'Docker has not reported any completed health checks.') -and !(Get-DockerHealthOutput)
+        (Find-Element 'Docker has not reported any completed health checks.') -and !(Get-DockerHealthOutput) -and
+            !(Find-Element $checkMenu $button)
     }
     Click-Docker 'Back to container details'
 

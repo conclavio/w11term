@@ -225,6 +225,10 @@ impl Panel {
         index: usize,
         ctx: &ComponentContext<TerminalApp>,
     ) {
+        let Some(Content::BatchComparison { verdict, .. }) = &self.content else {
+            return;
+        };
+        let verdict = verdict.clone();
         let ticket = self.begin("Comparing the selected host reports…");
         let rejected = message(Action::Finished(
             ticket.clone(),
@@ -237,14 +241,16 @@ impl Panel {
                 } else {
                     comparison
                         .load_reports(index)
-                        .map(|(reports, paths)| {
-                            Some(Outcome::ComparedBatchReports {
-                                comparison: Box::new(compare::Comparison::new(
-                                    reports.map(Arc::new),
-                                    paths.map(Some),
-                                )),
+                        .and_then(|(reports, paths)| {
+                            let mut view =
+                                compare::Comparison::new(reports.map(Arc::new), paths.map(Some));
+                            if let Some(verdict) = verdict {
+                                verdict.apply_to_host(index, &mut view)?;
+                            }
+                            Ok(Some(Outcome::ComparedBatchReports {
+                                comparison: Box::new(view),
                                 endpoint: comparison.rows()[index].endpoint().to_owned(),
-                            })
+                            }))
                         })
                         .map_err(|error| format!("{error:#}"))
                 };

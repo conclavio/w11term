@@ -60,6 +60,10 @@ impl PaneSearchQuery {
         &self.text
     }
 
+    pub(super) fn watch_pattern(&self) -> (SearchOptions, Option<&Regex>) {
+        (self.options, self.pattern.as_ref())
+    }
+
     pub fn with_newest_first(mut self, enabled: bool) -> Self {
         self.newest_first = enabled;
         self
@@ -240,11 +244,11 @@ impl PaneSearchAnchor {
             sensitive: self.query.options.sensitive,
             regex: self.query.options.regex,
             whole_word: self.query.options.whole_word,
-            compiled: self.query.pattern,
             newest_window: self.query.newest_first,
             alternate: self.alternate,
             ..Search::default()
         };
+        search.set_pattern(self.query.pattern);
         search.collect_matches(terminal, &cancelled);
         if cancelled() {
             return None;
@@ -742,7 +746,7 @@ mod tests {
     fn regex_preview_and_reveal_share_case_wrapping_and_hard_newline_rules() {
         let id = Arc::new(());
         let term = screen(8, 6, "prefix RX-12\r\nrx-34\r\nRX-\r\n56");
-        let query = r"RX-\d+";
+        let query = r"RX-(?<id>\d+)";
         let sensitive = PaneSearchQuery::new(query.into(), true, true).unwrap();
         let preview = PaneSearchPreview::scan(&term, &id, sensitive, || false);
         assert_eq!(preview.total, 1);
@@ -753,6 +757,18 @@ mod tests {
             .prepare_reveal(&term, &id, query.into(), 0, || false)
             .unwrap();
         assert!(find.regex && find.sensitive);
+        assert_eq!(
+            &*find.snapshot(0, 6, false).unwrap().capture_names,
+            &[Some("id".into())]
+        );
+        let values = find.matching_lines(
+            &term,
+            find.line_target(&term).unwrap(),
+            crate::search::LineRequest::CopyValues(crate::search::ValueSet::All(1)),
+            false,
+            || false,
+        );
+        assert_eq!(values, Ok("12".to_owned()));
         assert_eq!(find.matches.len(), 1);
         assert_eq!(find.selected, Some(0));
 

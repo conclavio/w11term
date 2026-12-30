@@ -117,31 +117,64 @@ impl Review {
         })
     }
 
+    fn has_command_change(&self) -> bool {
+        self.archive
+            .command_exit_codes()
+            .is_some_and(|[before, after]| before != after)
+            || self
+                .archive
+                .command_durations_ms()
+                .and_then(w11term::command_timing::delta_ms)
+                .is_some_and(|delta| delta != 0)
+    }
+
     pub(super) fn can_analyze(&self, state: &comparison_view::State) -> bool {
         let snapshots = self.snapshots(state);
         snapshots.can_analyze(state)
-            || (snapshots.difference.is_empty() && self.exit_change().is_some())
+            || (snapshots.difference.is_empty() && self.has_command_change())
     }
 
     pub(super) fn analysis_text(&self, state: &comparison_view::State) -> Option<String> {
         let snapshots = self.snapshots(state);
-        let title = if self.archive.command_exit_codes().is_some() || self.saved_run.is_some() {
+        let times = self
+            .archive
+            .command_durations_ms()
+            .filter(|pair| pair.iter().any(Option::is_some));
+        let title = if self.archive.command_exit_codes().is_some()
+            || self.saved_run.is_some()
+            || times.is_some()
+        {
             "Command output comparison"
         } else if self.archive.is_pane_text() {
             "Pane text comparison"
         } else {
             "File comparison"
         };
+        let mut evidence = Vec::new();
         if snapshots.difference.is_empty() {
-            return self
-                .exit_change()
-                .map(|status| format!("{title}\n{status}"));
+            if !self.has_command_change() {
+                return None;
+            }
+            evidence.push(title.to_owned());
         }
-        let text = snapshots.analysis_with_heading(state, title)?;
-        Some(match self.exit_change() {
-            Some(status) => format!("{status}\n{text}"),
-            None => text,
-        })
+        evidence.extend(self.exit_change());
+        if let Some(times) = times {
+            evidence.push("Client-observed shell time (reference → selected)".into());
+            evidence.push(crate::app::command_history::comparison_timing(times));
+            if snapshots.difference.is_empty() {
+                let note = if snapshots.before == snapshots.after {
+                    "No output changes."
+                } else {
+                    "No output changes under the selected comparison settings."
+                };
+                evidence.push(note.into());
+            }
+        }
+        if !snapshots.difference.is_empty() {
+            // A filter miss or stale page must never turn into a metadata-only review.
+            evidence.push(snapshots.analysis_with_heading(state, title)?);
+        }
+        Some(evidence.join("\n"))
     }
 
     pub(super) fn keyboard_field(&self, state: &comparison_view::State) -> Option<SearchField> {
@@ -214,6 +247,11 @@ impl Review {
         let sources = StackPanel::new().spacing(6.0).children((
             source(self.archive.before().0, Side::Before),
             source(self.archive.after().0, Side::After),
+            self.archive
+                .command_durations_ms()
+                .map_or_else(View::empty, |times| {
+                    label(&crate::app::command_history::comparison_timing(times)).into()
+                }),
             match self.exit_change() {
                 Some(change) => label(&change).into(),
                 None if self.saved_run.is_some() && self.archive.command_exit_codes().is_none() => {
@@ -229,7 +267,7 @@ impl Review {
                 .spacing(6.0)
                 .children((sources, label(identical)));
         }
-        let changes = snapshots.changes(state, inspect, context);
+        let changes = snapshots.changes(state, inspect, View::empty(), context);
         StackPanel::new().spacing(6.0).children((sources, changes))
     }
 
@@ -992,6 +1030,76 @@ mod tests {
                 .analysis_text(&comparison_view::State::default())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn saved_comparison_requires_a_real_change_for_timing_only_analysis() {
+        let state = comparison_view::State::default();
+        let pair = |times: [Option<u64>; 2], codes: [i32; 2]| {
+            Review::new(
+                serde_json::from_value(serde_json::json!({
+                    "format":"w11term-pane-comparison","version":1,
+                    "before":{"label":"private --argument 12:56:30","text":"shared secret"},
+                    "after":{"label":"user@private-host","text":"shared secret"},
+                    "command_exit_codes":codes, "command_durations_ms":times
+                }))
+                .unwrap(),
+            )
+        };
+        let review = pair([Some(1300), Some(0)], [0, 0]);
+        assert!(review.can_analyze(&state));
+        assert_eq!(
+            review.analysis_text(&state).as_deref(),
+            Some(concat!(
+                "Command output comparison\nClient-observed shell time (reference → selected)\n",
+                "Elapsed · 1.300 s → <1 ms · 1.300 s faster\nNo output changes."
+            ))
+        );
+        for times in [
+            [None, None],
+            [None, Some(7)],
+            [Some(0), None],
+            [Some(15); 2],
+        ] {
+            let review = pair(times, [0, 0]);
+            assert!(!review.can_analyze(&state));
+            assert!(review.analysis_text(&state).is_none());
+        }
+        let review = pair([None, Some(17)], [0, 1]);
+        assert!(review.can_analyze(&state));
+        let text = review.analysis_text(&state).unwrap();
+        assert!(text.contains("Exit code changed from 0 to 1."));
+        assert!(text.contains("Elapsed · unavailable → 17 ms · Change unavailable"));
+        assert_eq!(
+            pair([None, None], [0, 1]).analysis_text(&state).as_deref(),
+            Some("Command output comparison\nExit code changed from 0 to 1.")
+        );
+    }
+
+    #[test]
+    fn saved_comparison_keeps_timing_with_only_the_selected_output_rows() {
+        let review = Review::new(
+            serde_json::from_value(serde_json::json!({
+                "format":"w11term-pane-comparison","version":1,
+                "before":{"label":"private --arg","text":"old value\nshared"},
+                "after":{"label":"private host","text":"new value\nshared"},
+                "command_durations_ms":[0,25]
+            }))
+            .unwrap(),
+        );
+        let mut state = comparison_view::State::default();
+        assert!(review.inspect(&mut state, comparison_view::Action::Filter("new".into())));
+        assert!(review.can_analyze(&state));
+        let text = review.analysis_text(&state).unwrap();
+        assert!(text.contains("Command output comparison"));
+        let (metadata, _) = text.split_once("new value").unwrap();
+        assert!(metadata.contains("Elapsed · <1 ms → 25 ms · 25 ms slower"));
+        for hidden in ["private", "--arg", "old value", "shared"] {
+            assert!(!text.contains(hidden));
+        }
+        assert!(review.inspect(&mut state, comparison_view::Action::Filter("absent".into())));
+        assert!(!review.can_analyze(&state));
+        assert!(review.analysis_text(&state).is_none());
     }
 
     #[test]

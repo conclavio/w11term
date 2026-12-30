@@ -65,8 +65,10 @@ mod config_import;
 mod control_resize;
 mod file_drawer;
 mod file_picker;
+mod find_alert;
 mod find_bookmark;
 mod find_copy;
+mod find_highlights;
 mod find_history;
 mod folder_revoke;
 mod folder_shares;
@@ -136,6 +138,7 @@ mod previous_pane;
 mod profile_query;
 mod quick_connect;
 mod recordings;
+mod saved_searches;
 mod scrollback_bar;
 mod session_browser;
 mod sftp_transfers;
@@ -233,6 +236,7 @@ struct Find {
     copy_serial: u64,
     query: String,
     history: find_history::History,
+    highlights: find_highlights::State,
     sensitive: bool,
     regex: bool,
     whole_word: bool,
@@ -407,6 +411,7 @@ impl Default for Find {
             copy_serial: 0,
             query: String::new(),
             history: Default::default(),
+            highlights: Default::default(),
             sensitive: false,
             regex: false,
             whole_word: false,
@@ -533,6 +538,7 @@ pub enum InteractionField {
     FailedCommandMarks,
     StickyCommandContext,
     CopyOnSelect,
+    SendCtrlVToTerminal,
     LargePasteWarning,
     TrimBlock,
     TrimPaste,
@@ -1490,6 +1496,9 @@ fn tab_menu_message(label: String) -> Message {
         tab_title::RENAME_PANE => Message::Shortcut(Shortcut::RenamePane),
         tab_title::RENAME_WINDOW => Message::Shortcut(Shortcut::RenameWindow),
         "Duplicate tab layout" => Message::Shortcut(Shortcut::DuplicateTabLayout),
+        "Duplicate tab layout in current folders" => {
+            Message::Shortcut(Shortcut::DuplicateTabLayoutInCurrentFolders)
+        }
         "Duplicate tab layout in new window" => {
             Message::Shortcut(Shortcut::DuplicateTabLayoutInNewWindow)
         }
@@ -1591,6 +1600,7 @@ fn tab_menu_message(label: String) -> Message {
         "Select all terminal text" => Message::Shortcut(Shortcut::SelectAll),
         "Copy selection" => Message::Shortcut(Shortcut::Copy),
         "Copy selection as one line" => Message::Shortcut(Shortcut::CopyOneLine),
+        "Copy selection as Markdown" => Message::Shortcut(Shortcut::CopySelectionMarkdown),
         "Paste as one line…" => Message::Shortcut(Shortcut::PasteOneLine),
         "Keyboard hints" => Message::Shortcut(Shortcut::KeyboardHints),
         _ => Message::ControlIdle,
@@ -1609,6 +1619,10 @@ fn bind_tab_action(message: Message, group: Option<TabId>) -> Message {
         Message::Shortcut(Shortcut::DuplicateTabLayout) => group
             .map_or(Message::ControlIdle, |group| {
                 Message::DuplicateTabLayout(group, DuplicateTabDestination::Tab)
+            }),
+        Message::Shortcut(Shortcut::DuplicateTabLayoutInCurrentFolders) => group
+            .map_or(Message::ControlIdle, |group| {
+                Message::DuplicateTabLayout(group, DuplicateTabDestination::CurrentFolders)
             }),
         Message::Shortcut(Shortcut::DuplicateTabLayoutInNewWindow) => group
             .map_or(Message::ControlIdle, |group| {
@@ -1630,6 +1644,7 @@ fn bind_tab_action(message: Message, group: Option<TabId>) -> Message {
 #[derive(Clone, Copy)]
 pub enum DuplicateTabDestination {
     Tab,
+    CurrentFolders,
     Window,
 }
 
@@ -1858,6 +1873,7 @@ pub struct TerminalApp {
     export: text_export::Export,
     history_reference: Option<command_history::OutputCapture>,
     pane_text: pane_text::State,
+    count_reference: Option<Arc<pane_picker::CountSnapshot>>,
     recordings: recordings::Recordings,
     registry: Registry,
     control_rx: Arc<std::sync::Mutex<std::sync::mpsc::Receiver<UiWork>>>,
@@ -1934,6 +1950,7 @@ pub struct TerminalApp {
     saved_file_comparison: Option<file_drawer::comparison_archive::Panel>,
     saved_folder_comparison: Option<file_drawer::folder_report::saved::Panel>,
     window_file_reference: Option<Arc<file_drawer::WindowReference>>,
+    window_byte_pin: Option<file_drawer::BytePin>,
     window_folder_reference: Option<Arc<file_drawer::WindowFolderReference>>,
     name_edit_serial: u64,
     identity_picker: Option<identity_picker::Pending>,
@@ -2023,6 +2040,9 @@ pub enum Message {
     ToggleSftpPin(Arc<()>, command_palette::CommandId),
     PaletteAvailable(Arc<()>, bool),
     PickerQuery(String),
+    FindCounts(pane_picker::CountAction),
+    SavedFind(pane_picker::SavedFindAction),
+    HighlightsReady(find_highlights::Ready),
     SavedCommandValues(Arc<()>, command_template::Action),
     ReviewSavedCommandValues(Arc<()>, String),
     OpenRunningCommands,
@@ -2057,6 +2077,7 @@ pub enum Message {
     PickerCopyAddress(u64, String),
     PickerCompare(Arc<()>, pane_picker::Pair),
     PickerRecoverSsh(Arc<()>, pane_picker::Recovery),
+    StopLineAlerts(Arc<pane_picker::StopLineAlerts>),
     PickerBatch(pane_picker::BatchChange),
     PickerReconnectReport(Arc<()>, String),
     RunPickerRecovery(pane_picker::Recovery, Option<Arc<tokio::sync::Semaphore>>),
@@ -2104,6 +2125,7 @@ pub enum Message {
     DuplicateTabLayout(TabId, DuplicateTabDestination),
     ReopenClosedTab(Option<TabId>),
     PickerReopenSeparately(pane_picker::ClosedItem),
+    PickerReopenInFolders(pane_picker::ClosedItem),
     PickerForgetClosedItem(pane_picker::ClosedItem),
     ClosedTabWindowFinished(TabId, Arc<()>, bool),
     ReopenClosedPane(Option<TabId>),
@@ -2233,6 +2255,8 @@ pub enum Message {
     PaneDrop(pane_drop::Action),
     CopyResult(TabId, u64, Result<(), String>),
     SelectAll(Option<clipboard_paste::Origin>),
+    OpenSshHealth(Option<clipboard_paste::Origin>),
+    ToggleSftpFiles(Option<clipboard_paste::Origin>),
     PaneFind(Option<clipboard_paste::Origin>, Shortcut),
     CopyFind(Option<clipboard_paste::Origin>, u64, Arc<str>),
     SelectFindMatch(find_copy::Offer),
@@ -2242,17 +2266,16 @@ pub enum Message {
         u64,
         w11term::search::MatchBookmark,
     ),
-    WatchFind(
-        Option<clipboard_paste::Origin>,
-        Option<w11term::events::MatchWatch>,
-    ),
+    WatchFind(find_alert::Offer, Option<w11term::events::MatchInterval>),
     CopySelection(Option<clipboard_paste::Origin>, keyboard_copy::Format),
     SelectAllResult(
         TabId,
         u64,
         Result<w11term::copy_mode::CopyMode, &'static str>,
     ),
-    CopyWordResult(TabId, u64, Option<Point>),
+    CopyWordResult(TabId, u64, Option<w11term::copy_mode::WordTarget>),
+    CopyMatchResult(TabId, u64, Option<w11term::search::LineTarget>),
+    CopyMarkResult(TabId, u64, bool),
     Pointer(TabId, PointerEventInfo, MouseEventKind),
     RenderError(TabId, String),
     RetryRender(TabId),
@@ -2847,28 +2870,17 @@ impl TerminalApp {
             .as_ref()
             .and_then(text_size::Monitor::current)
             .unwrap_or(1.0);
-        let width = (self.width - 16.0).clamp(300.0, 612.0);
-        let wrap_flags = width < 502.0 * scale;
-        let wrap_status = width < 602.0 * scale;
+        let width = (self.width - 16.0).clamp(300.0, 640.0);
+        let wrap_flags = width < 530.0 * scale;
+        let wrap_status = width < 630.0 * scale;
         let origin = self.paste_origin();
+        let epoch = tab.find.epoch;
         let status = tab.find.status(frame.search.as_ref());
         let matches = frame
             .search
             .as_ref()
             .filter(|result| tab.find.matches(result) && result.selected.is_some());
         let preview = matches.is_some_and(|result| result.total == 1);
-        let watch = tab.session.events.match_watch();
-        let armed = watch.is_some_and(|watch| watch.armed());
-        let watch_name = if armed {
-            attention::output::CANCEL_MATCH_LABEL
-        } else {
-            "Notify on next matching line"
-        };
-        let can_watch = armed
-            || (watch.is_some()
-                && frame.search.as_ref().is_some_and(|result| {
-                    tab.find.matches(result) && !result.query.is_empty() && result.error.is_none()
-                }));
         let expand_hint = self
             .appearance
             .read()
@@ -2894,6 +2906,7 @@ impl TerminalApp {
                     .row_spacing(4.0)
                     .columns([
                         GridLength::STAR,
+                        GridLength::Auto,
                         GridLength::Auto,
                         GridLength::Auto,
                         GridLength::Auto,
@@ -2933,8 +2946,17 @@ impl TerminalApp {
                             .tooltip_with(title_tools::below(
                                 "Next match · Enter\nNewest match · Ctrl+Down",
                             )),
-                        title_tools::button("Search this query in all panes")
+                        title_tools::button("Saved terminal searches")
                             .grid_column(3)
+                            .is_enabled(self.picker.is_none())
+                            .height(32.0)
+                            .on_click(context.callback(move |_| {
+                                Message::SavedFind(pane_picker::SavedFindAction::Open(origin, epoch))
+                            }))
+                            .content(FontIcon::new().glyph("\u{e734}"))
+                            .tooltip_with(title_tools::below("Saved searches and pane highlights")),
+                        title_tools::button("Search this query in all panes")
+                            .grid_column(4)
                             .height(32.0)
                             .on_click(context.callback(move |_| {
                                 Message::PaneFind(origin, Shortcut::FindAllPanes)
@@ -2942,7 +2964,7 @@ impl TerminalApp {
                             .content(FontIcon::new().glyph("\u{e7c4}"))
                             .tooltip_with(title_tools::below(expand_hint)),
                         Button::new()
-                            .grid_column(4)
+                            .grid_column(5)
                             .style(ButtonStyle::Subtle)
                             .automation_name("Close find (Escape)")
                             .on_click(
@@ -2953,7 +2975,7 @@ impl TerminalApp {
                             .content(TextBlock::new().text("×")),
                         Grid::new()
                             .grid_row(1)
-                            .grid_column_span(5)
+                            .grid_column_span(6)
                             .rows([GridLength::Auto, GridLength::Auto, GridLength::Auto])
                             .columns([
                                 GridLength::Auto,
@@ -3036,18 +3058,7 @@ impl TerminalApp {
                                     .children((
                                         self.find_copy_button(tab, &frame, context),
                                         self.find_bookmark_button(tab, &frame, context),
-                                        title_tools::button(watch_name)
-                                            .height(32.0)
-                                            .is_enabled(can_watch)
-                                            .on_click(context.callback(move |_| {
-                                                Message::WatchFind(origin, watch)
-                                            }))
-                                            .content(FontIcon::new().glyph(if armed {
-                                                "\u{e7ed}"
-                                            } else {
-                                                "\u{e7e7}"
-                                            }))
-                                            .tooltip_with(title_tools::below(watch_name)),
+                                        self.find_bell(tab, &frame, context),
                                     )),
                             )),
                     )),
@@ -3101,27 +3112,43 @@ impl TerminalApp {
         self.keyboard.set_selection(false);
         self.invalidator.invalidate();
     }
-    fn copy(&self, format: keyboard_copy::Format) {
+    fn copy_plain_selection(&self) {
+        if let Err(error) = self.copy_selection(keyboard_copy::Format::Original) {
+            log::warn!("Copy: {error:#}");
+        }
+    }
+
+    fn copy_selection(&self, format: keyboard_copy::Format) -> anyhow::Result<()> {
         if let Some(AppTab {
             page: Page::Terminal(tab),
             ..
         }) = self.tabs.active()
             && let Some(selection) = tab.selection.borrow().as_ref()
         {
-            let text = selection.text(
-                &tab.session.frames.load(),
-                self.appearance
-                    .read()
-                    .unwrap()
-                    .interaction
-                    .trim_block_selection,
-            );
-            if !text.is_empty()
-                && let Err(e) = format.write(&text)
-            {
-                log::warn!("Copy: {e:#}");
+            let sequence = w11term::clipboard::sequence();
+            // Joining rows can shrink a selection. Other formats must fit the
+            // clipboard before allocating any extra space for formatting.
+            let limit = if format == keyboard_copy::Format::OneLine {
+                usize::MAX
+            } else {
+                w11term::clipboard::MAX_TEXT
+            };
+            let text = selection
+                .text_bounded(
+                    &tab.session.frames.load(),
+                    self.appearance
+                        .read()
+                        .unwrap()
+                        .interaction
+                        .trim_block_selection,
+                    limit,
+                )
+                .map_err(anyhow::Error::msg)?;
+            if !text.is_empty() {
+                format.write(&text, sequence)?;
             }
         }
+        Ok(())
     }
     fn switch_tabs(&mut self, delta: isize, context: &ComponentContext<Self>) {
         let mode = self
@@ -3440,7 +3467,7 @@ impl TerminalApp {
             self.keyboard.set_selection(selected);
         }
         if should_copy {
-            self.copy(keyboard_copy::Format::Original);
+            self.copy_plain_selection();
             if kind == MouseEventKind::Press
                 && button == MouseButton::Right
                 && !preferences.copy_on_select
@@ -3956,6 +3983,7 @@ impl TerminalApp {
             };
             let frames = tab.session.frames.clone();
             let generation = tab.observed_frame;
+            tab.find.highlights.schedule(id, tab, context);
             let inspected = self
                 .inspection
                 .as_ref()
@@ -5273,10 +5301,9 @@ impl TerminalApp {
                     Message::PaneColorScheme(id, scheme)
                 }),
             local_forwards::LABEL => local_forwards::open(forward),
-            title_tools::SHOW_FILES | title_tools::HIDE_FILES => pane
-                .map_or(Message::ControlIdle, |id| {
-                    Message::SetTitleFiles(id, label == title_tools::SHOW_FILES)
-                }),
+            label if let Some(open) = title_tools::files_visibility(label) => {
+                pane.map_or(Message::ControlIdle, |id| Message::SetTitleFiles(id, open))
+            }
             label if let Some(kind) = live_profile::Kind::from_label(label) => {
                 live_profile::open(kind, paste)
             }
@@ -5375,6 +5402,9 @@ impl TerminalApp {
                 Message::Shortcut(Shortcut::SelectAll) => Message::SelectAll(paste),
                 Message::Shortcut(Shortcut::CopyOneLine) => {
                     Message::CopySelection(paste, keyboard_copy::Format::OneLine)
+                }
+                Message::Shortcut(Shortcut::CopySelectionMarkdown) => {
+                    Message::CopySelection(paste, keyboard_copy::Format::Markdown)
                 }
                 Message::Shortcut(Shortcut::PasteOneLine) => {
                     clipboard_paste::Mode::OneLine.start(paste)
@@ -5989,7 +6019,7 @@ impl TerminalApp {
             ),
             self.clipboard_menu(),
             MenuItem::separator("profile-actions"),
-            MenuItem::item("ssh-health", health::LABEL),
+            self.binding_menu("ssh-health", health::LABEL, KeyAction::SshHealth),
             MenuItem::submenu(
                 "ssh-options",
                 "SSH & profiles",
@@ -6157,12 +6187,15 @@ impl TerminalApp {
     ) -> MenuItem {
         let action = match destination {
             DuplicateTabDestination::Tab => KeyAction::DuplicateTabLayout,
+            DuplicateTabDestination::CurrentFolders => {
+                KeyAction::DuplicateTabLayoutInCurrentFolders
+            }
             DuplicateTabDestination::Window => KeyAction::DuplicateTabLayoutInNewWindow,
         };
         let binding = action.binding();
         match group
             .context("Select a terminal tab")
-            .and_then(|group| self.can_duplicate_tab_layout(group))
+            .and_then(|group| self.can_duplicate_tab_layout(group, destination))
         {
             Ok(()) => self.binding_menu(binding.id, binding.label, action),
             Err(reason) => MenuItem::disabled(binding.id, format!("{}: {reason}", binding.label)),
@@ -6390,7 +6423,7 @@ impl TerminalApp {
             items.push(menu);
         }
         if matches!(live.source, Source::Ssh(_)) {
-            items.push(MenuItem::item("files", "SFTP files"));
+            items.push(self.binding_menu("files", "SFTP files", KeyAction::SftpFiles));
         }
         if can_restart || surface == PaneMenu::Palette {
             items.push(command_menu_item(
@@ -6610,13 +6643,20 @@ impl Component for TerminalApp {
                 | Shortcut::FindPrevious
                 | Shortcut::FindEdge { .. }
                 | Shortcut::FindHistory { .. }
+                | Shortcut::ToggleSelectionHighlight
+                | Shortcut::ClearPaneHighlights
                 | Shortcut::FindClose => Message::PaneFind(paste_origin.get(), shortcut),
                 Shortcut::FindAllPanes if paste_origin.get().is_some() => {
                     Message::PaneFind(paste_origin.get(), shortcut)
                 }
                 Shortcut::SelectAll => Message::SelectAll(paste_origin.get()),
+                Shortcut::SshHealth => Message::OpenSshHealth(paste_origin.get()),
+                Shortcut::SftpFiles => Message::ToggleSftpFiles(paste_origin.get()),
                 Shortcut::CopyOneLine => {
                     Message::CopySelection(paste_origin.get(), keyboard_copy::Format::OneLine)
+                }
+                Shortcut::CopySelectionMarkdown => {
+                    Message::CopySelection(paste_origin.get(), keyboard_copy::Format::Markdown)
                 }
                 Shortcut::PasteOneLine => clipboard_paste::Mode::OneLine.start(paste_origin.get()),
                 Shortcut::CommandInView(operation, link) => Message::History(
@@ -6908,6 +6948,7 @@ impl Component for TerminalApp {
             export: Default::default(),
             history_reference: None,
             pane_text: pane_text::State::default(),
+            count_reference: None,
             recordings: Default::default(),
             registry,
             control_rx: Arc::new(std::sync::Mutex::new(control_rx)),
@@ -6987,6 +7028,7 @@ impl Component for TerminalApp {
             saved_file_comparison: None,
             saved_folder_comparison: None,
             window_file_reference: None,
+            window_byte_pin: None,
             window_folder_reference: None,
             name_edit_serial: 0,
             identity_picker: None,
@@ -7105,6 +7147,25 @@ impl Component for TerminalApp {
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
         let _native = self.keyboard.scope().enter();
         let message = match message {
+            // Only the key binding requires a live SSH pane. The menu and palette
+            // also let users browse saved snapshots while offline.
+            Message::OpenSshHealth(Some(origin))
+                if self.paste_origin() == Some(origin)
+                    && self.triage_session().is_some_and(|session| {
+                        session.health_connection_generation() == Some(origin.connection)
+                    }) =>
+            {
+                Message::Health(health::Action::Open)
+            }
+            Message::OpenSshHealth(_) => return,
+            // Don't let a queued key follow a pane switch, reconnect or newly
+            // started transfer. The existing menu can still hide a busy drawer.
+            Message::ToggleSftpFiles(Some(origin))
+                if self.sftp_document_origin() == Some(origin) =>
+            {
+                Message::Files(FileAction::Toggle)
+            }
+            Message::ToggleSftpFiles(_) => return,
             Message::Shortcut(Shortcut::NavigateBack) => {
                 self.toolbar_back().unwrap_or(Message::ControlIdle)
             }
@@ -7147,6 +7208,9 @@ impl Component for TerminalApp {
                     saved_commands::Edit::Name(_) | saved_commands::Edit::Text(_)
                 )
                 | Message::PickerQuery(..)
+                | Message::FindCounts(..)
+                | Message::SavedFind(..)
+                | Message::HighlightsReady(..)
                 | Message::SavedCommandValues(..)
                 | Message::ReviewSavedCommandValues(..)
                 | Message::PaletteAvailable(..)
@@ -7354,6 +7418,7 @@ impl Component for TerminalApp {
             Message::PickerReopenSeparately(item) => {
                 self.reopen_separately(item, context);
             }
+            Message::PickerReopenInFolders(item) => self.reopen_in_folders(item, context),
             Message::PickerForgetClosedItem(item) => self.forget_closed_item(item, context),
             Message::ClosedTabWindowFinished(group, token, opened) => {
                 self.finish_closed_tab_window(group, &token, opened);
@@ -7481,6 +7546,9 @@ impl Component for TerminalApp {
                 self.set_palette_available(Some(&launch), enabled, context);
             }
             Message::PickerQuery(query) => self.filter_picker(query, context),
+            Message::FindCounts(action) => self.handle_find_counts(action, context),
+            Message::SavedFind(action) => self.handle_saved_find(action, context),
+            Message::HighlightsReady(ready) => self.finish_highlights(ready, context),
             Message::SavedCommandValues(ticket, action) => {
                 self.edit_saved_command_values(&ticket, action, context)
             }
@@ -7534,6 +7602,7 @@ impl Component for TerminalApp {
                 self.recover_picker_ssh(&launch, target, context)
             }
             Message::PickerBatch(change) => self.change_picker_batch(change, context),
+            Message::StopLineAlerts(request) => self.stop_line_alerts(&request, context),
             Message::PickerReconnectReport(launch, query) => {
                 self.toggle_reconnect_report(&launch, query, context)
             }
@@ -8569,6 +8638,7 @@ impl Component for TerminalApp {
                             return;
                         }
                         tab.observed_frame = frame.generation;
+                        tab.find.highlights.observe(frame.connection_generation);
                         if let Some(inspector) = &mut self.inspection
                             && inspector.pane == tab.session.pane_id
                         {
@@ -8942,6 +9012,7 @@ impl Component for TerminalApp {
                 Shortcut::FindPaneActivity => self.open_picker("has:status ", context),
                 Shortcut::FindWaitingPanes => self.open_picker("is:waiting ", context),
                 Shortcut::FindUnreadPanes => self.open_picker("is:unread ", context),
+                Shortcut::ManageLineAlerts => self.open_picker("is:line-watch ", context),
                 Shortcut::FindRecentPanes => self.open_picker("is:recent ", context),
                 Shortcut::FindSshConnections => self.open_picker("ssh:all ", context),
                 Shortcut::FindOfflineSsh => self.open_picker("ssh:offline ", context),
@@ -9013,6 +9084,9 @@ impl Component for TerminalApp {
                 Shortcut::SelectAll => self.select_all(self.paste_origin(), context),
                 // Keyboard and menu dispatch bind these actions to the original pane.
                 Shortcut::CopyOneLine
+                | Shortcut::SshHealth
+                | Shortcut::SftpFiles
+                | Shortcut::CopySelectionMarkdown
                 | Shortcut::PasteOneLine
                 | Shortcut::ClearScrollback
                 | Shortcut::ScrollMark(_)
@@ -9043,6 +9117,7 @@ impl Component for TerminalApp {
                     self.accept_picker(pane_picker::CommandAction::Run, context)
                 }
                 Shortcut::PickerAcceptMatch => self.accept_tab_match(context),
+                Shortcut::PickerHighlightSearch => self.accept_saved_find(true, context),
                 Shortcut::PickerFolderShell(axis) => {
                     use directory_split::Destination;
                     self.accept_picker(
@@ -9095,6 +9170,12 @@ impl Component for TerminalApp {
                         self.reopen_separately(item, context);
                     }
                 }
+                Shortcut::PickerReopenInFolders => {
+                    if let Some(item) = self.picker.as_ref().and_then(|p| p.selected_closed_item())
+                    {
+                        self.reopen_in_folders(item, context);
+                    }
+                }
                 Shortcut::PickerForgetClosedItem => {
                     if let Some(item) = self.picker.as_ref().and_then(|p| p.selected_closed_item())
                     {
@@ -9109,6 +9190,7 @@ impl Component for TerminalApp {
                 Shortcut::PickerTextContextSize => self.resize_text_context(None, context),
                 Shortcut::PickerTextRefresh => self.refresh_text_search(context),
                 Shortcut::PickerCopyMatch => self.copy_text_match(None, context),
+                Shortcut::PickerCopyValue => self.use_count_value(None, true, context),
                 Shortcut::PickerCopyAlert => {
                     self.accept_picker(pane_picker::CommandAction::CopyAlert, context)
                 }
@@ -9309,6 +9391,9 @@ impl Component for TerminalApp {
                 Shortcut::FindList { preview } => self.open_find_list(preview, context),
                 Shortcut::FindNext => self.find(false, Some(FindMove::Step(1)), context),
                 Shortcut::FindPrevious => self.find(false, Some(FindMove::Step(-1)), context),
+                Shortcut::ToggleSelectionHighlight | Shortcut::ClearPaneHighlights => {
+                    self.change_pane_highlights(shortcut, context)
+                }
                 Shortcut::FindEdge { newest } => {
                     self.find(false, Some(FindMove::Edge { newest }), context)
                 }
@@ -9336,7 +9421,7 @@ impl Component for TerminalApp {
                         context,
                     );
                 }
-                Shortcut::Copy => self.copy(keyboard_copy::Format::Original),
+                Shortcut::Copy => self.copy_plain_selection(),
                 Shortcut::Paste => self.paste(false, context),
                 Shortcut::PasteRaw => self.paste(true, context),
                 Shortcut::ClearSelection => self.clear_selection(),
@@ -9363,6 +9448,7 @@ impl Component for TerminalApp {
                     context,
                 ),
                 Shortcut::DuplicateTabLayout
+                | Shortcut::DuplicateTabLayoutInCurrentFolders
                 | Shortcut::DuplicateTabLayoutInNewWindow
                 | Shortcut::RenameTab
                 | Shortcut::MoveTabToPosition
@@ -9462,6 +9548,7 @@ impl Component for TerminalApp {
             Message::CommandReference(action) => self.command_reference_action(action, context),
             Message::Diagnostics(action) => self.diagnostics_action(action, context),
             Message::Health(action) => self.health_action(action, context),
+            Message::OpenSshHealth(_) | Message::ToggleSftpFiles(_) => unreachable!(),
             Message::Triage(action) => self.triage_action(action, context),
             Message::FlameGraph(action) => self.flame_graph_action(action, context),
             Message::PacketCapture(action) => self.packet_capture_action(action, context),
@@ -9470,6 +9557,7 @@ impl Component for TerminalApp {
                 self.openrouter_action(action, context);
                 self.prepare_reviewed_result();
                 self.sync_analysis_search();
+                self.sync_reader_follow_up();
             }
             Message::WindowsRelease(action) => {
                 let owner = self.keyboard.hwnd().map(|window| window.0 as usize);
@@ -9635,19 +9723,7 @@ impl Component for TerminalApp {
                     self.bookmark_find(Some((epoch, target)), context);
                 }
             }
-            Message::WatchFind(origin, watch) => {
-                if let Some(watch) = watch
-                    && Find::same_origin(origin, self.paste_origin())
-                    && let Some(AppTab {
-                        page: Page::Terminal(tab),
-                        ..
-                    }) = self.tabs.active()
-                    && tab.find.open
-                    && tab.find_available()
-                {
-                    let _ = tab.session.input.send(Command::WatchFind(watch));
-                }
-            }
+            Message::WatchFind(offer, repeat) => self.watch_find(offer, repeat),
             Message::PaneFind(origin, shortcut) => {
                 if Find::same_origin(origin, self.paste_origin()) {
                     self.update(Message::Shortcut(shortcut), context);
@@ -9663,16 +9739,22 @@ impl Component for TerminalApp {
                 if origin.is_some() && self.paste_origin() == origin && self.active_selection() {
                     if self.copy_mode.borrow().is_some() {
                         self.copy_key(format.key(), context);
-                    } else {
-                        self.copy(format);
+                    } else if let Err(error) = self.copy_selection(format) {
+                        self.window_error = Some(format!("Couldn’t copy selection. {error:#}"));
                     }
                 }
             }
             Message::SelectAllResult(pane, request, result) => {
                 self.finish_select_all(pane, request, result, context)
             }
-            Message::CopyWordResult(pane, request, point) => {
-                self.finish_copy_word(pane, request, point, context)
+            Message::CopyWordResult(pane, request, target) => {
+                self.finish_copy_word(pane, request, target, context)
+            }
+            Message::CopyMatchResult(pane, request, hit) => {
+                self.finish_copy_match(pane, request, hit, context)
+            }
+            Message::CopyMarkResult(pane, request, changed) => {
+                self.finish_copy_mark(pane, request, changed, context)
             }
             Message::Clipboard(action) => self.clipboard_action(action, context),
             Message::PaneDrop(action) => self.pane_drop_action(action, context),
@@ -9697,6 +9779,9 @@ impl Component for TerminalApp {
                         &mut appearance.interaction.restore_window_on_tab_switch
                     }
                     InteractionField::CopyOnSelect => &mut appearance.interaction.copy_on_select,
+                    InteractionField::SendCtrlVToTerminal => {
+                        &mut appearance.interaction.send_ctrl_v_to_terminal
+                    }
                     InteractionField::LargePasteWarning => {
                         &mut appearance.interaction.large_paste_warning
                     }
@@ -10718,7 +10803,10 @@ impl Component for TerminalApp {
                 ssh,
                 tab.profile_name.is_some(),
                 &self.export,
-                self.window_file_reference.as_ref(),
+                file_drawer::PreviewReferences {
+                    text: self.window_file_reference.as_ref(),
+                    bytes: self.window_byte_pin.as_ref(),
+                },
                 context,
             )
         {
@@ -11803,6 +11891,15 @@ mod profile_ui_tests {
 
     #[test]
     fn duplicate_tab_actions_capture_the_group_at_invocation() {
+        for action in [
+            tab_menu_message("Duplicate tab layout in current folders    F8".into()),
+            Message::Shortcut(KeyAction::DuplicateTabLayoutInCurrentFolders.into()),
+        ] {
+            assert!(matches!(
+                bind_tab_action(action, Some(42)),
+                Message::DuplicateTabLayout(42, DuplicateTabDestination::CurrentFolders)
+            ));
+        }
         for action in [
             tab_menu_message("Duplicate tab layout    F8".into()),
             Message::Shortcut(KeyAction::DuplicateTabLayout.into()),

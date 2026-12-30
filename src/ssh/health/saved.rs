@@ -1,4 +1,4 @@
-use super::{BlockIoTiming, FilesystemScan, Report};
+use super::{BlockIoTiming, FilesystemScan, Inodes, Report};
 use crate::diagnostic_history::Kind;
 use crate::diagnostic_text::{bytes, safe_text, ssh_endpoint};
 use anyhow::{Context, Result, ensure};
@@ -108,6 +108,19 @@ struct Mount {
     filesystem: String,
     device_number: Option<String>,
     space: Option<Space>,
+    #[serde(default, deserialize_with = "inode_counts")]
+    inodes: Option<Inodes>,
+}
+
+fn inode_counts<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Inodes>, D::Error> {
+    #[derive(Deserialize)]
+    struct Counts {
+        total: u64,
+        free: u64,
+    }
+    Ok(Option::<Counts>::deserialize(deserializer)?.and_then(|v| Inodes::new(v.total, v.free)))
 }
 
 #[derive(Deserialize)]
@@ -626,6 +639,10 @@ impl Snapshot {
                         bytes(space.total_bytes)
                     ));
                 }
+                if let Some(inodes) = mount.inodes {
+                    reading.push_str(" · ");
+                    reading.push_str(&inodes.label());
+                }
                 (display(&mount.path), reading)
             }),
         )
@@ -819,6 +836,48 @@ mod tests {
             "Mount scan timed out · Capacity scan unavailable"
         );
         assert!(section.rows.is_empty());
+    }
+
+    #[test]
+    fn saved_inode_changes_require_two_valid_observations() {
+        let mut before = filesystem_snapshot();
+        before.mounts[0].inodes = Inodes::new(1000, 37);
+        let mut value = report(before).document();
+        assert_eq!(value["mounts"][0]["inodes"]["free"], 37);
+        let read = |value: &serde_json::Value| {
+            Snapshot::parse(&serde_json::to_vec(value).unwrap()).unwrap()
+        };
+        let before = read(&value);
+        assert!(
+            mount_section(&before.document().unwrap()).rows[0]
+                .1
+                .contains("Inodes 96% used · 37 of 1000 free")
+        );
+        value["mounts"][0]["inodes"]["free"] = 0.into();
+        let comparison = compare::build(&before, &read(&value)).unwrap();
+        let mounts = mount_section(&comparison);
+        assert_eq!(&*mounts.changes.as_ref().unwrap().rows, [0]);
+        assert!(
+            mounts.rows[0]
+                .1
+                .contains("Free inodes · Before 37 · After 0 · Change −37")
+        );
+        let mut legacy = value.clone();
+        legacy["mounts"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("inodes");
+        value["mounts"][0]["inodes"]["free"] = 1001.into();
+        for missing in [value, legacy] {
+            let comparison = compare::build(&before, &read(&missing)).unwrap();
+            let mounts = mount_section(&comparison);
+            assert!(mounts.changes.as_ref().unwrap().rows.is_empty());
+            assert!(
+                mounts.rows[0]
+                    .1
+                    .contains("Free inodes · Before 37 · After Unavailable")
+            );
+        }
     }
 
     #[test]

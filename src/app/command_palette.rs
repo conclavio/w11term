@@ -759,6 +759,8 @@ fn menu_shortcut(message: Message) -> Option<Shortcut> {
         Message::SplitPane(Axis::Columns, None) => Some(Shortcut::SplitRight),
         Message::SplitPane(Axis::Rows, None) => Some(Shortcut::SplitBelow),
         Message::ZoomPane => Some(Shortcut::ZoomPane),
+        Message::Health(health::Action::Open) => Some(Shortcut::SshHealth),
+        Message::Files(FileAction::Toggle) => Some(Shortcut::SftpFiles),
         Message::ClosePane => Some(Shortcut::ClosePane),
         Message::MovePaneToTab => Some(Shortcut::MovePane),
         Message::Workspace(workspace_view::WorkspaceAction::Show) => Some(Shortcut::Workspaces),
@@ -852,7 +854,19 @@ fn rank_commands(
     let mut matches: Vec<_> = rows
         .into_iter()
         .filter_map(|row| {
-            let label = row.label.to_lowercase();
+            // A disabled layout action explains which pane is unavailable.
+            // Keep pane names and troubleshooting prose out of command matches.
+            let title = if !row.enabled
+                && row
+                    .label
+                    .starts_with(KeyAction::DuplicateTabLayout.binding().label)
+                && let Some((title, _)) = row.label.split_once(": ")
+            {
+                title
+            } else {
+                row.label.as_str()
+            };
+            let label = title.to_lowercase();
             let chord = row.chord.to_lowercase();
             let saved_name = row
                 .saved_item_name()
@@ -860,13 +874,10 @@ fn rank_commands(
             let fields = if let Some((name, folded)) = &saved_name {
                 [
                     (*name, folded.as_str(), true),
-                    (row.label.as_str(), label.as_str(), true),
+                    (title, label.as_str(), true),
                 ]
             } else {
-                [
-                    (row.label.as_str(), label.as_str(), true),
-                    ("", chord.as_str(), false),
-                ]
+                [(title, label.as_str(), true), ("", chord.as_str(), false)]
             };
             let rank = if let Some(info) = info {
                 pattern.rank_command(info.state(&row), fields)?
@@ -1429,7 +1440,13 @@ impl TerminalApp {
         let output_offer = self.output_offer();
         let recordings = self.recording_choices();
         menu_rows(
-            vec![MenuItem::item("inbox", "Attention inbox")],
+            vec![
+                MenuItem::item("inbox", "Attention inbox"),
+                self.duplicate_tab_item_for(
+                    self.tabs.active_group_id(),
+                    DuplicateTabDestination::CurrentFolders,
+                ),
+            ],
             false,
             &mut rows,
         );
@@ -1520,6 +1537,16 @@ impl TerminalApp {
                 row.id = CommandId::BroadcastTyping(action.clone());
             }
             if let CommandId::Shortcut(shortcut @ (Shortcut::Paste | Shortcut::PasteRaw)) = row.id {
+                if shortcut == Shortcut::Paste
+                    && self
+                        .appearance
+                        .read()
+                        .unwrap()
+                        .interaction
+                        .send_ctrl_v_to_terminal
+                {
+                    row.chord = "Ctrl+Shift+V".into();
+                }
                 row.id = CommandId::Clipboard(
                     origin,
                     clipboard_paste::Mode::standard(shortcut == Shortcut::PasteRaw),
@@ -1922,6 +1949,11 @@ impl TerminalApp {
             {
                 continue;
             }
+            if shortcut == Shortcut::SftpFiles
+                && !live.is_some_and(|tab| matches!(tab.source, Source::Ssh(_)))
+            {
+                continue;
+            }
             let id = if let Shortcut::ScrollMark(action) = shortcut {
                 CommandId::ScrollMark(origin, action)
             } else if shortcut == Shortcut::FindWindowBookmarks {
@@ -1957,6 +1989,7 @@ impl TerminalApp {
                         | Shortcut::FindTabActivity
                         | Shortcut::FindWaitingPanes
                         | Shortcut::FindUnreadPanes
+                        | Shortcut::ManageLineAlerts
                         | Shortcut::FindRecentPanes
                         | Shortcut::FindSshConnections
                         | Shortcut::FindOfflineSsh
@@ -2088,6 +2121,10 @@ impl TerminalApp {
                     row.id = CommandId::CopySelection(origin, keyboard_copy::Format::OneLine);
                     row.enabled = selection;
                 }
+                Shortcut::CopySelectionMarkdown => {
+                    row.id = CommandId::CopySelection(origin, keyboard_copy::Format::Markdown);
+                    row.enabled = selection;
+                }
                 Shortcut::PasteOneLine => {
                     row.id = CommandId::Clipboard(origin, clipboard_paste::Mode::OneLine);
                 }
@@ -2098,7 +2135,12 @@ impl TerminalApp {
                 Shortcut::Find | Shortcut::FindNext | Shortcut::FindPrevious => {
                     row.id = CommandId::PaneFind(origin, shortcut);
                 }
+                Shortcut::ToggleSelectionHighlight | Shortcut::ClearPaneHighlights => {
+                    row.id = CommandId::PaneFind(origin, shortcut);
+                    row.enabled = self.can_change_pane_highlights(shortcut);
+                }
                 Shortcut::DuplicateTabLayout
+                | Shortcut::DuplicateTabLayoutInCurrentFolders
                 | Shortcut::DuplicateTabLayoutInNewWindow
                 | Shortcut::RenameTab
                 | Shortcut::MoveTabToPosition
@@ -2796,6 +2838,8 @@ impl TerminalApp {
             CommandId::MovePaneToNewWindow(pane) => Message::MovePaneToNewWindow(pane),
             CommandId::BroadcastTyping(action) => Message::BroadcastTyping(action),
             CommandId::Recording(choice) => recordings::invoke(choice),
+            CommandId::Shortcut(Shortcut::SshHealth) => Message::Health(health::Action::Open),
+            CommandId::Shortcut(Shortcut::SftpFiles) => Message::Files(FileAction::Toggle),
             CommandId::Shortcut(shortcut) => Message::Shortcut(shortcut),
         };
         let tab_switch = matches!(
@@ -2923,7 +2967,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "'logs matches a literal substring. 'logs' matches a whole word.",
                 "^ops matches the start of a name. :2222$ matches the SSH port.",
                 "!scratch excludes a term. build | logs matches either term.",
-                "Combine a pane name with a tab title, profile or SSH address.",
+                "Search by name, profile, SSH address or last folder. Shift+Enter reopens there.",
             ],
         ),
         Search::RecentAddresses => (
@@ -2963,7 +3007,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "'oper matches a literal substring. 'build' matches a whole word.",
                 r"^oper matches the start of a name. ^tab\ 1$ matches the former position.",
                 "!scratch excludes a term. operations | build matches either term.",
-                "Combine a name with a profile or SSH address. :2222$ matches the SSH port.",
+                "Search by name, profile, SSH address or last folder. Shift+Enter restores folders.",
             ],
         ),
         Search::PaneLayouts => (
@@ -4369,6 +4413,28 @@ pub(super) fn view(
                     item.map_or(Message::ControlIdle, Message::PickerReopenSeparately)
                 }))
                 .content(format!("{label}  Ctrl+Enter"));
+            let (paths, ready) = item
+                .and_then(|selected| app.closed_folders(selected))
+                .unwrap_or_default();
+            let folder_label = if mode == Search::ClosedPanes {
+                "Reopen in last folder"
+            } else {
+                "Reopen in last folders"
+            };
+            let caption = paths.join("  •  ");
+            let instruction = if ready {
+                format!("{folder_label} · Shift+Enter")
+            } else {
+                "Each shell needs a folder report before it closes.".to_owned()
+            };
+            let hint = format!("{instruction}\n{}", paths.join("\n"));
+            let restore = title_tools::button(folder_label)
+                .is_enabled(ready)
+                .on_click(ctx.callback(move |_| {
+                    item.map_or(Message::ControlIdle, Message::PickerReopenInFolders)
+                }))
+                .content(FontIcon::new().glyph("\u{e8b7}"))
+                .tooltip_with(title_tools::below(hint.clone()));
             let forget = title_tools::button("Remove from history")
                 .is_enabled(item.is_some())
                 .on_click(ctx.callback(move |_| {
@@ -4381,10 +4447,21 @@ pub(super) fn view(
                             "Remove from history · Ctrl+Shift+Delete",
                         )),
                 );
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(6.0)
-                .children((reopen, forget))
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::STAR])
+                .column_spacing(8.0)
+                .children((
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(6.0)
+                        .children((reopen, restore, forget)),
+                    TextBlock::new()
+                        .grid_column(1)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .text_trimming(TextTrimming::CharacterEllipsis)
+                        .text(caption)
+                        .tooltip_with(title_tools::below(hint)),
+                ))
         } else {
             View::empty()
         };
@@ -5429,8 +5506,14 @@ mod tests {
     }
 
     #[test]
-    fn one_line_clipboard_menu_labels_resolve_with_and_without_chords() {
-        for action in [KeyAction::CopyOneLine, KeyAction::PasteOneLine] {
+    fn menu_labels_resolve_with_and_without_chords() {
+        for action in [
+            KeyAction::SshHealth,
+            KeyAction::SftpFiles,
+            KeyAction::CopyOneLine,
+            KeyAction::CopySelectionMarkdown,
+            KeyAction::PasteOneLine,
+        ] {
             let label = action.binding().label;
             for chord in ["", "F6"] {
                 let title = if chord.is_empty() {
@@ -5440,7 +5523,7 @@ mod tests {
                 };
                 let mut rows = Vec::new();
                 menu_rows(
-                    vec![command_menu_item("one-line", title, false)],
+                    vec![command_menu_item("formatted", title, false)],
                     false,
                     &mut rows,
                 );
@@ -5645,6 +5728,28 @@ mod tests {
         let label = format!("{} PowerShell", "a".repeat(1200));
         let query = format!("{}psh", "a".repeat(70));
         assert_eq!(filter_commands(vec![row(&label, true)], &query).len(), 1);
+    }
+
+    #[test]
+    fn layout_availability_explains_the_blocker_without_matching_it_as_a_command() {
+        let binding = KeyAction::DuplicateTabLayoutInCurrentFolders.binding();
+        let label = format!(
+            "{}: No current folder reported by palette-ssh. Check shell integration or use Duplicate tab layout.",
+            binding.label
+        );
+        let mut rows = Vec::new();
+        menu_rows(
+            vec![MenuItem::disabled(binding.id, label.clone())],
+            false,
+            &mut rows,
+        );
+        for query in ["status check", "palette-ssh", "shell integration"] {
+            assert!(filter_commands(rows.clone(), query).is_empty());
+        }
+        let found = filter_commands(rows, binding.label);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].label, label);
+        assert!(!found[0].enabled);
     }
 
     #[test]

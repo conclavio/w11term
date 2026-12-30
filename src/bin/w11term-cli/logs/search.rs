@@ -35,7 +35,7 @@ pub(crate) use timeline::{
 
 pub(crate) const VERB: &str = "search-ssh-log";
 pub(crate) const HELP: &str = concat!(
-    "w11term-cli search-ssh-log FILE [--side before|after] [--regex] [--match-case] [--original-timestamps] ",
+    "w11term-cli search-ssh-log FILE [--side before|after] [--regex] [--match-case] [--whole-word] [--original-timestamps] ",
     "[--exact-message [--group-regex PATTERN | --clear-grouping]] ",
     "[--from TIME] [--before TIME] [--after-line N] [--limit N] [--context N] [--gaps] [--] TEXT\n",
     "Searches a saved SSH log offline and returns JSON with original line numbers. ",
@@ -48,7 +48,7 @@ pub(crate) const HELP: &str = concat!(
 );
 pub(crate) const BATCH_VERB: &str = "search-ssh-logs";
 pub(crate) const BATCH_HELP: &str = concat!(
-    "w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--original-timestamps] ",
+    "w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--whole-word] [--original-timestamps] ",
     "[--from TIME] [--before TIME] [--limit N] [--context N] [--gaps | --timeline [--after-entry TOKEN] [--output-file PATH]] [--] TEXT\n",
     "Searches up to 32 saved SSH logs offline and reports each file's matches or error in input order. ",
     "Use --gaps for an independent gap ranking in each log. ",
@@ -132,6 +132,7 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
             }
             "--regex" => options.query.regex = true,
             "--match-case" => options.query.match_case = true,
+            "--whole-word" => options.query.whole_word = true,
             "--original-timestamps" => options.timestamps = TimestampFormat::Server,
             "--from" | "--before" => {
                 let value = flags
@@ -189,8 +190,9 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
         "Grouping options require --exact-message"
     );
     ensure!(
-        !options.exact_message || !(options.query.regex || options.query.match_case),
-        "--exact-message is case-sensitive and cannot be combined with --regex or --match-case"
+        !options.exact_message
+            || !(options.query.regex || options.query.match_case || options.query.whole_word),
+        "--exact-message is case-sensitive and cannot be combined with --regex, --match-case or --whole-word"
     );
     ensure!(
         !options.clear_grouping || options.group_regex.is_none(),

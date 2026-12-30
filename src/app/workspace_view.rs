@@ -506,7 +506,9 @@ impl TerminalApp {
                 self.activate(context);
             }
             WorkspaceAction::Name(id, value) => {
-                if let Some(page) = self.workspace_page_mut(id) {
+                if let Some(page) = self.workspace_page_mut(id)
+                    && page.replacement.is_none()
+                {
                     page.name = value;
                 }
             }
@@ -740,6 +742,13 @@ impl TerminalApp {
     }
 
     fn capture_workspace(&self) -> anyhow::Result<Workspace> {
+        self.capture_workspace_with(|_, _| Ok(()))
+    }
+
+    fn capture_workspace_with(
+        &self,
+        mut configure: impl FnMut(&LiveTab, &mut SavedSource) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Workspace> {
         let headers: Vec<_> = self
             .tabs
             .headers()
@@ -787,7 +796,7 @@ impl TerminalApp {
             } else {
                 SavedSource::capture(&live.source, live.profile_name.as_deref())?
             };
-            let source = if let Some(launch) = live.startup.as_deref() {
+            let mut source = if let Some(launch) = live.startup.as_deref() {
                 SavedSource::Startup {
                     connection: Box::new(source),
                     launch: launch.clone(),
@@ -799,6 +808,7 @@ impl TerminalApp {
                         .and_then(|state| state.reference),
                 )?
             };
+            configure(live, &mut source)?;
             Ok((source, live.pane_name.clone(), live.pane_font_size.get()))
         })?;
         for (tab, header) in workspace.tabs.iter_mut().zip(headers) {
@@ -938,12 +948,23 @@ impl TerminalApp {
             Message::Workspace(WorkspaceAction::Save(id, action))
         });
         let can_save = !page.switching
+            && !page.transfer.pending()
             && !name.is_empty()
             && self
                 .tabs
                 .entries()
                 .iter()
                 .any(|tab| matches!(tab.value.page, Page::Terminal(_)));
+        let folder_name = name.to_owned();
+        let folder_click = context.callback(move |_| {
+            Message::Workspace(WorkspaceAction::Save(
+                id,
+                save::Action::ReviewFolders {
+                    name: folder_name.clone(),
+                    existing,
+                },
+            ))
+        });
         let mut children = vec![
             KeyedView::new("title", TextBlock::new().text("Workspaces").font_size(26.0)),
             KeyedView::new(
@@ -960,10 +981,21 @@ impl TerminalApp {
             ),
             KeyedView::new(
                 "save",
-                Button::new()
-                    .is_enabled(can_save)
-                    .on_click(save_click)
-                    .content(save_label),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        Button::new()
+                            .is_enabled(can_save)
+                            .on_click(save_click)
+                            .content(save_label),
+                        title_tools::toolbar_button(
+                            "Save workspace with current folders…",
+                            "\u{e8b7}",
+                            can_save,
+                            folder_click,
+                        ),
+                    )),
             ),
             KeyedView::new(
                 "create",

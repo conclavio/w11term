@@ -28,7 +28,7 @@ pub use block_io::{
     MAX_DEVICES as MAX_BLOCK_DEVICES, NamedBlockDevice,
 };
 pub use change::{ChangeOutcome, ControlAction, ControlAction as ServiceAction};
-pub use disk::{FileUsage as DiskFiles, RemotePath, Usage as DiskUsage};
+pub use disk::{DiskBudget, DiskUnit, FileUsage as DiskFiles, RemotePath, Usage as DiskUsage};
 pub use docker::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, CONTAINER_USAGE_LIMIT,
     ComposeActivityScope, ComposeConfiguration, ComposeConfigurationSource, ComposeDependencies,
@@ -37,11 +37,12 @@ pub use docker::{
     ContainerDetails, ContainerDiskRow, ContainerEvent, ContainerEventsWindow, ContainerFilter,
     ContainerFilterState, ContainerHealthCheck, ContainerHealthChecks, ContainerId,
     ContainerProcess, ContainerProcesses, ContainerRestartChange, ContainerRestartPolicy,
-    ContainerUsage, ContainerUsageSnapshot, DockerBuildCacheDiskUsage, DockerContainerDiskUsage,
-    DockerDiskUsage, DockerEvent, DockerEventResource, DockerImageConsumers, DockerImageDetails,
-    DockerImageDiskUsage, DockerImageId, DockerImageRow, DockerNetworkDetails,
-    DockerNetworkEndpoint, DockerNetworkId, DockerNetworkRow, DockerVolumeDetails,
-    DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeRow, DockerVolumeTarget, ImageDiskRow,
+    ContainerUsage, ContainerUsageSnapshot, DockerActivityFilter, DockerBuildCacheDiskUsage,
+    DockerContainerDiskUsage, DockerDiskUsage, DockerEvent, DockerEventResource,
+    DockerImageConsumers, DockerImageDetails, DockerImageDiskUsage, DockerImageId, DockerImageRow,
+    DockerNetworkDetails, DockerNetworkEndpoint, DockerNetworkId, DockerNetworkRow,
+    DockerVolumeDetails, DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeRow,
+    DockerVolumeTarget, ImageDiskRow,
 };
 pub use docker::{ContainerFilesystemChange, FilesystemChangeKind};
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
@@ -64,8 +65,9 @@ mod report;
 pub mod saved;
 mod services;
 mod snapshot_tail;
+pub mod spike;
 pub(super) use pressure::stall_delta;
-pub use pressure::{PressureStalls, ResourceStalls, StallTimes};
+pub use pressure::{PressureSeries, PressureStalls, ResourceStalls, StallTimes};
 pub use process_details::{ProcessDetails, ServiceMainProcess, process_scratchpad_checks};
 pub use process_handles::{HandleChange, HandleRow, ProcessHandle, ProcessHandles, SocketDetails};
 pub use process_recording::{ProcessRecordingEnd, ProcessRecordingEndReason};
@@ -351,19 +353,70 @@ impl Memory {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Space {
+    #[serde(rename = "total_bytes")]
     pub total: u64,
+    #[serde(rename = "used_bytes")]
     pub used: u64,
+    #[serde(rename = "available_bytes")]
     pub available: u64,
 }
 
 impl Space {
+    fn is_consistent(&self) -> bool {
+        // Reserved blocks can make used + available smaller than total.
+        u128::from(self.used) + u128::from(self.available) <= u128::from(self.total)
+    }
+
     /// Match the usable-space basis of df, which excludes reserved blocks.
     pub fn used_percent(&self) -> Option<u8> {
         let (used, available) = (u128::from(self.used), u128::from(self.available));
         let total = used + available;
         (total > 0).then(|| (100 * used).div_ceil(total) as u8)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Inodes {
+    total: u64,
+    free: u64,
+}
+
+impl<'de> serde::Deserialize<'de> for Inodes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Counts {
+            total: u64,
+            free: u64,
+        }
+        let counts: Counts = serde::Deserialize::deserialize(deserializer)?;
+        Self::new(counts.total, counts.free)
+            .ok_or_else(|| serde::de::Error::custom("Invalid filesystem inode counts"))
+    }
+}
+
+impl Inodes {
+    pub fn new(total: u64, free: u64) -> Option<Self> {
+        (total != 0 && total != u64::MAX && free <= total).then_some(Self { total, free })
+    }
+
+    pub fn free(&self) -> u64 {
+        self.free
+    }
+
+    /// Reserve 100% for an actual zero-free reading, even on very large mounts.
+    pub fn used_percent(&self) -> u8 {
+        ((u128::from(self.total - self.free) * 100) / u128::from(self.total)) as u8
+    }
+
+    pub fn label(&self) -> String {
+        let state = if self.free == 0 {
+            "Inodes exhausted".to_owned()
+        } else {
+            format!("Inodes {}% used", self.used_percent())
+        };
+        format!("{state} · {} of {} free", self.free, self.total)
     }
 }
 
@@ -374,6 +427,7 @@ pub struct Mount {
     pub filesystem: String,
     pub device_number: Option<(u32, u32)>,
     pub space: Option<Space>,
+    pub inodes: Option<Inodes>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -412,6 +466,19 @@ pub struct CpuUsage {
 }
 
 impl Snapshot {
+    // Only the uppermost mount at / is visible to a new df or du request.
+    fn visible_root(&self) -> Option<&Mount> {
+        self.mounts.iter().rev().find(|mount| mount.path.is_root())
+    }
+
+    pub fn root_inodes(&self) -> Option<Inodes> {
+        self.visible_root()?.inodes
+    }
+
+    fn root_space(&self) -> Option<Space> {
+        self.visible_root()?.space.filter(Space::is_consistent)
+    }
+
     pub fn can_compare_counters(&self, before: &Self) -> bool {
         self.boot_id == before.boot_id && self.uptime_seconds >= before.uptime_seconds
     }
@@ -570,7 +637,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
         // Bound the raw records before decoding any non-UTF-8 bytes.
         let accepted = match raw_line.split(|&byte| byte == b'\t').next() {
             Some(b"mount") => mount_section.accept(raw_line),
-            Some(b"space") => capacity_section.accept(raw_line),
+            Some(b"space" | b"space-inodes") => capacity_section.accept(raw_line),
             _ => true,
         };
         if !accepted {
@@ -664,7 +731,8 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
                                 path: RemotePath::mount(path)?,
                                 filesystem,
                                 device_number,
-                                space: None
+                                space: None,
+                                inodes: None,
                             }
                         )
                         .is_none(),
@@ -672,21 +740,35 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
                 );
             }
             "mount-end" => mount_section.record_end(fields, false),
-            "space" => {
+            kind @ ("space" | "space-inodes") => {
                 let total = fields.next().context("Missing filesystem size")?.parse()?;
                 let used = fields.next().context("Missing used space")?.parse()?;
                 let available = fields.next().context("Missing available space")?.parse()?;
+                let with_inodes = kind == "space-inodes";
+                let inodes = if with_inodes {
+                    let total = fields.next().and_then(|value| value.parse().ok());
+                    let free = fields.next().and_then(|value| value.parse().ok());
+                    total
+                        .zip(free)
+                        .and_then(|(total, free)| Inodes::new(total, free))
+                } else {
+                    None
+                };
+                let columns = if with_inodes { 6 } else { 4 };
                 let path = raw_line
-                    .splitn(5, |&byte| byte == b'\t')
-                    .nth(4)
+                    .splitn(columns + 1, |&byte| byte == b'\t')
+                    .nth(columns)
                     .context("Missing filesystem path")?;
                 spaces.insert(
                     path,
-                    Space {
-                        total,
-                        used,
-                        available,
-                    },
+                    (
+                        Space {
+                            total,
+                            used,
+                            available,
+                        },
+                        inodes,
+                    ),
                 );
             }
             "space-end" => capacity_section.record_end(fields, true),
@@ -701,7 +783,10 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
     let mut mounts: Vec<_> = mounts.into_values().collect();
     // A path may refer to multiple mounts. df reports the visible mount only.
     for item in mounts.iter_mut().rev() {
-        item.space = spaces.remove(item.path.as_bytes());
+        if let Some((space, inodes)) = spaces.remove(item.path.as_bytes()) {
+            item.space = Some(space);
+            item.inodes = inodes;
+        }
     }
     mounts.sort_by(|a, b| a.path.cmp(&b.path).then(a.id.cmp(&b.id)));
     let uptime = uptime.context("Missing uptime")?;
@@ -790,6 +875,59 @@ mod tests {
         assert_eq!(snapshot.mounts.len(), 2);
         assert!(snapshot.mounts[0].space.is_none());
         assert_eq!(snapshot.mounts[1].space.as_ref().unwrap().used, 30);
+    }
+
+    #[test]
+    fn mount_inodes_track_the_visible_mount_without_losing_byte_readings() {
+        let snap = filesystem_reply(
+            "mount\t1\t/\text4\nmount\t2\t/\txfs\nmount\t3\t/new\\040files\text4\n\
+             space-inodes\t123\t23\t100\t400\t0\t/\n\
+             space-inodes\t100\t5\t95\t18446744073709551614\t1\t/new files\nspace-end\ttimed-out\n",
+        )
+        .unwrap();
+        assert_eq!(snap.capacity_coverage, Some(FilesystemScan::TimedOut));
+        assert!(snap.mounts[0].inodes.is_none());
+        assert_eq!(snap.root_space().unwrap().available, 100);
+        assert_eq!(snap.root_inodes().unwrap().used_percent(), 100);
+        assert_eq!(
+            snap.root_inodes().unwrap().label(),
+            "Inodes exhausted · 0 of 400 free"
+        );
+        assert_eq!(snap.mounts[2].inodes.unwrap().used_percent(), 99);
+        for pair in [
+            "0\t0",
+            "12\t13",
+            "18446744073709551615\t0",
+            "-\t-",
+            "100\tbad",
+        ] {
+            let sample = filesystem_reply(&format!(
+                "mount\t7\t/\txfs\nspace-inodes\t10\t3\t6\t{pair}\t/\n"
+            ))
+            .unwrap();
+            assert!(sample.root_inodes().is_none());
+            assert_eq!(sample.root_space().unwrap().available, 6);
+        }
+    }
+
+    #[test]
+    fn root_space_uses_only_the_visible_root_even_with_partial_coverage() {
+        let snapshot = filesystem_reply(
+            "mount\t4\t/\text4\t8:1\nmount\t6\t/\txfs\t8:2\nmount\t7\t/data\txfs\t8:3\n\
+             mount-end\tpartial\nspace\t100\t30\t60\t/\nspace\t300\t1\t299\t/data\n\
+             space-end\ttimed-out\n",
+        )
+        .unwrap();
+        let root = snapshot.root_space().unwrap();
+        assert_eq!(root.available, 60);
+        assert_eq!(root.used_percent(), Some(34));
+        for records in [
+            "mount\t4\t/data\txfs\nspace\t100\t30\t60\t/data\n",
+            "mount\t4\t/\txfs\nspace-end\ttimed-out\n",
+            "mount\t4\t/\txfs\nspace\t100\t30\t71\t/\n",
+        ] {
+            assert!(filesystem_reply(records).unwrap().root_space().is_none());
+        }
     }
 
     #[test]

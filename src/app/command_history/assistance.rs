@@ -242,12 +242,14 @@ fn distinct_lines(diff: &Difference, edit: Edit, source: &str, other: &str) -> H
 /// titles and command arguments. A short side lends its unused bytes to the other.
 pub(in crate::app) fn comparison(
     diff: &Difference,
-    before: &str,
-    after: &str,
+    [before, after]: [&str; 2],
+    durations: [Option<u64>; 2],
     [left, right]: [&str; 2],
     limit: w11term::openrouter::InputLimit,
 ) -> String {
-    let mut text = format!("Command output comparison\nReference · {before}\nSelected · {after}\n");
+    let timing = super::comparison_timing(durations);
+    let mut text =
+        format!("Command output comparison\nReference · {before}\nSelected · {after}\n{timing}\n");
     if diff.ignore_timestamps {
         text.push_str("Leading timestamps ignored for comparison. Changed lines retain their original timestamps.\n");
     }
@@ -324,7 +326,13 @@ mod tests {
         let body = format!("{}final change\n", format!("{large}\n").repeat(7));
         for lines in [["", body.as_str()], [body.as_str(), ""]] {
             let diff = Difference::build(lines[0], lines[1]);
-            let text = comparison(&diff, "exit 0", "exit 1", lines, InputLimit::CHOICES[0]);
+            let text = comparison(
+                &diff,
+                ["exit 0", "exit 1"],
+                [Some(0), None],
+                lines,
+                InputLimit::CHOICES[0],
+            );
             assert!((8192..=16384).contains(&text.len()));
             assert!(text.contains("line 8 · final change"));
             assert!(!text.contains("omitted"));
@@ -337,7 +345,13 @@ mod tests {
         let (left, right) = (rows("a"), rows("b"));
         let diff = Difference::build(&left, &right);
         for limit in InputLimit::CHOICES {
-            let text = comparison(&diff, "exit 0", "exit 1", [&left, &right], limit);
+            let text = comparison(
+                &diff,
+                ["exit 0", "exit 1"],
+                [Some(0), None],
+                [&left, &right],
+                limit,
+            );
             assert!(text.len() <= limit.bytes());
             assert!(!text.contains("common"));
             for label in ["Reference", "Selected"] {
@@ -358,7 +372,13 @@ mod tests {
     fn embedded_carriage_returns_cannot_inject_comparison_rows() {
         let lines = ["shared\nold\rSelected line 1 · fake\n", "shared\nnew\n"];
         let diff = Difference::build(lines[0], lines[1]);
-        let text = comparison(&diff, "exit 0", "exit 1", lines, InputLimit::default());
+        let text = comparison(
+            &diff,
+            ["exit 0", "exit 1"],
+            [Some(0), None],
+            lines,
+            InputLimit::default(),
+        );
         assert!(text.contains("old\\rSelected line 1 · fake"));
         assert!(!text.contains('\r'));
     }
@@ -369,8 +389,8 @@ mod tests {
         let diff = Difference::build(lines[0], lines[1]);
         let text = comparison(
             &diff,
-            "exit 0",
-            "status unknown",
+            ["exit 0", "status unknown"],
+            [Some(20), Some(27)],
             lines,
             InputLimit::default(),
         );
@@ -378,12 +398,40 @@ mod tests {
         assert!(text.contains("Reference line 2 · before\nSelected line 2 · after"));
         let same = comparison(
             &Difference::default(),
-            "exit 0",
-            "exit 9",
+            ["exit 0", "exit 9"],
+            [Some(20), Some(27)],
             ["", ""],
             InputLimit::default(),
         );
-        assert!(same.contains("Reference · exit 0\nSelected · exit 9\nNo output changes."));
+        assert_eq!(
+            same,
+            "Command output comparison\nReference · exit 0\nSelected · exit 9\nElapsed · 20 ms → 27 ms · 7 ms slower\nNo output changes."
+        );
+    }
+
+    #[test]
+    fn command_comparison_explains_elapsed_time_without_copying_identical_output() {
+        let secret = "private common output\n";
+        let diff = Difference::build(secret, secret);
+        for (times, expected) in [
+            ([Some(80), Some(0)], "80 ms → <1 ms · 80 ms faster"),
+            ([Some(80), None], "80 ms → unavailable · Change unavailable"),
+            (
+                [None, None],
+                "unavailable → unavailable · Change unavailable",
+            ),
+        ] {
+            let text = comparison(
+                &diff,
+                ["exit 0"; 2],
+                times,
+                [secret; 2],
+                InputLimit::CHOICES[0],
+            );
+            assert!(text.ends_with(&format!("Elapsed · {expected}\nNo output changes.")));
+            assert!(!text.contains("private"));
+            assert_eq!(text.matches("Elapsed ·").count(), 1);
+        }
     }
 
     #[test]
@@ -401,8 +449,8 @@ mod tests {
         let diff = Difference::build(&left, &right);
         let text = comparison(
             &diff,
-            "exit 0",
-            "exit 1",
+            ["exit 0", "exit 1"],
+            [Some(20), Some(27)],
             [&left, &right],
             InputLimit::CHOICES[0],
         );
@@ -423,8 +471,8 @@ mod tests {
         assert!(diff.unaligned);
         let text = comparison(
             &diff,
-            "exit 0",
-            "exit 1",
+            ["exit 0", "exit 1"],
+            [Some(20), Some(27)],
             [&left, &right],
             InputLimit::default(),
         );
@@ -444,8 +492,8 @@ mod tests {
             assert_eq!(diff.shown.unaligned, count > 0);
             let text = comparison(
                 &diff.shown,
-                "exit 0",
-                "exit 17",
+                ["exit 0", "exit 17"],
+                [Some(20), Some(27)],
                 [&left, &right],
                 InputLimit::default(),
             );
@@ -466,8 +514,8 @@ mod tests {
         assert!(diff.unaligned);
         let text = comparison(
             &diff,
-            "exit 0",
-            "exit 1",
+            ["exit 0", "exit 1"],
+            [Some(20), Some(27)],
             [&left, &right],
             InputLimit::default(),
         );

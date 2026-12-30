@@ -1,0 +1,220 @@
+//! A threshold alert carries only the triggering value and the limit.
+//! Keep the host, process list, device names and history out of the event.
+use super::Events;
+use crate::ssh::health::PressureSeries;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "metric", rename_all = "snake_case")]
+pub enum HealthSpike {
+    Cpu {
+        percent: u8,
+        limit: u8,
+    },
+    Core {
+        core: u32,
+        percent: u8,
+        limit: u8,
+    },
+    Ram {
+        percent: u8,
+        limit: u8,
+    },
+    Swap {
+        percent: u8,
+        limit: u8,
+    },
+    Root {
+        percent: u8,
+        limit: u8,
+    },
+    #[serde(rename = "root-inodes")]
+    RootInodes {
+        percent: u8,
+        limit: u8,
+    },
+    Mount {
+        mount_id: u32,
+        percent: u8,
+        limit: u8,
+    },
+    #[serde(rename = "mount-inodes")]
+    MountInodes {
+        mount_id: u32,
+        percent: u8,
+        limit: u8,
+    },
+    #[serde(rename = "mount-free")]
+    MountFree {
+        mount_id: u32,
+        available_bytes: u64,
+        limit_bytes: u64,
+    },
+    #[serde(rename = "mount-free-inodes")]
+    MountFreeInodes {
+        mount_id: u32,
+        free_inodes: u64,
+        limit_inodes: u64,
+    },
+    Oom {
+        count: u64,
+    },
+    Pressure {
+        series: PressureSeries,
+        basis_points: u16,
+        limit_basis_points: u16,
+    },
+}
+
+impl HealthSpike {
+    pub fn description(self) -> String {
+        let (name, percent, limit) = match self {
+            Self::Cpu { percent, limit } => ("Total CPU".into(), percent, limit),
+            Self::Core {
+                core,
+                percent,
+                limit,
+            } => (format!("CPU {core}"), percent, limit),
+            Self::Ram { percent, limit } => ("RAM used".into(), percent, limit),
+            Self::Swap { percent, limit } => ("Swap used".into(), percent, limit),
+            Self::Root { percent, limit } => ("Root disk used".into(), percent, limit),
+            Self::RootInodes { percent, limit } => ("Root inodes used".into(), percent, limit),
+            Self::Mount {
+                mount_id,
+                percent,
+                limit,
+            } => (format!("Mount {mount_id} disk used"), percent, limit),
+            Self::MountInodes {
+                mount_id,
+                percent,
+                limit,
+            } => (format!("Mount {mount_id} inodes used"), percent, limit),
+            Self::MountFree {
+                mount_id,
+                available_bytes,
+                limit_bytes,
+            } => {
+                return format!(
+                    "Mount {mount_id} · {} available · Limit {}",
+                    crate::byte_count::exact(available_bytes),
+                    crate::byte_count::exact(limit_bytes)
+                );
+            }
+            Self::MountFreeInodes {
+                mount_id,
+                free_inodes,
+                limit_inodes,
+            } => {
+                return format!(
+                    "Mount {mount_id} · {free_inodes} free inodes · Limit {limit_inodes}"
+                );
+            }
+            Self::Oom { count: 1 } => return "1 new OOM kill".into(),
+            Self::Oom { count } => return format!("{count} new OOM kills"),
+            Self::Pressure {
+                series,
+                basis_points,
+                limit_basis_points,
+            } => {
+                return format!(
+                    "{} · 10 s {:.2}% · Limit {:.2}%",
+                    series.label(),
+                    f64::from(basis_points) / 100.,
+                    f64::from(limit_basis_points) / 100.
+                );
+            }
+        };
+        format!("{name} {percent}% · Limit {limit}%")
+    }
+}
+
+impl Events {
+    pub fn record_health_spike(&self, generation: u64, spike: HealthSpike) {
+        let mut data = serde_json::json!(spike);
+        data["connection"] = generation.into();
+        self.record_health_match(generation, "ssh-health-spike", data);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::{Inbox, NoticeCategory, SshConnectionPhase};
+    use serde_json::json;
+
+    #[test]
+    fn an_alert_belongs_only_to_the_connection_that_produced_it() {
+        let inbox = Inbox::new(|| {});
+        let pane = Events::default();
+        pane.connect_inbox(5, "Loopback", &inbox);
+        let hit = HealthSpike::Core {
+            core: 12,
+            percent: 97,
+            limit: 95,
+        };
+        pane.record_health_spike(1, hit);
+        pane.terminal_connected(2, true);
+        pane.record_health_spike(1, hit);
+        assert_eq!(inbox.unread_count(), 0);
+        pane.record_health_spike(2, hit);
+        pane.set_ssh_connection_phase(SshConnectionPhase::Disconnected);
+        pane.record_health_spike(2, hit);
+        let rows = inbox.rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].message,
+            "SSH Health paused · CPU 12 97% · Limit 95%"
+        );
+        assert!(rows[0].category == NoticeCategory::Ssh);
+        assert!(inbox.acknowledge_wake().flash_taskbar);
+        let hits: Vec<_> = pane
+            .since(0)
+            .events
+            .into_iter()
+            .filter(|event| event.kind == "ssh-health-spike")
+            .map(|event| event.data)
+            .collect();
+        assert_eq!(
+            hits,
+            [json!({"connection":2,"metric":"core","core":12,"percent":97,"limit":95})]
+        );
+    }
+
+    #[test]
+    fn inode_alerts_identify_the_counter_in_the_inbox_and_on_the_pipe() {
+        let hit = HealthSpike::RootInodes {
+            percent: 100,
+            limit: 95,
+        };
+        let data = json!({"metric":"root-inodes","percent":100,"limit":95});
+        assert_eq!(json!(hit), data);
+        assert_eq!(serde_json::from_value::<HealthSpike>(data).unwrap(), hit);
+        assert_eq!(hit.description(), "Root inodes used 100% · Limit 95%");
+    }
+
+    #[test]
+    fn pressure_alerts_keep_two_decimal_places_in_the_inbox_and_exact_values_in_json() {
+        let hit = HealthSpike::Pressure {
+            series: PressureSeries::IoFull,
+            basis_points: 51,
+            limit_basis_points: 50,
+        };
+        assert_eq!(hit.description(), "I/O full · 10 s 0.51% · Limit 0.50%");
+        assert_eq!(
+            json!(hit),
+            json!({
+                "metric":"pressure", "series":"io_full", "basis_points":51, "limit_basis_points":50
+            })
+        );
+    }
+
+    #[test]
+    fn oom_has_a_count_instead_of_a_percentage() {
+        let hit = HealthSpike::Oom { count: 1 };
+        assert_eq!(json!(hit), json!({"metric":"oom","count":1}));
+        assert_eq!(hit.description(), "1 new OOM kill");
+        assert_eq!(
+            HealthSpike::Oom { count: 3 }.description(),
+            "3 new OOM kills"
+        );
+    }
+}

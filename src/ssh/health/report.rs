@@ -40,6 +40,8 @@ impl Report {
             memory_used: self.snapshot.memory.used(),
             memory_total: self.snapshot.memory.total,
             load_one_minute: self.snapshot.load[0],
+            root_space: self.snapshot.root_space(),
+            root_inodes: self.snapshot.root_inodes(),
             sampled_at: self.sampled_at,
         }
     }
@@ -95,11 +97,8 @@ impl Report {
                 "path_bytes_base64": encoded_if_non_utf8(mount.path.as_bytes()),
                 "filesystem": mount.filesystem,
                 "device_number": mount.device_number.map(|(major, minor)| format!("{major}:{minor}")),
-                "space": mount.space.as_ref().map(|space| json!({
-                    "total_bytes": space.total,
-                    "used_bytes": space.used,
-                    "available_bytes": space.available
-                }))
+                "space": mount.space,
+                "inodes": mount.inodes
             })
         }).collect();
         let mut report = json!({

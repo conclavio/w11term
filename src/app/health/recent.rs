@@ -1,6 +1,7 @@
 //! A short detour to PowerShell or another host must not erase a graph.
-//! Only the foreground Health panel owns a probe, stream or navigation state.
+//! Only an explicitly armed cross-tab watch can probe an inactive connection.
 use super::*;
+mod background;
 use std::collections::VecDeque;
 use std::mem;
 use tokio::sync::watch;
@@ -22,6 +23,8 @@ struct Measurements {
     sampling: live_sampling::Schedule,
     reading: Option<Box<Reading>>,
     paused_list: Option<Box<process_list::Browser>>,
+    spike: Option<spike::Trigger>,
+    background: Option<background::Watch>,
     network: Option<network::InterfaceId>,
     disk: Option<disk::Device>,
     lists: inventory::Preferences,
@@ -40,9 +43,9 @@ impl Connections {
             if !connected(watch) {
                 return false;
             }
-            // A match or review is explicitly paused. Only show that older
-            // reading alongside its frozen list, never as a fresh sample.
-            if state.paused_list.is_none() && !state.history.fresh_at(now) {
+            // Keep a frozen reading only alongside its paused list or spike.
+            if state.paused_list.is_none() && state.spike.is_none() && !state.history.fresh_at(now)
+            {
                 state.reading = None;
             }
             true
@@ -107,7 +110,26 @@ impl Panel {
                 Some(SharedView::PausedList(list)) => Some(list),
                 _ => self.take_paused_list(),
             };
+            // The list and its parent spike can both refer to the same
+            // observation. Let the list see why it is paused before parking it.
+            let mut previous_watch = mem::take(&mut self.spike);
+            let background =
+                if previous_watch.across_tabs() && !self.sampling.paused() && paused_list.is_none()
+                {
+                    Some(background::Watch::new(
+                        self.connection,
+                        self.pending.take(),
+                        mem::take(&mut previous_watch),
+                    ))
+                } else {
+                    None
+                };
             let previous = Measurements {
+                background,
+                spike: match previous_watch {
+                    spike::Watch::Held(hit) if self.sampling.paused() => Some(hit),
+                    _ => None,
+                },
                 paused_list,
                 history: mem::take(&mut self.history),
                 sampling: mem::take(&mut self.sampling),
@@ -122,7 +144,9 @@ impl Panel {
                 error: self.error.take(),
             };
             self.recent.entries.push_front((watch, previous));
-            self.recent.entries.truncate(MAX_INACTIVE);
+            self.recent.evict_excess();
+        } else {
+            self.spike = spike::Watch::Off;
         }
         self.transport = transport;
         self.suspended_reading = None;
@@ -131,13 +155,28 @@ impl Panel {
         let paused_list = saved.paused_list.take().filter(|_| {
             self.processes.is_some() && self.inventory.is_none() && connection.is_some()
         });
-        if paused_list.is_none() && !saved.history.fresh_at(Instant::now()) {
+        let spike = saved.spike.filter(|_| {
+            (self.section() == Some(Section::Overview) || paused_list.is_some())
+                && connection.is_some()
+                && saved.reading.is_some()
+        });
+        let held = paused_list.is_some() || spike.is_some();
+        if !held && !saved.history.fresh_at(Instant::now()) {
             saved.reading = None;
         }
         self.reading = saved.reading.map(|reading| *reading);
         self.history = saved.history;
         self.sampling = saved.sampling;
-        if paused_list.is_none() {
+        if let Some(hit) = spike {
+            self.spike = spike::Watch::Held(hit);
+        } else if self.section() == Some(Section::Overview)
+            && connection.is_some()
+            && let Some(parked) = saved.background
+        {
+            self.spike = parked.spike;
+            self.pending = parked.pending;
+        }
+        if !held {
             self.sampling.resume();
         }
         self.network_history = saved.network;
@@ -180,6 +219,99 @@ mod tests {
             id,
         );
         panel.recent.observe(login.subscribe());
+    }
+
+    #[test]
+    fn only_explicit_watches_keep_the_probe_across_different_transports() {
+        let mut panel = Panel {
+            open: true,
+            ..Panel::default()
+        };
+        let first = login(1);
+        let other = login(2);
+        focus(&mut panel, &first, 1);
+        for across in [false, true] {
+            for edit in [
+                spike::Edit::Open,
+                spike::Edit::AcrossTabs(across),
+                spike::Edit::Arm,
+            ] {
+                panel.spike.edit(edit);
+            }
+            let ticket = Arc::new(());
+            let (cancel, mut receiver) = oneshot::channel();
+            panel.pending = Some(Pending {
+                source: panel.connection.unwrap(),
+                ticket: ticket.clone(),
+                _cancel: cancel,
+                processes: ProcessScope::None,
+                slot_at: Instant::now(),
+                started_at: chrono::Local::now().fixed_offset(),
+            });
+            focus(&mut panel, &other, 2);
+            assert!(panel.pending.is_none() && matches!(panel.spike, spike::Watch::Off));
+            assert_eq!(panel.recent.entries[0].1.background.is_some(), across);
+            focus(&mut panel, &first, 101);
+            assert_eq!(panel.spike.across_tabs(), across);
+            assert_eq!(
+                panel
+                    .pending
+                    .as_ref()
+                    .is_some_and(|probe| Arc::ptr_eq(&probe.ticket, &ticket)),
+                across
+            );
+            assert_eq!(
+                receiver.try_recv() == Err(oneshot::error::TryRecvError::Empty),
+                across
+            );
+        }
+        panel.suspend_live();
+        assert!(panel.transport.is_none());
+        assert!(
+            panel.recent.entries[0]
+                .1
+                .background
+                .as_ref()
+                .unwrap()
+                .pending
+                .is_some()
+        );
+        panel.recent.cancel_watches();
+        focus(&mut panel, &first, 1);
+        assert!(matches!(panel.spike, spike::Watch::Off) && panel.pending.is_none());
+    }
+
+    #[test]
+    fn background_watches_survive_ordinary_eviction_but_never_follow_a_reconnect() {
+        let mut panel = Panel {
+            open: true,
+            ..Panel::default()
+        };
+        let logins: Vec<_> = (1..=6).map(login).collect();
+        for (i, login) in logins.iter().enumerate() {
+            focus(&mut panel, login, i as u64 + 1);
+            if i < MAX_INACTIVE {
+                assert!(panel.recent.has_watch_slot());
+                for edit in [
+                    spike::Edit::Open,
+                    spike::Edit::AcrossTabs(true),
+                    spike::Edit::Arm,
+                ] {
+                    panel.spike.edit(edit);
+                }
+            } else {
+                assert!(!panel.recent.has_watch_slot());
+            }
+        }
+        assert_eq!(panel.recent.entries.len(), MAX_INACTIVE);
+        logins[1].send_modify(|s| Arc::make_mut(s).pane_ids.clear());
+        panel.recent.prune();
+        assert!(panel.recent.has_watch_slot());
+        let new_login = login(7);
+        focus(&mut panel, &new_login, 2);
+        assert!(matches!(panel.spike, spike::Watch::Off));
+        focus(&mut panel, &logins[0], 1);
+        assert!(panel.spike.across_tabs());
     }
 
     #[test]
