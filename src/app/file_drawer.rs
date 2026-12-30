@@ -285,7 +285,7 @@ pub enum FileAction {
         Result<preview::ComparisonOutput, String>,
     ),
     DismissComparison(u64, u64, u64),
-    RefreshComparison(u64, u64, u64, u64),
+    RefreshComparison(u64, u64, u64, preview::ComparisonRead),
     ReviewComparison(u64, u64, u64, u64, comparison_view::Action),
     PreviewComparisonExport(u64, u64, u64, preview::ExportAction),
     TextReference(u64, u64, preview::ReferenceAction),
@@ -4546,7 +4546,7 @@ impl TerminalApp {
                         | recent_copies::Action::LocalReady(..)
                         | recent_copies::Action::SshReviewReady(..)
                 )
-                | Markdown(_, _, _, markdown::Action::Parsed(_))
+                | Markdown(_, _, _, markdown::Action::Parsed(..))
                 | Log(
                     _,
                     _,
@@ -5535,12 +5535,12 @@ impl TerminalApp {
                         files.review_comparison(serial, id, action);
                     }
                 }
-                RefreshComparison(_, generation, serial, id) => {
+                RefreshComparison(_, generation, serial, read) => {
                     if may_open_dialog
                         && generation == files.generation
                         && session.ssh_connection_at(generation).is_some()
                         && let Some((attempt, operation)) =
-                            files.begin_comparison_refresh(serial, id)
+                            files.begin_comparison_refresh(serial, read)
                         && let Err(error) = files.job(
                             pane,
                             session,
