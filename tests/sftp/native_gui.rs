@@ -8235,7 +8235,7 @@ async fn native_sftp_text_preview_follows_selection_and_keeps_both_shells_live()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "pages, jumps and searches a binary SFTP file in WinUI"]
+#[ignore = "pages, searches and compares captured binary SFTP files in WinUI"]
 async fn native_sftp_byte_preview_pages_and_jumps() {
     let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
         unreachable!()
@@ -8246,6 +8246,12 @@ async fn native_sftp_byte_preview_pages_and_jumps() {
     bytes.extend_from_slice(b"A~\xff");
     let binary = parent.join("sample.bin");
     fs::write(&binary, &bytes).unwrap();
+    // F3 F4 F5 now appears only at 499. The second row there changes
+    // one printable byte and loses the final FF.
+    let mut changed = bytes[..514].to_vec();
+    changed[..256].fill(0);
+    changed[512] = b'B';
+    fs::write(parent.join("changed.bin"), &changed).unwrap();
     fs::write(parent.join("empty.bin"), []).unwrap();
     let trace = remote.path().join("transfer-trace");
     fs::write(&trace, []).unwrap();
@@ -8257,12 +8263,29 @@ async fn native_sftp_byte_preview_pages_and_jumps() {
         let read = format!("READ {offset}");
         assert!(requests.lines().any(|line| line == read), "{requests}");
     }
+    // After capturing the reference, only opening and searching changed.bin
+    // and opening empty.bin should touch SFTP. Comparisons use local pages.
+    let opened: Vec<_> = requests
+        .lines()
+        .skip_while(|line| *line != "READ 499")
+        .filter_map(|line| line.strip_prefix("OPEN "))
+        .collect();
+    assert_eq!(
+        opened,
+        [
+            "/shell directory/changed.bin",
+            "/shell directory/changed.bin",
+            "/shell directory/empty.bin"
+        ],
+        "{requests}"
+    );
     assert!(!requests.contains("WRITE"));
     assert_eq!(
         requests.matches("OPEN ").count(),
         requests.lines().filter(|line| *line == "CLOSE").count()
     );
     assert_eq!(fs::read(binary).unwrap(), bytes);
+    assert_eq!(fs::read(parent.join("changed.bin")).unwrap(), changed);
     assert_eq!(channels.load(Ordering::Relaxed), 2);
     server.abort();
 }

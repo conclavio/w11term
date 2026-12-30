@@ -4,6 +4,8 @@ use super::*;
 use w11term::sftp::{BYTE_PAGE, BytePreview};
 use windows_reactor::{RichText, RichTextBlock, RichTextInline, RichTextRun};
 
+mod compare;
+pub use compare::{Edit as BytePinEdit, Pin as BytePin};
 mod search;
 
 #[derive(Clone)]
@@ -25,6 +27,7 @@ pub(super) struct Viewer {
     input: String,
     loading: bool,
     find: search::Find,
+    comparison: Option<compare::Comparison>,
 }
 
 const INVALID: &str = "Enter a decimal or 0x hexadecimal offset within this file.";
@@ -81,6 +84,7 @@ impl Viewer {
         }
         Ok(Self {
             find: Default::default(),
+            comparison: None,
             input: String::new(),
             page,
             loading: false,
@@ -178,8 +182,24 @@ impl Viewer {
         pane: u64,
         generation: u64,
         serial: u64,
+        pin: Option<&BytePin>,
+        revision: Weak<()>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        let edit = move |action| {
+            Message::Files(FileAction::BytePinEdit(
+                pane,
+                generation,
+                serial,
+                revision.clone(),
+                action,
+            ))
+        };
+        if let Some(compared) = &self.comparison
+            && let Some(pin) = pin.filter(|p| p.id == compared.id)
+        {
+            return compared.view(pin, &self.page, edit, ctx);
+        }
         let request =
             move |action| Message::Files(FileAction::BytePreview(pane, generation, serial, action));
         // ContentDialog cannot contain Reactor tooltip attachments.
@@ -228,16 +248,7 @@ impl Viewer {
             } else {
                 KeyedView::new("tools", toolbar)
             },
-            KeyedView::new(
-                "range",
-                TextBlock::new().text(if self.loading {
-                    format!("{} · Reading…", self.summary())
-                } else if self.find.matched > 0 {
-                    format!("{} · Match at 0x{:X}", self.summary(), self.page.offset)
-                } else {
-                    self.summary()
-                }),
-            ),
+            KeyedView::new("range", self.pin_tools(pin, edit, ctx)),
         ];
         if !self.page.bytes.is_empty() {
             fields.push(KeyedView::new(
@@ -269,7 +280,7 @@ impl FileDrawer {
         let Contents::Bytes(viewer) = &mut preview.content else {
             return None;
         };
-        if viewer.loading {
+        if viewer.loading || viewer.comparison.is_some() {
             return None;
         }
         let start = viewer.page.offset;

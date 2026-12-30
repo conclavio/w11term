@@ -56,6 +56,10 @@ Choose the magnifying glass to search from the displayed offset. Type hex pairs 
 
 Each step checks up to 1 MiB of starting positions, including matches across page boundaries. If the viewer reports more data, step again to continue. A search pattern can be up to 64 bytes. If the size changes, refresh the page before continuing.
 
+Choose **Pin bytes** to keep the displayed page in this window. Navigate to another offset, refresh the file, or open a byte preview on another SSH connection in the same window. **Compare** pairs the pinned page (A) and current page (B) from their respective first bytes. Each row keeps its original file offset. The comparison uses only the captured bytes and makes no SSH requests.
+
+**Changes only** hides equal rows. A dash pair marks a missing byte on the shorter side. Counts cover only the two pages. **Back to bytes** returns to the current file and search. **Unpin** or closing the window releases the saved page.
+
 ## Preview images
 
 Choose **Preview image…** on a PNG, JPEG or GIF in the SFTP listing or search results to see the image and its original dimensions. The preview reads a regular file over the pane’s existing connection and displays a scaled still image, including the first frame of an animated GIF. It accepts files up to 8 MiB with dimensions up to 4096 pixels per side and up to 8,388,608 pixels in total.

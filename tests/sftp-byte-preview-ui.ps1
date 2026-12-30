@@ -16,8 +16,8 @@ function Click([string]$Name) {
         if ($b -and $b.Current.IsEnabled) { $b }
     })
 }
-function Wait-Bytes([int]$First, [int]$Last, [string]$Hex, [string]$Ascii, [switch]$Matched) {
-    $summary = "Bytes $First" + [char]0x2013 + "$Last of 515"
+function Wait-Bytes([int]$First, [int]$Last, [string]$Hex, [string]$Ascii, [switch]$Matched, [int]$Size = 515) {
+    $summary = "Bytes $First" + [char]0x2013 + "$Last of $Size"
     if ($Matched) { $summary += ' ' + [char]0xb7 + ' Match at 0x' + $First.ToString('X') }
     $null = Wait-Until "$summary with selectable hex and ASCII columns" {
         if (!(Find-Element $summary)) { return }
@@ -47,6 +47,20 @@ function Set-ByteField([string]$Name, [string]$Text) {
 function Go-Offset([string]$Offset) {
     Set-ByteField 'Byte offset' $Offset
     Click 'Go to byte offset'
+}
+function Wait-ComparedRows([switch]$All) {
+    $null = Wait-Until "paired byte rows with absolute offsets (all: $All)" {
+        $text = Read-NativeDocumentText (Find-Element 'Compared byte pages')
+        if (!$text) { return }
+        $rows = @($text.TrimEnd() -split '[\r\n]+' -replace '[ \t]+', ' ')
+        if ($All) {
+            if ($rows.Count -ne 4 -or
+                $rows[0] -cne 'A 000001F3 F3 F4 F5 F6 F7 F8 F9 FA |........|' -or
+                $rows[1] -cne 'B 000001F3 F3 F4 F5 F6 F7 F8 F9 FA |........|') { return }
+        } elseif ($rows.Count -ne 2) { return }
+        $rows[-2] -ceq 'A 000001FB FB FC FD FE FF 41 7E FF |.....A~.|' -and
+            $rows[-1] -ceq 'B 000001FB FB FC FD FE FF 42 7E -- |.....B~ |'
+    }
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -97,6 +111,39 @@ try {
     Click 'Back to byte offsets'
     Click 'First byte page'
     Wait-Bytes 0 255 '00 01 02 03 04 05 06 07' '........'
+
+    Go-Offset '499'
+    Wait-Bytes 499 514 'F3 F4 F5 F6 F7 F8 F9 FA' '........'
+    Click 'Pin byte page for this window'
+    Click 'Compare pinned bytes'
+    $null = Wait-Until 'pinned page matches itself' { Find-Element 'Identical byte pages' }
+    Click 'Back to file bytes'
+    Wait-Bytes 499 514 'F3 F4 F5 F6 F7 F8 F9 FA' '........'
+    Click 'Close preview'
+
+    Click 'changed.bin'
+    Invoke-SftpEntryAction ('Preview bytes' + [char]0x2026)
+    Click 'Search file bytes'
+    Set-ByteField 'Find bytes' 'F3 F4 F5'
+    Click 'Next byte match'
+    Wait-Bytes 499 513 'F3 F4 F5 F6 F7 F8 F9 FA' '........' -Matched -Size 514
+    Click 'Compare pinned bytes'
+    $counts = '1 changed', '0 added', '1 removed' -join (' ' + [char]0xb7 + ' ')
+    $null = Wait-Until 'changed and removed byte counts' { Find-Element $counts }
+    $filter = Wait-CheckBox 'Changed byte rows only' ([System.Windows.Automation.ToggleState]::On)
+    Wait-ComparedRows
+    $filter.Toggle()
+    Wait-ComparedRows -All
+    Click 'Back to file bytes'
+    Wait-Bytes 499 513 'F3 F4 F5 F6 F7 F8 F9 FA' '........' -Matched -Size 514
+    $null = Wait-Until 'comparison preserves byte search' {
+        $field = Find-Element 'Find bytes' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'F3 F4 F5'
+    }
+    Click 'Clear pinned bytes'
+    $null = Wait-Until 'reference released' {
+        (Find-Element 'Pin byte page for this window' $button) -and !(Find-Element 'Compare pinned bytes' $button)
+    }
     Click 'Close preview'
 
     Click ('Find files' + [char]0x2026)
