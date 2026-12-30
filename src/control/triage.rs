@@ -253,6 +253,8 @@ pub struct WaitForSshLog {
     pub regex: bool,
     #[serde(default)]
     pub match_case: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole_word: bool,
     #[serde(default)]
     pub original_timestamps: bool,
     #[serde(default = "super::default_wait_timeout")]
@@ -270,7 +272,7 @@ impl WaitForSshLog {
             text: self.pattern.clone(),
             regex: self.regex,
             match_case: self.match_case,
-            whole_word: false,
+            whole_word: self.whole_word,
         };
         Ok((
             self.source.new_entries_command()?,

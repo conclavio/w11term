@@ -24,7 +24,7 @@ pub(super) const WAIT_HELP: &str = concat!(
     "w11term-cli [--pid PID] wait-for-ssh-log --pane ID [--connection-generation N] ",
     "[--journal | --kernel | --service UNIT | --timer UNIT | --container FULL_ID] ",
     "[--severity all|notice|warning|error|critical] [--invocation ID] ",
-    "[--regex] [--match-case] [--original-timestamps] [--timeout SECONDS] [--output-file PATH] [--] PATTERN\n",
+    "[--regex] [--match-case] [--whole-word] [--original-timestamps] [--timeout SECONDS] [--output-file PATH] [--] PATTERN\n",
     "Wait for a new log line, excluding existing entries. The default timeout is 30 seconds."
 );
 pub(super) const OOM_VERB: &str = "ssh-health-oom-log";
@@ -419,6 +419,7 @@ fn parse_log(
 ) -> Result<Request> {
     let mut regex = false;
     let mut match_case = false;
+    let mut whole_word = false;
     let mut timeout_seconds = 30;
     let mut pattern = None;
     let mut args = args.peekable();
@@ -470,6 +471,7 @@ fn parse_log(
             "--output-file" => output_file = Some(path::absolute(value()?)?),
             "--regex" if wait => regex = true,
             "--match-case" if wait => match_case = true,
+            "--whole-word" if wait => whole_word = true,
             "--timeout" if wait => {
                 timeout_seconds = value()?.parse().context("--timeout requires seconds")?
             }
@@ -570,6 +572,7 @@ fn parse_log(
             pattern: pattern.context("Specify a log pattern")?,
             regex,
             match_case,
+            whole_word,
             original_timestamps,
             timeout_seconds,
         };
@@ -696,6 +699,7 @@ mod tests {
             "matched tail.txt",
             "--regex",
             "--match-case",
+            "--whole-word",
             "--original-timestamps",
             "--",
             "--done.*",
@@ -711,9 +715,11 @@ mod tests {
         assert_eq!(value["timeout_seconds"], 17);
         assert_eq!(value["regex"], true);
         assert_eq!(value["match_case"], true);
+        assert_eq!(value["whole_word"], true);
         let _: Request = serde_json::from_value(value)?;
         let defaults = serde_json::to_value(parse(&["ready"])?)?;
         assert_eq!(defaults["source"]["kind"], "journal");
+        assert!(defaults.get("whole_word").is_none());
         assert!(defaults.get("output_file").is_none());
         assert_eq!(defaults["timeout_seconds"], 30);
         for invalid in [
@@ -730,6 +736,7 @@ mod tests {
             &["--command-id", "1", "x"],
             &["one", "two"],
             &["--match-case", "--match-case", "x"],
+            &["--whole-word", "--whole-word", "x"],
             &["--service", "a;bad.service", "x"],
         ] {
             assert!(parse(invalid).is_err(), "{invalid:?}");
