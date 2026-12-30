@@ -184,6 +184,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "interrupt-command"
             | "wait-command"
             | "inspect"
+            | "rustmush-tui-snapshot"
             | "ssh-health-snapshot"
             | "ssh-group-health-snapshot"
             | "ssh-health-history"
@@ -649,6 +650,9 @@ async fn main() -> ExitCode {
         println!("{}", text_files::CHECK_HELP);
         println!(
             "w11term-cli [--pid PID] ssh-health-snapshot --pane ID [--connection-generation N] [--processes] [--process-io] [--output-file PATH]"
+        );
+        println!(
+            "w11term-cli [--pid PID] rustmush-tui-snapshot --pane ID [--connection-generation N]"
         );
         println!(
             "w11term-cli [--pid PID] ssh-group-health-snapshot --window ID --tab ID [--timeout SECONDS] [--output-file PATH]"

@@ -18,6 +18,7 @@ use std::{
     num::{NonZeroU16, NonZeroU64, NonZeroUsize},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -363,6 +364,11 @@ pub enum Request {
         process_io: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_file: Option<PathBuf>,
+    },
+    RustmushTuiSnapshot {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<std::num::NonZeroU64>,
     },
     SshDockerUsageSnapshot {
         pane: u64,
@@ -2057,7 +2063,180 @@ impl Registry {
             .context("pane is closed")
     }
 
-    pub async fn execute(&self, request: Request, capture_png: CapturePng) -> Result<Value> {
+    /// Routes a control request into a boxed domain-specific handler so callers
+    /// and unoptimized coverage builds do not place a single giant future or
+    /// match-arm stack frame across all request variants on the thread stack.
+    pub fn execute<'a>(
+        &'a self,
+        request: Request,
+        capture_png: CapturePng,
+    ) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + 'a>> {
+        match request {
+            request @ (Request::Record { .. }
+            | Request::Open { .. }
+            | Request::ClosePane { .. }
+            | Request::OpenSshShell { .. }
+            | Request::SplitPane { .. }
+            | Request::MovePane { .. }
+            | Request::MoveTab { .. }
+            | Request::FocusPane { .. }
+            | Request::ZoomPane { .. }
+            | Request::GetTabLayout { .. }
+            | Request::CopyTabLayout { .. }
+            | Request::ApplyWorkspaceLayout { .. }
+            | Request::ArrangePanes { .. }
+            | Request::UndoPaneLayout { .. }
+            | Request::RedoPaneLayout { .. }
+            | Request::RenameWindow { .. }
+            | Request::RenameTab { .. }
+            | Request::RenamePane { .. }
+            | Request::PinTab { .. }
+            | Request::SetTabColor { .. }
+            | Request::ResizeSplit { .. }
+            | Request::Resize { .. }
+            | Request::Restart { .. }
+            | Request::StopSshAttempt { .. }
+            | Request::RetrySshNow { .. }
+            | Request::DisconnectSshShell { .. }
+            | Request::WaitSshConnected { .. }
+            | Request::WaitSshDisconnected { .. }
+            | Request::WaitPaneExit { .. }
+            | Request::Events { .. }
+            | Request::WaitForActivity { .. }
+            | Request::WaitForText { .. }) => {
+                Box::pin(self.execute_pane_layout_and_waits(request, capture_png))
+            }
+            request @ (Request::SshHealthSnapshot { .. }
+            | Request::RustmushTuiSnapshot { .. }
+            | Request::SshDockerUsageSnapshot { .. }
+            | Request::SshGroupHealthSnapshot { .. }
+            | Request::GetRetainedSshGroupHealthRolloutSetup { .. }
+            | Request::SshDockerUsageRecord { .. }
+            | Request::SshHealthHistory { .. }
+            | Request::WaitForSshLog(_)
+            | Request::WaitForDockerEvent(_)
+            | Request::WaitForSshHealth(_)
+            | Request::SshHealthLog { .. }
+            | Request::SshHealthOomLog { .. }
+            | Request::SshHealthServiceRuns { .. }
+            | Request::SshHealthTimers { .. }
+            | Request::SshHealthTimer { .. }) => {
+                Box::pin(self.execute_ssh_health_snapshots(request))
+            }
+            request @ (Request::CompareSshWatchJournals(_)
+            | Request::CompareSshDockerPeakEvidence(_)
+            | Request::SshCheckDockerUsageRepeat(_)
+            | Request::CompareSshServiceRuns { .. }
+            | Request::SshHealthRecord { .. }
+            | Request::SshDescriptorRecord { .. }
+            | Request::SshProcessStorageRecord { .. }
+            | Request::SshProcessThreads { .. }
+            | Request::SshProcessMemorySnapshot { .. }
+            | Request::SshProcessMemoryRecord { .. }) => {
+                Box::pin(self.execute_ssh_health_records(request))
+            }
+            request @ (Request::LinuxTriage { .. }
+            | Request::LinuxTriageMany { .. }
+            | Request::PreviewCpuProfile { .. }
+            | Request::PreviewCpuCommand { .. }
+            | Request::PreviewPacketCapture { .. }
+            | Request::CheckDiagnosticTools { .. }
+            | Request::ListPacketInterfaces { .. }
+            | Request::PreviewSyscallCapture { .. }
+            | Request::CaptureSyscalls { .. }
+            | Request::StopSyscallCapture { .. }
+            | Request::CapturePackets { .. }
+            | Request::StopPacketCapture { .. }
+            | Request::CaptureCpuProfile { .. }
+            | Request::StopCpuProfile { .. }
+            | Request::CaptureCpuCommand { .. }
+            | Request::StopCpuCommand { .. }) => {
+                Box::pin(self.execute_triage_and_diagnostics(request))
+            }
+            request @ (Request::Sftp { .. }
+            | Request::CompareSftpFolders { .. }
+            | Request::CheckSftpDeployment { .. }
+            | Request::CheckSftpDeployments { .. }
+            | Request::SshGroupFileSnapshot { .. }
+            | Request::CheckSshGroupDeployments { .. }
+            | Request::SaveSftpFolderReference { .. }
+            | Request::ListSftpTransfers { .. }
+            | Request::CancelSftpTransfer { .. }
+            | Request::WaitSftpTransfer { .. }
+            | Request::ListLocalForwards { .. }
+            | Request::StartLocalForward { .. }
+            | Request::StopLocalForward { .. }
+            | Request::WaitLocalForward { .. }
+            | Request::WorkspaceIdentity
+            | Request::WorkspaceWindows { .. }
+            | Request::ListSshGroups
+            | Request::ListSavedSshGroups { .. }
+            | Request::OpenSshGroup { .. }
+            | Request::OpenSshGroupHealthRolloutSetup { .. }
+            | Request::OpenSshGroupHealthWatchRoster { .. }
+            | Request::GetSshGroupRoster { .. }
+            | Request::WaitSshGroupReady { .. }
+            | Request::GetSshGroupRun { .. }
+            | Request::GetSshGroupRetryPlan { .. }
+            | Request::RetrySshGroupRun { .. }
+            | Request::SshGroupQueue { .. }
+            | Request::InterruptSshGroupCommand { .. }
+            | Request::SaveSshGroupReport { .. }
+            | Request::SubmitSshGroupCommand { .. }
+            | Request::WaitSshGroupRun { .. }
+            | Request::WaitSshGroupApproval { .. }
+            | Request::WaitSshGroupOutput { .. }
+            | Request::GetSshGroupOutput { .. }
+            | Request::FollowSshGroupOutput { .. }) => {
+                Box::pin(self.execute_sftp_forwards_and_groups(request))
+            }
+            request @ (Request::ListWindows
+            | Request::FindWindow { .. }
+            | Request::ListTabs { .. }
+            | Request::MarkAlertsRead { .. }
+            | Request::ListAlerts(_)
+            | Request::OpenCommandReference { .. }
+            | Request::OpenDiagnostic { .. }
+            | Request::ReorderTabs { .. }
+            | Request::SetTabPosition { .. }
+            | Request::ListProfiles
+            | Request::OpenProfileWindow { .. }
+            | Request::ListWorkspaces
+            | Request::GetWorkspace { .. }
+            | Request::RenameWorkspace { .. }
+            | Request::RepairWorkspace { .. }
+            | Request::SaveWorkspace { .. }
+            | Request::OpenWorkspace { .. }
+            | Request::OpenWorkspaceWindow { .. }
+            | Request::List) => Box::pin(self.execute_windows_and_workspaces(request)),
+            request @ (Request::SendText { .. }
+            | Request::FindText { .. }
+            | Request::ListCommands { .. }
+            | Request::CommandRuns { .. }
+            | Request::FindCommandOutput(_)
+            | Request::CompareCommandOutput(_)
+            | Request::GetRunningOutput { .. }
+            | Request::WaitRunningOutput { .. }
+            | Request::GetCommand { .. }
+            | Request::WaitCommand { .. }
+            | Request::WaitCommandCapture { .. }
+            | Request::InterruptCommand { .. }
+            | Request::Playback { .. }
+            | Request::Inspect { .. }
+            | Request::GetText { .. }
+            | Request::ComparePaneText(_)
+            | Request::SaveText { .. }
+            | Request::Screenshot { .. }) => {
+                Box::pin(self.execute_commands_and_capture(request, capture_png))
+            }
+        }
+    }
+
+    async fn execute_pane_layout_and_waits(
+        &self,
+        request: Request,
+        capture_png: CapturePng,
+    ) -> Result<Value> {
         match request {
             Request::Record { pane, path, timed } => {
                 ensure!(
@@ -2710,6 +2889,12 @@ impl Registry {
                 }
                 Ok(result)
             }
+            _ => unreachable!("request routed to execute_pane_layout_and_waits"),
+        }
+    }
+
+    async fn execute_ssh_health_snapshots(&self, request: Request) -> Result<Value> {
+        match request {
             Request::SshHealthSnapshot {
                 pane,
                 connection_generation,
@@ -2724,6 +2909,13 @@ impl Registry {
                     processes.into()
                 };
                 self.ssh_health_snapshot(pane, connection_generation, scope, output_file)
+                    .await
+            }
+            Request::RustmushTuiSnapshot {
+                pane,
+                connection_generation,
+            } => {
+                self.rustmush_tui_snapshot(pane, connection_generation)
                     .await
             }
             Request::SshDockerUsageSnapshot {
@@ -2856,6 +3048,12 @@ impl Registry {
                 self.ssh_health_timer(pane, connection_generation, &unit, calendar_rule)
                     .await
             }
+            _ => unreachable!("request routed to execute_ssh_health_snapshots"),
+        }
+    }
+
+    async fn execute_ssh_health_records(&self, request: Request) -> Result<Value> {
+        match request {
             Request::CompareSshWatchJournals(request) => {
                 self.compare_ssh_watch_journals(request).await
             }
@@ -2998,6 +3196,12 @@ impl Registry {
                 )
                 .await
             }
+            _ => unreachable!("request routed to execute_ssh_health_records"),
+        }
+    }
+
+    async fn execute_triage_and_diagnostics(&self, request: Request) -> Result<Value> {
+        match request {
             Request::LinuxTriage {
                 pane,
                 stream_kib,
@@ -3157,6 +3361,12 @@ impl Registry {
                 self.stop_cpu_command(pane, connection_generation, &job_id)
                     .await
             }
+            _ => unreachable!("request routed to execute_triage_and_diagnostics"),
+        }
+    }
+
+    async fn execute_sftp_forwards_and_groups(&self, request: Request) -> Result<Value> {
+        match request {
             Request::Sftp {
                 pane,
                 timeout_seconds,
@@ -3568,6 +3778,12 @@ impl Registry {
             Request::FollowSshGroupOutput { .. } => {
                 anyhow::bail!("follow-ssh-group-output requires a streaming reply")
             }
+            _ => unreachable!("request routed to execute_sftp_forwards_and_groups"),
+        }
+    }
+
+    async fn execute_windows_and_workspaces(&self, request: Request) -> Result<Value> {
+        match request {
             Request::ListWindows => Ok(self.list_windows()),
             Request::FindWindow {
                 name,
@@ -3888,6 +4104,16 @@ impl Registry {
                 }
                 Ok(json!({"pid":std::process::id(),"sessions":sessions}))
             }
+            _ => unreachable!("request routed to execute_windows_and_workspaces"),
+        }
+    }
+
+    async fn execute_commands_and_capture(
+        &self,
+        request: Request,
+        capture_png: CapturePng,
+    ) -> Result<Value> {
+        match request {
             Request::SendText {
                 pane,
                 data_base64,
@@ -4175,6 +4401,7 @@ impl Registry {
                 result["generation"] = generation.into();
                 Ok(result)
             }
+            _ => unreachable!("request routed to execute_commands_and_capture"),
         }
     }
 }
@@ -4375,6 +4602,7 @@ fn uses_wait_capacity(request: &Request) -> bool {
             | Request::CaptureSyscalls { .. }
             | Request::CapturePackets { .. }
             | Request::SshHealthSnapshot { .. }
+            | Request::RustmushTuiSnapshot { .. }
             | Request::SshDockerUsageSnapshot { .. }
             | Request::SshDockerUsageRecord { .. }
             | Request::SshCheckDockerUsageRepeat(_)
@@ -4839,6 +5067,7 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
                 ..
             } => TIMEOUT.as_secs() + 20 + 2 * health_queue,
             Request::SshProcessMemorySnapshot { .. }
+            | Request::RustmushTuiSnapshot { .. }
             | Request::SshHealthServiceRuns { .. }
             | Request::SshHealthTimers { .. }
             | Request::SshHealthTimer { .. } => TIMEOUT.as_secs() + 20 + health_queue,

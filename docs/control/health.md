@@ -39,6 +39,8 @@ The direct request uses `verb: "ssh-health-snapshot"` with `pane`, optional `con
 
 With either process flag, each process entry also includes `major_millifaults_per_second`. Divide by 1,000 for major page faults per second. A rate requires two comparable samples for the same PID and process start time. An unavailable rate is `null`.
 
+Run `w11term-cli rustmush-tui-snapshot --pane ID [--connection-generation N]` (pipe `verb: "rustmush-tui-snapshot"`) against an authenticated RustMUSH SSH pane to read its structured HUD and panel state over a short-lived sibling SSH `exec "tui snapshot"` channel without disturbing the primary terminal stream. The reply includes `pane`, `connection_generation`, and the server's JSON `snapshot` object.
+
 ## Wait for an SSH Health threshold
 
 `w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] --metric METRIC [--mount PATH] [--at-least PERCENT | --at-most AMOUNT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]`
