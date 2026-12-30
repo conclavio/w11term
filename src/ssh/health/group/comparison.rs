@@ -54,6 +54,7 @@ pub struct HostDeltas {
     pub memory_used_bytes: i128,
     pub load_one_minute: f64,
     pub root_available_bytes: Option<i128>,
+    pub root_free_inodes: Option<i128>,
 }
 
 #[derive(Clone, Serialize)]
@@ -65,6 +66,8 @@ enum Outcome {
         load_one_minute_delta: f64,
         #[serde(skip_serializing_if = "Option::is_none")]
         root_available_delta_bytes: Option<i128>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        root_free_delta_inodes: Option<i128>,
     },
     ReadingUnavailable {
         baseline_error: Option<String>,
@@ -241,6 +244,7 @@ impl HostChange {
                 memory_used_delta_bytes,
                 load_one_minute_delta,
                 root_available_delta_bytes,
+                root_free_delta_inodes,
             } => {
                 let cpu = cpu_delta_percent_points
                     .map_or_else(|| "unavailable".into(), |value| format!("{value:+} pp"));
@@ -250,7 +254,14 @@ impl HostChange {
                     Some(delta) => format!(" · Root (/) available space {}", signed_bytes(*delta)),
                     None => String::new(),
                 };
-                format!("CPU {cpu} · RAM {ram} used · 1 min load {load_one_minute_delta:+.2}{disk}")
+                let inodes = match root_free_delta_inodes {
+                    Some(0) => " · Root (/) free inodes unchanged".into(),
+                    Some(delta) => format!(" · Root (/) free inodes {}", signed_count(*delta)),
+                    None => String::new(),
+                };
+                format!(
+                    "CPU {cpu} · RAM {ram} used · 1 min load {load_one_minute_delta:+.2}{disk}{inodes}"
+                )
             }
             Outcome::ReadingUnavailable {
                 baseline_error,
@@ -280,13 +291,20 @@ impl HostChange {
     }
 }
 
-fn signed_bytes(delta: i128) -> String {
-    let sign = match delta.cmp(&0) {
+fn sign(delta: i128) -> &'static str {
+    match delta.cmp(&0) {
         std::cmp::Ordering::Less => "−",
         std::cmp::Ordering::Equal => "",
         std::cmp::Ordering::Greater => "+",
-    };
-    format!("{sign}{}", bytes(delta.unsigned_abs() as u64))
+    }
+}
+
+fn signed_bytes(delta: i128) -> String {
+    format!("{}{}", sign(delta), bytes(delta.unsigned_abs() as u64))
+}
+
+fn signed_count(delta: i128) -> String {
+    format!("{}{}", sign(delta), delta.unsigned_abs())
 }
 
 fn unmatched(label: &str, error: Option<&str>) -> String {
@@ -315,6 +333,10 @@ fn compare_readings(before: &Host, after: &Host) -> Outcome {
             .root_space
             .zip(new.root_space)
             .map(|(old, new)| i128::from(new.available) - i128::from(old.available)),
+        root_free_delta_inodes: old
+            .root_inodes
+            .zip(new.root_inodes)
+            .map(|(old, new)| i128::from(new.free()) - i128::from(old.free())),
     }
 }
 
@@ -365,6 +387,77 @@ mod tests {
             "available_bytes": available,
         });
         document(vec![row])
+    }
+
+    fn with_root_inodes(total: u64, free: u64) -> Value {
+        let mut saved = with_root_space(2048);
+        saved["sort"] = json!("root_free_inodes");
+        saved["hosts"][0]["reading"]["root_inodes"] = json!({ "total": total, "free": free });
+        saved
+    }
+
+    #[test]
+    fn root_inodes_are_optional_and_validated_when_reopening_a_report() {
+        let saved = with_root_inodes(10, 7);
+        let measured = parse(&saved).unwrap();
+        assert_eq!(serde_json::to_value(&measured).unwrap(), saved);
+        assert!(
+            measured.hosts()[0]
+                .detail()
+                .contains("Root (/) inodes · 7 of 10 free (30% used)")
+        );
+        let legacy = parse(&with_root_space(2048)).unwrap();
+        assert!(!legacy.hosts()[0].detail().contains("inode"));
+        for (before, after) in [(&legacy, &measured), (&measured, &legacy)] {
+            let diff = Comparison::new(before, after).unwrap();
+            let row = serde_json::to_value(&diff.hosts()[0]).unwrap();
+            assert_eq!(row["root_available_delta_bytes"], 0);
+            assert!(row.get("root_free_delta_inodes").is_none());
+            assert!(!diff.hosts()[0].detail().contains("inode"));
+        }
+        for (total, free) in [(0, 0), (10, 11), (u64::MAX, 0)] {
+            let error = parse(&with_root_inodes(total, free)).err().unwrap();
+            assert!(format!("{error:#}").contains("inode counts"));
+        }
+    }
+
+    #[test]
+    fn root_inode_delta_is_exact_in_markdown_and_rechecked_verdicts() {
+        let total = u64::MAX - 1;
+        let empty = parse(&with_root_inodes(total, total)).unwrap();
+        let full = parse(&with_root_inodes(total, 0)).unwrap();
+        assert!(
+            full.hosts()[0]
+                .detail()
+                .contains("Root (/) inodes exhausted · 0 of")
+        );
+        let limits = Limits {
+            root_available_drop_bytes: Some(0),
+            ..Limits::default()
+        };
+        for (baseline, current, delta, caption) in [
+            (&empty, &full, -i128::from(total), "−18446744073709551614"),
+            (&full, &empty, i128::from(total), "+18446744073709551614"),
+            (&full, &full, 0, "unchanged"),
+        ] {
+            let diff = Comparison::new(baseline, current).unwrap();
+            let mut markdown = Vec::new();
+            diff.write_markdown(&mut markdown).unwrap();
+            assert!(
+                String::from_utf8(markdown)
+                    .unwrap()
+                    .contains(&format!("Root (/) free inodes {caption}"))
+            );
+            let mut bytes = Vec::new();
+            diff.check(&limits).unwrap().write(&mut bytes).unwrap();
+            let reopened = SavedCheck::parse(&bytes).unwrap();
+            assert_eq!(
+                reopened.hosts()[0].deltas().unwrap().root_free_inodes,
+                Some(delta)
+            );
+            assert_eq!(reopened.outcome.label(), "Passed");
+            assert_eq!(reopened.check(&limits).unwrap().outcome.label(), "Passed");
+        }
     }
 
     #[test]
@@ -421,6 +514,11 @@ mod tests {
             check.write(&mut bytes).unwrap();
             let reopened = SavedCheck::parse(&bytes).unwrap();
             assert_eq!(reopened.outcome.label(), "Passed");
+            assert_eq!(reopened.hosts()[0].deltas().unwrap().root_free_inodes, None);
+            assert_eq!(
+                reopened.check(&reopened.limits()).unwrap().outcome.label(),
+                "Passed"
+            );
             assert_eq!(reopened.hosts()[0].detail(), diff.hosts()[0].detail());
         }
     }

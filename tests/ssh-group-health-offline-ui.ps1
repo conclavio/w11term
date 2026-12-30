@@ -56,7 +56,7 @@ function Wait-Comparison {
         ($labels -contains 'SSH group Health comparison') -and
             ($labels -contains "Baseline $dot Baseline fleet $dot $localStamp $dot baseline group Health.json") -and
             ($labels -contains "Current $dot Current fleet $dot $localStamp $dot after group Health.json") -and
-            ($labels -contains "CPU +15 pp $dot RAM +1.0 GiB used $dot 1 min load +0.50 $dot Root (/) available space $([char]0x2212)2.0 GiB") -and
+            ($labels -contains "CPU +15 pp $dot RAM +1.0 GiB used $dot 1 min load +0.50 $dot Root (/) available space $([char]0x2212)2.0 GiB $dot Root (/) free inodes $([char]0x2212)350") -and
             ($labels -like 'Only in baseline report*Probe refused')
     }
 }
@@ -67,8 +67,10 @@ $unavailable = @{
 }
 $baselineHost = Reading 'Former web label' 20 2GB 0.25
 $baselineHost.reading.root_space = @{ total_bytes = 8GB; used_bytes = 4GB; available_bytes = 2GB }
+$baselineHost.reading.root_inodes = @{ total = 1000; free = 400 }
 $currentHost = Reading 'Web server' 35 3GB 0.75
 $currentHost.reading.root_space = @{ total_bytes = 8GB; used_bytes = 6GB; available_bytes = 0 }
+$currentHost.reading.root_inodes = @{ total = 1000; free = 50 }
 Write-GroupReport $before 'Baseline fleet' @($baselineHost, $unavailable)
 Write-GroupReport $after 'Current fleet' @($currentHost)
 $policyReceipt = & $Cli save-ssh-group-health-policy --max-cpu-increase-pp 10 --max-root-space-drop-mib 1024 --output-file $policy | ConvertFrom-Json
@@ -84,7 +86,7 @@ try {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains 'Saved SSH group Health report') -and
             ($labels -contains "Baseline fleet $dot $localStamp") -and
-            ($labels -contains "CPU 20% $dot RAM 2.0 GiB / 8.0 GiB $dot 1 min load 0.25 $dot Root (/) 2.0 GiB available (67% used) $dot $localStamp") -and
+            ($labels -contains "CPU 20% $dot RAM 2.0 GiB / 8.0 GiB $dot 1 min load 0.25 $dot Root (/) 2.0 GiB available (67% used) $dot Root (/) inodes $dot 400 of 1000 free (60% used) $dot $localStamp") -and
             ($labels -contains 'Probe refused')
     }
 
@@ -123,6 +125,7 @@ try {
         $result.limits.root_available_drop_bytes -ne 1GB -or
         ($result.hosts | Where-Object endpoint -eq 'ops@web.example:22').checks.root_available_drop_bytes.observed -ne 2GB -or
         ($result.hosts | Where-Object endpoint -eq 'ops@web.example:22').root_available_delta_bytes -ne -2GB -or
+        ($result.hosts | Where-Object endpoint -eq 'ops@web.example:22').root_free_delta_inodes -ne -350 -or
         ($result.hosts | Where-Object endpoint -eq 'ops@worker.example:22').outcome -cne 'inconclusive') {
         throw 'The exported verdict does not match the offline comparison'
     }
@@ -143,6 +146,7 @@ try {
     $recoveredCheck = Join-Path $State 'recovered-health-check.json'
     $recovered = Reading 'Web server' 25 2GB 0.25
     $recovered.reading.root_space = $baselineHost.reading.root_space
+    $recovered.reading.root_inodes = $baselineHost.reading.root_inodes
     Write-GroupReport $recoveredReading 'Recovered fleet' @($recovered)
     $newCheck = & $Cli check-ssh-group-health $before $recoveredReading --policy $policy --output-file $recoveredCheck | ConvertFrom-Json
     if ($LASTEXITCODE -ne 1 -or !$newCheck.ok) { throw 'The recovery check could not be saved' }

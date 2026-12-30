@@ -1,4 +1,6 @@
-use super::{super::saved::read_bounded, Reading, Space, root_space_caption};
+use super::{
+    super::saved::read_bounded, Inodes, Reading, Space, root_inodes_caption, root_space_caption,
+};
 use crate::{
     diagnostic_text::{bytes, safe_text, ssh_endpoint},
     ssh::Endpoint,
@@ -26,6 +28,7 @@ pub enum Sort {
     Memory,
     Load,
     RootAvailable,
+    RootFreeInodes,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -81,6 +84,8 @@ pub(super) struct Sample {
     // Preserve the serialized baseline (and its digest) for older rollout watches.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) root_space: Option<Space>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) root_inodes: Option<Inodes>,
 }
 
 impl Report {
@@ -316,6 +321,7 @@ impl Host {
                     memory_total_bytes: reading.memory_total,
                     load_one_minute: reading.load_one_minute,
                     root_space: reading.root_space,
+                    root_inodes: reading.root_inodes,
                 }),
                 None,
             ),
@@ -345,8 +351,11 @@ impl Host {
             let cpu = sample
                 .cpu_percent
                 .map_or_else(|| "Unavailable".into(), |n| format!("{n}%"));
+            let inodes = sample.root_inodes.map_or_else(String::new, |counts| {
+                format!(" · {}", root_inodes_caption(Some(counts)))
+            });
             format!(
-                "CPU {cpu} · RAM {} / {} · 1 min load {:.2} · {} · {}",
+                "CPU {cpu} · RAM {} / {} · 1 min load {:.2} · {}{inodes} · {}",
                 bytes(sample.memory_used_bytes),
                 bytes(sample.memory_total_bytes),
                 sample.load_one_minute,
@@ -413,6 +422,7 @@ mod tests {
             memory_total: 4096,
             load_one_minute: 0.25,
             root_space: None,
+            root_inodes: None,
             sampled_at: now,
         };
         let mut report = Report::new(

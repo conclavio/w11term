@@ -1,4 +1,4 @@
-use super::{ProcessScope, Space, Target};
+use super::{Inodes, ProcessScope, Space, Target};
 use crate::diagnostic_text::bytes;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, FixedOffset, Local};
@@ -39,6 +39,7 @@ pub struct Reading {
     pub memory_total: u64,
     pub load_one_minute: f64,
     pub root_space: Option<Space>,
+    pub root_inodes: Option<Inodes>,
     pub sampled_at: DateTime<FixedOffset>,
 }
 
@@ -50,6 +51,21 @@ pub fn root_space_caption(space: Option<Space>) -> String {
         .used_percent()
         .map_or_else(String::new, |percent| format!(" ({percent}% used)"));
     format!("Root (/) {} available{used}", bytes(space.available))
+}
+
+pub fn root_inodes_caption(inodes: Option<Inodes>) -> String {
+    let Some(inodes) = inodes else {
+        return "Root (/) inodes unavailable".into();
+    };
+    if inodes.free == 0 {
+        return format!("Root (/) inodes exhausted · 0 of {} free", inodes.total);
+    }
+    format!(
+        "Root (/) inodes · {} of {} free ({}% used)",
+        inodes.free,
+        inodes.total,
+        inodes.used_percent()
+    )
 }
 
 pub type Results = Vec<(u64, Result<Reading, String>)>;

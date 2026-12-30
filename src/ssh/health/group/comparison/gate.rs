@@ -196,6 +196,7 @@ impl<'a> HostReview<'a> {
                 memory_used_delta_bytes,
                 load_one_minute_delta,
                 root_available_delta_bytes,
+                ..
             } => (
                 cpu_delta_percent_points.map(|value| f64::from(value.max(0))),
                 // The signed difference comes from two u64 readings.
