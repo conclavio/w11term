@@ -7,8 +7,10 @@ $edit = [System.Windows.Automation.ControlType]::Edit
 $recipes = Join-Path $env:W11TERM_DATA_DIR 'workspaces.json'
 $before = [IO.File]::ReadAllText($recipes)
 $folderAction = 'Save workspace with current folders' + [char]0x2026
-$env:W11TERM_REVIEW_FIRST = Join-Path $State "Pilot's first folder"
-$env:W11TERM_REVIEW_NEXT = Join-Path $State 'Revised folder'
+# Match the long Windows paths reported by PowerShell even when TEMP uses an 8.3 alias.
+$root = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $State).ProviderPath)
+$env:W11TERM_REVIEW_FIRST = [IO.Path]::Combine($root, "Pilot's first folder")
+$env:W11TERM_REVIEW_NEXT = [IO.Path]::Combine($root, 'Revised folder')
 foreach ($path in $env:W11TERM_REVIEW_FIRST, $env:W11TERM_REVIEW_NEXT) {
     $null = [IO.Directory]::CreateDirectory($path)
 }
