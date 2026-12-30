@@ -5143,8 +5143,8 @@ impl TerminalApp {
                 {
                     let request = match action {
                         BytePreview(_, _, _, request) => request,
-                        // Enter from the preview's offset field.
-                        _ => preview::ByteAction::Go,
+                        MovePreviewMatch(_, _, _, forward) => preview::ByteAction::Submit(forward),
+                        _ => unreachable!(),
                     };
                     if may_open_dialog
                         && generation == files.generation

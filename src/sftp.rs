@@ -72,7 +72,7 @@ pub use editor::{export_editor_copy, export_editor_file, export_editor_text};
 mod byte_preview;
 mod file_tail;
 mod log_snapshot;
-pub use byte_preview::{BYTE_PAGE, BytePreview};
+pub use byte_preview::{BYTE_PAGE, BYTE_PATTERN_LIMIT, BytePreview, ByteSearch};
 pub use file_tail::FileTail;
 pub use log_snapshot::{LogChange, LogOutput, LogReport, LogVersion};
 mod find;
@@ -617,6 +617,14 @@ pub enum Operation {
         offset: Option<u64>,
     },
     #[serde(skip)]
+    SearchBytes {
+        path: String,
+        start: u64,
+        forward: bool,
+        needle: Vec<u8>,
+        expected_size: u64,
+    },
+    #[serde(skip)]
     PreviewTail {
         path: String,
     },
@@ -1062,6 +1070,7 @@ pub(crate) async fn run(
                 Operation::PreviewText { .. } => Some("Missing SSH connection for text preview"),
                 Operation::PreviewImage { .. } => Some("Missing SSH connection for image preview"),
                 Operation::PreviewBytes { .. } => Some("Missing SSH connection for byte preview"),
+                Operation::SearchBytes { .. } => Some("Missing SSH connection for byte search"),
                 Operation::PreviewTail { .. } => Some("Missing SSH connection for file tail"),
                 Operation::CaptureLog { .. } => Some("Missing SSH connection for log snapshot"),
                 Operation::PutDrop { .. } => Some("Missing SSH connection for this dropped upload"),
@@ -1118,6 +1127,7 @@ pub(crate) async fn run(
                 Operation::PreviewText { .. } => Some("Text preview cancelled"),
                 Operation::PreviewImage { .. } => Some("Image preview cancelled"),
                 Operation::PreviewBytes { .. } => Some("Byte preview cancelled"),
+                Operation::SearchBytes { .. } => Some("Byte search cancelled"),
                 Operation::PreviewTail { .. } => Some("File tail cancelled"),
                 Operation::CaptureLog { .. } => Some("Log snapshot cancelled"),
                 Operation::EntryProperties { .. } => Some("File properties cancelled"),
@@ -1269,6 +1279,7 @@ pub(crate) async fn run(
                     JobStage::Checking("Image preview did not finish")
                 }
                 Operation::PreviewBytes { .. } => JobStage::Checking("Byte preview did not finish"),
+                Operation::SearchBytes { .. } => JobStage::Checking("Byte search did not finish"),
                 Operation::PreviewTail { .. } => JobStage::Checking("File tail did not finish"),
                 Operation::CaptureLog { .. } => JobStage::Checking("Log snapshot did not finish"),
                 Operation::OpenLinkTarget { .. } => {
@@ -2109,6 +2120,16 @@ impl Engine {
             PreviewBytes { path, offset } => {
                 serde_json::to_value(self.read_byte_page(&path, offset, cancel).await?)?
             }
+            SearchBytes {
+                path,
+                start,
+                forward,
+                needle,
+                expected_size,
+            } => serde_json::to_value(
+                self.search_bytes(&path, start, forward, &needle, expected_size, cancel)
+                    .await?,
+            )?,
             CaptureLog {
                 path,
                 previous,

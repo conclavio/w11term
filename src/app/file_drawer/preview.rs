@@ -1647,6 +1647,11 @@ impl FileDrawer {
             return;
         }
         let preview = self.preview.as_mut().unwrap();
+        if let Contents::Bytes(viewer) = &mut preview.content {
+            preview.status = viewer.finish(reply);
+            preview.view.take();
+            return;
+        }
         let content = reply.and_then(|value| match preview.kind {
             PreviewKind::Text(_) => Self::preview_text(value).map(Contents::Ready),
             PreviewKind::Image => ImagePreview::from_reply(&value).map(Contents::Image),
@@ -1683,15 +1688,6 @@ impl FileDrawer {
                 .and_then(|sha256| normalize_sha256(sha256).map_err(|error| error.to_string()))
                 .map(Contents::Ready),
         });
-        if let Contents::Bytes(viewer) = &mut preview.content {
-            viewer.loading = false;
-            preview.status = content
-                .map(|next| preview.content = next)
-                .err()
-                .map(|error| format!("Still showing the previous bytes. {error}"));
-            preview.view.take();
-            return;
-        }
         if let Some(tail) = &mut preview.tail {
             let read = tail.read.take();
             let previous_status = preview.status.take();

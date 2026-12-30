@@ -8235,7 +8235,7 @@ async fn native_sftp_text_preview_follows_selection_and_keeps_both_shells_live()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "pages through a binary SFTP file and jumps to exact byte offsets in WinUI"]
+#[ignore = "pages, jumps and searches a binary SFTP file in WinUI"]
 async fn native_sftp_byte_preview_pages_and_jumps() {
     let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
         unreachable!()
@@ -8252,7 +8252,8 @@ async fn native_sftp_byte_preview_pages_and_jumps() {
     let state = tempfile::tempdir().unwrap();
     drive_mixed_gui("sftp-byte-preview-ui.ps1", &ssh, state.path());
     let requests = fs::read_to_string(trace).unwrap();
-    for offset in [0, 256, 512, 509, 65] {
+    // Searching again after FE FF at 254 must start one byte later.
+    for offset in [0, 256, 512, 509, 65, 255] {
         let read = format!("READ {offset}");
         assert!(requests.lines().any(|line| line == read), "{requests}");
     }
