@@ -21,6 +21,7 @@ $limit = '--max-disk-throughput-increase-kib-per-second'
 $null = & $Cli save-linux-triage-budget-settings $limit 'sda=1' $limit 'sdb=1' $limit 'sdc=1' `
     --max-disk-write-increase-kib-per-second 'sda=100' --max-disk-iops-increase 'missing=1' --output-file $settings
 if ($LASTEXITCODE -ne 0) { throw 'Could not create the saved disk budgets' }
+$originalSettings = [Convert]::ToBase64String([IO.File]::ReadAllBytes($settings))
 $null = & $Cli compare-linux-triage $before $after --scope summary --query $filter --format bundle --output-file $bundle
 if ($LASTEXITCODE -ne 0) { throw 'Could not create the filtered comparison bundle' }
 
@@ -30,6 +31,16 @@ function Test-CpuView {
         (Find-Element 'Triage report changes') -and
         (Test-TriageReading 'r b us sy id' '1 0 10 2 88') -and
         (Test-TriageReading 'r b us sy id' '1 0 20 4 76')
+}
+
+function Open-BudgetEditor([int]$Index, [string]$Expected) {
+    Click "Edit budget $Index"
+    $null = Wait-Until "budget $Index opens with its saved limit $Expected and a removal action" {
+        $field = Find-Element $maximum $edit
+        $remove = Find-Element 'Remove limit' $button
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq $Expected -and
+            $remove -and $remove.Current.IsEnabled
+    }
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '150', '--rows', '40') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -96,6 +107,7 @@ try {
     }
     Click $setBudget
     Set-Field $maximum '3.99'
+    if (Find-Element 'Remove limit' $button) { throw 'A new disk limit offered to remove an existing budget' }
     Click 'Apply limit'
     $null = Wait-Until 'the new named disk breach coexists with the passing CPU budget' {
         $labels = Get-NativeTextLabels
@@ -162,11 +174,71 @@ try {
         throw 'The saved comparison budgets differ from the CLI for the same bundle and settings'
     }
 
+    Click 'Next budgets'
+    $null = Wait-Until 'a missing resource is editable without an inspection target' {
+        $missing = Find-Element 'Inspect budget 5' $button
+        $missing -and !$missing.Current.IsEnabled -and (Find-Element 'Edit budget 5' $button)
+    }
+    Open-BudgetEditor 5 '1.00'
+    Set-Field $maximum '2.50'
+    Click 'Apply limit'
+    $null = Wait-Until 'editing the missing device stays on the second page' {
+        $missing = Find-Element 'Inspect budget 5' $button
+        $missing -and !$missing.Current.IsEnabled -and (Find-Element 'Previous budgets' $button) -and
+            !(Find-Element 'Edit budget 1' $button) -and !(Find-Element $maximum $edit)
+    }
+    Open-BudgetEditor 5 '2.50'
+    $null = Wait-Until 'the edit preserved the missing device and the IOPS metric' {
+        Find-Element "Peak disk IOPS increase$($dot)missing"
+    }
+    Click 'Remove limit'
+    $null = Wait-Until 'removing the last item on page two returns to all four remaining limits' {
+        (Find-Element $verdict) -and (Find-Element 'Edit budget 1' $button) -and
+            (Find-Element 'Edit budget 4' $button) -and !(Find-Element 'Next budgets' $button) -and
+            !(Find-Element 'Edit budget 5' $button) -and (Test-CpuView)
+    }
+    Open-BudgetEditor 1 '1.00'
+    Set-Field $maximum '4'
+    Click 'Apply limit'
+    $inconclusive = "Budget verdict$($dot)Inconclusive"
+    $null = Wait-Until 'allowing the sda increase leaves only the missing sdc reading inconclusive' {
+        $labels = Get-NativeTextLabels
+        (Find-Element $inconclusive) -and ($labels -like "Passed$($dot)Peak disk throughput increase$($dot)sda*") -and
+            ($labels -like "Inconclusive$($dot)Peak disk throughput increase$($dot)sdc*") -and (Test-CpuView)
+    }
+    $revised = Join-Path $State 'revised disk settings.json'
+    Click "Save budget settings$ellipsis"
+    Save-ComparisonDialog 'Save triage budget settings' $revised
+    $null = Wait-Until 'the revised disk settings are saved separately' { [IO.File]::Exists($revised) }
+    $reference = Join-Path $State 'CLI revised disk settings.json'
+    $null = & $Cli save-linux-triage-budget-settings $limit 'sda=4' $limit 'sdb=1' $limit 'sdc=1' `
+        --max-disk-write-increase-kib-per-second 'sda=100' --output-file $reference
+    if ($LASTEXITCODE -ne 0 -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($revised)) -cne
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($reference))) {
+        throw 'The edited settings changed a different limit or reordered the survivors'
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($settings)) -cne $originalSettings) {
+        throw 'Editing the verdict modified the original settings file'
+    }
+
     Click 'Swap reports'
     $null = Wait-Until 'swapping reverses the CPU readings and invalidates the directional verdict' {
         $saveButton = Find-Element $save $button
         (Find-Element "Before$($dot)24% user + system") -and (Find-Element "After$($dot)12% user + system") -and
-            !(Find-Element $verdict) -and !(Find-Element 'Inspect budget 1' $button) -and (!$saveButton -or !$saveButton.Current.IsEnabled)
+            !(Find-Element $inconclusive) -and !(Find-Element 'Inspect budget 1' $button) -and (!$saveButton -or !$saveButton.Current.IsEnabled)
+    }
+    Click $setBudget
+    Set-Field $maximum '12'
+    Click 'Apply limit'
+    $null = Wait-Until 'the swapped pair has one new CPU budget' {
+        (Find-Element $passed) -and (Find-Element 'Edit budget 1' $button) -and !(Find-Element 'Edit budget 2' $button)
+    }
+    Open-BudgetEditor 1 '12.00'
+    Click 'Remove limit'
+    $null = Wait-Until 'removing the final limit clears the verdict and leaves the comparison open' {
+        (Test-CpuView) -and !(Find-Element $maximum $edit) -and !(Find-Element $passed) -and
+            !(Find-Element 'Dismiss budget results' $button) -and !(Find-Element 'Edit budget 1' $button) -and
+            !(Find-Element "Save budget settings$ellipsis" $button)
     }
 } finally {
     Close-FixtureApp $app
