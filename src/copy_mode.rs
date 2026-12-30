@@ -7,6 +7,7 @@ use crate::{
 };
 use wezterm_term::{KeyModifiers as Mods, TerminalState};
 
+mod brackets;
 mod words;
 #[cfg(test)]
 use words::counted_word_target;
@@ -74,6 +75,7 @@ pub enum CopyKey {
     Word(WordMotion),
     Field(WordMotion),
     SelectWord { field: bool },
+    MatchBracket,
     FindMatch { previous: bool },
     Jump { mark: Mark, previous: bool },
     Character,
@@ -139,6 +141,8 @@ impl CopyKey {
                 if shift { Field(motion) } else { Word(motion) }
             }
             0x49 => SelectWord { field: shift },
+            0x35 if shift => MatchBracket,
+            0x54 if !shift => MatchBracket,
             0x4e => FindMatch { previous: shift },
             0xdb | 0xdd => Jump {
                 mark: if shift { Mark::Failure } else { Mark::Output },
@@ -178,6 +182,7 @@ impl CopyKey {
                 | Self::SwapEnds
                 | Self::SelectOutput
                 | Self::SelectWord { .. }
+                | Self::MatchBracket
                 | Self::ToggleBookmark
                 | Self::Analyze
                 | Self::FollowUp
@@ -506,6 +511,7 @@ impl CopyMode {
             | Word(_)
             | Field(_)
             | SelectWord { .. }
+            | MatchBracket
             | FindMatch { .. }
             | SelectOutput
             | ToggleBookmark
@@ -1593,6 +1599,103 @@ mod tests {
             assert!(!key.repeats());
         }
         assert_eq!(CopyKey::from_vk(0x49, Mods::CTRL), None);
+    }
+
+    #[test]
+    fn bracket_jumps_reveal_both_ends_and_keep_the_selection_anchor() {
+        let text = "x({[界]}\r\nsecond\r\nthird\r\nfourth)!";
+        let t = terminal(text);
+        let frame = view(&t, 0);
+        let mut mode = CopyMode::new(&frame);
+        let start = Point { row: 0, col: 1 };
+        let end = Point { row: 3, col: 6 };
+        mode.move_to(start, &frame);
+        mode.navigate(Character, &frame);
+        for (expected, top, selected) in [
+            (end, 1, "({[界]}\r\nsecond\r\nthird\r\nfourth)"),
+            (start, 0, "("),
+        ] {
+            let target = WordAction::MatchBracket
+                .resolve(&t, 0, mode.screen, mode.cursor, 1, "")
+                .unwrap();
+            assert_eq!(target, WordTarget::Move(expected));
+            mode.apply_word_target(target, &frame);
+            assert_eq!((mode.cursor, mode.top), (expected, top));
+            assert_eq!(
+                selected_text(&t, 0, mode.screen, mode.selection().unwrap(), true).unwrap(),
+                selected
+            );
+        }
+    }
+
+    #[test]
+    fn bracket_jumps_handle_wraps_ignore_concealment_and_reject_crossed_pairs() {
+        for (text, col, dest) in [
+            ("1234567[雪]", 7, Some((1, 2))),
+            ("[a\x1b[8m]\x1b[28mb]", 0, Some((0, 4))),
+            ("[a\x1b[8m[\x1b[28mb]", 4, Some((0, 0))),
+            ("[a\x1b[8m]\x1b[28mb]", 2, None),
+            ("([)]", 0, None),
+            ("([)]", 3, None),
+            ("{abc", 0, None),
+            ("abc", 1, None),
+            ("(界)", 2, None),
+        ] {
+            let t = terminal(text);
+            let frame = view(&t, 0);
+            let mut mode = CopyMode::new(&frame);
+            mode.move_to(Point { row: 0, col }, &frame);
+            mode.navigate(Character, &frame);
+            let target = WordAction::MatchBracket
+                .resolve(&t, 0, mode.screen, mode.cursor, 1, "")
+                .unwrap();
+            if let Some((row, col)) = dest {
+                assert_eq!(target, WordTarget::Move(Point { row, col }), "{text:?}");
+            } else {
+                assert!(matches!(target, WordTarget::Unavailable(_)), "{text:?}");
+                let previous = (mode.cursor, mode.anchor);
+                mode.apply_word_target(target, &frame);
+                assert_eq!((mode.cursor, mode.anchor), previous);
+            }
+        }
+    }
+
+    #[test]
+    fn bracket_jumps_are_bounded_and_scoped_to_the_current_screen() {
+        let deep = "(".repeat(257) + &")".repeat(257);
+        let mut t = terminal(&deep);
+        let id = ScreenId::from(&view(&t, 0));
+        let jump = |t: &TerminalState, generation, id, col| {
+            WordAction::MatchBracket.resolve(t, generation, id, Point { row: 0, col }, 1, "")
+        };
+        assert!(matches!(
+            jump(&t, 0, id, 0),
+            Some(WordTarget::Unavailable(_))
+        ));
+        assert!(matches!(jump(&t, 0, id, 1), Some(WordTarget::Move(_))));
+        assert_eq!(jump(&t, 1, id, 0), None);
+        t.advance_bytes(b"\x1b[?2026h");
+        assert_eq!(jump(&t, 0, id, 0), None);
+        t.advance_bytes(b"\x1b[?2026l\x1b[?1049h\x1b[H[");
+        assert_eq!(jump(&t, 0, id, 0), None);
+        let alt = ScreenId::from(&view(&t, 0));
+        assert!(matches!(
+            jump(&t, 0, alt, 0),
+            Some(WordTarget::Unavailable(_))
+        ));
+        t.advance_bytes(b"]");
+        assert_eq!(
+            jump(&t, 0, alt, 0),
+            Some(WordTarget::Move(Point { row: 0, col: 1 }))
+        );
+        assert_eq!(CopyKey::from_vk(0x35, Mods::NONE), Some(Digit(5)));
+        assert_eq!(CopyKey::from_vk(0x35, Mods::SHIFT), Some(MatchBracket));
+        assert_eq!(CopyKey::from_vk(0x54, Mods::NONE), Some(MatchBracket));
+        assert!(!MatchBracket.repeats());
+        for extra in [Mods::CTRL, Mods::ALT, Mods::SUPER] {
+            assert_eq!(CopyKey::from_vk(0x35, Mods::SHIFT | extra), None);
+            assert_eq!(CopyKey::from_vk(0x54, extra), None);
+        }
     }
 
     #[test]

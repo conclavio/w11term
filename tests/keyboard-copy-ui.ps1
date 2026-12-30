@@ -107,6 +107,17 @@ try {
     $null = Wait-Until 'counted movement closed' { !(Copy-ModeOpen) }
 
     Press-Key 0x77
+    $null = Wait-Until 'copy mode for matching brackets' { Copy-ModeOpen }
+    foreach ($key in 0x47,0x30,0x36,0x4a,0x56) { Press-Key $key } # g 0 6j v
+    Wait-Selection '(' 'anchor on the outer opening bracket'
+    Press-Key 0x54 # t is the unmodified alias for %.
+    Wait-Selection '({x:[a,(b)]})' 'jump over nested brackets without selecting the trailer'
+    Press-Key 0x54
+    Wait-Selection '(' 'jump back without moving the anchor'
+    Press-Key 0x1b
+    $null = Wait-Until 'bracket navigation closed' { !(Copy-ModeOpen) }
+
+    Press-Key 0x77
     $null = Wait-Until 'copy mode for command jumps' { Copy-ModeOpen }
     # 2[ m ] , v e. Mark the offscreen command, move on and jump back in
     # a single burst. The jump depends on publication of the new mark.

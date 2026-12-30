@@ -153,6 +153,7 @@ impl ActiveCopy {
                     "Page Up/Down · g G first/last row · Home/End edges · Shift skips blanks",
                 ),
                 ("Jump", "[ ] outputs · { } failures · , . bookmarks"),
+                ("Pairs", "% or t jump to the matching bracket"),
                 ("Mark", "m add or remove a bookmark at the copy cursor"),
                 (
                     "Find",
@@ -638,9 +639,13 @@ impl TerminalApp {
                     );
                     break;
                 }
-                CopyKey::Word(_) | CopyKey::Field(_) | CopyKey::SelectWord { .. } => {
+                CopyKey::Word(_)
+                | CopyKey::Field(_)
+                | CopyKey::SelectWord { .. }
+                | CopyKey::MatchBracket => {
                     let action = match key {
                         CopyKey::Word(motion) | CopyKey::Field(motion) => WordAction::Move(motion),
+                        CopyKey::MatchBracket => WordAction::MatchBracket,
                         _ => WordAction::Select,
                     };
                     let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
@@ -653,7 +658,9 @@ impl TerminalApp {
                         count,
                         delimiters: if matches!(
                             key,
-                            CopyKey::Field(_) | CopyKey::SelectWord { field: true }
+                            CopyKey::Field(_)
+                                | CopyKey::SelectWord { field: true }
+                                | CopyKey::MatchBracket
                         ) {
                             String::new()
                         } else {
@@ -919,7 +926,7 @@ impl TerminalApp {
             let first = match target {
                 WordTarget::Move(point) => point.row,
                 WordTarget::Select { start, .. } => start.row,
-                WordTarget::Blank => mode.state.cursor.row,
+                WordTarget::Blank | WordTarget::Unavailable(_) => mode.state.cursor.row,
             };
             frame.prompt.is_none() && mode.state.valid(&frame) && first >= frame.oldest_stable_row
         }) else {
@@ -927,7 +934,7 @@ impl TerminalApp {
             mode.queued.clear();
             mode.pending = Some(Pending::Stopped);
             mode.error =
-                Some("Copy mode · Could not locate the word in this screen · Esc to exit".into());
+                Some("Copy mode · Could not locate the text in this screen · Esc to exit".into());
             if requested_find {
                 drop(active);
                 self.finish_copy_or_find(pane, None, ctx);
@@ -939,7 +946,7 @@ impl TerminalApp {
         let last = match target {
             WordTarget::Move(point) => point.row,
             WordTarget::Select { end, .. } => end.row,
-            WordTarget::Blank => mode.state.cursor.row,
+            WordTarget::Blank | WordTarget::Unavailable(_) => mode.state.cursor.row,
         };
         if last >= frame.first_stable_row + frame.scroll_offset as isize + frame.rows.len() as isize
         {
@@ -949,6 +956,16 @@ impl TerminalApp {
         mode.pending = None;
         let previous = mode.state.top;
         mode.state.apply_word_target(target, &frame);
+        if let WordTarget::Unavailable(reason) = target {
+            // Don't let queued copy, review or Find use the previous range.
+            mode.queued.clear();
+            mode.error = Some(format!("Copy mode · {reason}"));
+            if mode.find_origin.is_some() {
+                drop(active);
+                self.finish_copy_or_find(pane, None, ctx);
+            }
+            return;
+        }
         if target == WordTarget::Blank {
             mode.queued.clear();
             mode.error = Some("Copy mode · No word here · Move to text and try again".into());

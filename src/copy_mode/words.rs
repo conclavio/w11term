@@ -13,6 +13,7 @@ pub enum WordMotion {
 pub enum WordAction {
     Move(WordMotion),
     Select,
+    MatchBracket,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -20,6 +21,7 @@ pub enum WordTarget {
     Move(Point),
     Select { start: Point, end: Point },
     Blank,
+    Unavailable(&'static str),
 }
 
 impl WordAction {
@@ -32,7 +34,10 @@ impl WordAction {
         count: u16,
         delimiters: &str,
     ) -> Option<WordTarget> {
-        if terminal.synchronized_output() {
+        if terminal.synchronized_output()
+            || !id.matches(terminal, generation)
+            || cursor.col >= id.cols
+        {
             return None;
         }
         match self {
@@ -40,12 +45,8 @@ impl WordAction {
                 counted_word_target(terminal, generation, id, cursor, motion, count, delimiters)
                     .map(WordTarget::Move)
             }
-            Self::Select => {
-                if !id.matches(terminal, generation) || cursor.col >= id.cols {
-                    return None;
-                }
-                select_run(terminal, id.cols, cursor, count, delimiters)
-            }
+            Self::Select => select_run(terminal, id.cols, cursor, count, delimiters),
+            Self::MatchBracket => super::brackets::jump(terminal, cursor),
         }
     }
 }
@@ -60,6 +61,7 @@ impl super::CopyMode {
                 self.reveal_cursor(frame);
             }
             WordTarget::Blank => self.anchor = None,
+            WordTarget::Unavailable(_) => {}
         }
     }
 }
