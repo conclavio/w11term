@@ -118,6 +118,8 @@ To skip indentation and trailing spaces on the current screen row, press **Shift
 
 In copy mode, **w** or **Ctrl+Right** moves to the next word start, **b** or **Ctrl+Left** moves to the previous word start, and **e** moves to the next word end. The **Word selection delimiters** setting controls where punctuation splits a word.
 
+On a parenthesis, square bracket or brace, press **%** (Shift+5) or **t** to jump to its partner. Press **v**, **%**, **y** to copy a whole nested block. Matching follows visible brackets in either direction across wraps and scrollback, including brackets inside quotes. A missing or mismatched partner leaves the cursor and selection in place and cancels queued keys. Each scan covers up to 4,096 rows, 262,144 cells and 256 nesting levels.
+
 Press **i** to select the word under the cursor, or **Shift+I** to select the whole field, including punctuation. Use a count such as **3i** to include two more words and the spaces or delimiters between them. Punctuation runs count as words when listed in **Word selection delimiters**. A selection can cross a soft wrap. On a blank or concealed cell, these keys clear the selection.
 
 Hold **Shift** with **W**, **B** or **E** to make the same moves across whitespace-separated fields. A URL, a path or `host:port` stays together. To copy the next field, press **Shift+W**, **v**, **Shift+E**, then **y**. Both kinds of motion support counts, skip whitespace and continue through soft wraps and retained scrollback.
