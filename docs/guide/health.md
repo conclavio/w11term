@@ -63,6 +63,8 @@ To ignore short spikes, change **First match** to **2**, **3**, **6** or **12 in
 
 You can also watch total CPU, RAM, swap or root filesystem usage. The limits use the same whole percentages as the display. **New OOM kill** checks for an increase in the Linux counter on the same boot. Missing measurements and old peaks in history cannot trigger a watch. It uses regular Health samples, including manual refreshes, and can miss a spike between samples.
 
+Choose **Root inodes used** to catch a filesystem filling up with small files while plenty of disk space remains. It watches the visible mount at `/`. Choose **≥ 95%** for an early warning or **≥ 100%** to pause only when no inodes remain free. The watch shows **No reading** when the server omits a usable inode count. **Root disk used** continues to check space in bytes.
+
 To catch resource contention, select a **PSI** metric. The watch checks the same 10-second average as [Pressure stalls](#inspect-linux-pressure-stalls). **Some** means at least one task stalled. **Full** means all non-idle tasks stalled. For example, **PSI · I/O full** at **≥ 0.5%** ignores a reading of 0.49% even if the I/O **some** value is much higher. **No reading** means the last sample lacked that series. The watch keeps waiting.
 
 Keep the overview open. By default, changing SSH connections cancels a pending watch. Shells sharing the same connection keep it. A hit runs once and sends an [Attention alert](alerts.md). Inspect **Last sampled** for the preceding two minutes, or choose **Resume SSH Health sampling** to collect new readings.

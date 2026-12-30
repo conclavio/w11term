@@ -8,7 +8,8 @@ pub(super) const HELP: &str = concat!(
     "--metric METRIC [--at-least PERCENT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]\n",
     "  --consecutive N requires N matching samples in a row, about 5 s apart (default 1). Omit for oom.\n",
     "  With a file, --processes samples processes on every probe. --process-io also collects storage counters.\n",
-    "  cpu, core, ram, swap, root require whole percentages (1-100).\n",
+    "  cpu, core, ram, swap, root, root-inodes require whole percentages (1-100).\n",
+    "  root checks disk space on /. root-inodes checks inode usage on / (100 means none free).\n",
     "  cpu-some, memory-some, memory-full, io-some, io-full use 10 s PSI (0.01-100).\n",
     "  oom waits for a new kill and takes no percentage. Timeout defaults to 30 seconds."
 );
@@ -193,6 +194,7 @@ mod tests {
             "ram",
             "swap",
             "root",
+            "root-inodes",
             "cpu-some",
             "memory-some",
             "memory-full",
@@ -212,6 +214,10 @@ mod tests {
             "--metric oom --timeout 0",
             "--metric cpu",
             "--metric cpu --at-least 2.5",
+            "--metric root-inodes",
+            "--metric root-inodes --at-least 0",
+            "--metric root-inodes --at-least 99.99",
+            "--metric root-inodes --at-least 101",
             "--metric io-full --at-least 100.01",
             "--metric io-some --at-least 0",
             "--metric ram --at-least 25 --pane 2",

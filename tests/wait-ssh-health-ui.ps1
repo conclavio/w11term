@@ -15,6 +15,8 @@ function Set-Reading([int]$Tick, [int]$Kills, [string]$Pressure = '0.50') {
         "memory`tMemAvailable`t6144",
         "memory`tMemFree`t6144",
         "oom-kill`t$Kills",
+        "mount`t1`t/`text4`t8:1",
+        "space-inodes`t1000`t1`t999`t2000`t100`t/",
         "pressure`tio`tfull avg10=$Pressure avg60=3.00 avg300=2.00 total=550",
         'end'
     )
@@ -60,6 +62,17 @@ try {
         throw 'Expected the matching PSI sample and a snapshot of that very reading'
     }
     Expect-WaitFailure $pressure 'already exists'
+    $inodePath = Join-Path $State 'root inode snapshot.json'
+    $inodeHit = Control ($wait + @('--metric','root-inodes','--at-least','95','--timeout','8','--output-file',$inodePath))
+    $inodeReport = [IO.File]::ReadAllText($inodePath) | ConvertFrom-Json
+    $rootMount = $inodeReport.mounts[0]
+    if ($inodeHit.hit.metric -cne 'root-inodes' -or $inodeHit.hit.percent -ne 95 -or
+        $inodeHit.hit.limit -ne 95 -or $inodeHit.samples -ne 1 -or
+        $inodeReport.sampled_at -ne $inodeHit.sampled_at -or $rootMount.path -cne '/' -or
+        $rootMount.space.available_bytes -ne 999 -or $rootMount.inodes.total -ne 2000 -or
+        $rootMount.inodes.free -ne 100) {
+        throw 'Expected high inode usage on the first sample even while disk space is available'
+    }
     Expect-WaitFailure ($base + @('--metric','oom','--connection-generation',"$($generation+1)")) 'connection|generation'
     $missing = Join-Path $State 'missing.json'
     Expect-WaitFailure ($wait + @('--metric','ram','--at-least','26','--timeout','1','--output-file',$missing)) 'timed out'

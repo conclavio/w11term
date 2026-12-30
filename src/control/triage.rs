@@ -160,6 +160,7 @@ impl WaitForSshHealth {
             "ram" => Metric::Ram,
             "swap" => Metric::Swap,
             "root" => Metric::Root,
+            "root-inodes" => Metric::RootInodes,
             "oom" => Metric::Oom,
             "cpu-some" => Metric::Pressure(PressureSeries::CpuSome),
             "memory-some" => Metric::Pressure(PressureSeries::MemorySome),

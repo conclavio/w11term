@@ -7,7 +7,7 @@ $dot = ' ' + [char]0xb7 + ' '
 $atLeast = [char]0x2265
 $watch = 'Pause on health spike' + [char]0x2026
 
-function Write-SpikeReading([int]$Tick, [int]$Free, [int]$Kills, [string]$Pressure) {
+function Write-SpikeReading([int]$Tick, [int]$Free, [int]$Kills, [string]$Pressure, [int]$FreeInodes = -1) {
     $records = @(
         'w11term-health-v1',
         'boot-id 9bad41f7-3825-4cc5-b7e9-28eba53a1615',
@@ -24,6 +24,12 @@ function Write-SpikeReading([int]$Tick, [int]$Free, [int]$Kills, [string]$Pressu
         $records = $records[0..($records.Count - 2)] + @(
             "pressure`tio`tsome avg10=32.50 avg60=20.00 avg300=12.00 total=800",
             "pressure`tio`tfull avg10=$Pressure avg60=3.00 avg300=2.00 total=550", 'end'
+        )
+    }
+    if ($FreeInodes -ge 0) {
+        $records = $records[0..($records.Count - 2)] + @(
+            "mount`t1`t/`text4`t8:1",
+            "space-inodes`t1000`t1`t999`t1000`t$FreeInodes`t/", 'end'
         )
     }
     $sample = Join-Path $fixture ('health-samples/{0:D8}.ready' -f $Tick)
@@ -253,6 +259,21 @@ try {
     } 20
     Click-Spike 'Resume SSH Health sampling'
     Invoke-NativeMenuAction 'SSH Health options' $watch
+    Select-NativeComboItem 'Health watch metric' 'Root inodes used' -Close
+    Select-NativeComboItem 'Health watch threshold' "$atLeast 100%" -Close
+    Click-Spike 'Start health watch'
+    $inodes = "Watching${dot}Root inodes used $atLeast 100%"
+    $null = Wait-Until 'an older sample cannot supply an inode count' { Find-Element "$inodes${dot}No reading" }
+    Write-SpikeReading 140 512 15 -FreeInodes 1
+    Click-Spike 'Refresh SSH Health'
+    $null = Wait-Until 'one free inode keeps the exhaustion watch armed' { Find-Element $inodes }
+    Write-SpikeReading 145 512 15 -FreeInodes 0
+    $null = Wait-Until 'inode exhaustion pauses Health while bytes remain free' {
+        (Find-Element "Paused${dot}Root inodes used 100%${dot}Limit 100%") -and
+        (Find-Element 'Resume SSH Health sampling' $button)
+    } 20
+    Click-Spike 'Resume SSH Health sampling'
+    Invoke-NativeMenuAction 'SSH Health options' $watch
     Click-Spike 'Start health watch'
     Click-Spike 'Cancel health watch'
     $null = Wait-Until 'cancel keeps sampling' {
@@ -274,13 +295,14 @@ try {
     }
     $alerts = Control @('events','--pane',"$remote",'--kind','ssh-health-spike','--timeout','0')
     $hits = @($alerts.journal.events)
-    if ($hits.Count -ne 5 -or $hits[0].data.connection -ne $login.connection_generation -or
+    if ($hits.Count -ne 6 -or $hits[0].data.connection -ne $login.connection_generation -or
         $hits[0].data.metric -cne 'ram' -or $hits[0].data.percent -ne 75 -or $hits[0].data.limit -ne 75 -or
         $hits[1].data.metric -cne 'ram' -or $hits[1].data.percent -ne 75 -or $hits[1].data.limit -ne 75 -or
         $hits[2].data.metric -cne 'oom' -or $hits[2].data.count -ne 2 -or
         $hits[3].data.metric -cne 'oom' -or $hits[3].data.count -ne 1 -or
         $hits[4].data.metric -cne 'pressure' -or $hits[4].data.series -cne 'io_full' -or
         $hits[4].data.basis_points -ne 50 -or $hits[4].data.limit_basis_points -ne 50 -or
+        $hits[5].data.metric -cne 'root-inodes' -or $hits[5].data.percent -ne 100 -or $hits[5].data.limit -ne 100 -or
         (($hits[2].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,count,metric') {
         throw 'Expected one alert per held reading and no events from focus changes, cancel or resume'
     }

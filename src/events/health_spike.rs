@@ -27,6 +27,11 @@ pub enum HealthSpike {
         percent: u8,
         limit: u8,
     },
+    #[serde(rename = "root-inodes")]
+    RootInodes {
+        percent: u8,
+        limit: u8,
+    },
     Oom {
         count: u64,
     },
@@ -49,6 +54,7 @@ impl HealthSpike {
             Self::Ram { percent, limit } => ("RAM used".into(), percent, limit),
             Self::Swap { percent, limit } => ("Swap used".into(), percent, limit),
             Self::Root { percent, limit } => ("Root disk used".into(), percent, limit),
+            Self::RootInodes { percent, limit } => ("Root inodes used".into(), percent, limit),
             Self::Oom { count: 1 } => return "1 new OOM kill".into(),
             Self::Oom { count } => return format!("{count} new OOM kills"),
             Self::Pressure {
@@ -118,6 +124,18 @@ mod tests {
             hits,
             [json!({"connection":2,"metric":"core","core":12,"percent":97,"limit":95})]
         );
+    }
+
+    #[test]
+    fn inode_alerts_identify_the_counter_in_the_inbox_and_on_the_pipe() {
+        let hit = HealthSpike::RootInodes {
+            percent: 100,
+            limit: 95,
+        };
+        let data = json!({"metric":"root-inodes","percent":100,"limit":95});
+        assert_eq!(json!(hit), data);
+        assert_eq!(serde_json::from_value::<HealthSpike>(data).unwrap(), hit);
+        assert_eq!(hit.description(), "Root inodes used 100% · Limit 95%");
     }
 
     #[test]
