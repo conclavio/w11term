@@ -7633,6 +7633,17 @@ async fn native_reopen_closed_tab_and_pane_in_last_folders() {
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reviews and saves a mixed workspace with frozen SSH and PowerShell folders before restoring it"]
+async fn native_workspace_reviews_the_current_folders() {
+    check_mixed_shell_folders(
+        "workspace-current-folders-ui.ps1",
+        b"before-review/after-save/restored/",
+        &["/srv/Pilot's 100%2F;#雪"],
+    )
+    .await;
+}
+
 async fn check_mixed_shell_folders(script: &str, expected_input: &[u8], folders: &[&str]) {
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, channels, server) =
