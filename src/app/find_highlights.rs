@@ -27,6 +27,11 @@ enum Change {
     Clear,
 }
 
+pub(super) enum Slot {
+    Assigned(Ink),
+    Free(Ink),
+}
+
 impl State {
     fn toggle(&self, connection: u64, text: String) -> Option<Change> {
         let query = Query {
@@ -37,16 +42,25 @@ impl State {
             },
         };
         query.check_text().ok()?;
+        Some(match self.slot(connection, &query)? {
+            Slot::Assigned(ink) => Change::Toggle(ink, None),
+            Slot::Free(ink) => Change::Toggle(ink, Some(query)),
+        })
+    }
+
+    pub(super) fn slot(&self, connection: u64, query: &Query) -> Option<Slot> {
         // Look for an exact match before using a vacant color. Never evict
         // another search just because the user selected a new word.
-        if self.connection == connection {
-            if let Some(ink) = Ink::ALL.into_iter().find(|&i| self.get(i) == Some(&query)) {
-                return Some(Change::Toggle(ink, None));
-            }
-            let ink = Ink::ALL.into_iter().find(|&i| self.get(i).is_none())?;
-            return Some(Change::Toggle(ink, Some(query)));
+        if self.connection != connection {
+            return Some(Slot::Free(Ink::ALL[0]));
         }
-        Some(Change::Toggle(Ink::ALL[0], Some(query)))
+        if let Some(ink) = Ink::ALL.into_iter().find(|&i| self.get(i) == Some(query)) {
+            return Some(Slot::Assigned(ink));
+        }
+        Ink::ALL
+            .into_iter()
+            .find(|&i| self.get(i).is_none())
+            .map(Slot::Free)
     }
 
     pub(super) fn get(&self, color: Ink) -> Option<&Query> {

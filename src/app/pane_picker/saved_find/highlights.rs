@@ -1,5 +1,6 @@
 //! Pane-only marks. The DPAPI library never persists highlight state.
 use super::*;
+use crate::app::find_highlights::Slot;
 
 fn name(ink: Ink) -> &'static str {
     match ink {
@@ -26,19 +27,66 @@ fn applicable(tab: &LiveTab) -> bool {
 }
 
 impl State {
-    pub(super) fn highlight_bar(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+    fn local_tab<'a>(&self, app: &'a TerminalApp) -> Option<(&'a LiveTab, u64)> {
         let Source::Find(origin, epoch) = self.source else {
+            return None;
+        };
+        let Page::Terminal(tab) = &app.tabs.active()?.page else {
+            return None;
+        };
+        (self.page == PageState::Browse && app.paste_origin() == Some(origin) && valid(tab, epoch))
+            .then_some((tab, origin.connection))
+    }
+
+    pub(super) fn highlight_button(
+        &self,
+        app: &TerminalApp,
+        entry: &Entry,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let Some((tab, connection)) = self.local_tab(app) else {
             return View::empty();
         };
-        let Some(Page::Terminal(tab)) = app.tabs.active().map(|t| &t.page) else {
+        let slot = tab.find.highlights.slot(connection, &entry.search);
+        let active = matches!(slot, Some(Slot::Assigned(_)));
+        let label = if active {
+            format!("Stop highlighting saved search {}", entry.name)
+        } else {
+            format!("Highlight saved search {}", entry.name)
+        };
+        let icon = TextBlock::new().font_size(20.0);
+        let (icon, tip) = match slot {
+            Some(Slot::Assigned(ink)) => {
+                let [r, g, b] = ink.rgb();
+                (
+                    icon.text("●").foreground(Color::rgb(r, g, b)),
+                    format!("Clear {} highlights · Ctrl+Enter", name(ink)),
+                )
+            }
+            Some(Slot::Free(ink)) => (
+                icon.text("○"),
+                format!(
+                    "Highlight in {} without changing Find · Ctrl+Enter",
+                    name(ink)
+                ),
+            ),
+            None => (
+                icon.text("○"),
+                "Clear a color first. All four are in use.".into(),
+            ),
+        };
+        title_tools::button(&label)
+            .grid_column(1)
+            .is_enabled(!self.busy && slot.is_some())
+            .on_click(self.choice(ctx, Choice::ToggleHighlight(entry.id)))
+            .content(icon)
+            .tooltip_with(title_tools::below(tip))
+    }
+
+    pub(super) fn highlight_bar(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+        let Some((tab, _)) = self.local_tab(app) else {
             return View::empty();
         };
-        if self.page != PageState::Browse
-            || app.paste_origin() != Some(origin)
-            || !valid(tab, epoch)
-        {
-            return View::empty();
-        }
         let available = applicable(tab);
         let colors = Ink::ALL.into_iter().map(|ink| {
             let [r, g, b] = ink.rgb();
@@ -95,7 +143,7 @@ impl State {
 
     pub(super) fn highlight(
         &mut self,
-        ink: Ink,
+        choice: Choice,
         tab: &mut LiveTab,
         id: TabId,
         ctx: &ComponentContext<TerminalApp>,
@@ -106,20 +154,35 @@ impl State {
         if self.page != PageState::Browse || !valid(tab, epoch) {
             return;
         }
-        let current = if tab.find.highlights.get(ink).is_some() {
+        let (ink, search) = match choice {
+            Choice::Highlight(ink) if tab.find.highlights.get(ink).is_some() => (ink, None),
+            Choice::Highlight(ink) if applicable(tab) => (ink, Some(self.current.clone())),
+            Choice::ToggleHighlight(key) => {
+                let Some(&i) = self.visible.iter().find(|&&i| self.items[i].id == key) else {
+                    return;
+                };
+                let saved = &self.items[i].search;
+                match tab.find.highlights.slot(origin.connection, saved) {
+                    Some(Slot::Assigned(ink)) => (ink, None),
+                    Some(Slot::Free(ink)) => (ink, Some(saved.clone())),
+                    None => {
+                        self.notice = Some("Clear a color first. All four are in use.".into());
+                        return;
+                    }
+                }
+            }
+            _ => return,
+        };
+        if search.is_none() {
             self.notice = Some(format!("Cleared {} highlights.", name(ink)));
-            None
-        } else if applicable(tab) {
+        } else {
             self.notice = Some(format!(
                 "Keeping {} highlights after Find closes.",
                 name(ink)
             ));
-            Some(self.current.clone())
-        } else {
-            return;
-        };
+        }
         self.version = Arc::new(());
-        tab.find.highlights.change(origin.connection, ink, current);
+        tab.find.highlights.change(origin.connection, ink, search);
         tab.surface.invalidator.invalidate();
         tab.find.highlights.schedule(id, tab, ctx);
     }
