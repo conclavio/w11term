@@ -144,6 +144,10 @@ To extract part of a match, put parentheses around the field in your regular exp
 
 Use **Copy match counts** or **Save match counts…** to see which values recur most often. The plain text has two tab-separated columns, **Count** and **Value**. Ties keep their first-seen order. To count status codes across different requests, search for `status=([0-9]{3})` and choose **Group 1 → Copy counts for group 1**. Each occurrence counts, even when a line contains several matches.
 
+For a quick look, choose **Only matching text → Browse match counts…** or **Browse counts for group 1…** in a capture group. The list is a snapshot. Type to filter by literal text, use ↑/↓ or Page Up/Page Down, and press **Ctrl+Shift+C** to copy one value. **Share** is the percentage of all occurrences in the snapshot, including rows hidden by the filter.
+
+Press **Esc** to go back to your original search. **Enter** or a click starts a case-sensitive literal search for the chosen value anywhere in the same pane. Press **Up** in Find to recall the previous pattern and its options. You can copy a value longer than Find’s 4,096-byte query limit if it fits on the clipboard.
+
 For a log error with useful details nearby, open **With context (2 lines each side)**. Copy the current line, copy all matches, or save all matches with up to two lines before and after each hit. Wrapped lines count as one. Overlapping excerpts share their common lines. A line containing `--` separates excerpts when rows were skipped. These choices apply once. The usual copy and save actions still include just the matching lines.
 
 To compare two logs, search the first pane for a pattern such as `error`. In the same menu, choose **Compare matching lines → Use as pane text reference**. Search the second pane and choose **Compare matching lines → Compare with pane text reference**. The [comparison viewer](capture.md#compare-pane-snapshots) shows only matching lines, including matches above the viewport. Each side is a fixed snapshot of up to 256 KiB. The label identifies the source pane and omits the query.

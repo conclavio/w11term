@@ -38,6 +38,7 @@ enum LocalMode {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PickerStage {
     TextSearch,
+    MatchCounts,
     PaneSearch,
     PaneDestination,
     Palette,
@@ -476,6 +477,7 @@ pub enum Shortcut {
     PickerTextContextSize,
     PickerTextRefresh,
     PickerCopyMatch,
+    PickerCopyValue,
     PickerCopyAlert,
     PickerToggleAlertRead,
     PickerAlertOutput,
@@ -2509,6 +2511,11 @@ impl State {
                     (PickerStage::Profiles, 0x72) if modifiers().is_empty() => {
                         Shortcut::PickerMatchingProfiles
                     }
+                    (PickerStage::MatchCounts, 0x43)
+                        if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
+                    {
+                        Shortcut::PickerCopyValue
+                    }
                     (PickerStage::TextSearch, 0x43)
                         if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
                     {
@@ -2574,6 +2581,7 @@ impl State {
                     }),
                     (
                         PickerStage::TextSearch
+                        | PickerStage::MatchCounts
                         | PickerStage::PaneSearch
                         | PickerStage::PaneDestination
                         | PickerStage::Palette
@@ -2595,6 +2603,7 @@ impl State {
                     ) => Shortcut::PickerAccept,
                     (
                         PickerStage::TextSearch
+                        | PickerStage::MatchCounts
                         | PickerStage::PaneSearch
                         | PickerStage::PaneDestination
                         | PickerStage::Palette
@@ -2616,6 +2625,7 @@ impl State {
                     ) => Shortcut::PickerMove(-1),
                     (
                         PickerStage::TextSearch
+                        | PickerStage::MatchCounts
                         | PickerStage::PaneSearch
                         | PickerStage::PaneDestination
                         | PickerStage::Palette

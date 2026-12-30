@@ -23,6 +23,13 @@ pub enum Delivery {
 }
 
 pub enum Action {
+    Browse(Offer, usize),
+    Counts(
+        Offer,
+        usize,
+        u64,
+        Result<Vec<w11term::search::ValueCount>, &'static str>,
+    ),
     Request(Offer, LineRequest, bool),
     Ready(Offer, Delivery, u64, Result<String, &'static str>),
 }
@@ -79,7 +86,10 @@ impl Component for LineMenu {
         let reference = offer.and_then(|o| o.reference);
         let [pin_context, compare_context] =
             pane_text::named_excerpt_items(reference, PIN_CONTEXT, COMPARE_CONTEXT);
+        let mut browse = vec![("Browse match counts…".to_owned(), 0)];
         let mut values = vec![
+            MenuItem::item("browse-counts", browse[0].0.clone()),
+            MenuItem::separator("exports"),
             MenuItem::item("copy-each", EACH),
             MenuItem::item("copy-unique", UNIQUE),
             MenuItem::item("copy-counts", COUNTS),
@@ -125,13 +135,16 @@ impl Component for LineMenu {
                     LineRequest::SaveValues(counts),
                 ),
             ];
-            values.push(MenuItem::submenu(
-                format!("group-{group}"),
-                title,
-                actions.iter().enumerate().map(|(i, (label, _))| {
-                    MenuItem::item(format!("group-{group}-{i}"), label.clone())
-                }),
-            ));
+            let label = format!("Browse counts for group {group}…");
+            let mut entries = vec![
+                MenuItem::item(format!("browse-group-{group}"), label.clone()),
+                MenuItem::separator(format!("exports-{group}")),
+            ];
+            browse.push((label, group));
+            entries.extend(actions.iter().enumerate().map(|(i, (label, _))| {
+                MenuItem::item(format!("group-{group}-{i}"), label.clone())
+            }));
+            values.push(MenuItem::submenu(format!("group-{group}"), title, entries));
             captures.extend(actions);
         }
         let mut items = vec![
@@ -189,6 +202,10 @@ impl Component for LineMenu {
                     let Some(mut offer) = offer else {
                         return Message::ControlIdle;
                     };
+                    if let Some((_, group)) = browse.iter().find(|(name, _)| *name == label) {
+                        offer.follow_up = None;
+                        return Message::CopyFindLines(Action::Browse(offer, *group));
+                    }
                     let (request, with_context) = match label.as_str() {
                         SELECT => return Message::SelectFindMatch(offer),
                         LINE => (LineRequest::CopyCurrent, false),
@@ -295,7 +312,10 @@ impl TerminalApp {
 
     pub(super) fn copy_find_lines(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let offer = match &action {
-            Action::Request(offer, ..) | Action::Ready(offer, ..) => *offer,
+            Action::Request(offer, ..)
+            | Action::Ready(offer, ..)
+            | Action::Browse(offer, ..)
+            | Action::Counts(offer, ..) => *offer,
         };
         if self.picker.is_some() || self.paste_origin() != Some(offer.origin) {
             return;
@@ -312,10 +332,12 @@ impl TerminalApp {
         ) && !self.can_start_analysis();
         let follow_up_changed =
             offer.follow_up.is_some() && self.terminal_text_follow_up() != offer.follow_up;
-        let comparison_blocked = matches!(
+        let dialog_blocked = matches!(
             action,
             Action::Request(_, LineRequest::PinAll | LineRequest::CompareAll, _)
                 | Action::Ready(_, Delivery::Excerpt { .. }, ..)
+                | Action::Browse(..)
+                | Action::Counts(..)
         ) && (!self.can_open_window_dialog()
             || self.export.pending.is_some()
             || self.switcher.is_some());
@@ -338,15 +360,47 @@ impl TerminalApp {
         };
         let changed = "Results changed. Try again.";
         let notice = match action {
-            Action::Ready(_, _, serial, _) if serial != tab.find.copy_serial => return,
+            Action::Ready(_, _, serial, _) | Action::Counts(_, _, serial, _)
+                if serial != tab.find.copy_serial =>
+            {
+                return;
+            }
             _ if frame.connection_generation != offer.origin.connection
                 || result.line_target != Some(offer.target) =>
             {
                 changed
             }
             _ if follow_up_changed => "Conversation changed. Choose the lines again.",
-            _ if review_blocked || comparison_blocked => {
-                "Finish the active review or dialog first."
+            _ if review_blocked || dialog_blocked => "Finish the active review or dialog first.",
+            Action::Browse(_, group) => {
+                tab.find.copy_serial += 1;
+                let serial = tab.find.copy_serial;
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                if tab
+                    .session
+                    .input
+                    .send(Command::SearchReadCounts {
+                        target: offer.target,
+                        group,
+                        reply,
+                    })
+                    .is_err()
+                {
+                    "Pane closed"
+                } else {
+                    ctx.spawn_background(move |_| {
+                        let rows = rx.blocking_recv().unwrap_or(Err("Pane closed"));
+                        Message::CopyFindLines(Action::Counts(offer, group, serial, rows))
+                    });
+                    return;
+                }
+            }
+            Action::Counts(_, _, _, Err(reason)) => reason,
+            Action::Counts(_, group, _, Ok(rows)) => {
+                tab.find.copy_notice = None;
+                drop(frame);
+                self.open_value_counts(offer.origin, offer.epoch, group, rows, ctx);
+                return;
             }
             Action::Request(_, LineRequest::SaveAll | LineRequest::SaveValues(_), _)
                 if self.export.pending.is_some() =>
