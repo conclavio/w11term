@@ -9535,6 +9535,7 @@ impl Component for TerminalApp {
                 self.openrouter_action(action, context);
                 self.prepare_reviewed_result();
                 self.sync_analysis_search();
+                self.sync_reader_follow_up();
             }
             Message::WindowsRelease(action) => {
                 let owner = self.keyboard.hwnd().map(|window| window.0 as usize);

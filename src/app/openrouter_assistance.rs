@@ -666,6 +666,7 @@ pub(super) struct PageState {
     packet_source: Option<packets::Source>,
     cpu_source: Option<cpu::Source>,
     log_source: Option<u64>,
+    reader_slot: reader::Slot,
     output_source: Option<output::Source>,
     alternates: Vec<source::Draft>,
     scrollback: Option<source::Scrollback>,

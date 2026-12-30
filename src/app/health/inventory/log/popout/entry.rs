@@ -69,6 +69,7 @@ impl Reader {
     pub(super) fn review_entry(
         &mut self,
         token: std::sync::Weak<()>,
+        target: Option<review::Target>,
         ctx: &ComponentContext<Self>,
     ) {
         let (Some(owner), Some(entry)) = (&self.owner, &self.detail) else {
@@ -77,25 +78,40 @@ impl Reader {
         if self.pending.is_some() || !token.ptr_eq(&Arc::downgrade(&entry.token)) {
             return;
         }
-        let location = self.location();
-        let sender = ctx.sender();
-        let recall = sender.clone();
-        let link = review::Link::register(
-            self.keys.navigation.as_ref(),
-            move |token, status| {
-                sender.send(Edit::ReviewStatus(token, status));
-            },
-            move |view| recall.send(Edit::Recall(view, Box::new(location.clone()))),
-        );
+        let link = if let Some(target) = target {
+            let Some(link) = self
+                .reviews
+                .iter()
+                .find(|link| link.follow_up() == Some(target))
+            else {
+                return;
+            };
+            link.clone()
+        } else {
+            let location = self.location();
+            let sender = ctx.sender();
+            let recall = sender.clone();
+            let refresh = sender.clone();
+            review::Link::register(
+                self.keys.navigation.as_ref(),
+                move |token, status| {
+                    sender.send(Edit::ReviewStatus(token, status));
+                },
+                move |view| recall.send(Edit::Recall(view, Box::new(location.clone()))),
+                move || {
+                    refresh.send(Edit::RefreshReview);
+                },
+            )
+        };
         let status = link.request(
             owner,
             token,
+            target,
             entry.line + 1,
-            self.source.timestamps,
-            self.source.snapshot.shortened,
+            (self.source.timestamps, self.source.snapshot.shortened),
             &entry.original.text,
         );
-        if status.is_ok() {
+        if target.is_none() && status.is_ok() {
             // Each analysis gets its own marker, even when two point to
             // different matches or parts of the same original entry.
             self.reviews.push_back(link);
@@ -417,6 +433,7 @@ impl Entry {
         &self,
         keys: &keys::Bindings,
         reference: Option<timing::Reference>,
+        target: Option<review::Target>,
         ctx: &ViewContext<Reader>,
     ) -> View {
         let content = self.content();
@@ -517,12 +534,27 @@ impl Entry {
             .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
             .column_spacing(8.0)
             .children((
-                title_tools::toolbar_button(
-                    "Explain full log entry…",
-                    "\u{e8f2}",
-                    true,
-                    ctx.callback(move |_| Edit::Review(entry.clone())),
-                ),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .children((
+                        title_tools::toolbar_button(
+                            "Explain full log entry…",
+                            "\u{e8f2}",
+                            true,
+                            ctx.callback({
+                                let entry = entry.clone();
+                                move |_| Edit::Review(entry.clone(), None)
+                            }),
+                        ),
+                        target.map_or_else(View::empty, |target| {
+                            title_tools::toolbar_button(
+                                "Attach full log entry to follow-up",
+                                "\u{e723}",
+                                true,
+                                ctx.callback(move |_| Edit::Review(entry.clone(), Some(target))),
+                            )
+                        }),
+                    )),
                 caption(self.notice.as_deref().unwrap_or(hint))
                     .grid_column(1)
                     .text_wrapping(TextWrapping::Wrap),

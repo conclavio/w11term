@@ -36,6 +36,8 @@ Choose **Explain full log entry…** in the reader to prepare an editable analys
 
 Use **Return to reviewed log entry** in the analysis heading or the toolbar Back arrow to return to that reader. It restores the original search, line, JSON view, part and in-entry match. Your later reader location stays in Back history. The reader keeps up to 16 analysis positions in memory. Closing it or resuming its live stream retires those links.
 
+After a reply, open another full entry in the same reader and choose **Attach full log entry to follow-up** (paperclip). Your question stays in place and the new evidence needs a fresh review. If you already edited or removed that record, the attachment withholds the original. Only one attachment can be staged at a time.
+
 To time a request, open its first entry and choose the clock **Measure from this entry**. The reader shows signed seconds from that point, even if you filter out the first entry. It uses the UTC offsets in leading timestamps, so an hour repeated at the end of daylight saving time still measures correctly. A dash (—) means the line has no recognized timestamp with an offset. The extra column stays out of searches and ordinary copies.
 
 Choose **Time from line** to jump to the reference and **Back** to return. Set a different reference by opening another entry and choosing its clock. Choose **Clear time reference** or resume live following to hide the column.
