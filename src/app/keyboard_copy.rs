@@ -7,6 +7,7 @@ use w11term::copy_mode::{CopyKey, CopyMode};
 pub enum Format {
     Original,
     OneLine,
+    Markdown,
 }
 
 impl Format {
@@ -14,19 +15,43 @@ impl Format {
         match self {
             Self::Original => CopyKey::Copy,
             Self::OneLine => CopyKey::CopyOneLine,
+            Self::Markdown => CopyKey::CopyMarkdown,
         }
     }
 
-    pub(super) fn write(self, selection: &str) -> anyhow::Result<()> {
-        match self {
-            Self::Original => w11term::clipboard::write(selection),
+    pub(super) fn write(self, selection: &str, sequence: u32) -> anyhow::Result<()> {
+        use std::borrow::Cow;
+        let text = match self {
+            Self::Original => Cow::Borrowed(selection),
+            Self::Markdown => Cow::Owned(selection_markdown(selection)?),
             Self::OneLine => {
                 let line = w11term::clipboard::join_lines(selection);
                 anyhow::ensure!(!line.is_empty(), "Select some non-blank text to copy.");
-                w11term::clipboard::write(&line)
+                Cow::Owned(line)
             }
-        }
+        };
+        anyhow::ensure!(
+            w11term::clipboard::try_write_if_sequence(&text, sequence)?,
+            "Clipboard changed while copying the selection. Try again."
+        );
+        Ok(())
     }
+}
+
+fn selection_markdown(selection: &str) -> anyhow::Result<String> {
+    let mut block = String::new();
+    // Selection line breaks separate rows. A final break therefore represents
+    // one more selected blank row before the closing Markdown fence.
+    if selection.ends_with('\n') {
+        command_history::markdown_block(&mut block, &format!("{selection}\n"));
+    } else {
+        command_history::markdown_block(&mut block, selection);
+    }
+    anyhow::ensure!(
+        block.len() <= w11term::clipboard::MAX_TEXT,
+        "Markdown exceeds the 1 MiB clipboard limit. Select less text."
+    );
+    Ok(block)
 }
 
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
@@ -137,7 +162,10 @@ impl ActiveCopy {
                     "v characters · Shift+V rows · r rectangle · c command output",
                 ),
                 ("Adjust", "x swap ends · Repeat a selection key to clear"),
-                ("Copy", "y or Enter copy · o one line · s save text"),
+                (
+                    "Copy",
+                    "y or Enter copy · o one line · Shift+M Markdown · s save text",
+                ),
                 ("Review", "a analyze · f follow-up · p pin · d compare"),
                 ("Close", "F1 or ? hide help · Esc exit copy mode"),
             ];
@@ -705,17 +733,19 @@ impl TerminalApp {
                         Err(reason) => mode.error = Some(reason.into()),
                     }
                 }
-                CopyKey::Copy | CopyKey::CopyOneLine => {
-                    let format = if key == CopyKey::CopyOneLine {
-                        Format::OneLine
-                    } else {
-                        Format::Original
+                CopyKey::Copy | CopyKey::CopyOneLine | CopyKey::CopyMarkdown => {
+                    let format = match key {
+                        CopyKey::CopyMarkdown => Format::Markdown,
+                        CopyKey::CopyOneLine => Format::OneLine,
+                        _ => Format::Original,
                     };
                     let Some(selection) = mode.state.selection() else {
                         continue;
                     };
                     let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
                     mode.begin_clipboard(request);
+                    // Scrollback capture is asynchronous. A newer copy takes precedence.
+                    let sequence = w11term::clipboard::sequence();
                     let (reply, rx) = tokio::sync::oneshot::channel();
                     let _ = tab.session.input.send(Command::CopyRange {
                         screen: mode.state.screen,
@@ -734,7 +764,9 @@ impl TerminalApp {
                                 .blocking_recv()
                                 .unwrap_or(Err("Pane closed before copying"))
                                 .map_err(str::to_owned)
-                                .and_then(|s| format.write(&s).map_err(|e| e.to_string()));
+                                .and_then(|s| {
+                                    format.write(&s, sequence).map_err(|e| e.to_string())
+                                });
                             Message::CopyResult(pane, request, result)
                         },
                         Message::CopyResult(
@@ -934,6 +966,46 @@ impl TerminalApp {
 mod tests {
     use super::*;
     use w11term::terminal::Snapshot;
+
+    #[test]
+    fn selection_markdown_keeps_blank_rows_indent_and_rectangular_padding() {
+        assert_eq!(Format::Markdown.key(), CopyKey::CopyMarkdown);
+        assert_eq!(
+            selection_markdown("  雪\r\n\r\n\tmiddle\r\n").unwrap(),
+            "```text\n  雪\n\n\tmiddle\n\n```\n",
+        );
+        assert_eq!(
+            selection_markdown("731\r\n42 \r\n8  ").unwrap(),
+            "```text\n731\n42 \n8  \n```\n",
+        );
+    }
+
+    #[test]
+    fn selection_markdown_contains_only_one_safe_text_block() {
+        use pulldown_cmark::{Event, Parser, Tag};
+        let text = "``````\r\n# title\r\n![img](https://example.invalid/a)\r\n\u{202e}\x1b";
+        let block = selection_markdown(text).unwrap();
+        assert!(block.starts_with("```````text\n"));
+        assert!(!block.contains(['\u{202e}', '\x1b', '\r']));
+        let mut count = 0;
+        for event in Parser::new(&block) {
+            if let Event::Start(tag) = event {
+                assert!(matches!(tag, Tag::CodeBlock(_)));
+                count += 1;
+            }
+        }
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn selection_markdown_counts_fences_toward_the_clipboard_limit() {
+        let max = w11term::clipboard::MAX_TEXT;
+        let overhead = selection_markdown("x").unwrap().len() - 1;
+        let mut text = "x".repeat(max - overhead);
+        assert_eq!(selection_markdown(&text).unwrap().len(), max);
+        text.push('x');
+        assert!(selection_markdown(&text).is_err());
+    }
 
     #[test]
     fn copy_mode_counts_are_editable_bounded_and_apply_to_one_key() {

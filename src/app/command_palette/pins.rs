@@ -166,6 +166,9 @@ impl Row {
             CommandId::CopySelection(_, keyboard_copy::Format::OneLine) => {
                 "copy_selection_one_line"
             }
+            CommandId::CopySelection(_, keyboard_copy::Format::Markdown) => {
+                KeyAction::CopySelectionMarkdown.binding().id
+            }
             CommandId::SharedFolders(_) => "shared_folders",
             CommandId::LocalForward(_) => "local_forward",
             CommandId::RestartExited(_) => "restart_exited_pane",

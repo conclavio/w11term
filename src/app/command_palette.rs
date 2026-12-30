@@ -2099,6 +2099,10 @@ impl TerminalApp {
                     row.id = CommandId::CopySelection(origin, keyboard_copy::Format::OneLine);
                     row.enabled = selection;
                 }
+                Shortcut::CopySelectionMarkdown => {
+                    row.id = CommandId::CopySelection(origin, keyboard_copy::Format::Markdown);
+                    row.enabled = selection;
+                }
                 Shortcut::PasteOneLine => {
                     row.id = CommandId::Clipboard(origin, clipboard_paste::Mode::OneLine);
                 }
@@ -5444,8 +5448,12 @@ mod tests {
     }
 
     #[test]
-    fn one_line_clipboard_menu_labels_resolve_with_and_without_chords() {
-        for action in [KeyAction::CopyOneLine, KeyAction::PasteOneLine] {
+    fn formatted_clipboard_menu_labels_resolve_with_and_without_chords() {
+        for action in [
+            KeyAction::CopyOneLine,
+            KeyAction::CopySelectionMarkdown,
+            KeyAction::PasteOneLine,
+        ] {
             let label = action.binding().label;
             for chord in ["", "F6"] {
                 let title = if chord.is_empty() {
@@ -5455,7 +5463,7 @@ mod tests {
                 };
                 let mut rows = Vec::new();
                 menu_rows(
-                    vec![command_menu_item("one-line", title, false)],
+                    vec![command_menu_item("formatted", title, false)],
                     false,
                     &mut rows,
                 );
