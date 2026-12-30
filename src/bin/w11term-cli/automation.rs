@@ -59,6 +59,7 @@ pub(super) fn parse(
                 | "find-text"
                 | "wait-for-text"
                 | "inspect"
+                | "rustmush-tui-snapshot"
                 | "ssh-health-snapshot"
                 | "ssh-health-history"
                 | "ssh-health-record"
@@ -722,6 +723,7 @@ pub(super) fn parse(
                             | "wait-for-text"
                             | "wait-command"
                             | "linux-triage"
+                            | "rustmush-tui-snapshot"
                             | "ssh-health-snapshot"
                             | "ssh-health-history"
                             | "ssh-health-record"
@@ -1252,6 +1254,15 @@ pub(super) fn parse(
         }
         "inspect" => Request::Inspect {
             pane: pane.context("--pane is required")?,
+        },
+        "rustmush-tui-snapshot" => Request::RustmushTuiSnapshot {
+            pane: pane
+                .filter(|pane| *pane > 0)
+                .context("provide a positive --pane ID")?,
+            connection_generation: connection_generation
+                .map(std::num::NonZeroU64::try_from)
+                .transpose()
+                .context("--connection-generation requires a positive integer")?,
         },
         "ssh-health-snapshot" => Request::SshHealthSnapshot {
             pane: pane
@@ -2050,6 +2061,40 @@ mod tests {
             &["--pane", "7", "--processes", "--processes"],
             &["--pane", "7", "--process-io", "--process-io"],
             &["--pane", "7", "--overwrite"],
+        ] {
+            assert!(invoke(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn parses_rustmush_tui_snapshot_requests() {
+        let invoke = |args: &[&str]| {
+            parse(
+                "rustmush-tui-snapshot",
+                args.iter().map(|arg| arg.to_string()),
+                None,
+                None,
+            )
+        };
+        assert!(matches!(
+            invoke(&["--pane", "7"]).unwrap().request,
+            Request::RustmushTuiSnapshot {
+                pane: 7,
+                connection_generation: None,
+            }
+        ));
+        assert!(matches!(
+            invoke(&["--pane", "7", "--connection-generation", "42"]).unwrap().request,
+            Request::RustmushTuiSnapshot {
+                pane: 7,
+                connection_generation: Some(generation),
+            } if generation.get() == 42
+        ));
+        for args in [
+            &[][..],
+            &["--pane", "0"],
+            &["--pane", "7", "--connection-generation", "0"],
+            &["--pane", "7", "--processes"],
         ] {
             assert!(invoke(args).is_err(), "{args:?}");
         }

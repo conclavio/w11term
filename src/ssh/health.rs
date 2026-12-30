@@ -211,6 +211,23 @@ impl Target {
         )
     }
 
+    /// Fetches a read-only RustMUSH TUI panel snapshot over a dedicated secondary SSH channel
+    /// (`exec "tui snapshot"`) without disrupting the primary terminal VT stream.
+    pub(crate) async fn collect_rustmush_tui_snapshot(&self) -> Result<serde_json::Value> {
+        const TUI_SNAPSHOT_LIMIT: usize = 512 * 1024;
+        let bytes = self
+            .read_on_connection(
+                "RustMUSH TUI snapshot",
+                "tui snapshot".to_owned(),
+                DEADLINE,
+                TUI_SNAPSHOT_LIMIT,
+                false,
+            )
+            .await?;
+        serde_json::from_slice(&bytes)
+            .context("Parsing RustMUSH TUI snapshot JSON from side-channel")
+    }
+
     fn read_blocking(
         self,
         operation: &'static str,

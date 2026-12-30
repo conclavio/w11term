@@ -665,6 +665,8 @@ While the pane has an active SSH transport, `inspect` reports `ssh_transport` wi
 
 When xterm modified-key reporting or its alternate format is enabled, `keyboard.modify_other_keys` is the active level from 0 through 3 and `keyboard.format_other_keys` is `xterm-27` or `csi-u`.
 
+`rustmush-tui-snapshot --pane ID [--connection-generation N]` opens a short-lived secondary SSH channel on the pane's authenticated connection, runs the read-only `tui snapshot` side-channel command without touching the primary terminal VT stream, and returns `{ "pane", "connection_generation", "snapshot" }` containing the server's structured TUI HUD and panel state (capped at 512 KiB). Direct pipe clients send `{"verb":"rustmush-tui-snapshot","pane":42}` (with optional `"connection_generation"`).
+
 ## Waiting for pane activity
 
 Use `wait-for-activity` on a connected SSH or local pane. A state filter matches the current report immediately or waits for the first matching change. Only `--state waiting` accepts `--request permission|question|auth`. The timeout defaults to 30 seconds and accepts 1–3600 seconds.

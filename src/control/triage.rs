@@ -922,6 +922,21 @@ impl Registry {
             .map_err(anyhow::Error::msg)
     }
 
+    pub(super) async fn rustmush_tui_snapshot(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+    ) -> Result<Value> {
+        let target = self.rustmush_tui_target(pane, generation).await?;
+        let connection_generation = target.connection_generation();
+        let snapshot = target.collect_rustmush_tui_snapshot().await?;
+        Ok(json!({
+            "pane": pane,
+            "connection_generation": connection_generation,
+            "snapshot": snapshot,
+        }))
+    }
+
     pub(super) async fn ssh_health_snapshot(
         &self,
         pane: u64,
@@ -1489,6 +1504,24 @@ impl Registry {
         tokio::time::timeout(TIMEOUT, response)
             .await
             .context("The pane did not respond to the SSH Health request")?
+            .context("The selected pane is closed")?
+            .map_err(anyhow::Error::msg)
+    }
+
+    async fn rustmush_tui_target(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+    ) -> Result<HealthTarget> {
+        ensure!(pane > 0, "provide a positive pane ID");
+        let (reply, response) = oneshot::channel();
+        self.pane(pane)?
+            .input
+            .send(Command::RustmushTuiTarget { generation, reply })
+            .context("The selected pane is closed")?;
+        tokio::time::timeout(TIMEOUT, response)
+            .await
+            .context("The pane did not respond to the RustMUSH TUI snapshot request")?
             .context("The selected pane is closed")?
             .map_err(anyhow::Error::msg)
     }

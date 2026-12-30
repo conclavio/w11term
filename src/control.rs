@@ -322,6 +322,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_file: Option<PathBuf>,
     },
+    RustmushTuiSnapshot {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<std::num::NonZeroU64>,
+    },
     SshDockerUsageSnapshot {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2414,6 +2419,10 @@ impl Registry {
                 self.ssh_health_snapshot(pane, connection_generation, scope, output_file)
                     .await
             }
+            Request::RustmushTuiSnapshot {
+                pane,
+                connection_generation,
+            } => self.rustmush_tui_snapshot(pane, connection_generation).await,
             Request::SshDockerUsageSnapshot {
                 pane,
                 connection_generation,
@@ -4003,6 +4012,7 @@ async fn serve(
                 let is_wait = matches!(
                     r,
                     Request::SshHealthSnapshot { .. }
+                        | Request::RustmushTuiSnapshot { .. }
                         | Request::SshDockerUsageSnapshot { .. }
                         | Request::SshDockerUsageRecord { .. }
                         | Request::SshCheckDockerUsageRepeat(_)
@@ -4440,6 +4450,7 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
                 ..
             } => TIMEOUT.as_secs() + 20 + 2 * health_queue,
             Request::SshProcessMemorySnapshot { .. }
+            | Request::RustmushTuiSnapshot { .. }
             | Request::SshHealthServiceRuns { .. }
             | Request::SshHealthTimers { .. }
             | Request::SshHealthTimer { .. } => TIMEOUT.as_secs() + 20 + health_queue,
