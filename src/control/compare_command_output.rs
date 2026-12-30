@@ -40,6 +40,8 @@ pub struct CommandOutputComparison {
     #[serde(default)]
     pub output_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_duration_increase_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub save_comparison: Option<PathBuf>,
 }
 
@@ -81,6 +83,7 @@ fn compare(
     after: Capture,
     options: TextComparison,
     output_only: bool,
+    max_duration_increase_ms: Option<u64>,
     save: Option<PathBuf>,
 ) -> Result<Value> {
     let right = after.output()?;
@@ -138,6 +141,9 @@ fn compare(
         "before": details,
         "after": after.summary(right),
     });
+    if let Some(maximum) = max_duration_increase_ms {
+        crate::command_timing::apply_limit(&mut report, durations, maximum);
+    }
     if let Some(path) = save {
         crate::ssh::triage::diagnostic_destination(&path, "command comparison")?;
         let current = (after.pane, after.generation, after.entry.as_ref());
@@ -188,6 +194,10 @@ impl Registry {
                 path,
                 expected_exit_code,
             } => {
+                ensure!(
+                    query.max_duration_increase_ms.is_none(),
+                    "A local text file has no command duration"
+                );
                 ensure!(
                     path.is_absolute(),
                     "The reference file path must be absolute"
@@ -257,6 +267,7 @@ impl Registry {
                     ignore_timestamps: query.ignore_timestamps,
                 },
                 query.output_only,
+                query.max_duration_increase_ms,
                 query.save_comparison,
             )
         })

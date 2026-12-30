@@ -6,6 +6,28 @@ pub fn delta_ms([before, after]: [Option<u64>; 2]) -> Option<i64> {
     (i128::from(after?) - i128::from(before?)).try_into().ok()
 }
 
+/// Add an optional timing check to a completed text and status comparison.
+/// Faster runs have zero increase, even when the reference is under 1 ms.
+pub fn apply_limit(result: &mut serde_json::Value, times: [Option<u64>; 2], maximum_ms: u64) {
+    let increase = match times {
+        [Some(before), Some(after)] => Some(after.saturating_sub(before)),
+        _ => None,
+    };
+    let outcome = match increase {
+        Some(ms) if ms <= maximum_ms => "passed",
+        Some(_) => "exceeded",
+        None => "inconclusive",
+    };
+    result["duration_check"] = serde_json::json!({
+        "maximum_increase_ms": maximum_ms,
+        "increase_ms": increase,
+        "outcome": outcome,
+    });
+    if outcome != "passed" {
+        result["matches"] = false.into();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

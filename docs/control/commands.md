@@ -178,8 +178,28 @@ the comparison, it keeps the original file text and any explicit exit
 expectation for offline checks.
 
 With `--require-match`, a completed comparison exits 0 for a match or 2 for a
-difference. Without the flag, both results exit 0. An unavailable capture,
-changed generation or other error exits 1.
+difference. Without a match requirement or a timing limit, both results exit 0.
+An unavailable capture, changed generation or other error exits 1.
+
+To catch a slower command even when the output and exit status match, set a
+maximum increase in milliseconds. For example, allow an extra 250 ms and
+save the captures so you can try a tighter limit offline.
+
+```powershell
+& $ctl --pid 12345 compare-command-output --pane 42 --id $latest.id --connection-generation $history.result.connection_generation --previous-success --max-duration-increase-ms 250 --save-comparison run.w11diff
+& $ctl check-file-comparison run.w11diff --max-duration-increase-ms 100
+```
+
+`--max-duration-increase-ms N` implies `--require-match`. The limit is inclusive.
+A faster run counts as zero increase. The pipe field is `max_duration_increase_ms`.
+The result adds `duration_check` with `maximum_increase_ms`, `increase_ms` and
+`outcome`. If both durations are available, the timing outcome is `passed` or
+`exceeded`. Exceeding the limit or failing the text or exit-code comparison
+sets `matches` to false and exits 2. With either timing missing, the check is
+`inconclusive`, `increase_ms` is null, `matches` is false and the CLI exits 1.
+`--output-only` ignores exit codes and keeps the requested timing check.
+A plain `--against-file` reference has no timing and rejects this option.
+The saved file contains the observations, so each replay can use a different limit.
 
 Add `--save-comparison PATH` to keep both full outputs as a reopenable
 `.w11diff` file, including when `--require-match` reports a difference.
