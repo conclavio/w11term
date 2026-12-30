@@ -11,6 +11,8 @@ mod compare;
 pub use compare::Pair;
 mod find_counts;
 pub use find_counts::{Action as CountAction, CountSnapshot};
+mod saved_find;
+pub use saved_find::Action as SavedFindAction;
 mod recovery;
 pub use recovery::Recovery;
 mod reconnect;
@@ -483,6 +485,7 @@ enum Mode {
     HostRoster(TabId),
     Text,
     Counts,
+    SavedFind,
     Destination {
         source: TabId,
     },
@@ -804,6 +807,7 @@ pub(super) struct Picker {
     saved_layouts: saved_layouts::State,
     text: text_search::Results,
     counts: Option<find_counts::Counts>,
+    saved_find: Option<saved_find::State>,
     window_history: window_history::Search,
     selected: usize,
     preview: Option<Preview>,
@@ -1152,6 +1156,7 @@ impl Picker {
         match self.mode {
             Mode::Commands(_) => self.commands.rows.len(),
             Mode::Text => self.text.rows.len(),
+            Mode::SavedFind => self.saved_find.as_ref().map_or(0, saved_find::State::len),
             Mode::Counts => self
                 .counts
                 .as_ref()
@@ -1171,6 +1176,7 @@ impl Picker {
             }
             Mode::Text => Self::text_page_size(app),
             Mode::Counts => find_counts::page_size(app),
+            Mode::SavedFind => saved_find::page_size(app),
             _ => self.search_layout(app).page_size,
         };
         let current_page = self.selected / page_size;
@@ -1187,6 +1193,9 @@ impl Picker {
         }
         if let Some(counts) = &self.counts {
             return counts.view(self, app, ctx);
+        }
+        if let Some(saved) = &self.saved_find {
+            return saved.view(self, app, ctx);
         }
         if self.mode == Mode::Text {
             return self.text_view(app, ctx);
@@ -3032,7 +3041,7 @@ impl TerminalApp {
                 self.reload_palette_check_sets();
             }
             (vec![], self.picker_command_rows(mode, initial_query))
-        } else if matches!(mode, Mode::Text | Mode::Counts) {
+        } else if matches!(mode, Mode::Text | Mode::Counts | Mode::SavedFind) {
             (vec![], CommandResults::default())
         } else {
             let matches = self.filtered_pane_choices(mode, initial_query, open_panes.as_ref());
@@ -3098,6 +3107,7 @@ impl TerminalApp {
             saved_layouts: saved_layouts::State::default(),
             text: text_search::Results::default(),
             counts: None,
+            saved_find: None,
             window_history: window_history::Search::new(self, mode, previous.as_ref()),
             selected,
             preview: None,
@@ -3165,7 +3175,7 @@ impl TerminalApp {
                 PickerStage::FuzzyCommands
             }
             _ if mode.supports_search_syntax() => PickerStage::SearchSyntax,
-            Mode::Commands(_) => PickerStage::Commands,
+            Mode::Commands(_) | Mode::SavedFind => PickerStage::Commands,
             Mode::Text => PickerStage::TextSearch,
             Mode::Counts => PickerStage::MatchCounts,
             Mode::Placement { .. } => PickerStage::Placement,
@@ -3247,6 +3257,7 @@ impl TerminalApp {
             || picker.query == query
             || picker.mode == Mode::Text
             || picker.mode == Mode::Counts
+            || picker.mode == Mode::SavedFind
         {
             return;
         }
@@ -3384,6 +3395,14 @@ impl TerminalApp {
             .as_ref()
             .is_none_or(|p| !p.mode.supports_action(action))
         {
+            return;
+        }
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.mode == Mode::SavedFind)
+        {
+            self.accept_saved_find(ctx);
             return;
         }
         if let Some(picker) = &self.picker
@@ -3640,6 +3659,9 @@ impl TerminalApp {
     }
 
     pub(super) fn cancel_picker(&mut self, ctx: &ComponentContext<Self>) {
+        if self.cancel_saved_find(ctx) {
+            return;
+        }
         if self.picker.is_none() {
             return;
         }

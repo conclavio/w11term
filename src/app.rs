@@ -2025,6 +2025,7 @@ pub enum Message {
     PaletteAvailable(Arc<()>, bool),
     PickerQuery(String),
     FindCounts(pane_picker::CountAction),
+    SavedFind(pane_picker::SavedFindAction),
     SavedCommandValues(Arc<()>, command_template::Action),
     ReviewSavedCommandValues(Arc<()>, String),
     OpenRunningCommands,
@@ -2855,6 +2856,7 @@ impl TerminalApp {
         let wrap_flags = width < 502.0 * scale;
         let wrap_status = width < 602.0 * scale;
         let origin = self.paste_origin();
+        let epoch = tab.find.epoch;
         let status = tab.find.status(frame.search.as_ref());
         let matches = frame
             .search
@@ -2902,6 +2904,7 @@ impl TerminalApp {
                         GridLength::Auto,
                         GridLength::Auto,
                         GridLength::Auto,
+                        GridLength::Auto,
                     ])
                     .children((
                         TextBox::new()
@@ -2937,8 +2940,17 @@ impl TerminalApp {
                             .tooltip_with(title_tools::below(
                                 "Next match · Enter\nNewest match · Ctrl+Down",
                             )),
-                        title_tools::button("Search this query in all panes")
+                        title_tools::button("Saved terminal searches")
                             .grid_column(3)
+                            .is_enabled(self.picker.is_none())
+                            .height(32.0)
+                            .on_click(context.callback(move |_| {
+                                Message::SavedFind(pane_picker::SavedFindAction::Open(origin, epoch))
+                            }))
+                            .content(FontIcon::new().glyph("\u{e734}"))
+                            .tooltip_with(title_tools::below("Save or reuse a search")),
+                        title_tools::button("Search this query in all panes")
+                            .grid_column(4)
                             .height(32.0)
                             .on_click(context.callback(move |_| {
                                 Message::PaneFind(origin, Shortcut::FindAllPanes)
@@ -2946,7 +2958,7 @@ impl TerminalApp {
                             .content(FontIcon::new().glyph("\u{e7c4}"))
                             .tooltip_with(title_tools::below(expand_hint)),
                         Button::new()
-                            .grid_column(4)
+                            .grid_column(5)
                             .style(ButtonStyle::Subtle)
                             .automation_name("Close find (Escape)")
                             .on_click(
@@ -2957,7 +2969,7 @@ impl TerminalApp {
                             .content(TextBlock::new().text("×")),
                         Grid::new()
                             .grid_row(1)
-                            .grid_column_span(5)
+                            .grid_column_span(6)
                             .rows([GridLength::Auto, GridLength::Auto, GridLength::Auto])
                             .columns([
                                 GridLength::Auto,
@@ -7153,6 +7165,7 @@ impl Component for TerminalApp {
                 )
                 | Message::PickerQuery(..)
                 | Message::FindCounts(..)
+                | Message::SavedFind(..)
                 | Message::SavedCommandValues(..)
                 | Message::ReviewSavedCommandValues(..)
                 | Message::PaletteAvailable(..)
@@ -7488,6 +7501,7 @@ impl Component for TerminalApp {
             }
             Message::PickerQuery(query) => self.filter_picker(query, context),
             Message::FindCounts(action) => self.handle_find_counts(action, context),
+            Message::SavedFind(action) => self.handle_saved_find(action, context),
             Message::SavedCommandValues(ticket, action) => {
                 self.edit_saved_command_values(&ticket, action, context)
             }

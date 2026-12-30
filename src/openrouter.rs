@@ -6,7 +6,7 @@ use serde_json::value::RawValue;
 use std::{
     collections::BTreeMap,
     fs,
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
 };
 use zeroize::Zeroizing;
@@ -18,8 +18,8 @@ mod cost;
 pub use cost::{Estimate, EstimateIssue, Usage};
 pub mod ledger;
 mod local_text;
+use crate::protected_list::{self as protected, read_small};
 pub use local_text::read_diagnostic_text;
-mod protected;
 pub mod questions;
 pub mod saved;
 mod stream;
@@ -743,25 +743,6 @@ fn read_key(path: &Path) -> Result<Option<Zeroizing<String>>> {
     let key = std::str::from_utf8(&value).context("Invalid protected OpenRouter key")?;
     validate_key(key)?;
     Ok(Some(Zeroizing::new(key.into())))
-}
-
-fn read_small(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
-    let file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    ensure!(
-        file.metadata()?.is_file(),
-        "Expected an OpenRouter settings file"
-    );
-    let mut bytes = Vec::new();
-    file.take(limit + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 <= limit,
-        "OpenRouter settings file exceeds its size limit"
-    );
-    Ok(Some(bytes))
 }
 
 fn validate_key(key: &str) -> Result<()> {
