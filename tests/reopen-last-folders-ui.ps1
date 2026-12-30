@@ -2,7 +2,10 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
-$env:W11TERM_HISTORY_CWD = Join-Path $State 'HistoryNeedle64 project'
+# Windows PowerShell can keep a short user name in the runner's TEMP path
+# while .NET expands it when resolving a child. Normalize both sides with .NET.
+$sandbox = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $State).ProviderPath).TrimEnd('\')
+$env:W11TERM_HISTORY_CWD = [IO.Path]::Combine($sandbox, 'HistoryNeedle64 project')
 $null = [IO.Directory]::CreateDirectory($env:W11TERM_HISTORY_CWD)
 [IO.File]::WriteAllText((Join-Path $env:W11TERM_HISTORY_CWD 'proof.txt'), 'expected folder')
 $verify = 'if (![IO.File]::Exists([IO.Path]::Combine($PWD.ProviderPath,"proof.txt"))) { $global:DupValue="wrong" }; '
@@ -69,8 +72,7 @@ try {
     Wait-Focus $sourceShell.id
     Press-Key 0x79 # F10 closes the mixed tab.
     Wait-Focus $neighbor
-    $missing = Join-Path $State 'moved'
-    $sandbox = (Resolve-Path -LiteralPath $State).ProviderPath
+    $missing = [IO.Path]::Combine($sandbox, 'moved')
     foreach ($folder in @($env:W11TERM_HISTORY_CWD, $missing)) {
         if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($folder)) -ne $sandbox) {
             throw 'Unexpected folder outside the temporary fixture'
