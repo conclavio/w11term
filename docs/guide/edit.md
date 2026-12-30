@@ -3,6 +3,7 @@
 [All guides](../README.md) · [CLI reference](../../CONTROL.md) · [w11term](../../README.md)
 
 - [Read text and Markdown](#read-text-and-markdown)
+- [Inspect file bytes](#inspect-file-bytes)
 - [Preview images](#preview-images)
 - [Edit a remote text file](#edit-a-remote-text-file)
 - [Open in VS Code](#open-in-vs-code)
@@ -44,6 +45,12 @@ In **Preview**, use **Jump to heading** to move to a section or return to **Top 
 After choosing a heading, select the **Line** link beside it to see the original Markdown at that line. This sets **Find in preview** to the heading’s line number so you can copy the location, pin it or open it in VS Code.
 
 When you have a search match or source line selected, **Preview** scrolls to the corresponding block and marks it with a blue bar. A line inside a list, table or fenced code block selects the whole block. **Source** returns to your selection, including any column number. Choose **Show full file** to read from the beginning.
+
+## Inspect file bytes
+
+Select a regular file in Files or Find files and choose **Preview bytes…**. The read-only viewer reads up to 256 bytes at a time on the current SSH connection. It works with binary files and text in any encoding. Each row shows the hexadecimal offset, eight bytes in hex, and printable ASCII. Dots stand in for other bytes.
+
+Use the arrows to page through the file. Enter a zero-based decimal or hexadecimal offset such as `509` or `0x1FD` and press **Enter** to put that exact byte first. **Last byte page** starts at the final 256-byte boundary. **Refresh byte page** rereads the current offset. Each request opens the file again, so a changing file can give different results between pages. If a read fails, the previous page stays visible.
 
 ## Preview images
 

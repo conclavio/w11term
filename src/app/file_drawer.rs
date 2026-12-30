@@ -254,6 +254,7 @@ pub enum FileAction {
     CopyMarkedArguments(u64, u64, u64, u64),
     Preview(u64, u64, FileTarget, PreviewKind),
     RefreshTail(u64, u64, u64),
+    BytePreview(u64, u64, u64, preview::ByteAction),
     SetTailFollow(u64, u64, u64, bool),
     SetTailLocalTimestamps(u64, u64, u64, bool),
     PollTail(u64, u64, u64),
@@ -1606,7 +1607,10 @@ impl FileDrawer {
         if let Some(serial) = self.log_preview_serial() {
             return Some(SearchField::FileLog(pane, self.generation, serial));
         }
-        if let Some(serial) = self.text_preview_serial() {
+        if let Some(serial) = self
+            .text_preview_serial()
+            .or_else(|| self.byte_preview_serial())
+        {
             return Some(SearchField::FilePreview(pane, self.generation, serial));
         }
         self.search_serial()
@@ -4365,6 +4369,7 @@ impl TerminalApp {
             | CopyMarkedArguments(id, ..)
             | Preview(id, ..)
             | RefreshTail(id, ..)
+            | BytePreview(id, ..)
             | SetTailFollow(id, ..)
             | SetTailLocalTimestamps(id, ..)
             | PollTail(id, ..)
@@ -4623,6 +4628,7 @@ impl TerminalApp {
                     | OptionsExpanded(..)
                     | Log(..)
                     | SetTailLocalTimestamps(..)
+                    | BytePreview(..)
                     | Markdown(..)
                     | ShowTransfer(..)
             );
@@ -5131,6 +5137,25 @@ impl TerminalApp {
                 }
                 ShowFullPreview(_, _, serial, full) => files.show_full_preview(serial, full),
                 FindInPreview(_, _, serial, query) => files.find_in_preview(serial, query),
+                action @ (BytePreview(_, generation, serial, _)
+                | MovePreviewMatch(_, generation, serial, _))
+                    if files.byte_preview_serial() == Some(serial) =>
+                {
+                    let request = match action {
+                        BytePreview(_, _, _, request) => request,
+                        // Enter from the preview's offset field.
+                        _ => preview::ByteAction::Go,
+                    };
+                    if may_open_dialog
+                        && generation == files.generation
+                        && let Some(operation) = files.byte_action(serial, request)
+                        && let Err(error) =
+                            files.job(pane, session, operation, Step::Preview(serial), context)
+                    {
+                        files.finish_preview(serial, Err(format!("{error:#}")));
+                    }
+                }
+                BytePreview(..) => {}
                 MovePreviewMatch(_, _, serial, forward) => {
                     files.move_preview_match(serial, forward)
                 }

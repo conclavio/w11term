@@ -8,6 +8,8 @@ use w11term::sftp::{FileTail, FileTextMatch, PermissionReview};
 
 const TAIL_POLL_MS: u32 = 1000;
 
+mod bytes;
+pub use bytes::Action as ByteAction;
 mod change_source;
 mod controls;
 mod local_find;
@@ -17,6 +19,7 @@ use local_find::PreviewFind;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewKind {
     Text(Option<SourcePosition>),
+    Bytes,
     Image,
     Tail,
     Log(LogStart),
@@ -129,6 +132,7 @@ enum Contents {
     Loading,
     Ready(String),
     Image(ImagePreview),
+    Bytes(bytes::Viewer),
     Tail(FileTail),
     Error(String),
 }
@@ -717,6 +721,7 @@ impl EntryPreview {
                     Contents::Loading => TextBlock::new()
                         .text(match self.kind {
                             PreviewKind::Text(_) => "Loading preview…",
+                            PreviewKind::Bytes => "Reading file bytes…",
                             PreviewKind::Image => "Loading image preview…",
                             PreviewKind::Tail => "Reading the end of the file…",
                             PreviewKind::Log(_) => {
@@ -734,6 +739,7 @@ impl EntryPreview {
                             PreviewKind::Image => {
                                 ("sftp-image-error", "Could not preview this image.")
                             }
+                            PreviewKind::Bytes => ("sftp-bytes-error", "Could not read file bytes."),
                             PreviewKind::Log(_) => {
                                 unreachable!("log documents have their own dialog")
                             }
@@ -803,6 +809,7 @@ impl EntryPreview {
                         match_view.unwrap_or_else(|| self.full_text_view(text))
                     }
                     Contents::Image(image) => image.view(self.target.name()),
+                    Contents::Bytes(viewer) => viewer.view(pane, generation, self.serial, context),
                     Contents::Tail(tail) => {
                         let timestamps = self
                             .tail
@@ -1123,7 +1130,7 @@ impl EntryPreview {
                 ContentDialog::new()
                     .title(self.target.name())
                     .close_button_text(match self.kind {
-                        PreviewKind::Text(_) | PreviewKind::Image => "Close preview",
+                        PreviewKind::Text(_) | PreviewKind::Image | PreviewKind::Bytes => "Close preview",
                         PreviewKind::Tail => "Close tail",
                         PreviewKind::Log(_) => unreachable!("log documents have their own dialog"),
                         PreviewKind::Properties => "Close properties",
@@ -1203,6 +1210,7 @@ impl EntryPreview {
         let (name, id) = match self.kind {
             PreviewKind::Text(_) | PreviewKind::Image => ("File contents", "sftp-preview-text"),
             PreviewKind::Tail => ("File tail", "sftp-file-tail"),
+            PreviewKind::Bytes => unreachable!("byte pages have their own renderer"),
             PreviewKind::Log(_) => unreachable!("log documents have their own renderer"),
             PreviewKind::Properties => ("File properties", "sftp-properties-text"),
             PreviewKind::Checksum(_) => ("SHA-256 digest", "sftp-checksum-text"),
@@ -1350,11 +1358,15 @@ impl FileDrawer {
                 log = Some(document);
                 operation
             }
-            PreviewKind::Text(_) | PreviewKind::Image | PreviewKind::Tail => {
+            PreviewKind::Text(_) | PreviewKind::Image | PreviewKind::Tail | PreviewKind::Bytes => {
                 ensure!(target.is_regular_file(), "Select a regular file to preview");
                 match kind {
                     PreviewKind::Image => Operation::PreviewImage { path },
                     PreviewKind::Tail => Operation::PreviewTail { path },
+                    PreviewKind::Bytes => Operation::PreviewBytes {
+                        path,
+                        offset: Some(0),
+                    },
                     _ => Operation::PreviewText { path },
                 }
             }
@@ -1638,6 +1650,7 @@ impl FileDrawer {
         let content = reply.and_then(|value| match preview.kind {
             PreviewKind::Text(_) => Self::preview_text(value).map(Contents::Ready),
             PreviewKind::Image => ImagePreview::from_reply(&value).map(Contents::Image),
+            PreviewKind::Bytes => bytes::Viewer::read(value).map(Contents::Bytes),
             PreviewKind::Log(_) => unreachable!("log snapshots use update_log"),
             PreviewKind::Tail => serde_json::from_value(value)
                 .map(Contents::Tail)
@@ -1670,6 +1683,15 @@ impl FileDrawer {
                 .and_then(|sha256| normalize_sha256(sha256).map_err(|error| error.to_string()))
                 .map(Contents::Ready),
         });
+        if let Contents::Bytes(viewer) = &mut preview.content {
+            viewer.loading = false;
+            preview.status = content
+                .map(|next| preview.content = next)
+                .err()
+                .map(|error| format!("Still showing the previous bytes. {error}"));
+            preview.view.take();
+            return;
+        }
         if let Some(tail) = &mut preview.tail {
             let read = tail.read.take();
             let previous_status = preview.status.take();
@@ -3944,6 +3966,50 @@ mod tests {
         });
         files.observe_connection(files.generation + 1);
         assert!(files.reference_id().is_none());
+    }
+
+    #[test]
+    fn byte_preview_rejects_stale_requests_and_retains_last_successful_read() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (serial, operation) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Bytes)
+            .unwrap();
+        assert!(matches!(
+            operation,
+            Operation::PreviewBytes {
+                offset: Some(0),
+                ..
+            }
+        ));
+        files.finish_preview(
+            serial,
+            Ok(json!({"offset":0,"file_size":512,"bytes":vec![0;256]})),
+        );
+        assert_eq!(files.byte_preview_serial(), Some(serial));
+        assert!(files.byte_action(serial + 1, ByteAction::Next).is_none());
+        assert!(matches!(
+            files.byte_action(serial, ByteAction::Next),
+            Some(Operation::PreviewBytes {
+                offset: Some(256),
+                ..
+            })
+        ));
+        assert!(files.byte_action(serial, ByteAction::First).is_none());
+        files.finish_preview(serial, Err("File changed".into()));
+        let preview = files.preview.as_ref().unwrap();
+        assert!(preview.status.as_ref().unwrap().contains("File changed"));
+        assert!(matches!(preview.content, Contents::Bytes(_)));
+        assert!(!preview.editable() && preview.analysis_text().is_none());
+        assert!(matches!(
+            files.byte_action(serial, ByteAction::Refresh),
+            Some(Operation::PreviewBytes {
+                offset: Some(0),
+                ..
+            })
+        ));
+        files.close_preview(serial);
+        files.finish_preview(serial, Ok(json!({"offset":0,"file_size":0,"bytes":[]})));
+        assert!(files.preview.is_none());
     }
 
     #[test]
