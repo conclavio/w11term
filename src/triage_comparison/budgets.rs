@@ -13,6 +13,7 @@ use std::{
 
 pub use crate::ssh::triage::Metric as BudgetMetric;
 
+#[derive(Clone, PartialEq, Eq)]
 pub struct Budget {
     pub metric: BudgetMetric,
     pub maximum_hundredths: u64,
@@ -82,6 +83,70 @@ pub(crate) struct Limit<'a> {
 enum Direction {
     Increase,
     Drop,
+}
+
+impl Direction {
+    fn for_metric(metric: BudgetMetric) -> Self {
+        match metric {
+            BudgetMetric::AvailableMemory => Self::Drop,
+            _ => Self::Increase,
+        }
+    }
+}
+
+fn limit_label(
+    metric: BudgetMetric,
+    device: Option<&str>,
+    cpu: Option<u32>,
+    interface: Option<&str>,
+    process: Option<&ProcessTarget>,
+) -> String {
+    let direction = match Direction::for_metric(metric) {
+        Direction::Increase => "increase",
+        Direction::Drop => "drop",
+    };
+    let label = format!("{} {direction}", metric.label());
+    if let Some(device) = device {
+        format!("{label} · {device}")
+    } else if let Some(cpu) = cpu {
+        format!("{label} · CPU {cpu}")
+    } else if let Some(interface) = interface {
+        format!("{label} · {interface}")
+    } else if let Some(process) = process {
+        format!("{label} · {} (UID {})", process.command, process.uid)
+    } else {
+        label
+    }
+}
+
+fn limit_unit(unit: Unit) -> &'static str {
+    match unit {
+        Unit::LoadAverage => "load",
+        Unit::Percent => "pp",
+        Unit::Tasks => "tasks",
+        Unit::Mebibytes => "MiB",
+        Unit::KibibytesPerSecond => "KiB/s",
+        Unit::OperationsPerSecond => "IOPS",
+        Unit::Queue => "requests",
+        Unit::Milliseconds => "ms",
+        Unit::EventsPerSecond => "events/s",
+    }
+}
+
+impl Budget {
+    pub fn label(&self) -> String {
+        limit_label(
+            self.metric,
+            self.device.as_deref(),
+            self.cpu,
+            self.interface.as_deref(),
+            self.process.as_ref(),
+        )
+    }
+
+    pub fn unit_label(&self) -> &'static str {
+        limit_unit(self.metric.unit())
+    }
 }
 
 #[derive(Serialize)]
@@ -311,36 +376,17 @@ impl<'a> Limit<'a> {
     }
 
     pub(crate) fn evidence_label(&self) -> String {
-        let direction = match self.direction {
-            Direction::Increase => "increase",
-            Direction::Drop => "drop",
-        };
-        let label = format!("{} {direction}", self.metric.label());
-        if let Some(device) = self.device {
-            format!("{label} · {device}")
-        } else if let Some(cpu) = self.cpu {
-            format!("{label} · CPU {cpu}")
-        } else if let Some(interface) = self.interface {
-            format!("{label} · {interface}")
-        } else if let Some(process) = self.process {
-            format!("{label} · {} (UID {})", process.command, process.uid)
-        } else {
-            label
-        }
+        limit_label(
+            self.metric,
+            self.device,
+            self.cpu,
+            self.interface,
+            self.process,
+        )
     }
 
     pub(crate) fn unit_label(&self) -> &'static str {
-        match self.unit {
-            Unit::LoadAverage => "load",
-            Unit::Percent => "pp",
-            Unit::Tasks => "tasks",
-            Unit::Mebibytes => "MiB",
-            Unit::KibibytesPerSecond => "KiB/s",
-            Unit::OperationsPerSecond => "IOPS",
-            Unit::Queue => "requests",
-            Unit::Milliseconds => "ms",
-            Unit::EventsPerSecond => "events/s",
-        }
+        limit_unit(self.unit)
     }
 
     pub(crate) fn coverage_reason(&self) -> Option<&'static str> {
@@ -428,10 +474,7 @@ impl<'a> Limit<'a> {
         } else {
             None
         };
-        let direction = match metric {
-            BudgetMetric::AvailableMemory => Direction::Drop,
-            _ => Direction::Increase,
-        };
+        let direction = Direction::for_metric(metric);
         let qualified = qualify(
             reports,
             probe,
@@ -611,6 +654,68 @@ mod tests {
     }
 
     #[test]
+    fn summary_limits_use_the_recorded_subject_when_the_metric_requires_one() {
+        let model = Comparison::new([report(false), report(true)], [None, None]);
+        let overview = model.with_scope(Scope::Overview);
+        let index = |view: &Comparison, metric| {
+            view.changes()
+                .iter()
+                .position(|change| view.observation_metric(change, 1) == Some(metric))
+                .unwrap()
+        };
+        let cpu = overview
+            .budget_for_row(index(&overview, BudgetMetric::LogicalCpuBusy))
+            .unwrap();
+        assert_eq!(cpu.cpu, Some(2));
+        assert!(cpu.label().ends_with("CPU 2"));
+        let interface = model
+            .budget_for_row(index(&model, BudgetMetric::InterfaceTraffic))
+            .unwrap();
+        assert_eq!(interface.interface.as_deref(), Some("eth0"));
+        let disk = overview
+            .budget_for_row(index(&overview, BudgetMetric::IoLatency))
+            .unwrap();
+        assert!(disk.device.is_none());
+        let named = Budget::from_flag("--max-io-latency-increase-ms", "sdb=0").unwrap();
+        assert!(!disk.same_target(&named));
+        assert!(overview.budget_for_row(usize::MAX).is_none());
+        let check = overview
+            .changes()
+            .iter()
+            .position(|c| matches!(c.kind, Kind::Check))
+            .unwrap();
+        assert!(overview.budget_for_row(check).is_none());
+
+        let mut before = Arc::into_inner(report(false)).unwrap();
+        let samples = &mut before.collection.samples;
+        samples[2].stdout.text = "r b us sy id\n0 0 2 3 95\n1 0 5 5 90\n".into();
+        samples[3].stdout.text = "00:00:00 CPU %idle %iowait %steal\n00:00:01 001 90 0 0\n".into();
+        samples[7].stdout.text = "00:00:00 IFACE rxkB/s txkB/s\n00:00:01 bad=name 30 5\n".into();
+        let before = Arc::new(before.validate_loaded().unwrap());
+        let changed = Comparison::new([before, report(true)], [None, None]);
+        for metric in [
+            BudgetMetric::DeviceBusy,
+            BudgetMetric::LogicalCpuBusy,
+            BudgetMetric::InterfaceTraffic,
+        ] {
+            assert!(changed.budget_for_row(index(&changed, metric)).is_none());
+        }
+        let reversed = changed.swapped();
+        assert!(
+            reversed
+                .budget_for_row(index(&reversed, BudgetMetric::RunnableTasks))
+                .is_none()
+        );
+        let interfaces = changed.with_scope(Scope::Interfaces);
+        for (i, change) in interfaces.changes().iter().enumerate() {
+            let Kind::Named(item) = &change.kind else {
+                panic!("Expected interface rows")
+            };
+            assert_eq!(interfaces.budget_for_row(i).is_some(), item.name == "eth0");
+        }
+    }
+
+    #[test]
     fn verdicts_link_exact_peaks_for_this_pair_even_when_hidden_from_summary() {
         let model = Comparison::new([report(false), report(true)], [None, None]);
         let settings = [
@@ -656,6 +761,12 @@ mod tests {
             let view = model.with_scope(scope);
             let change = &view.changes()[index];
             assert!(view.observation_metric(change, 1) == Some(settings[i].metric));
+            let draft = view.budget_for_row(index).unwrap();
+            assert_eq!(draft.maximum_hundredths, 0);
+            assert_eq!(draft.label(), rows[i].label);
+            assert_eq!(draft.unit_label(), rows[i].unit);
+            assert!(draft.same_target(&settings[i]));
+            assert!(draft.with_maximum(&settings[i].maximum_text()).unwrap() == settings[i]);
             assert_eq!(
                 [0, 1].map(|side| view.observation_line(change, side).map(|r| r.0)),
                 lines

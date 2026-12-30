@@ -4,32 +4,35 @@ use std::io::Write;
 use w11term::ssh::health::saved::Outcome as VerdictOutcome;
 use w11term::triage_comparison::{Budget, VerdictRow};
 
+mod editor;
+pub(super) use editor::Editor;
+
 const PAGE: usize = 4;
 
 pub struct Verdict {
-    settings: PathBuf,
+    limits: Vec<Budget>,
     outcome: VerdictOutcome,
     rows: Vec<VerdictRow>,
     json: Vec<u8>,
 }
 
 impl Verdict {
-    fn evaluate(model: &TriageComparison, settings: PathBuf) -> anyhow::Result<Self> {
-        let budgets = Budget::load_settings(&settings)?;
+    fn evaluate(model: &TriageComparison, budgets: Vec<Budget>) -> anyhow::Result<Self> {
         let report = model.check(&budgets);
         let mut json = Vec::new();
         report.write(&mut json)?;
         Ok(Self {
-            settings,
             outcome: report.outcome,
             rows: model.verdict_rows(&report),
             json,
+            limits: budgets,
         })
     }
 }
 
 pub(super) struct Review {
     verdict: Arc<Verdict>,
+    settings: Option<PathBuf>,
     start: usize,
     original: Option<Position>,
 }
@@ -47,12 +50,26 @@ struct Position {
 }
 
 impl Comparison {
-    pub(in crate::app::triage) fn set_budgets(&mut self, verdict: Arc<Verdict>) {
+    pub(in crate::app::triage) fn set_budgets(
+        &mut self,
+        verdict: Arc<Verdict>,
+        settings: Option<PathBuf>,
+    ) {
+        let index = self.editor.take().map_or(0, |edit| edit.index);
         self.budgets = Some(Review {
+            start: index.min(verdict.rows.len().saturating_sub(1)) / PAGE * PAGE,
             verdict,
-            start: 0,
+            settings,
             original: None,
         });
+    }
+
+    pub(in crate::app::triage) fn settings_saved(&mut self, result: &Arc<Verdict>, path: PathBuf) {
+        if let Some(review) = &mut self.budgets
+            && Arc::ptr_eq(&review.verdict, result)
+        {
+            review.settings = Some(path);
+        }
     }
 
     pub(in crate::app::triage) fn inspecting_budget(&self) -> bool {
@@ -79,9 +96,20 @@ impl Comparison {
 pub enum Request {
     Check(Arc<TriageComparison>),
     Save(Arc<Verdict>),
+    SaveSettings(Arc<Verdict>),
+    Edit(Arc<[usize]>, usize),
+    Type(Arc<()>, String),
+    Apply(Arc<()>),
     Show(Arc<Verdict>, usize),
     Inspect(Arc<Verdict>, usize),
     Dismiss(Arc<Verdict>),
+}
+
+enum Task {
+    Check,
+    Apply(Vec<Budget>),
+    SaveVerdict(Arc<Verdict>, Option<PathBuf>),
+    SaveSettings(Arc<Verdict>, Option<PathBuf>),
 }
 
 fn send(request: Request) -> Message {
@@ -102,11 +130,29 @@ impl Panel {
         let Some(view) = &mut self.comparison else {
             return;
         };
-        if let Request::Check(model) = request {
-            if Arc::ptr_eq(&model, &view.model) {
-                self.run_budget_picker(owner, model, None, ctx);
+        if let Some(edit) = &mut view.editor {
+            match request {
+                Request::Type(token, text) if Arc::ptr_eq(&token, &edit.token) => edit.text = text,
+                Request::Apply(token) if Arc::ptr_eq(&token, &edit.token) => {
+                    if let Ok(limits) = edit.updated() {
+                        let model = view.model.clone();
+                        self.run_budget_task(owner, model, Task::Apply(limits), ctx);
+                    }
+                }
+                _ => {}
             }
             return;
+        }
+        match request {
+            Request::Check(model) if Arc::ptr_eq(&model, &view.model) => {
+                self.run_budget_task(owner, model, Task::Check, ctx);
+                return;
+            }
+            Request::Edit(page, index) => {
+                view.start_edit(&page, index);
+                return;
+            }
+            _ => {}
         }
         let Some(review) = &mut view.budgets else {
             return;
@@ -117,7 +163,13 @@ impl Panel {
         match request {
             Request::Save(result) if Arc::ptr_eq(&result, &review.verdict) => {
                 let model = view.model.clone();
-                self.run_budget_picker(owner, model, Some(result), ctx);
+                let task = Task::SaveVerdict(result, review.settings.clone());
+                self.run_budget_task(owner, model, task, ctx);
+            }
+            Request::SaveSettings(result) if Arc::ptr_eq(&result, &review.verdict) => {
+                let model = view.model.clone();
+                let task = Task::SaveSettings(result, review.settings.clone());
+                self.run_budget_task(owner, model, task, ctx);
             }
             Request::Show(result, start)
                 if Arc::ptr_eq(&result, &review.verdict)
@@ -152,17 +204,17 @@ impl Panel {
         }
     }
 
-    fn run_budget_picker(
+    fn run_budget_task(
         &mut self,
         owner: usize,
         model: Arc<TriageComparison>,
-        save: Option<Arc<Verdict>>,
+        task: Task,
         ctx: &ComponentContext<TerminalApp>,
     ) {
-        let ticket = self.begin(if save.is_some() {
-            "Saving budget verdict…"
-        } else {
-            "Checking comparison budgets…"
+        let ticket = self.begin(match task {
+            Task::SaveVerdict(..) => "Saving budget verdict…",
+            Task::SaveSettings(..) => "Saving budget settings…",
+            _ => "Checking comparison budgets…",
         });
         let rejected = message(Action::Finished(
             ticket.clone(),
@@ -171,28 +223,51 @@ impl Panel {
         ctx.spawn_background_with_rejection(
             move |scope| {
                 let result = (|| -> anyhow::Result<_> {
-                    let purpose = match &save {
-                        Some(verdict) => {
-                            file_picker::Purpose::SaveTriageBudget(verdict.settings.clone())
+                    let after = || model.after_path().map(PathBuf::from);
+                    let pick = |purpose| -> anyhow::Result<_> {
+                        Ok(file_picker::pick(owner, purpose)?.filter(|_| !scope.is_cancelled()))
+                    };
+                    let (limits, settings) = match task {
+                        Task::Apply(limits) => (limits, None),
+                        Task::Check => {
+                            let Some(file) =
+                                pick(file_picker::Purpose::CheckTriageBudget(after()))?
+                            else {
+                                return Ok(None);
+                            };
+                            (Budget::load_settings(&file.path)?, Some(file.path))
                         }
-                        None => file_picker::Purpose::CheckTriageBudget(
-                            model.after_path().map(PathBuf::from),
-                        ),
+                        Task::SaveVerdict(result, path) => {
+                            let Some(file) =
+                                pick(file_picker::Purpose::SaveTriageBudget(path.or_else(after)))?
+                            else {
+                                return Ok(None);
+                            };
+                            w11term::transcript::save_with(&file.path, false, |output| {
+                                output.write_all(&result.json)
+                            })?;
+                            return Ok(Some(Outcome::SavedBudgetVerdict));
+                        }
+                        Task::SaveSettings(result, path) => {
+                            let json = Budget::settings_json(&result.limits)?;
+                            let Some(file) = pick(file_picker::Purpose::SaveTriageBudgetSettings(
+                                path.or_else(after),
+                            ))?
+                            else {
+                                return Ok(None);
+                            };
+                            w11term::transcript::save_with(&file.path, false, |output| {
+                                output.write_all(json.as_bytes())
+                            })?;
+                            return Ok(Some(Outcome::SavedBudgetSettings(result, file.path)));
+                        }
                     };
-                    let Some(file) = file_picker::pick(owner, purpose)? else {
-                        return Ok(None);
-                    };
-                    if scope.is_cancelled() {
-                        return Ok(None);
-                    }
-                    if let Some(verdict) = save {
-                        w11term::transcript::save_with(&file.path, false, |output| {
-                            output.write_all(&verdict.json)
-                        })?;
-                        return Ok(Some(Outcome::SavedBudgetVerdict));
-                    }
-                    let verdict = Verdict::evaluate(&model, file.path)?;
-                    Ok(Some(Outcome::CheckedBudgets(model, Arc::new(verdict))))
+                    let verdict = Verdict::evaluate(&model, limits)?;
+                    Ok(Some(Outcome::CheckedBudgets(
+                        model,
+                        Arc::new(verdict),
+                        settings,
+                    )))
                 })()
                 .map_err(|error| format!("{error:#}"));
                 message(Action::Finished(ticket, result))
@@ -231,6 +306,7 @@ impl Review {
                             .grid_column(1)
                             .orientation(Orientation::Horizontal)
                             .children((
+                                tool("Save budget settings…", "\u{e792}", Request::SaveSettings),
                                 tool("Save budget verdict…", "\u{e74e}", Request::Save),
                                 tool("Dismiss budget results", "\u{e711}", Request::Dismiss),
                             )),
@@ -238,7 +314,10 @@ impl Review {
             ),
             detail(
                 "budget-source",
-                display_output(&format!("Budget settings · {}", verdict.settings.display())),
+                self.settings.as_ref().map_or_else(
+                    || "Unsaved budget settings · Save settings to reuse these limits".into(),
+                    |path| display_output(&format!("Budget settings · {}", path.display())),
+                ),
             ),
         ];
         let end = (self.start + PAGE).min(verdict.rows.len());

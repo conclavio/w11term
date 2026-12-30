@@ -1,4 +1,4 @@
-use super::{Budget, BudgetMetric, ProcessTarget};
+use super::{Budget, BudgetMetric, Comparison, Kind, ProcessTarget, Scope};
 use crate::ssh::triage::capture_settings;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -117,7 +117,93 @@ struct SavedLimit {
     maximum: String,
 }
 
+impl Comparison {
+    /// Create a zero-threshold limit from an unfiltered comparison row.
+    /// Named views follow their resource. The overview keeps aggregate
+    /// limits unless the metric requires a particular CPU or interface.
+    pub fn budget_for_row(&self, index: usize) -> Option<Budget> {
+        let change = self.changes().get(index)?;
+        let metric = self
+            .observation_metric(change, 0)
+            .or_else(|| self.observation_metric(change, 1))?;
+        let mut budget = Budget {
+            metric,
+            maximum_hundredths: 0,
+            device: None,
+            cpu: None,
+            interface: None,
+            process: None,
+        };
+        match &change.kind {
+            Kind::Check => return None,
+            Kind::Process(row) => {
+                budget.process = Some(ProcessTarget {
+                    uid: row.uid,
+                    command: row.command.clone(),
+                });
+            }
+            Kind::Named(row) => match self.scope() {
+                Scope::Cpus => budget.cpu = Some(numeric_id(&row.name)?),
+                Scope::Interfaces => budget.interface = Some(row.name.clone()),
+                Scope::Disks => budget.device = Some(row.name.clone()),
+                _ => return None,
+            },
+            Kind::Finding(indices) => {
+                let mut findings = indices
+                    .iter()
+                    .zip(self.reports())
+                    .filter_map(|(index, report)| index.map(|i| &report.findings[i]));
+                let subject = findings.next()?.measurement(metric)?.subject.as_deref();
+                // A pair of peaks on different resources has no single target.
+                if let Some(peer) = findings.next()
+                    && peer.measurement(metric)?.subject.as_deref() != subject
+                {
+                    return None;
+                }
+                if needs_cpu(metric) {
+                    budget.cpu = Some(numeric_id(subject?)?);
+                } else if needs_interface(metric) {
+                    budget.interface = Some(subject?.to_owned());
+                }
+            }
+        }
+        // Imported reports can contain unknown measurements or names that
+        // cannot be represented by a saved limit.
+        Budget::validate_limits(std::slice::from_ref(&budget)).ok()?;
+        Some(budget)
+    }
+}
+
 impl Budget {
+    pub fn same_target(&self, other: &Self) -> bool {
+        self.metric == other.metric
+            && self.device == other.device
+            && self.cpu == other.cpu
+            && self.interface == other.interface
+            && self.process == other.process
+    }
+
+    pub fn maximum_text(&self) -> String {
+        format!(
+            "{}.{:02}",
+            self.maximum_hundredths / 100,
+            self.maximum_hundredths % 100
+        )
+    }
+
+    pub fn with_maximum(&self, text: &str) -> Result<Self> {
+        let (_, percentage) = limit_spec(self.metric)?;
+        let updated = Self {
+            maximum_hundredths: parse_limit(text, "Maximum", percentage)?,
+            ..self.clone()
+        };
+        ensure!(
+            Self::validate_limits(std::slice::from_ref(&updated)).is_ok(),
+            "Choose a valid target for this measurement"
+        );
+        Ok(updated)
+    }
+
     pub fn from_flag(flag: &str, value: &str) -> Result<Self> {
         let (_, metric, percentage) = LIMITS
             .into_iter()
@@ -194,11 +280,7 @@ impl Budget {
                     cpu: budget.cpu,
                     interface: budget.interface.clone(),
                     process: budget.process.clone(),
-                    maximum: format!(
-                        "{}.{:02}",
-                        budget.maximum_hundredths / 100,
-                        budget.maximum_hundredths % 100
-                    ),
+                    maximum: budget.maximum_text(),
                 })
                 .collect(),
         })?;
@@ -366,5 +448,52 @@ fn parse_hundredths(text: &str) -> Option<u64> {
             amount.checked_add(fraction.parse::<u64>().ok()? * places)
         }
         Some(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edited_maxima_use_cli_precision_and_range_without_changing_the_target() {
+        let flag = "--max-logical-cpu-busy-increase-pp";
+        let cpu = Budget::from_flag(flag, "3=0").unwrap();
+        assert_eq!(cpu.maximum_text(), "0.00");
+        for (text, expected) in [("0.01", "0.01"), ("4.5", "4.50"), ("100", "100.00")] {
+            let edited = cpu.with_maximum(text).unwrap();
+            assert_eq!(edited.maximum_text(), expected);
+            assert!(edited == Budget::from_flag(flag, &format!("3={text}")).unwrap());
+            assert!(cpu.same_target(&edited));
+        }
+        assert!(!cpu.same_target(&Budget::from_flag(flag, "4=0").unwrap()));
+        for text in [
+            "", "-1", ".5", "1.", "0.001", "1e2", " 1", "1,5", "100.01", "0=3",
+        ] {
+            let Err(error) = cpu.with_maximum(text) else {
+                panic!("Accepted invalid maximum {text}");
+            };
+            let error = error.to_string();
+            assert!(
+                error.contains("0 to 100") && !error.contains("--"),
+                "{error}"
+            );
+            assert!(Budget::from_flag(flag, &format!("3={text}")).is_err());
+        }
+        let process = Budget::from_flag("--max-process-cpu-increase-pp", "7:job=a=0").unwrap();
+        let peak = process.with_maximum("150.05").unwrap();
+        assert_eq!(peak.maximum_text(), "150.05");
+        assert_eq!(peak.process.as_ref().unwrap().command, "job=a");
+        assert_eq!(
+            process
+                .with_maximum("90071992547409.91")
+                .unwrap()
+                .maximum_text(),
+            "90071992547409.91"
+        );
+        assert!(process.with_maximum("90071992547409.92").is_err());
+        assert!(process.with_maximum("18446744073709551616").is_err());
+        let invalid = Budget::from_flag("--max-io-latency-increase-ms", "bad name=1").unwrap();
+        assert!(invalid.with_maximum("1").is_err());
     }
 }

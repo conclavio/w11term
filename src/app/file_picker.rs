@@ -228,7 +228,8 @@ pub(super) enum Purpose {
     CompareTriageReport(PathBuf),
     CompareTriageBatch(PathBuf),
     CheckTriageBudget(Option<PathBuf>),
-    SaveTriageBudget(PathBuf),
+    SaveTriageBudget(Option<PathBuf>),
+    SaveTriageBudgetSettings(Option<PathBuf>),
     SaveTriageBatchBudget(PathBuf),
     SaveTriageReport(PathBuf),
     SaveCpuProfile(PathBuf),
@@ -617,6 +618,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             Purpose::CompareTriageBatch(_) => Some("W11TERM_TRIAGE_BATCH_PICKER_SMOKE_DIR"),
             Purpose::CheckTriageBudget(_)
             | Purpose::SaveTriageBudget(_)
+            | Purpose::SaveTriageBudgetSettings(_)
             | Purpose::SaveTriageBatchBudget(_) => {
                 Some("W11TERM_TRIAGE_FLEET_BUDGET_PICKER_SMOKE_DIR")
             }
@@ -1303,6 +1305,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             }
             Purpose::CheckTriageBudget(_)
             | Purpose::SaveTriageBudget(_)
+            | Purpose::SaveTriageBudgetSettings(_)
             | Purpose::SaveTriageBatchBudget(_) => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                 options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
@@ -1322,7 +1325,12 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         Purpose::SaveTriageBudget(path) => {
                             dialog.SetTitle(w!("Save triage budget verdict"))?;
                             generated = Some("triage-budget-verdict.json".into());
-                            (w!("Triage budget verdicts"), Some(path.as_path()))
+                            (w!("Triage budget verdicts"), path.as_deref())
+                        }
+                        Purpose::SaveTriageBudgetSettings(path) => {
+                            dialog.SetTitle(w!("Save triage budget settings"))?;
+                            generated = Some("triage-budgets.json".into());
+                            (w!("Linux triage budget settings"), path.as_deref())
                         }
                         _ => unreachable!(),
                     }

@@ -151,7 +151,12 @@ pub enum Outcome {
         endpoint: String,
     },
     CheckedBatchBudgets(Arc<batch_budget::Verdict>),
-    CheckedBudgets(Arc<TriageComparison>, Arc<compare::budget::Verdict>),
+    CheckedBudgets(
+        Arc<TriageComparison>,
+        Arc<compare::budget::Verdict>,
+        Option<PathBuf>,
+    ),
+    SavedBudgetSettings(Arc<compare::budget::Verdict>, PathBuf),
     SavedBudgetVerdict,
     SavedBatchVerdict,
     Saved(PathBuf),
@@ -345,6 +350,7 @@ impl Panel {
             self.search = None;
             if let Some(view) = &mut self.comparison {
                 view.inspection = None;
+                view.cancel_limit();
             }
             if let Some(source) = &mut self.source {
                 source.search = None;
@@ -425,7 +431,12 @@ impl Panel {
     }
 
     pub(super) fn keyboard_search(&self) -> Option<SearchField> {
-        if self.inspecting_comparison() {
+        if self.inspecting_comparison()
+            || self
+                .comparison
+                .as_ref()
+                .is_some_and(compare::Comparison::editing_budget)
+        {
             return None;
         }
         if self.open && self.comparison.is_some() {
@@ -799,7 +810,9 @@ impl Panel {
         }
         let close = send(|| Action::Close);
         let heading = if let Some(comparison) = &self.comparison {
-            let back = if comparison.inspecting_budget() {
+            let back = if comparison.editing_budget() {
+                "Cancel limit"
+            } else if comparison.inspecting_budget() {
                 "Back to budget results"
             } else if matches!(self.content, Some(Content::BatchComparison { .. })) {
                 "Back to batch comparison"
@@ -1450,22 +1463,31 @@ impl TerminalApp {
             self.open_triage_journal(request, ctx);
             return;
         }
-        // Keep comparison inspection independent of any underlying live
-        // report, its source selection and its SSH or analysis actions.
+        // Hidden list controls can still send selection events as they unmount.
+        // Guard the comparison only. Saved diagnostics must still open normally.
         if let Some(view) = &mut self.triage.comparison
-            && let Some(inspection) = &mut view.inspection
+            && (view.inspection.is_some() || view.editing_budget())
         {
             match &action {
                 Action::StepSource(step) => {
-                    inspection.selection.apply(step);
+                    if let Some(inspection) = &mut view.inspection {
+                        inspection.selection.apply(step);
+                    }
                     return;
                 }
                 Action::BackToSample => {
                     view.inspection = None;
                     return;
                 }
+                Action::ComparisonBudget(_) | Action::BackFromComparison
+                    if view.inspection.is_some() =>
+                {
+                    return;
+                }
                 Action::ComparisonChange(..)
-                | Action::ComparisonBudget(_)
+                | Action::InspectComparison(_)
+                | Action::SaveComparisonBundle
+                | Action::ExportComparison
                 | Action::ComparisonPage(..)
                 | Action::ComparisonScope(..)
                 | Action::ComparisonFilter(..)
@@ -1475,7 +1497,6 @@ impl TerminalApp {
                 | Action::ReviewComparisonColumns(..)
                 | Action::ComparisonIntervalSelected(..)
                 | Action::SwapComparison(_)
-                | Action::BackFromComparison
                 | Action::OpenRouterComparison => return,
                 _ => {}
             }
@@ -1809,7 +1830,7 @@ impl TerminalApp {
                 if panel
                     .comparison
                     .as_mut()
-                    .is_some_and(|view| view.return_to_budgets())
+                    .is_some_and(|view| view.cancel_limit() || view.return_to_budgets())
                 {
                     return;
                 }
@@ -2152,11 +2173,16 @@ impl TerminalApp {
                         panel.status =
                             Some(format!("Compared Linux triage reports for {endpoint}"));
                     }
-                    Ok(Some(Outcome::CheckedBudgets(model, result))) => {
+                    Ok(Some(Outcome::CheckedBudgets(model, result, settings))) => {
                         if let Some(view) = &mut panel.comparison
                             && Arc::ptr_eq(&model, &view.model)
                         {
-                            view.set_budgets(result);
+                            view.set_budgets(result, settings);
+                        }
+                    }
+                    Ok(Some(Outcome::SavedBudgetSettings(result, path))) => {
+                        if let Some(view) = &mut panel.comparison {
+                            view.settings_saved(&result, path);
                         }
                     }
                     Ok(Some(Outcome::SavedBudgetVerdict)) => {
