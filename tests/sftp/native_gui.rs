@@ -778,7 +778,10 @@ async fn native_ssh_health_keeps_shared_timers() {
     };
     let root = remote.path();
     capture_process_fixture(root);
-    let timers = r#"[{"unit":"cache-refresh.timer","activates":["cache.service"]}]"#;
+    // Worker runs sooner, but cache ran more recently.
+    let cache = r#"{"unit":"cache-refresh.timer","next":1782864300000000,"last":1767225900000000,"activates":["cache.service"]}"#;
+    let worker = r#"{"unit":"worker.timer","next":1782864000000000,"last":1767225600000000,"activates":["worker.service"]}"#;
+    let timers = format!("[{cache},{worker}]");
     for (name, value) in [
         ("services-mode", "ok"),
         ("services-trace", ""),
@@ -790,7 +793,7 @@ async fn native_ssh_health_keeps_shared_timers() {
             ),
         ),
         ("systemd-timers-mode", "ok"),
-        ("systemd-timers-output", timers),
+        ("systemd-timers-output", timers.as_str()),
         (
             "systemd-timer-files-output",
             "backup-inactive.timer disabled enabled\ncache-refresh.timer enabled enabled\n",
@@ -811,7 +814,7 @@ async fn native_ssh_health_keeps_shared_timers() {
     );
     fs::write(
         root.join("systemd-timer-details-output"),
-        format!("{timers}\n--w11term-timer-properties--\n{properties}"),
+        format!("[{cache}]\n--w11term-timer-properties--\n{properties}"),
     )
     .unwrap();
     let state = tempfile::tempdir().unwrap();
