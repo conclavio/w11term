@@ -124,7 +124,9 @@ With a selection active, press **a** to start an editable [analysis](analysis.md
 
 ## Keyboard hints and links
 
-In an SSH pane, hold **Ctrl** and move over a path to underline it. Click `/etc/hosts` to select it in [Files](files.md) or `src/main.rs:12:8` to preview line 12 and keep column 8 for [Copy location and VS Code](edit.md). A trailing slash opens the folder itself. Relative paths use the current directory reported by the shell through OSC 7. The click uses SFTP on the same login and sends no shell command.
+In an SSH pane, hold **Ctrl** and move over a path to underline it. Click `/etc/hosts` to select it in [Files](files.md) or `src/main.rs:12:8` to preview line 12 and keep column 8 for [Copy location and VS Code](edit.md). A trailing slash opens the folder itself. The click uses SFTP on the same login and sends no shell command.
+
+With [shell integration](integration.md), Ctrl+click and keyboard hints use the directory reported when a completed command started. If you build in `/srv/a`, then change to `/srv/b`, a link to `src/main.rs` in that build’s output still opens `/srv/a/src/main.rs`. A missing or invalid directory report for that command leaves the relative path available to copy. Absolute paths need no report.
 
 Mouse-aware terminal applications keep their own clicks. Use keyboard hints there, or when you want to choose an action explicitly. **Settings → Detect URLs and SSH paths** controls automatic mouse detection. Explicit OSC 8 links keep priority.
 
@@ -134,7 +136,7 @@ In a PowerShell or named WSL pane, press **R** to select a file or folder in Fil
 
 In an SSH pane, **R** reveals the selected Unix path in that pane’s SFTP drawer. For a file, press **P** to preview text or a PNG, JPEG or GIF image without leaving w11term. A diagnostic such as `src/main.rs:12:8` shows line 12 with two lines of context on either side. **Show full file** and **Back to source line** switch views without another download. If the line is out of range, the preview explains why and shows the full file. **Edit** opens the entire source for eligible files.
 
-Press **L** to open the full log viewer with the reported line highlighted and ready to copy. If that line no longer exists, the viewer explains why and shows the end of the file. Paths without a line number open on the newest page. Relative paths use the directory the shell reported when hints opened. Absolute paths work without a directory report. [WSL path translation](https://learn.microsoft.com/en-us/windows/dev-environment/wsl-interop#path-translation)
+Press **L** to open the full log viewer with the reported line highlighted and ready to copy. If that line no longer exists, the viewer explains why and shows the end of the file. Paths without a line number open on the newest page. For unmarked output, relative paths use the shell’s current directory report (OSC 7), captured when hints open. Older relative links may become unavailable after a reconnect or when command history expires. [WSL path translation](https://learn.microsoft.com/en-us/windows/dev-environment/wsl-interop#path-translation)
 
 Use **Settings → Hint patterns** to add, edit or remove named regular expressions. For example, an **Issue** pattern with `\bOPS-[0-9]+\b` labels issue numbers such as `OPS-104`. Select its label and press **Enter** or **C** to copy exactly the matched text. When the entire match is a supported URL, **O** opens it. When it is a recognized path, **R** reveals it in File Explorer or SFTP according to the pane.
 

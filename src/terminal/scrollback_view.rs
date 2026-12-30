@@ -339,6 +339,54 @@ impl Snapshot {
         self.command_output_spans.iter().map(|span| span.start.0)
     }
 
+    /// Directory report for a path's first cell. Unlike command navigation,
+    /// a path must not borrow another command's directory on the same row.
+    pub fn path_directory_report(&self, start: crate::interaction::Point) -> Option<&str> {
+        let row = usize::try_from(start.row.checked_sub(self.first_stable_row)?).ok()?;
+        if self.prompt.is_some() || row >= self.rows.len() || start.col >= self.cols {
+            return None;
+        }
+        if self.alternate {
+            return self.reported_directory.as_deref();
+        }
+        let point = (start.row, start.col);
+        // Only the bounded completed-command index is searched, never the
+        // scrollback text. A newer output can overwrite an older one.
+        let mut after_output = false;
+        for span in self.command_output_spans.iter().rev() {
+            if point < span.start {
+                continue;
+            }
+            let Some(end) = span.end else {
+                // Erasing part of an output can leave just its start marker.
+                if !after_output {
+                    return None;
+                }
+                continue;
+            };
+            if point < end {
+                let index = self
+                    .command_history
+                    .binary_search_by_key(&span.id, |entry| entry.id)
+                    .ok()?;
+                return self.command_history[index].reported_directory.as_deref();
+            }
+            after_output = true;
+        }
+        // History eviction and reconnect discard command metadata before
+        // they discard the text. Don't reinterpret older rows in a new cwd.
+        if !after_output
+            && (self
+                .command_history
+                .front()
+                .is_some_and(|first| first.id > 1)
+                || (self.connection_generation > 1 && row < self.scroll_offset))
+        {
+            return None;
+        }
+        self.reported_directory.as_deref()
+    }
+
     pub(crate) fn command_output_at(
         &self,
         cursor: crate::interaction::Point,
