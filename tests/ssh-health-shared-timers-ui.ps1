@@ -5,11 +5,29 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
 
+function Test-TimerChoice([string]$Name, [string]$Expected) {
+    $combo = Find-Element $Name ([System.Windows.Automation.ControlType]::ComboBox)
+    if (!$combo -or !$combo.Current.IsEnabled) { return $false }
+    $pattern = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
+    $selected = $pattern.Current.GetSelection()
+    $selected.Count -eq 1 -and $selected[0].Current.Name -ceq $Expected
+}
+
+function Wait-TimerOrder([string]$Order, [string]$FirstName, [string]$SecondName) {
+    $null = Wait-Until "$Order puts $FirstName above $SecondName" {
+        $above = Find-Element "Inspect timer $FirstName" $button
+        $below = Find-Element "Inspect timer $SecondName" $button
+        $above -and $below -and (Test-TimerChoice 'Timer order' $Order) -and
+            $above.Current.BoundingRectangle.Top -lt $below.Current.BoundingRectangle.Top
+    }
+}
+
 function Wait-FilteredTimers {
     $null = Wait-Until 'the activated service filter and only its timer' {
         $field = Find-Element 'Filter systemd timers' $edit
         $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'cache.service' -and
-            (Find-Element '1 of 2 timers') -and (Find-Element 'Inspect timer cache-refresh.timer' $button)
+            (Find-Element '1 of 3 timers') -and (Find-Element 'Inspect timer cache-refresh.timer' $button) -and
+            (Test-TimerChoice 'Schedule' 'Scheduled') -and (Test-TimerChoice 'Timer order' 'Last triggered')
     }
 }
 
@@ -17,11 +35,7 @@ function Wait-CalendarRule([string]$Rule, [string]$Utc) {
     $localTime = [DateTimeOffset]::Parse($Utc).ToLocalTime().ToString(
         'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
     $null = Wait-Until "calendar rule '$Rule' with occurrence $localTime" {
-        $combo = Find-Element 'Calendar rule' ([System.Windows.Automation.ControlType]::ComboBox)
-        if (!$combo -or !$combo.Current.IsEnabled) { return }
-        $pattern = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
-        $selected = $pattern.Current.GetSelection()
-        $selected.Count -eq 1 -and $selected[0].Current.Name -ceq $Rule -and (Find-Element $localTime)
+        (Test-TimerChoice 'Calendar rule' $Rule) -and (Find-Element $localTime)
     }
 }
 
@@ -35,7 +49,32 @@ try {
     Click 'Systemd services'
     $null = Wait-Until 'the service inventory' { Find-Element '2 of 2 services' }
     Click 'Timers'
-    $null = Wait-Until 'both timers loaded' { Find-Element '2 of 2 timers' }
+    $null = Wait-Until 'two loaded schedules and one installed-only timer' {
+        (Find-Element '3 of 3 timers') -and (Test-TimerChoice 'Schedule' 'All timers')
+    }
+    $null = Wait-Until 'timer selectors have separate bounds' {
+        $type = [System.Windows.Automation.ControlType]::ComboBox
+        $schedule = (Find-Element 'Schedule' $type).Current.BoundingRectangle
+        $order = (Find-Element 'Timer order' $type).Current.BoundingRectangle
+        $schedule.Width -gt 0 -and $order.Width -gt 0 -and $schedule.Right -le $order.Left
+    }
+    Wait-TimerOrder 'Next scheduled' 'worker.timer' 'cache-refresh.timer'
+    Select-NativeComboItem 'Timer order' 'Name' -Close
+    Wait-TimerOrder 'Name' 'backup-inactive.timer' 'cache-refresh.timer'
+    Select-NativeComboItem 'Schedule' 'Not loaded' -Close
+    $null = Wait-Until 'the installed-only timer has no loaded schedule' {
+        (Find-Element '1 of 3 timers') -and (Find-Element 'Inspect timer backup-inactive.timer' $button)
+    }
+    foreach ($choice in 'No next trigger', 'No last trigger') {
+        Select-NativeComboItem 'Schedule' $choice -Close
+        $null = Wait-Until "$choice excludes installed-only timers" {
+            (Test-TimerChoice 'Schedule' $choice) -and (Find-Element '0 of 3 timers')
+        }
+    }
+    Select-NativeComboItem 'Schedule' 'Scheduled' -Close
+    $null = Wait-Until 'only the loaded schedules remain' { Find-Element '2 of 3 timers' }
+    Select-NativeComboItem 'Timer order' 'Last triggered' -Close
+    Wait-TimerOrder 'Last triggered' 'cache-refresh.timer' 'worker.timer'
     Set-Field 'Filter systemd timers' 'cache.service'
     Wait-FilteredTimers
     Click 'Inspect timer cache-refresh.timer'
