@@ -35,6 +35,7 @@ const MAX_QUEUED_KEYS: usize = 256;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pending {
     SelectAll(u64),
+    Match(u64),
     Word(u64),
     AwaitingFrame(u64, Point),
     Clipboard(u64),
@@ -117,6 +118,10 @@ impl ActiveCopy {
                     "Page Up/Down · g G first/last row · Home/End row edges",
                 ),
                 ("Jump", "[ ] outputs · { } failures · , . bookmarks"),
+                (
+                    "Find",
+                    "n next match · Shift+N previous · Start from a Find result",
+                ),
                 (
                     "Select",
                     "v characters · Shift+V rows · r rectangle · c command output",
@@ -311,6 +316,7 @@ impl TerminalApp {
         }
         let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
         mode.pending = Some(Pending::SelectAll(request));
+        mode.help_open = false;
         mode.queued.clear();
         mode.count = MotionCount::default();
         mode.error = None;
@@ -525,6 +531,34 @@ impl TerminalApp {
                 continue;
             };
             match key {
+                CopyKey::FindMatch { previous } => {
+                    let Some(from) = mode.state.find_hit() else {
+                        mode.error = Some("Copy mode · Select a match from Find first".into());
+                        mode.queued.clear();
+                        break;
+                    };
+                    let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+                    mode.pending = Some(Pending::Match(request));
+                    let (reply, result) = tokio::sync::oneshot::channel();
+                    let count = count as isize;
+                    let _ = tab.session.input.send(Command::StepCopyMatch {
+                        screen: mode.state.screen,
+                        from,
+                        direction: if previous { -count } else { count },
+                        reply,
+                    });
+                    ctx.spawn_background_with_rejection(
+                        move |_| {
+                            Message::CopyMatchResult(
+                                pane,
+                                request,
+                                result.blocking_recv().ok().flatten(),
+                            )
+                        },
+                        Message::CopyMatchResult(pane, request, None),
+                    );
+                    break;
+                }
                 CopyKey::Word(motion) => {
                     let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
                     mode.pending = Some(Pending::Word(request));
@@ -689,6 +723,52 @@ impl TerminalApp {
             let _ = tab.session.input.send(Command::ScrollTo(mode.state.top));
         }
         tab.surface.invalidator.invalidate();
+    }
+
+    pub(super) fn finish_copy_match(
+        &mut self,
+        pane: TabId,
+        request: u64,
+        hit: Option<w11term::search::LineTarget>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let mut active = self.copy_mode.borrow_mut();
+        let Some(mode) = active
+            .as_mut()
+            .filter(|m| m.pane == pane && m.pending == Some(Pending::Match(request)))
+        else {
+            return;
+        };
+        let Some(AppTab {
+            page: Page::Terminal(tab),
+            ..
+        }) = self.tabs.get(pane)
+        else {
+            return;
+        };
+        let frame = tab.session.frames.load();
+        let previous = mode.state.top;
+        mode.pending = None;
+        if self.tabs.active_id() != Some(pane)
+            || !hit.is_some_and(|hit| mode.state.select_match(hit, &frame))
+        {
+            // Never let a queued copy, save or analysis use the old selection.
+            mode.queued.clear();
+            mode.error = Some("Copy mode · Match unavailable · Reopen Find to refresh".into());
+            if mode.find_origin.is_some() {
+                drop(active);
+                self.finish_copy_or_find(pane, None, ctx);
+            }
+            return;
+        }
+        if mode.state.top != previous {
+            let _ = tab.session.input.send(Command::ScrollTo(mode.state.top));
+        }
+        tab.surface.invalidator.invalidate();
+        if mode.find_origin.is_some() || !mode.queued.is_empty() {
+            drop(active);
+            self.drain_copy_keys(ctx);
+        }
     }
 
     pub(super) fn finish_copy_word(
