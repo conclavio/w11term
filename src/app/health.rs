@@ -203,6 +203,7 @@ pub enum Action {
     ReviewSavedHistoryInterval(Arc<()>, resource_history::saved_view::IntervalReview),
     SavedIntervalLogs(resource_history::saved_view::LogRequest),
     BackFromIntervalLog(u64),
+    BackFromComparisonLog(u64),
     SavedLogLoaded(
         Arc<()>,
         Result<Option<Box<inventory::saved_log::Loaded>>, String>,
@@ -1334,6 +1335,11 @@ impl TerminalApp {
         if let Some(saved) = &panel.saved {
             return Some(saved.back_message(panel.log_comparison_origin));
         }
+        if self.reviewing_comparison_log() {
+            return Some(Message::Health(Action::BackFromComparisonLog(
+                panel.log_search_id()?,
+            )));
+        }
         if panel.sftp_review.is_some() || self.reviewing_local_log() {
             return None;
         }
@@ -1431,6 +1437,13 @@ impl TerminalApp {
         match action {
             Action::Open if !self.health.open || self.health.saved.is_some() => {
                 self.start_live_health(ctx);
+            }
+            Action::Close if self.reviewing_comparison_log() => {
+                // Closing just the local preview leaves the existing Back
+                // route to the exact log and its parent inspection intact.
+                if let Some(id) = self.tabs.active_id() {
+                    self.preserve_health_for_capture(Capture::Inspection(id));
+                }
             }
             Action::Close => {
                 let saved = self.health.showing_snapshot();
@@ -1701,6 +1714,15 @@ impl TerminalApp {
             }
             Action::SavedHistorySource(visit, source) => {
                 self.select_saved_history_source(&visit, source)
+            }
+            Action::BackFromComparisonLog(view) => {
+                if self.reviewing_comparison_log()
+                    && self.health.log_search_id() == Some(view)
+                    && let Some(id) = self.tabs.active_id()
+                {
+                    self.preserve_health_for_capture(Capture::Inspection(id));
+                    self.resume_after_capture(ctx);
+                }
             }
             Action::BackFromIntervalLog(view) => {
                 if self.reviewing_interval_log() && self.health.log_search_id() == Some(view) {

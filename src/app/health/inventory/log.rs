@@ -1709,7 +1709,7 @@ impl Document {
             if let Some(app) = live_tools
                 && let Some(line) = NonZeroUsize::new(self.snapshot.first + line + 1)
             {
-                row.extend(app.interval_log_attachment_button(ctx));
+                row.extend(app.health_log_attachment_button(ctx));
                 row.push(KeyedView::new(
                     "bookmark",
                     page_button(

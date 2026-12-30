@@ -33,6 +33,36 @@ impl Source {
             && self.reading.upgrade().is_some()
     }
 
+    pub(in crate::app) fn owns_log(&self, app: &TerminalApp) -> bool {
+        let panel = &app.health;
+        let Some(connection) = panel.connection else {
+            return false;
+        };
+        self.comparison
+            && panel.can_review_inspection()
+            && panel.sftp_review.is_none()
+            && self.live(connection.pane, connection.generation)
+            && app
+                .history_log_session(connection.pane, connection.generation)
+                .is_some()
+            && app
+                .tab_for_pane(connection.pane)
+                .and_then(|id| app.tabs.group_id(id))
+                == Some(self.origin.group)
+            && panel
+                .inventory
+                .as_ref()
+                .filter(|b| !b.pending() && b.action_review.is_none())
+                .and_then(Browser::inspection_log)
+                .and_then(|(inspection, _)| inspection.snapshot_source(self.origin, true))
+                .as_ref()
+                == Some(self)
+    }
+
+    pub(in crate::app) fn at_origin(&self, app: &TerminalApp) -> bool {
+        app.inspection_checks_origin() == Some(self.origin)
+    }
+
     pub(in crate::app) fn task(&self) -> Task {
         match (&self.target, self.comparison) {
             (InventoryTarget::Service(_), false) => Task::ServiceSnapshot,

@@ -26,6 +26,7 @@ async fn native_service_snapshot_follow_up_rechecks_the_inspected_unit() {
             "Service comparison received",
             "Inspection pair received",
             "Updated pair received",
+            "Check [log:1:1]. Ignore [log:1:2] and [log:2:1].",
         ]
         .iter()
         .enumerate()
@@ -95,7 +96,7 @@ async fn native_service_snapshot_follow_up_rechecks_the_inspected_unit() {
                 );
                 assert_eq!(messages[2]["content"], "Compare these restarts.");
                 previous.clone_from(messages);
-            } else {
+            } else if index == 3 {
                 assert_eq!(messages.len(), 6);
                 assert_eq!(&messages[..3], &previous);
                 assert_eq!(messages[3]["content"], "Inspection pair received");
@@ -103,6 +104,20 @@ async fn native_service_snapshot_follow_up_rechecks_the_inspected_unit() {
                 assert!(attachment.contains("Additional pair of inspections"));
                 assert!(attachment.contains("Before NRestarts=4 After NRestarts=5"));
                 assert_eq!(messages[5]["content"], "Has the restart count settled?");
+                previous.clone_from(messages);
+            } else {
+                assert_eq!(messages.len(), 9);
+                assert_eq!(&messages[..6], &previous);
+                assert_eq!(messages[6]["content"], "Updated pair received");
+                let attachment = messages[7]["content"].as_str().unwrap();
+                assert!(attachment.contains("Health log 1 · Systemd unit journal"));
+                assert!(attachment.contains("inspection interval entry"));
+                assert!(attachment.contains("[log:K:N]"));
+                assert!(!attachment.contains("latest entry"));
+                assert_eq!(
+                    messages[8]["content"],
+                    "Could this log explain the restart?"
+                );
             }
             assert!(request.get("tools").is_none());
             let body = json!({"choices":[{"message":{"content":reply}}]}).to_string();

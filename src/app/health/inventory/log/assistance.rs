@@ -158,8 +158,12 @@ impl TerminalApp {
         Some(doc.review_target(doc.copyable_line()?))
     }
 
-    pub(in crate::app) fn active_interval_log_entry(&self) -> Option<ReviewTarget> {
-        self.health.log_inspection.as_ref()?;
+    pub(in crate::app) fn active_health_log_entry(&self) -> Option<ReviewTarget> {
+        if self.health.log_inspection.is_none()
+            && self.health.inventory.as_ref()?.inspection_log().is_none()
+        {
+            return None;
+        }
         let source = self.health.connection?;
         let session = self.triage_session()?;
         if source.pane != session.pane_id
@@ -206,7 +210,8 @@ impl TerminalApp {
         self.health.saved.is_none()
             && self.health.searchable_log().is_some_and(|doc| {
                 self.reviewing_log(doc.search_id)
-                    || (doc.follow.is_none() && self.reviewing_interval_log())
+                    || (doc.follow.is_none()
+                        && (self.reviewing_interval_log() || self.reviewing_comparison_log()))
             })
     }
 
@@ -222,14 +227,23 @@ impl TerminalApp {
         };
         let content = doc.view("SSH log", "Empty log", false, None, self.log_anchors(), ctx);
         let view = doc.search_id;
-        let back = self.reviewing_interval_log().then(|| {
-            (
-                "Back to interval",
+        let back = if self.reviewing_comparison_log() {
+            Some((
+                "Back to inspection log",
                 ctx.callback(move |_| {
-                    Message::Health(crate::app::health::Action::BackFromIntervalLog(view))
+                    Message::Health(crate::app::health::Action::BackFromComparisonLog(view))
                 }),
-            )
-        });
+            ))
+        } else {
+            self.reviewing_interval_log().then(|| {
+                (
+                    "Back to interval",
+                    ctx.callback(move |_| {
+                        Message::Health(crate::app::health::Action::BackFromIntervalLog(view))
+                    }),
+                )
+            })
+        };
         Some(
             Grid::new()
                 .rows([GridLength::Auto, GridLength::STAR])
