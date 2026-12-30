@@ -53,6 +53,7 @@ pub struct HostDeltas {
     pub cpu_percent_points: Option<i16>,
     pub memory_used_bytes: i128,
     pub load_one_minute: f64,
+    pub root_available_bytes: Option<i128>,
 }
 
 #[derive(Clone, Serialize)]

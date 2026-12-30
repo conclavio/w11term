@@ -71,7 +71,8 @@ $currentHost = Reading 'Web server' 35 3GB 0.75
 $currentHost.reading.root_space = @{ total_bytes = 8GB; used_bytes = 6GB; available_bytes = 0 }
 Write-GroupReport $before 'Baseline fleet' @($baselineHost, $unavailable)
 Write-GroupReport $after 'Current fleet' @($currentHost)
-$policyReceipt = & $Cli save-ssh-group-health-policy --max-cpu-increase-pp 10 --output-file $policy | ConvertFrom-Json
+$policyReceipt = & $Cli save-ssh-group-health-policy --max-cpu-increase-pp 10 --max-root-space-drop-mib 1024 --output-file $policy | ConvertFrom-Json
+$webVerdict = "CPU 15.00 pp, limit 10.00 pp (Exceeded) $dot Root (/) space drop 2.0 GiB, limit 1.0 GiB (Exceeded)"
 if ($LASTEXITCODE -ne 0 -or !$policyReceipt.ok) { throw 'The policy fixture could not be saved' }
 
 $launch = @('--open-group-health-report', ('"' + $before + '"'))
@@ -98,8 +99,17 @@ try {
     $null = Wait-Until 'the saved comparison applies the same policy verdict' {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains "offline-policy.json $dot Exceeded") -and
-            ($labels -contains 'CPU 15.00 pp, limit 10.00 pp (Exceeded)')
+            ($labels -contains $webVerdict)
     }
+    Click "Edit policy$ellipsis"
+    $rootField = Wait-Until 'read the saved root space limit' {
+        Find-Element 'Maximum drop in available space on / (MiB or B)' ([System.Windows.Automation.ControlType]::Edit)
+    }
+    $rootValue = $rootField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($rootValue.Current.Value -cne '1024') { throw 'Root space limit was rounded or lost' }
+    $rootValue.SetValue('0')
+    Click 'Cancel policy edit'
+    $null = Wait-Until 'cancel keeps the applied disk limit' { Find-Element $webVerdict $text }
     Click "Save check report$ellipsis"
     $save = Wait-OwnedDialog 'Save SSH group Health check report'
     Set-ExportFixtureName $save 'ssh-group-health-check.json'
@@ -110,6 +120,8 @@ try {
     }
     if ($result.kind -cne 'w11term-ssh-group-health-check' -or $result.outcome -cne 'exceeded' -or
         $result.limits.cpu_increase_hundredths_pp -ne 1000 -or
+        $result.limits.root_available_drop_bytes -ne 1GB -or
+        ($result.hosts | Where-Object endpoint -eq 'ops@web.example:22').checks.root_available_drop_bytes.observed -ne 2GB -or
         ($result.hosts | Where-Object endpoint -eq 'ops@web.example:22').root_available_delta_bytes -ne -2GB -or
         ($result.hosts | Where-Object endpoint -eq 'ops@worker.example:22').outcome -cne 'inconclusive') {
         throw 'The exported verdict does not match the offline comparison'
@@ -129,7 +141,9 @@ try {
     Wait-Comparison
     $recoveredReading = Join-Path $State 'recovered group Health.json'
     $recoveredCheck = Join-Path $State 'recovered-health-check.json'
-    Write-GroupReport $recoveredReading 'Recovered fleet' @((Reading 'Web server' 25 2GB 0.25))
+    $recovered = Reading 'Web server' 25 2GB 0.25
+    $recovered.reading.root_space = $baselineHost.reading.root_space
+    Write-GroupReport $recoveredReading 'Recovered fleet' @($recovered)
     $newCheck = & $Cli check-ssh-group-health $before $recoveredReading --policy $policy --output-file $recoveredCheck | ConvertFrom-Json
     if ($LASTEXITCODE -ne 1 -or !$newCheck.ok) { throw 'The recovery check could not be saved' }
     [IO.File]::Move($before, (Join-Path $State 'moved-baseline.json'))
@@ -143,10 +157,10 @@ try {
         $labels = @(Get-NativeTextLabels)
         ($labels -contains 'Saved SSH group Health check report') -and
             ($labels -contains "Overall result $dot Exceeded") -and
-            ($labels -contains "Limits $dot CPU 10.00 pp") -and
+            ($labels -contains "Limits $dot CPU 10.00 pp $dot Root (/) space drop 1.0 GiB") -and
             ($labels -contains "Baseline $dot Baseline fleet $dot $localStamp") -and
             ($labels -contains "Current $dot Current fleet $dot $localStamp") -and
-            ($labels -contains 'CPU 15.00 pp, limit 10.00 pp (Exceeded)') -and
+            ($labels -contains $webVerdict) -and
             ($labels -contains 'Showing 2 of 2 hosts')
     }
     Select-NativeComboItem 'Filter checked hosts by outcome' 'Inconclusive' -Close

@@ -11,6 +11,7 @@ pub enum Field {
     Cpu,
     Ram,
     Load,
+    RootDrop,
 }
 
 #[derive(Clone)]
@@ -24,6 +25,7 @@ pub(in crate::app) struct Draft {
     cpu: String,
     ram: String,
     load: String,
+    root_drop: String,
 }
 
 impl Draft {
@@ -32,15 +34,8 @@ impl Draft {
             cpu: limits
                 .cpu_increase_hundredths_pp
                 .map_or_else(String::new, |n| format!("{}.{:02}", n / 100, n % 100)),
-            ram: limits
-                .memory_used_increase_bytes
-                .map_or_else(String::new, |n| {
-                    if n.is_multiple_of(MIB) {
-                        (n / MIB).to_string()
-                    } else {
-                        format!("{n} B")
-                    }
-                }),
+            ram: format_bytes_limit(limits.memory_used_increase_bytes),
+            root_drop: format_bytes_limit(limits.root_available_drop_bytes),
             load: limits
                 .load_increase_thousandths
                 .map_or_else(String::new, |n| format!("{}.{:03}", n / 1000, n % 1000)),
@@ -52,13 +47,19 @@ impl Draft {
             Field::Cpu => self.cpu = value,
             Field::Ram => self.ram = value,
             Field::Load => self.load = value,
+            Field::RootDrop => self.root_drop = value,
         }
     }
 
     pub(in crate::app) fn limits(&self) -> Result<Limits> {
         let limits = Limits {
             cpu_increase_hundredths_pp: optional(&self.cpu, cpu_increase)?,
-            memory_used_increase_bytes: optional(&self.ram, memory_increase)?,
+            memory_used_increase_bytes: optional(&self.ram, |value| {
+                bytes_limit(value, "RAM increase")
+            })?,
+            root_available_drop_bytes: optional(&self.root_drop, |value| {
+                bytes_limit(value, "Root (/) space drop")
+            })?,
             load_increase_thousandths: optional(&self.load, |value| {
                 parse_thousandths(value).context("One-minute load increase is invalid")
             })?,
@@ -92,6 +93,11 @@ impl Draft {
             ),
             input(Field::Ram, "RAM increase limit (MiB or B)", &self.ram),
             input(Field::Load, "One-minute load increase limit", &self.load),
+            input(
+                Field::RootDrop,
+                "Maximum drop in available space on / (MiB or B)",
+                &self.root_drop,
+            ),
         ))
     }
 
@@ -164,23 +170,33 @@ fn cpu_increase(value: &str) -> Result<u16> {
     Ok(u16::try_from(hundredths)?)
 }
 
-fn memory_increase(value: &str) -> Result<u64> {
-    let message = "RAM increase must be a whole number in MiB or bytes";
+fn format_bytes_limit(limit: Option<u64>) -> String {
+    limit.map_or_else(String::new, |n| {
+        if n.is_multiple_of(MIB) {
+            (n / MIB).to_string()
+        } else {
+            format!("{n} B")
+        }
+    })
+}
+
+fn bytes_limit(value: &str, field: &str) -> Result<u64> {
+    let message = || format!("{field} must be a whole number in MiB or bytes");
     let mut parts = value.split_whitespace();
     let amount = parts
         .next()
         .and_then(|part| part.parse::<u64>().ok())
-        .context(message)?;
+        .with_context(message)?;
     let unit = match parts.next() {
         None => MIB,
         Some(unit) if unit.eq_ignore_ascii_case("MiB") => MIB,
         Some(unit) if unit.eq_ignore_ascii_case("B") => 1,
-        Some(_) => bail!(message),
+        Some(_) => bail!(message()),
     };
-    ensure!(parts.next().is_none(), message);
+    ensure!(parts.next().is_none(), message());
     amount
         .checked_mul(unit)
-        .context("RAM increase limit is too large")
+        .with_context(|| format!("{field} limit is too large"))
 }
 
 #[cfg(test)]
@@ -192,6 +208,7 @@ mod tests {
         let limits = Limits {
             cpu_increase_hundredths_pp: Some(10_000),
             memory_used_increase_bytes: Some(u64::MAX),
+            root_available_drop_bytes: Some(u64::MAX - 1),
             load_increase_thousandths: Some(u64::MAX),
         };
         let parsed = Draft::new(limits).limits().unwrap();
@@ -207,13 +224,42 @@ mod tests {
             parsed.load_increase_thousandths,
             limits.load_increase_thousandths
         );
-        assert_eq!(memory_increase("8 MiB").unwrap(), 8 * MIB);
+        assert_eq!(
+            parsed.root_available_drop_bytes,
+            limits.root_available_drop_bytes
+        );
+        assert_eq!(bytes_limit("8 MiB", "RAM increase").unwrap(), 8 * MIB);
+    }
+
+    #[test]
+    fn root_space_policy_field_uses_mib_or_exact_bytes_and_can_be_cleared() {
+        let mut draft = Draft::new(Limits::default());
+        for (input, expected) in [("1", MIB), ("0", 0), (" 42 B ", 42), ("35 MiB", 35 * MIB)] {
+            draft.change(Field::RootDrop, input.into());
+            assert_eq!(
+                draft.limits().unwrap().root_available_drop_bytes,
+                Some(expected)
+            );
+        }
+        for invalid in ["-1", "0.5", "1 MB", "17592186044416 MiB"] {
+            draft.change(Field::RootDrop, invalid.into());
+            assert!(
+                draft
+                    .limits()
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("Root (/)")
+            );
+        }
+        draft.change(Field::RootDrop, String::new());
+        assert!(draft.limits().is_err());
     }
 
     #[test]
     fn draft_rejects_missing_limits_overflow_and_excess_precision() {
         assert!(Draft::new(Limits::default()).limits().is_err());
-        assert!(memory_increase("17592186044416 MiB").is_err());
+        assert!(bytes_limit("17592186044416 MiB", "RAM increase").is_err());
         assert!(cpu_increase("1.250").is_err());
         assert!(cpu_increase("101").is_err());
     }
