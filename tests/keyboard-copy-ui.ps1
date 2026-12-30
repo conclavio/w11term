@@ -114,6 +114,23 @@ try {
     Wait-Selection '({x:[a,(b)]})' 'jump over nested brackets without selecting the trailer'
     Press-Key 0x54
     Wait-Selection '(' 'jump back without moving the anchor'
+    Press-Key 0x55 # u on the opening parenthesis
+    Wait-Selection '{x:[a,(b)]}' 'exclude both outer delimiters'
+    foreach ($key in 0x30,0x38,0x4c,0x55) { Press-Key $key } # 0 8l u
+    Wait-Selection 'b' 'select the innermost contents from inside the pair'
+    foreach ($key in 0x32,0x55) { Press-Key $key } # 2u
+    Wait-Selection 'a,(b)' 'select one enclosing level farther out'
+    Press-Key 0x55 # The active end is now on the closing parenthesis of (b).
+    Wait-Selection 'b' 'select the contents from the closing delimiter'
+    if ($verifyClipboard -and $env:W11TERM_VERIFY_HOSTED_PASTE -ceq '1') {
+        Add-Type -AssemblyName System.Windows.Forms
+        if ([FixtureMessages]::GetForegroundWindow() -ne $window) { throw 'Fixture lost keyboard input' }
+        [Windows.Forms.SendKeys]::SendWait('+u')
+        Wait-Selection '(b)' 'include the delimiters with Shift+U'
+    }
+    foreach ($key in 0x39,0x55) { Press-Key $key } # 9u
+    Wait-Selection '' 'an unavailable enclosing level clears the old selection'
+    if (!(Copy-ModeOpen)) { throw 'An unavailable enclosing level closed copy mode' }
     Press-Key 0x1b
     $null = Wait-Until 'bracket navigation closed' { !(Copy-ModeOpen) }
 
