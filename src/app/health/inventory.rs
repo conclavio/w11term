@@ -1037,6 +1037,8 @@ pub enum Action {
     OpenContainerEvents(Arc<()>, Arc<()>),
     OpenContainerShell(Arc<()>),
     ContainerEventsWindow(Arc<()>, container_events::Query),
+    ChooseContainerEvent(container_events::Choice),
+    OpenContainerEventLog(container_events::Choice, Option<HostJournal>),
     OpenContainerFilesystemChanges(Arc<()>),
     SaveContainerFile(Arc<()>, String),
     ContainerFilesystemChanges(Arc<()>, container_filesystem_changes::Edit),
@@ -4041,6 +4043,16 @@ impl TerminalApp {
         if let Action::OpenContainerUsageLogs(visit, metric) = &action {
             return self.open_container_usage_logs(visit, *metric);
         }
+        if let Action::OpenContainerEventLog(choice, scope) = &action {
+            if let Some(browser) = self.health.inventory.as_ref()
+                && browser.can_open_inspection_logs()
+                && let Some(inspection) = &browser.inspection
+                && let Some(log) = inspection.event_log(choice, *scope)
+            {
+                self.open_log_from_inspection(log);
+            }
+            return;
+        }
         if let Action::OpenInspectionLogs(visit, ticket) = &action {
             if let Some(browser) = self.health.inventory.as_ref()
                 && browser.can_open_inspection_logs()
@@ -4204,6 +4216,11 @@ impl TerminalApp {
             {
                 if let Some(inspection) = &mut browser.inspection {
                     inspection.open_container_events(&visit, &ticket);
+                }
+            }
+            Action::ChooseContainerEvent(choice) if browser.can_open_inspection_logs() => {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.choose_container_event(&choice);
                 }
             }
             Action::ContainerEventsWindow(visit, window) if !browser.pending() => {

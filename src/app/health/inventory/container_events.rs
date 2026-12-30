@@ -13,6 +13,8 @@ pub(super) struct History {
     pub requested: bool,
     pub query: Query,
     snapshot: Option<(Query, Vec<ContainerEvent>)>,
+    choices: Arc<[(String, LogEvent)]>,
+    selected: usize,
     error: Option<String>,
 }
 
@@ -28,6 +30,8 @@ impl History {
             requested: true,
             query,
             snapshot: None,
+            choices: Arc::default(),
+            selected: 0,
             error: None,
         }
     }
@@ -59,6 +63,21 @@ impl History {
     pub fn finish(&mut self, query: Query, result: Result<Vec<ContainerEvent>, String>) {
         match result {
             Ok(events) => {
+                self.choices = events
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, event)| {
+                        let at = LogEvent::new(event.time?)?;
+                        let label = format!(
+                            "{} · {} · {}",
+                            i + 1,
+                            event.description(),
+                            at.at.with_timezone(&Local).format("%H:%M:%S")
+                        );
+                        Some((label, at))
+                    })
+                    .collect();
+                self.selected = 0;
                 self.snapshot = Some((query, events));
                 self.error = None;
             }
@@ -66,7 +85,40 @@ impl History {
         }
     }
 
-    pub fn fields(&self, pending: bool, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+    fn current(&self) -> bool {
+        !self.requested
+            && self.error.is_none()
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|(query, _)| *query == self.query)
+    }
+
+    pub fn choose(&mut self, choice: &Choice) {
+        if self.current()
+            && Arc::ptr_eq(&choice.choices, &self.choices)
+            && choice.index < self.choices.len()
+        {
+            self.selected = choice.index;
+        }
+    }
+
+    pub fn selected_event(&self, choice: &Choice) -> Option<LogEvent> {
+        if !self.current()
+            || !Arc::ptr_eq(&choice.choices, &self.choices)
+            || choice.index != self.selected
+        {
+            return None;
+        }
+        Some(self.choices.get(self.selected)?.1)
+    }
+
+    pub fn fields(
+        &self,
+        pending: bool,
+        allow_logs: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
         let loading = self.requested || pending;
         let visit = self.visit.clone();
         let mut fields = Vec::new();
@@ -128,6 +180,18 @@ impl History {
             Query::Historical(_) => {}
         }
         fields.push(KeyedView::new("events-summary", caption(&summary)));
+        if allow_logs && !pending && self.current() && !self.choices.is_empty() {
+            fields.push(KeyedView::new(
+                "event-logs",
+                View::component::<EventTools>(Input {
+                    choice: Choice {
+                        choices: self.choices.clone(),
+                        index: self.selected,
+                    },
+                    sender: ctx.sender(),
+                }),
+            ));
+        }
         if !events.is_empty() {
             fields.push(KeyedView::new(
                 "event-document",
@@ -142,6 +206,87 @@ impl History {
             ));
         }
         fields
+    }
+}
+
+// A refresh can put a different event at exactly the same row, even if
+// both have the same label. Keep the menu tied to the displayed snapshot.
+#[derive(Clone)]
+pub struct Choice {
+    choices: Arc<[(String, LogEvent)]>,
+    index: usize,
+}
+
+#[derive(Clone)]
+struct Input {
+    choice: Choice,
+    sender: LocalSender<Message>,
+}
+
+impl PartialEq for Input {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.choice.choices, &other.choice.choices)
+            && self.choice.index == other.choice.index
+    }
+}
+
+struct EventTools;
+
+impl Component for EventTools {
+    type Input = Input;
+    type Message = ();
+
+    fn create(_: &Input, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &Input, _: &mut ViewContext<Self>) -> View {
+        let choice = input.choice.clone();
+        let choices = choice.choices.clone();
+        let picker = ComboBox::new()
+            .automation_name("Docker event for logs")
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .items_source(choices.iter().map(|(name, _)| name.clone()))
+            .selected_index(Some(choice.index))
+            .on_selection_changed(input.sender.callback(move |index: Option<usize>| {
+                index.map_or(Message::ControlIdle, |index| {
+                    message(Action::ChooseContainerEvent(Choice {
+                        choices: choices.clone(),
+                        index,
+                    }))
+                })
+            }));
+        const LOGS: &str = "Container logs";
+        const LABEL: &str = "Logs around selected event";
+        let menu = Menu::new(
+            [
+                MenuItem::item("container", LOGS),
+                MenuItem::item("system", SYSTEM_JOURNAL),
+                MenuItem::item("kernel", KERNEL_JOURNAL),
+            ],
+            input.sender.callback(move |label: String| {
+                let scope = match label.as_str() {
+                    LOGS => None,
+                    SYSTEM_JOURNAL => Some(HostJournal::System),
+                    KERNEL_JOURNAL => Some(HostJournal::Kernel),
+                    _ => return Message::ControlIdle,
+                };
+                message(Action::OpenContainerEventLog(choice.clone(), scope))
+            }),
+        );
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(4.0)
+            .children((
+                picker,
+                title_tools::button(LABEL)
+                    .grid_column(1)
+                    .content(FontIcon::new().glyph("\u{e823}"))
+                    .tooltip_with(title_tools::below(
+                        "Open five minutes of logs around the selected Docker event",
+                    ))
+                    .menu(menu),
+            ))
     }
 }
 
@@ -185,6 +330,46 @@ pub(super) fn event_line(event: &ContainerEvent) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_choices_require_the_displayed_snapshot_selection_and_a_usable_time() {
+        let mut history = History::for_inspection(None);
+        history.requested = false;
+        let event = |time| ContainerEvent {
+            time,
+            action: "die".into(),
+            exit_code: Some(137),
+            signal: None,
+        };
+        let at = chrono::DateTime::from_timestamp(1_782_864_300, 123_456_789).unwrap();
+        let earlier = at - chrono::TimeDelta::nanoseconds(1);
+        let events = || vec![event(None), event(Some(at)), event(Some(earlier))];
+        history.finish(history.query, Ok(events()));
+        assert_eq!(history.choices.len(), 2);
+        let mut choice = Choice {
+            choices: history.choices.clone(),
+            index: 0,
+        };
+        let selected = history.selected_event(&choice).unwrap();
+        assert_eq!(selected.at, at);
+        assert_eq!(selected.range, LogRange::around_sample(at).unwrap());
+        choice.index = 1;
+        assert!(history.selected_event(&choice).is_none());
+        history.choose(&choice);
+        assert_eq!(history.selected_event(&choice).unwrap().at, earlier);
+        history.requested = true;
+        assert!(history.selected_event(&choice).is_none());
+        history.requested = false;
+        history.finish(history.query, Err("no response".into()));
+        assert!(history.selected_event(&choice).is_none());
+        history.finish(history.query, Ok(events()));
+        history.choose(&choice);
+        assert_eq!(history.selected, 0);
+        choice.index = 0;
+        assert!(history.selected_event(&choice).is_none());
+        history.finish(history.query, Ok(vec![event(None)]));
+        assert!(history.choices.is_empty());
+    }
 
     #[test]
     fn a_live_window_stays_switchable_while_a_saved_recording_stays_fixed() {
