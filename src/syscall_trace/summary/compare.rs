@@ -41,6 +41,7 @@ pub struct CountDeltas {
 pub struct TimingDeltas {
     pub total_ns: Option<i128>,
     pub max_ns: Option<i128>,
+    pub p95_ns: Option<i128>,
 }
 
 pub struct ErrnoChange {
@@ -228,6 +229,7 @@ impl SummaryChange {
         match sort {
             SummarySort::Total => self.timing.total_ns,
             SummarySort::Slowest => self.timing.max_ns,
+            SummarySort::P95 => self.timing.p95_ns,
             SummarySort::Calls => Some(i128::from(self.counts.call_delta)),
             SummarySort::Errors => Some(i128::from(self.counts.error_delta)),
         }
@@ -277,15 +279,21 @@ impl TimingDeltas {
         let total_ns = working
             .zip(failing)
             .map(|(working, failing)| failing as i128 - working as i128);
-        let max_ns = total_ns.and_then(|_| {
+        // A missing syscall contributes zero to total time but has no
+        // distribution. Compare individual timings only with full coverage
+        // and an observed call on both sides.
+        let pair = total_ns.and_then(|_| {
             let [Some(working), Some(failing)] = stats else {
                 return None;
             };
-            let working = working.timing.as_ref()?.max_ns;
-            let failing = failing.timing.as_ref()?.max_ns;
-            Some(i128::from(failing) - i128::from(working))
+            Some((working.timing.as_ref()?, failing.timing.as_ref()?))
         });
-        Self { total_ns, max_ns }
+        Self {
+            total_ns,
+            max_ns: pair.map(|(a, b)| i128::from(b.max_ns) - i128::from(a.max_ns)),
+            p95_ns: pair
+                .map(|(a, b)| i128::from(b.p95_duration_ns) - i128::from(a.p95_duration_ns)),
+        }
     }
 }
 
@@ -364,6 +372,7 @@ impl Serialize for Rows<'_> {
                 counts: &change.counts,
                 total_duration_delta_ns: change.timing.total_ns.map(|value| value.to_string()),
                 max_duration_delta_ns: change.timing.max_ns.map(|value| value.to_string()),
+                p95_duration_delta_ns: change.timing.p95_ns.map(|value| value.to_string()),
                 errno_changes: Errnos {
                     rows: change.errnos(),
                     traces: &comparison.traces,
@@ -382,6 +391,7 @@ struct Row<'a> {
     counts: &'a CountDeltas,
     total_duration_delta_ns: Option<String>,
     max_duration_delta_ns: Option<String>,
+    p95_duration_delta_ns: Option<String>,
     #[serde(skip_serializing_if = "Errnos::is_empty")]
     errno_changes: Errnos<'a>,
 }
@@ -430,4 +440,99 @@ struct ErrnoStats<'a> {
     count: usize,
     later_successes: usize,
     first: Evidence<'a>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::syscall_trace::Source as TraceSource;
+    use serde_json::Value;
+
+    fn trace(text: &str) -> Arc<Trace> {
+        Arc::new(
+            Trace::parse(vec![TraceSource {
+                path: "timings.42".into(),
+                pid: Some(42),
+                bytes: text.as_bytes().to_vec(),
+            }])
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn p95_ranks_calls_by_duration_and_changes_by_magnitude_preserving_sign() {
+        let sample = |read_ms, write_ms| {
+            // Hold the slowest read fixed across runs. Rank 19 of 20
+            // captures the shift in the other reads.
+            let mut text = format!("read(3, \"x\", 1) = 1 <0.{read_ms:03}>\n").repeat(19);
+            text.push_str("read(3, \"x\", 1) = 1 <0.500>\n");
+            text.push_str(&format!("write(4, \"y\", 1) = 1 <0.{write_ms:03}>\n"));
+            text.push_str("close(3) = 0 <0.000>\nfsync(4) = 0\n");
+            trace(&text)
+        };
+        let working = sample(10, 11);
+        let summary = working.summarize(None);
+        let names: Vec<_> = summary
+            .order(SummarySort::P95)
+            .into_iter()
+            .map(|i| summary.rows[i].syscall.as_ref())
+            .collect();
+        assert_eq!(names, ["write", "read", "close", "fsync"]);
+        let comparison =
+            SummaryComparison::new([working, sample(3, 15)], [None; 2], SummarySort::P95, "")
+                .unwrap();
+        let rows = comparison.rows();
+        assert_eq!(rows[0].syscall.as_ref(), "read");
+        assert_eq!(rows[0].timing().max_ns, Some(0));
+        assert_eq!(rows[0].timing().p95_ns, Some(-7_000_000));
+        assert_eq!(rows[1].timing().p95_ns, Some(4_000_000));
+        assert_eq!(rows[2].timing().p95_ns, Some(0));
+        assert_eq!(rows[3].timing().p95_ns, None);
+        let mut bytes = Vec::new();
+        comparison.write_json(&mut bytes).unwrap();
+        let json: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["sort"], "p95");
+        let rows = &json["syscalls"];
+        assert_eq!(rows[0]["p95_duration_delta_ns"], "-7000000");
+        assert_eq!(rows[1]["p95_duration_delta_ns"], "4000000");
+        assert_eq!(rows[2]["p95_duration_delta_ns"], "0");
+        assert_eq!(rows[3].get("p95_duration_delta_ns"), Some(&Value::Null));
+    }
+
+    #[test]
+    fn p95_change_needs_both_calls_and_all_durations_in_both_runs() {
+        let partial = trace(concat!(
+            "close(3) = 0 <0.001>\n",
+            "close(4) = 0\n",
+            "poll([], 0, 1) = 0 <0.001>\n",
+            "poll([], 0, 1 <unfinished ...>\n",
+        ));
+        let complete = trace(concat!(
+            "close(4) = 0 <0.002>\n",
+            "poll([], 0, 1) = 0 <0.002>\n",
+            "fsync(4) = 0 <0.001>\n",
+        ));
+        for (traces, side) in [
+            ([partial.clone(), complete.clone()], 0),
+            ([complete, partial], 1),
+        ] {
+            let comparison =
+                SummaryComparison::new(traces, [None; 2], SummarySort::P95, "").unwrap();
+            assert_eq!(comparison.rows().len(), 3);
+            assert!(
+                comparison
+                    .rows()
+                    .iter()
+                    .all(|row| row.timing().p95_ns.is_none())
+            );
+            // Unranked rows remain alphabetical. The partial side still
+            // shows the observed p95 for close and poll.
+            assert_eq!(
+                comparison.stats(0, side).unwrap().p95_duration_ns(),
+                Some(1_000_000)
+            );
+            assert!(comparison.stats(1, side).is_none());
+            assert_eq!(comparison.stats(2, side).unwrap().incomplete_calls, 1);
+        }
+    }
 }

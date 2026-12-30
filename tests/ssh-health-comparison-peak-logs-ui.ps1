@@ -27,7 +27,7 @@ function Click-Comparison([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
         $item = Find-Element $Name $button
         if (!$item -or !$item.Current.IsEnabled) { return }
-        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
+        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll -HalfPage }
         else { $item }
     })
 }
@@ -44,7 +44,7 @@ function Save-LogComparison([string]$Archive) {
     $dialog = Wait-OwnedDialog 'Save SSH log comparison'
     $null = Wait-Until 'enter the peak journal archive path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $Archive) -or
-            [FixtureDialog]::SetFilename($dialog, $Archive, 'ssh-log-comparison.w11log')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $Archive, 'ssh-log-comparison.w11log')
     }
     $null = Wait-Until 'save the peak journal archive' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'both journal snapshots were archived' { [IO.File]::Exists($Archive) }
@@ -78,7 +78,7 @@ function Local-TimeLabel([string]$Time) {
 }
 
 function Open-Peak([string]$Button, [string]$Source = 'System journal') {
-    Invoke-Button (Get-ScrollableMenuAction $Button $Source -VisibleItem)
+    Invoke-Button (Get-ScrollableMenuAction $Button $Source -VisibleItem -HalfPage)
 }
 
 function Assert-Journal([string]$From, [string]$Before, [string]$Source = 'System journal',
@@ -252,14 +252,14 @@ try {
     }
     $service.GetCurrentPattern($value).SetValue('')
     Click-Comparison 'Find services in peak windows'
-    Invoke-Button (Get-ScrollableMenuAction 'Services found in peak windows' "peer-only.service${separator}Seen in After" -VisibleItem)
+    Invoke-Button (Get-ScrollableMenuAction 'Services found in peak windows' "peer-only.service${separator}Seen in After" -VisibleItem -HalfPage)
     $null = Wait-Until 'the After-only suggestion fills the exact unit field' {
         $picked = Find-Element 'Peak journal service unit' $edit
         $picked -and $picked.GetCurrentPattern($value).Current.Value -ceq 'peer-only.service'
     }
     $service = Find-Element 'Peak journal service unit' $edit
     $service.GetCurrentPattern($value).SetValue('worker@')
-    Invoke-Button (Get-ScrollableMenuAction 'Services found in peak windows' "worker@demo.service${separator}Seen in both" -VisibleItem)
+    Invoke-Button (Get-ScrollableMenuAction 'Services found in peak windows' "worker@demo.service${separator}Seen in both" -VisibleItem -HalfPage)
     $null = Wait-Until 'the shared suggestion fills the exact unit field' {
         $picked = Find-Element 'Peak journal service unit' $edit
         $picked -and $picked.GetCurrentPattern($value).Current.Value -ceq 'worker@demo.service'

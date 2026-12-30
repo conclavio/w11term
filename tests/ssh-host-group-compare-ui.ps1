@@ -178,6 +178,7 @@ try {
     }
     Invoke-NativeMenuAction 'Show comparison results' "Save full report as JSON$ellipsis"
     $dialog = Wait-OwnedDialog 'Save SSH group file comparison as JSON'
+    Set-ExportFixtureName $dialog 'ssh-group-files.json'
     $null = Wait-Until 'save text metadata' { [FixtureDialog]::ClickButton($dialog, 1) }
     $json = Join-Path $State 'ssh-group-files.json'
     $null = Wait-Until 'saved text comparison' { [IO.File]::Exists($json) }

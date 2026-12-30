@@ -63,7 +63,7 @@ try {
     $dialog = Wait-OwnedDialog 'Save memory activity budget report'
     $null = Wait-Until 'enter the memory activity report path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $memoryReport) -or
-            [FixtureDialog]::SetFilename($dialog, $memoryReport, 'ssh-memory-activity-budget.json')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $memoryReport, 'ssh-memory-activity-budget.json')
     }
     $null = Wait-Until 'confirm the memory activity report path' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the memory budget report was written' { [IO.File]::Exists($memoryReport) }
@@ -110,7 +110,7 @@ try {
     $dialog = Wait-OwnedDialog 'Save disk timing budget report'
     $null = Wait-Until 'enter the disk budget report path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $guiReport) -or
-            [FixtureDialog]::SetFilename($dialog, $guiReport, 'ssh-disk-timing-budget.json')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $guiReport, 'ssh-disk-timing-budget.json')
     }
     $null = Wait-Until 'confirm the budget report path' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the report was written and the result stayed open' {

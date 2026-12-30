@@ -118,13 +118,13 @@ fn check_cancel(cancel: &TransferCancel) -> Result<()> {
 
 impl Index {
     pub(super) fn build(source: Arc<File>, cancel: &TransferCancel) -> Result<Self> {
-        Self::build_checked(source, 0, true, || check_cancel(cancel))
+        Self::build_checked(source, 0, true, |_| check_cancel(cancel))
     }
 
     pub(super) fn build_log_range(
         source: Arc<File>,
         start: u64,
-        check: impl FnMut() -> Result<()>,
+        check: impl FnMut(&[u8]) -> Result<()>,
     ) -> Result<Self> {
         Self::build_checked(source, start, false, check)
     }
@@ -151,7 +151,7 @@ impl Index {
         source: Arc<File>,
         start: u64,
         reject_nul: bool,
-        mut check: impl FnMut() -> Result<()>,
+        mut check: impl FnMut(&[u8]) -> Result<()>,
     ) -> Result<Self> {
         let end = source.metadata()?.len();
         ensure!(start <= end, "The log header extends beyond the file");
@@ -161,8 +161,8 @@ impl Index {
         let mut offsets = vec![start];
         let mut scan = Scan::at(start);
         loop {
-            check()?;
             let bytes = reader.fill_buf()?;
+            check(bytes)?;
             if bytes.is_empty() {
                 break;
             }

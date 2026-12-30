@@ -401,7 +401,10 @@ impl TraceInput {
                 (None, Some(warning))
             }
         };
-        let mut trace = Trace::parse(sources)?;
+        let thread = verified
+            .as_ref()
+            .and_then(|v| CapturedThread::from_report(&v.report));
+        let mut trace = Trace::parse_with_thread(sources.into(), thread)?;
         trace.verified_report = RwLock::new(verified);
         trace.remembered_report_error = warning;
         Ok(trace)
@@ -409,7 +412,7 @@ impl TraceInput {
 }
 
 pub struct Trace {
-    sources: Vec<Source>,
+    sources: Arc<[Source]>,
     events: Vec<Event>,
     groups: Vec<Group>,
     merge_order: MergeOrder,
@@ -433,6 +436,30 @@ pub struct CaptureOutcome {
     bytes: u64,
     sha256: String,
     pub preset: SyscallFilter,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_only: Option<CapturedThread>,
+}
+
+/// Scope from a capture or verified report, independent of any PID filter
+/// applied to the trace after loading it.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct CapturedThread {
+    pub pid: u32,
+    pub tid: u32,
+    pub process_start_ticks: u64,
+    pub thread_start_ticks: u64,
+}
+
+impl CapturedThread {
+    pub fn from_report(report: &SyscallCaptureReport) -> Option<Self> {
+        let review = &report.reviewed;
+        Some(Self {
+            pid: review.options.target_pid?,
+            tid: review.options.target_tid?,
+            process_start_ticks: review.process_start_ticks?,
+            thread_start_ticks: review.thread_start_ticks?,
+        })
+    }
 }
 
 impl From<&SyscallCaptureReport> for CaptureOutcome {
@@ -443,6 +470,7 @@ impl From<&SyscallCaptureReport> for CaptureOutcome {
             bytes: report.bytes,
             sha256: report.sha256.clone(),
             preset: report.reviewed.options.filter,
+            thread_only: CapturedThread::from_report(report),
         }
     }
 }
@@ -500,7 +528,16 @@ pub struct CaptureReportAttachment {
 }
 
 impl CaptureReportAttachment {
-    pub fn attach(self) -> u64 {
+    /// A change of task identity requires new groups, retry tracking and
+    /// unfinished-call pairing. Build dependent views on the same snapshot.
+    pub fn trace(&self) -> &Arc<Trace> {
+        &self.trace
+    }
+
+    /// Adopt the returned trace. It may be a newly indexed snapshot sharing
+    /// the original file bytes, leaving other open views internally consistent.
+    #[must_use]
+    pub fn attach(self) -> (Arc<Trace>, u64) {
         let bytes = self.report.bytes;
         *self
             .trace
@@ -511,7 +548,7 @@ impl CaptureReportAttachment {
             report: self.report,
             explicit: true,
         });
-        bytes
+        (self.trace, bytes)
     }
 }
 
@@ -534,22 +571,45 @@ impl Trace {
     fn open_verified_capture(path: PathBuf, report: &SyscallCaptureReport) -> Result<Self> {
         let sources = Self::read_sources(vec![path])?;
         report.verify_bytes(&sources[0].bytes)?;
-        Self::parse(sources)
+        Self::parse_with_thread(sources.into(), CapturedThread::from_report(report))
+    }
+
+    pub fn captured_thread(&self) -> Option<CapturedThread> {
+        if let Some(outcome) = &self.capture_outcome {
+            return outcome.thread_only;
+        }
+        self.verified_report
+            .read()
+            .expect("trace report lock")
+            .as_ref()
+            .and_then(|v| CapturedThread::from_report(&v.report))
     }
 
     pub fn prepare_capture_report(
         self: &Arc<Self>,
         path: PathBuf,
     ) -> Result<CaptureReportAttachment> {
-        let [source] = self.sources.as_slice() else {
+        let [source] = &*self.sources else {
             anyhow::bail!("A capture report requires a single trace file");
         };
         let report = verify_syscall_capture_report(&source.path, &path)?;
         report.verify_bytes(&source.bytes).context(
             "The loaded trace differs from the file on disk. Reopen it to attach the capture report.",
         )?;
+        let thread = CapturedThread::from_report(&report);
+        let trace = if self.captured_thread() == thread {
+            self.clone()
+        } else {
+            ensure!(
+                self.capture_outcome.is_none(),
+                "The report's thread scope differs from the live capture"
+            );
+            let mut parsed = Self::parse_with_thread(self.sources.clone(), thread)?;
+            parsed.remembered_report_error = self.remembered_report_error.clone();
+            Arc::new(parsed)
+        };
         Ok(CaptureReportAttachment {
-            trace: self.clone(),
+            trace,
             path,
             report: Arc::new(report),
         })
@@ -570,8 +630,14 @@ impl Trace {
         std::mem::take(&mut verified.explicit).then(|| verified.path.clone())
     }
 
-    pub fn clear_verified_capture_report(&self) {
+    pub fn clear_verified_capture_report(self: &Arc<Self>) -> Result<Arc<Self>> {
+        if self.capture_outcome.is_none() && self.captured_thread().is_some() {
+            let mut parsed = Self::parse_with_thread(self.sources.clone(), None)?;
+            parsed.remembered_report_error = self.remembered_report_error.clone();
+            return Ok(Arc::new(parsed));
+        }
         *self.verified_report.write().expect("trace report lock") = None;
+        Ok(self.clone())
     }
 
     pub fn capture_outcome(&self) -> Option<CaptureOutcome> {
@@ -621,12 +687,20 @@ impl Trace {
     }
 
     fn parse(sources: Vec<Source>) -> Result<Self> {
+        Self::parse_with_thread(sources.into(), None)
+    }
+
+    fn parse_with_thread(sources: Arc<[Source]>, thread: Option<CapturedThread>) -> Result<Self> {
         let mut events: Vec<Event> = Vec::new();
         let mut pending = HashMap::<(u16, Option<u32>), usize>::new();
         let mut strings = HashSet::<Arc<str>>::new();
         let mut records = 0;
         let mut clock = (sources.len() > 1).then(ClockMerge::default);
         for (source, input) in sources.iter().enumerate() {
+            // Single-task strace output normally has no PID column. Use
+            // the reviewed TID like the task column of a multi-task trace.
+            // Explicit record prefixes still win inside prefix().
+            let fallback = thread.map(|task| task.tid).or(input.pid);
             let mut start = 0;
             let mut previous_clock = None;
             let mut relative = if sources.len() == 1 && input.pid.is_none() {
@@ -652,7 +726,7 @@ impl Trace {
                 };
                 start += bytes.len();
                 let line = String::from_utf8_lossy(bytes);
-                let (pid, mut stamp, body) = prefix(&line, input.pid);
+                let (pid, mut stamp, body) = prefix(&line, fallback);
                 if let Some(merge) = &mut clock
                     && !merge.observe(stamp, &mut previous_clock)
                 {
@@ -669,7 +743,7 @@ impl Trace {
                     pending.remove(&key);
                     let event = &mut events[index];
                     let first = String::from_utf8_lossy(slice(&sources, event.first));
-                    let (_, _, first) = prefix(&first, input.pid);
+                    let (_, _, first) = prefix(&first, fallback);
                     let first = first
                         .strip_suffix("<unfinished ...>")
                         .unwrap_or(first)
@@ -1305,6 +1379,56 @@ mod tests {
             bytes: text.as_bytes().into(),
         }])
         .unwrap()
+    }
+
+    #[test]
+    fn thread_scope_survives_both_comparisons_without_changing_process_capture_output() {
+        let records = "1700000000.000000 close(3) = 0 <0.000001>\n";
+        let mut process = parse(records);
+        let mut thread = parse(records);
+        let mut outcome = CaptureOutcome {
+            stop_reason: "detached".into(),
+            command_exit_status: None,
+            bytes: records.len() as u64,
+            sha256: "a".repeat(64),
+            preset: SyscallFilter::All,
+            thread_only: None,
+        };
+        process.capture_outcome = Some(outcome.clone());
+        outcome.thread_only = Some(CapturedThread {
+            pid: 42,
+            tid: 43,
+            process_start_ticks: 700,
+            thread_start_ticks: 710,
+        });
+        thread.capture_outcome = Some(outcome);
+
+        let mut bytes = Vec::new();
+        process
+            .summarize(None)
+            .write_json(&process, SummarySort::Total, &mut bytes)
+            .unwrap();
+        let legacy: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(legacy.get("capture_outcome").is_none());
+        let traces = [Arc::new(process), Arc::new(thread)];
+        assert!(CaptureCoverage::new(&traces).inconclusive());
+        let summaries =
+            SummaryComparison::new(traces.clone(), [None, None], SummarySort::Total, "").unwrap();
+        let [working, failing] = traces;
+        let comparison = Comparison::build(working, failing);
+        let mut calls = Vec::new();
+        let mut timings = Vec::new();
+        comparison.write_json("", false, None, &mut calls).unwrap();
+        summaries.write_json(&mut timings).unwrap();
+        for report in [calls, timings] {
+            let json: serde_json::Value = serde_json::from_slice(&report).unwrap();
+            let mut expected = json["working"]["capture_outcome"].clone();
+            assert!(expected.get("thread_only").is_none());
+            expected["thread_only"] = serde_json::json!({
+                "pid": 42, "tid": 43, "process_start_ticks": 700, "thread_start_ticks": 710
+            });
+            assert_eq!(json["failing"]["capture_outcome"], expected);
+        }
     }
 
     #[test]

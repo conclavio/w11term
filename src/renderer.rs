@@ -641,7 +641,7 @@ impl Renderer {
         ctx: &DrawContext<'_>,
         frame: &Snapshot,
         selection: Option<&Selection>,
-        link: Option<&w11term::interaction::Link>,
+        link: Option<&w11term::interaction::LinkSpans>,
     ) -> windows_canvas::Result<()> {
         let cw = self.metrics.cell_width;
         let ch = self.metrics.cell_height;
@@ -692,8 +692,8 @@ impl Renderer {
             }
         }
         brush.set_color(ColorF::new(0.48, 0.79, 0.98, 1.0));
-        if let Some(link) = link {
-            for (row, span) in &link.spans {
+        if let Some(spans) = link {
+            for (row, span) in spans {
                 let y = *row - frame.first_stable_row;
                 if y >= 0 && y < self.metrics.rows as isize {
                     highlight(y as usize, span.clone(), ch - 2.0, 1.0);

@@ -62,6 +62,12 @@ impl GapTracker {
     /// Record the original line number and unmodified contents of one match.
     pub fn record(&mut self, line: usize, bytes: &[u8]) {
         let instant = leading_timestamp(bytes).map(|time| time.to_utc());
+        self.record_time(line, instant);
+    }
+
+    /// Record a timestamp already parsed from a saved entry. Its message
+    /// can be clipped or start with a different clock than the event.
+    pub fn record_time(&mut self, line: usize, instant: Option<DateTime<Utc>>) {
         self.count += 1;
         let interrupted = std::mem::take(&mut self.interrupted);
         let Some((from_line, previous)) = self.previous.replace((line, instant)) else {

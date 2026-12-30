@@ -41,7 +41,7 @@ pub(super) fn changes(reports: [&TriageReport; 2], same_target: bool, scope: Sco
             InterfaceRows::new(sample).peaks_by_interface()
         }),
         Scope::Cpus => ("mpstat", |sample| CpuRows::new(sample).peaks_by_cpu()),
-        Scope::Summary | Scope::Processes => return Vec::new(),
+        Scope::Summary | Scope::Overview | Scope::Processes => return Vec::new(),
     };
     let probe = reports[0]
         .target
@@ -78,6 +78,7 @@ pub(super) fn changes(reports: [&TriageReport; 2], same_target: bool, scope: Sco
                     readings: [before, after],
                 }),
                 delta,
+                changed: delta.is_some() || before.is_some() != after.is_some(),
             }
         })
         .collect()

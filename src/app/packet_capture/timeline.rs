@@ -21,9 +21,12 @@ pub(super) fn packets(count: u32) -> String {
 
 impl Panel {
     pub(super) fn local_recording(&self) -> Option<&Arc<LocalPacketCapture>> {
-        match &self.loaded {
-            Some(LoadedCapture::Local(capture)) if self.comparison.is_none() => Some(capture),
-            _ => None,
+        if self.comparison.is_some() {
+            return None;
+        }
+        match self.loaded.as_ref()? {
+            LoadedCapture::Local(capture) => Some(capture),
+            LoadedCapture::Captured(recording) => recording.analysis.as_ref().ok(),
         }
     }
 

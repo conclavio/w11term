@@ -3,19 +3,55 @@ use std::time::{Duration, Instant};
 
 const RETRY: Duration = Duration::from_secs(15);
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    #[default]
+    Live,
+    Paused,
+    OneReading,
+}
+
 #[derive(Default)]
 pub(super) struct Schedule {
+    mode: Mode,
     origin: Option<Instant>,
     next: Option<Instant>,
     last_process_start: Option<Instant>,
 }
 
 impl Schedule {
+    pub(super) fn paused(&self) -> bool {
+        self.mode != Mode::Live
+    }
+
+    pub(super) fn resume(&mut self) {
+        if self.paused() {
+            self.mode = Mode::Live;
+            self.refresh();
+        }
+    }
+
+    // Only an explicit user refresh may advance a paused panel. Scope
+    // changes and internal retries can still update the normal deadline.
+    pub(super) fn request_reading(&mut self) {
+        if self.paused() {
+            self.mode = Mode::OneReading;
+        }
+        self.refresh();
+    }
+
     pub(super) fn is_waiting(&self, now: Instant) -> bool {
-        self.next.is_some_and(|next| now < next)
+        match self.mode {
+            Mode::Live => self.next.is_some_and(|next| now < next),
+            Mode::Paused => true,
+            Mode::OneReading => false,
+        }
     }
 
     pub(super) fn begin(&mut self, processes: ProcessScope, now: Instant) -> Instant {
+        if self.mode == Mode::OneReading {
+            self.mode = Mode::Paused;
+        }
         if processes != ProcessScope::None {
             self.last_process_start = Some(now);
         }
@@ -43,6 +79,10 @@ impl Schedule {
     }
 
     pub(super) fn failed(&mut self, now: Instant) {
+        // Target acquisition can fail before begin() consumes a request.
+        if self.mode == Mode::OneReading {
+            self.mode = Mode::Paused;
+        }
         self.next = Some(now + RETRY);
     }
 
@@ -64,9 +104,130 @@ impl Schedule {
     }
 }
 
+impl super::Panel {
+    pub(super) fn set_sampling_paused(&mut self, paused: bool) {
+        if self.sampling.paused() == paused {
+            return;
+        }
+        if paused {
+            // Dropping the probe also retires its ticket. A late reply must
+            // never replace the sample the user stopped to inspect.
+            self.pending = None;
+            self.sampling.mode = Mode::Paused;
+        } else {
+            self.sampling.resume();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::{Connection, Panel, Pending};
     use super::*;
+
+    #[test]
+    fn pausing_cancels_the_probe_and_follows_only_the_same_connection() {
+        let mut panel = Panel::default();
+        let first = Connection {
+            pane: 1,
+            generation: 3,
+        };
+        let sibling = Connection {
+            pane: 2,
+            generation: 2,
+        };
+        panel.select_live(first, "demo@host:22".into(), 11);
+        let (cancel, mut canceled) = tokio::sync::oneshot::channel();
+        panel.pending = Some(Pending {
+            source: first,
+            ticket: std::sync::Arc::new(()),
+            _cancel: cancel,
+            processes: ProcessScope::Basic,
+            slot_at: Instant::now(),
+            started_at: chrono::Local::now().fixed_offset(),
+        });
+        panel.set_sampling_paused(true);
+        assert!(panel.pending.is_none());
+        assert!(matches!(
+            canceled.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
+        panel.select_live(sibling, "demo@host:22".into(), 11);
+        assert!(panel.sampling.paused());
+        panel.select_live(first, "demo@host:22".into(), 12);
+        assert!(!panel.sampling.paused());
+    }
+
+    #[test]
+    fn paused_refresh_consumes_one_probe_and_never_retries_it_automatically() {
+        let now = Instant::now();
+        let later = now + POLL * 20;
+        let mut panel = Panel::default();
+        panel.set_sampling_paused(true);
+        let schedule = &mut panel.sampling;
+        schedule.refresh();
+        schedule.scope_changed(ProcessScope::Basic, false, now);
+        assert!(schedule.is_waiting(later));
+        schedule.request_reading();
+        assert!(!schedule.is_waiting(now));
+        let slot = schedule.begin(ProcessScope::Basic, now);
+        schedule.completed(slot, ProcessScope::Basic, ProcessScope::Storage, now);
+        assert!(schedule.is_waiting(later));
+        schedule.request_reading();
+        schedule.failed(now);
+        assert!(schedule.is_waiting(later));
+        schedule.resume();
+        assert!(!schedule.is_waiting(now));
+        assert_eq!(schedule.begin(ProcessScope::Storage, later), later);
+    }
+
+    #[test]
+    fn only_an_authenticated_sibling_inherits_the_pending_probe_and_schedule() {
+        let mut panel = Panel::default();
+        let first = Connection {
+            pane: 1,
+            generation: 3,
+        };
+        let sibling = Connection {
+            pane: 2,
+            generation: 1,
+        };
+        let switch = |panel: &mut Panel, pane, transport| {
+            panel.select_live(pane, "demo@host:22".into(), transport);
+        };
+        switch(&mut panel, first, 11);
+        let start = Instant::now();
+        panel
+            .sampling
+            .completed(start, ProcessScope::None, ProcessScope::None, start);
+        let (cancel, mut canceled) = tokio::sync::oneshot::channel();
+        panel.pending = Some(Pending {
+            source: first,
+            ticket: std::sync::Arc::new(()),
+            _cancel: cancel,
+            processes: ProcessScope::None,
+            slot_at: start,
+            started_at: chrono::Local::now().fixed_offset(),
+        });
+        switch(&mut panel, sibling, 11);
+        assert!(panel.connection == Some(sibling));
+        assert!(panel.pending.is_some());
+        assert!(panel.sampling.is_waiting(start));
+        switch(
+            &mut panel,
+            Connection {
+                generation: 2,
+                ..sibling
+            },
+            12,
+        );
+        assert!(panel.pending.is_none());
+        assert!(matches!(
+            canceled.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
+        assert!(!panel.sampling.is_waiting(start));
+    }
 
     #[test]
     fn probe_latency_and_ui_timer_jitter_do_not_move_the_schedule() {

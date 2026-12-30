@@ -242,11 +242,18 @@ impl TerminalApp {
     pub(super) fn inspect_recent_health(
         &mut self,
         source: flame_graph::Connection,
+        peak: Option<resource_history::Peak>,
         ctx: &ComponentContext<Self>,
     ) {
         if self.health.section() != Some(Section::Overview)
             || self.health.baseline_picker.is_some()
             || self.export.pending.is_some()
+        {
+            return;
+        }
+        // A refresh can shift the marked column before a click arrives.
+        if let Some(expected) = &peak
+            && !expected.current(&self.health, source)
         {
             return;
         }
@@ -258,6 +265,7 @@ impl TerminalApp {
                     report,
                     timed: None,
                 }),
+                peak,
                 ctx,
             );
         }

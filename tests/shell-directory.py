@@ -498,6 +498,22 @@ end
         os.waitpid(pid, 0)
 
 
+def check_shell_lookup(command, root):
+    """The command copied beside a managed launcher should reveal PATH shadowing."""
+    paths = []
+    for name in ("first", "managed"):
+        directory = root / name
+        directory.mkdir(exist_ok=True)
+        tool = directory / "w11term-lookup"
+        tool.write_text("#!/bin/sh\nexit 99\n", encoding="ascii")
+        tool.chmod(0o700)
+        paths.append(tool)
+    path = os.pathsep.join([*(str(tool.parent) for tool in paths), os.environ["PATH"]])
+    output, _ = run(command, "type -a 'w11term-lookup'\n", {"PATH": path}, interactive=False)
+    first, managed = (output.find(bytes(tool)) for tool in paths)
+    assert 0 <= first < managed, output
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shell", choices=("all", "bash", "zsh", "fish"), default="all")
@@ -509,12 +525,15 @@ def main():
         directory = Path(temp) / "tree #100% [pilot] ' 雪"
         directory.mkdir()
         if args.shell in ("all", "bash"):
+            check_shell_lookup([args.bash, "--noprofile", "--norc"], Path(temp))
             check_bash(args.bash, directory)
             check_bash_integration(args.bash, directory)
         if args.shell in ("all", "zsh"):
+            check_shell_lookup([args.zsh, "-f"], Path(temp))
             check_zsh(args.zsh, directory)
             check_zsh_integration(args.zsh, directory)
         if args.shell in ("all", "fish"):
+            check_shell_lookup([args.fish, "--no-config"], Path(temp))
             environment = fish_environment(args.fish, directory)
             check_fish(args.fish, directory, environment)
             check_fish_integration(args.fish, directory, environment)

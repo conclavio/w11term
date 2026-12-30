@@ -1,4 +1,7 @@
-use super::{ColorScheme, ProfileTextSize, ScrollbackLines, TabColor};
+use super::{
+    ColorScheme, CommandNotifications, LongCommandSeconds, ProfileTextSize, ScrollbackLines,
+    TabColor,
+};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -31,6 +34,10 @@ pub struct LocalOptions {
     pub cwd: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub powershell_integration: bool,
+    #[serde(default, skip_serializing_if = "CommandNotifications::is_off")]
+    pub command_notifications: CommandNotifications,
+    #[serde(default, skip_serializing_if = "LongCommandSeconds::is_default")]
+    pub long_command_seconds: LongCommandSeconds,
     #[serde(default, skip_serializing_if = "ScrollbackLines::is_default")]
     pub scrollback_lines: ScrollbackLines,
     #[serde(default, skip_serializing_if = "ColorScheme::is_default")]
@@ -201,6 +208,8 @@ impl LocalOptions {
             executable,
             args,
             cwd: None,
+            command_notifications: Default::default(),
+            long_command_seconds: Default::default(),
             scrollback_lines: Default::default(),
             color_scheme: ColorScheme::default(),
             font_size: None,
@@ -313,6 +322,8 @@ mod tests {
             executable: r"bin\tool.exe".into(),
             args: vec!["".into(), "windows path with spaces".into()],
             cwd: Some("working".into()),
+            command_notifications: Default::default(),
+            long_command_seconds: Default::default(),
             scrollback_lines: Default::default(),
             color_scheme: ColorScheme::default(),
             font_size: None,

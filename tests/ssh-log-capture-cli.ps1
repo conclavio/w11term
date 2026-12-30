@@ -3,6 +3,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+# The CLI emits UTF-8 JSON even on Windows desktops with an OEM console code page.
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $button = [System.Windows.Automation.ControlType]::Button
 $logsMenu = 'Logs around command' + [char]0x2026
 
@@ -292,6 +294,26 @@ try {
     Expect-CaptureFailure $missing ($generation + 1) 'connection generation changed' ($source + @('--command-id',"$($command.id)"))
     if (Test-Path -LiteralPath $missing) { throw 'A missing or stale command produced a capture' }
 
+    # The repeated Windows hour resolves differently on each side of the
+    # offset change. The CLI must send the resolved --since/--until pair.
+    foreach ($center in @(
+        @{ At = '2026-11-01 01:30:00 -07:00'; Options = @(); From = 1793521650; Before = 1793521950 },
+        @{ At = '2026-11-01T01:30:00.9-08:00'; Options = @('--window','7s'); From = 1793525397; Before = 1793525404 }
+    )) {
+        $path = Join-Path $State "around-$($center.From).txt"
+        $null = Capture $path ($source + @('--around', $center.At) + $center.Options)
+        $wire = @(Read-LiveLogTrace (Join-Path $fixture 'log-history-trace'))
+        $last = $center.Before - 1
+        $stamp = 'yyyy-MM-ddTHH:mm:sszzz'
+        $startLabel = [DateTimeOffset]::FromUnixTimeSeconds($center.From).ToLocalTime().ToString($stamp, $invariant)
+        $endLabel = [DateTimeOffset]::FromUnixTimeSeconds($center.Before).ToLocalTime().ToString($stamp, $invariant)
+        $snapshot = [IO.File]::ReadAllLines($path)
+        if (!$wire[-1].EndsWith(" --since=@$($center.From) --until=@${last}.999999 --unit='worker@demo.service'") -or
+            $snapshot -cnotcontains "From $startLabel${dot}Before $endLabel" -or $snapshot -cnotcontains 'preset journal result') {
+            throw "Incorrect window around $($center.At)"
+        }
+    }
+
     foreach ($preset in @(
         @{ Options = @('--last','15m'); Label = 'elapsed' },
         @{ Options = @('--today'); Label = 'today' }
@@ -341,8 +363,12 @@ try {
     $end = [DateTimeOffset]::FromUnixTimeSeconds($endSecond)
     $dockerStart = $start.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss'Z'", $invariant)
     $dockerEnd = $end.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss'.999999999Z'", $invariant)
+    $journalWindow = "--since=@$startSecond --until=@$endSecond.999999"
+    $serviceScan = 'LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --system --no-pager --quiet --reverse --output=json ' +
+        '--output-fields=_SYSTEMD_UNIT,UNIT,OBJECT_SYSTEMD_UNIT,COREDUMP_UNIT,_PID,_UID,MESSAGE_ID --lines=2049'
+    [IO.File]::WriteAllText((Join-Path $fixture 'journal-services-command'), "$serviceScan $journalWindow")
     [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-command-windows'), [string[]]@(
-        "--since=@$startSecond --until=@$endSecond.999999",
+        $journalWindow,
         "--since=$dockerStart --until=$dockerEnd"
     ))
     [IO.File]::WriteAllText((Join-Path $fixture 'log-history-mode'), 'command-window')
@@ -366,7 +392,17 @@ try {
     }
 
     Open-CommandLog 'Service journal'
-    Click-LogControl 'Journal for worker@demo.service'
+    $retiredService = 'Journal for worker@demo.service'
+    $currentService = 'Journal for worker@next.service'
+    $null = Wait-Until 'the command interval includes the retired worker but excludes its replacement' {
+        (Find-Element $scope) -and (Find-Element $retiredService $button) -and !(Find-Element $currentService $button)
+    }
+    Select-NativeComboItem 'Service list' 'Current services' -Close
+    $null = Wait-Until 'the current service list shows the replacement worker' {
+        (Find-Element $currentService $button) -and !(Find-Element $retiredService $button)
+    }
+    Select-NativeComboItem 'Service list' 'Services in interval' -Close
+    Click-LogControl $retiredService
     $null = Wait-Until 'service journal uses the selected command range' {
         (Find-Element $scope) -and (Read-DisplayedHealthLog $window) -like '*command window journal event*'
     }
@@ -387,7 +423,12 @@ try {
     }
 } catch {
     $labels = Get-NativeTextLabels | Select-Object -First 35
-    $events = if ($fixture) { @(Read-LiveLogTrace (Join-Path $fixture 'log-history-trace')) -join "`n" }
+    $events = if ($fixture) {
+        @(
+            Read-LiveLogTrace (Join-Path $fixture 'log-history-trace')
+            Read-LiveLogTrace (Join-Path $fixture 'journal-services-trace')
+        ) -join "`n"
+    }
     throw "$_`nScope: $scope`nLabels: $($labels -join ' | ')`nSSH trace:`n$events"
 } finally {
     Close-FixtureApp $app

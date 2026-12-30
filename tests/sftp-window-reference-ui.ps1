@@ -26,10 +26,13 @@ function Click([string]$Name) {
 }
 
 function Text-In([string]$Name, [string]$Text) {
-    $item = Find-Element $Name
-    if ($item) {
-        $item.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains($Text)
+    # A redraw can retire the document after Find-Element. A negative check
+    # also needs a readable document before it can assert that text is absent.
+    $snapshot = Wait-Until "readable comparison document '$Name'" {
+        $body = Read-NativeDocumentText (Find-Element $Name)
+        if ($null -ne $body) { return @{ Text = $body } }
     }
+    $snapshot.Text.Contains($Text)
 }
 
 function Open-FilePreview([string]$ExpectedLine) {

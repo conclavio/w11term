@@ -1,4 +1,5 @@
 # w11term-syscall-capture-v1
+# w11term-tool-probe
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 unset CDPATH
@@ -10,23 +11,111 @@ shift 2
 
 fail() { printf '%s\n' "$*" >&2; exit 2; }
 [[ $(uname -s) == Linux ]] || fail 'Syscall capture requires Linux.'
-for tool in strace timeout flock mkdir sha256sum stat mkfifo wc head cat df tail id rm; do
+if [[ $mode == inspect || $mode == inspect-pid || $mode == inspect-thread ]] && ! command -v strace >/dev/null; then
+    report_unavailable strace
+fi
+for tool in strace timeout flock mkdir sha256sum stat mkfifo wc head cat df tail getent rm; do
     command -v "$tool" >/dev/null || fail "Syscall capture requires $tool."
 done
-cd -P -- "${directory:-$HOME}" || fail 'The working directory is unavailable.'
-directory=$PWD
-case $program in
-    /*) ;;
-    */*) program=${directory%/}/${program#./} ;;
-    *) program=$(type -P -- "$program") || fail 'The executable is not on the SSH diagnostic PATH.' ;;
+# PID mode uses a separate argument vector. EXITKILL belongs exclusively
+# to programs we launch. An attached process stays in its own process group.
+pid= tid=
+flags=(-f -I 1)
+start_ticks() {
+    local line
+    local -a fields
+    line=$(<"$1/stat") || return 1
+    # comm can contain spaces and closing parentheses. Field 3 is index 0.
+    read -ra fields <<< "${line##*) }"
+    [[ ${fields[19]:-} =~ ^[0-9]+$ ]] || return 1
+    printf '%s' "${fields[19]}"
+}
+is_process_leader() {
+    local status field value
+    # A line-by-line read directly from procfs can seek back into a newly
+    # generated status. The preceding State line changes length as the task
+    # runs or sleeps, moving Tgid across that offset. Parse one snapshot.
+    status=$(<"/proc/$1/status") || return 1
+    while read -r field value; do
+        if [[ $field == Tgid: ]]; then
+            [[ $value == "$1" ]]
+            return
+        fi
+    done <<< "$status"
+    return 1
+}
+process_identity() {
+    local process thread
+    process=$(start_ticks "/proc/$pid") || return 1
+    if [[ -n $tid ]]; then
+        # Linux also exposes /proc/<non-leader-tid>/task. Require the
+        # selected process to be the thread-group leader.
+        is_process_leader "$pid" || return 1
+        thread=$(start_ticks "$task") || return 1
+        printf '%s:thread:%s:%s:' "$process" "$tid" "$thread"
+    else
+        printf '%s:' "$process"
+    fi
+    stat -Lc '%d:%i:%s:%y:%z:%f' -- "$task/exe"
+}
+case $mode in
+    inspect-pid|capture-pid|inspect-thread|capture-thread)
+        pid=$program
+        task=/proc/$pid
+        if [[ $mode == *-thread ]]; then
+            [[ $# == 1 && $1 =~ ^[1-9][0-9]{0,8}$ ]] || fail 'Invalid thread ID.'
+            tid=$1
+            # A worker can have a different working directory from its leader.
+            task=/proc/$pid/task/$tid
+            shift
+            # Following forks would also attach to every sibling thread.
+            flags=(-I 1)
+        fi
+        [[ $pid =~ ^[1-9][0-9]{0,8}$ && $# == 0 && -z $directory ]] || fail 'Invalid attach target.'
+        current_id=$(process_identity) || {
+            [[ -z $tid ]] || fail 'Cannot inspect that thread. Check the PID, TID and tracing permissions.'
+            fail 'Cannot inspect that process. Check the PID and tracing permissions.'
+        }
+        program=$(readlink -- "$task/exe") || fail 'Cannot resolve the process executable.'
+        directory=$(readlink -- "$task/cwd") || fail 'Cannot resolve the process directory.'
+        [[ $(process_identity) == "$current_id" ]] || fail 'Process changed during review.'
+        target=(-p "${tid:-$pid}")
+        ;;
+    inspect|capture)
+        cd -P -- "${directory:-$HOME}" || fail 'The working directory is unavailable.'
+        directory=$PWD
+        case $program in
+            /*) ;;
+            */*) program=${directory%/}/${program#./} ;;
+            *) program=$(type -P -- "$program") || fail 'The executable is not on the SSH diagnostic PATH.' ;;
+        esac
+        [[ -f $program && -x $program ]] || fail 'The reviewed program is not executable.'
+        current_id=$(stat -Lc '%d:%i:%s:%y:%z:%f' -- "$program")
+        flags+=(--kill-on-exit)
+        target=(-- "$program" "$@")
+        ;;
+    *) fail 'Invalid syscall capture mode.' ;;
 esac
-[[ -f $program && -x $program ]] || fail 'The reviewed program is not executable.'
-# Follow symbolic links so replacing the target invalidates the review.
-current_id=$(stat -Lc '%d:%i:%s:%y:%z:%f' -- "$program")
-flags=(-f -I 1 --kill-on-exit -ttt -T -yy -s "$string_size" -e "trace=$filter")
-if [[ $mode == inspect ]]; then
+flags+=(-ttt -T -yy -s "$string_size" -e "trace=$filter")
+# All sessions for this UID must lock the same directory, independent of
+# their environment, current directory and chosen scratch storage.
+account=$(getent passwd "$EUID") || fail 'Cannot resolve the account home for the syscall capture lock.'
+IFS=: read -r _ _ uid _ _ home _ <<< "$account"
+[[ $uid == "$EUID" && $home == /* && -d $home && -O $home && ! -L $home && -x $home ]] \
+    || fail 'The account home is unavailable for the syscall capture lock.'
+home_mode=$(stat -c %a -- "$home")
+(( (8#$home_mode & 022) == 0 )) || fail 'The syscall capture lock requires a home not writable by other users.'
+guard=${home%/}/.w11term-strace-lock-$EUID
+if [[ -e $guard || -L $guard ]]; then
+    [[ -d $guard && ! -L $guard && -O $guard && $(stat -c %a -- "$guard") == 700 ]] \
+        || fail 'The account syscall capture lock directory is unavailable.'
+else
+    [[ -w $home ]] || fail 'The account home must be writable to create the syscall capture lock.'
+fi
+if [[ $mode == inspect || $mode == inspect-pid || $mode == inspect-thread ]]; then
+    # Never attach to a user process during preview.
     timeout -k 1s 3s strace "${flags[@]}" -o /dev/null -- /bin/true \
-        || fail 'The remote strace must support descendant tracing and --kill-on-exit, and ptrace must be available.'
+        || fail 'The requested strace options or Linux tracing permissions are unavailable.'
     printf 'w11term-syscall-plan-v1\t%s\t%s\t%s\n' "$directory" "$program" "$current_id"
     exit 0
 fi
@@ -40,7 +129,6 @@ kib=${kib//[[:space:]]/}
 
 workload_umask=$(umask)
 umask 077
-guard=/tmp/w11term-strace-lock-$(id -u)
 mkdir -m 700 -- "$guard" 2>/dev/null || :
 [[ -d $guard && ! -L $guard && -O $guard && $(stat -c %a -- "$guard") == 700 ]] \
     || fail 'The account syscall capture lock directory is unavailable.'
@@ -50,9 +138,18 @@ work=/tmp/w11term-strace-$job
 mkdir -m 700 -- "$work" || fail 'Could not create private syscall capture storage.'
 capture= monitor= sink=
 cleanup() {
-    if [[ -n $capture ]]; then kill -TERM "$capture" 2>/dev/null || :; fi
-    if [[ -n $monitor ]]; then kill "$monitor" 2>/dev/null || :; fi
-    if [[ -n $sink ]]; then kill "$sink" 2>/dev/null || :; fi
+    trap '' PIPE HUP TERM
+    if [[ -n $monitor ]]; then
+        kill "$monitor" 2>/dev/null || :
+        wait "$monitor" 2>/dev/null || :
+    fi
+    if [[ -n $capture ]]; then
+        kill -TERM "$capture" 2>/dev/null || :
+        wait "$capture" 2>/dev/null || :
+        kill -KILL -- "-$capture" 2>/dev/null || :
+    fi
+    exec 5>&- 7>&-
+    if [[ -n $sink ]]; then wait "$sink" 2>/dev/null || :; fi
     rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -68,12 +165,24 @@ exec 5>&-
     exec 6<&- 7>&- 8<&- 9<&-
     umask "$workload_umask"
     ulimit -c 0
+    if [[ -n $pid ]]; then
+        if ! observed=$(process_identity); then
+            : > "$work/unavailable"
+            exit 2
+        elif [[ $observed != "$identity" ]]; then
+            : > "$work/changed"
+            exit 2
+        fi
+    fi
     exec timeout -k 2s "${seconds}s" /bin/bash -c '
         work=$1; shift
+        # Bash defers the trap while the foreground tracer detaches and
+        # flushes. Keep timeout watching this group for the full grace period.
+        trap "exit 143" TERM
         status=0
         strace "$@" || status=$?
         printf "%s\n" "$status" > "$work/exit"
-    ' w11term-tracer "$work" "${flags[@]}" -o "$work/trace.fifo" -- "$program" "$@"
+    ' w11term-tracer "$work" "${flags[@]}" -o "$work/trace.fifo" "${target[@]}"
 ) </dev/null >/dev/null 2>/dev/null &
 capture=$!
 (
@@ -83,6 +192,8 @@ capture=$!
         head -c 1 > "$work/excess"
         if [[ -s $work/excess ]]; then
             kill -TERM "$capture" 2>/dev/null || :
+            # Drain the bounded shutdown tail without retaining extra bytes.
+            cat >/dev/null
         fi
     fi
 ) <&6 &
@@ -105,8 +216,8 @@ status=0
 wait "$capture" || status=$?
 exec 7>&-
 # GNU timeout puts its child in its own group. Clean up any tracer still
-# unwinding after the timeout wrapper exited. EXITKILL also applies to
-# descendants which changed process group.
+# unwinding after the timeout wrapper exited. Only launched workloads
+# have EXITKILL. Never send a signal to the reviewed PID.
 if [[ $status != 0 ]]; then kill -KILL -- "-$capture" 2>/dev/null || :; fi
 capture=
 kill "$monitor" 2>/dev/null || :
@@ -116,20 +227,30 @@ wait "$sink"
 sink=
 [[ ! -e $work/disconnected ]] || exit 1
 exit_code=-
-if [[ -s $work/excess ]]; then
+if [[ -e $work/unavailable ]]; then
+    fail 'Could not recheck the reviewed process or thread before attach.'
+elif [[ -e $work/changed ]]; then
+    [[ -z $tid ]] || fail 'The reviewed process or thread changed before attach.'
+    fail 'The reviewed process changed before attach.'
+elif [[ -s $work/excess ]]; then
     reason=bytes
 elif [[ -e $work/stopped ]]; then
     reason=stopped
-elif [[ -s $work/exit ]]; then
-    reason=exit
-    exit_code=$(<"$work/exit")
 elif [[ $status == 124 || $status == 137 ]]; then
     reason=time
+elif [[ $status == 0 && -s $work/exit ]]; then
+    if [[ -n $pid ]]; then
+        [[ $(<"$work/exit") == 0 ]] || fail 'Could not trace the process. Check the PID, ptrace permissions and whether it is already being traced.'
+        reason=detached
+    else
+        reason=exit
+        exit_code=$(<"$work/exit")
+    fi
 else
     fail "strace failed (status $status)."
 fi
 size=$(wc -c < "$work/trace.strace")
-(( size > 0 && size <= bytes )) || fail 'strace produced no syscall records. Check the executable and Linux tracing permissions.'
+(( size > 0 && size <= bytes )) || fail 'strace produced no syscall records. Check the target, syscall filter and Linux tracing permissions.'
 digest=$(sha256sum < "$work/trace.strace")
 printf 'w11term-syscall-ready-v1\t%s\t%s\t%s\t%s\n' "$reason" "$exit_code" "$size" "${digest%% *}"
 lease_end=$((SECONDS + 60))

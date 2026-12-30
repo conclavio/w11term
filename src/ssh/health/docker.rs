@@ -16,6 +16,7 @@ mod container_disk_usage;
 mod disk_usage;
 mod events;
 mod filesystem_changes;
+mod filter;
 mod health;
 mod image;
 mod image_disk_usage;
@@ -42,6 +43,7 @@ pub use events::{
     ComposeActivityScope, ContainerEvent, ContainerEventsWindow, DockerEvent, DockerEventResource,
 };
 pub use filesystem_changes::{ContainerFilesystemChange, FilesystemChangeKind};
+pub use filter::{ContainerFilter, ContainerFilterState};
 pub use health::{ContainerHealthCheck, ContainerHealthChecks};
 pub use image::{DockerImageConsumers, DockerImageDetails, DockerImageId, DockerImageRow};
 pub use image_disk_usage::{DockerImageDiskUsage, ImageDiskRow};
@@ -96,6 +98,22 @@ impl ContainerId {
 
     pub fn full(&self) -> &str {
         &self.0
+    }
+
+    /// Each command verifies the ID in its own response. Docker may resolve
+    /// a missing ID as a name, even when given all 64 characters.
+    pub fn scratchpad_checks(&self) -> [String; 2] {
+        [
+            include_str!("docker/scratchpad_state.sh"),
+            include_str!("docker/scratchpad_usage.sh"),
+        ]
+        .map(|script| {
+            format!(
+                "/bin/sh -c {} w11term-docker-check {}",
+                triage::quote(script.trim_end()),
+                self.full()
+            )
+        })
     }
 
     pub fn shell_command(&self) -> String {
@@ -219,6 +237,35 @@ struct Record {
     compose_one_off: String,
 }
 
+fn inventory_hint(status: Option<u32>, diagnostic: &str) -> Option<&'static str> {
+    match status {
+        Some(127) => Some(
+            "Docker CLI unavailable. Check that docker is on the remote SSH command PATH, then refresh.",
+        ),
+        Some(126) => Some(
+            "Docker access denied. Check that this SSH account can run the Docker CLI, then refresh.",
+        ),
+        Some(1) => {
+            let message = diagnostic.to_ascii_lowercase();
+            if message.contains("permission denied") || message.contains("access denied") {
+                Some(
+                    "Docker access denied. Check this SSH account’s access to Docker, then refresh.",
+                )
+            } else if message.contains("cannot connect to the docker daemon")
+                || message.contains("connection refused")
+                || message.contains("is the docker daemon running")
+            {
+                Some(
+                    "Docker daemon unreachable. Check the remote daemon and Docker context, then refresh.",
+                )
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 impl Target {
     pub fn containers_blocking(self, mut cancel: oneshot::Receiver<()>) -> Result<Vec<Container>> {
         super::super::NETWORK.block_on(async {
@@ -244,7 +291,15 @@ impl Target {
                 768 * 1024,
                 false,
             )
-            .await?;
+            .await
+            .map_err(|error| {
+                if let Some(exit) = error.downcast_ref::<triage::RemoteDiagnosticExit>()
+                    && let Some(hint) = inventory_hint(exit.status, &exit.diagnostic)
+                {
+                    return error.context(hint);
+                }
+                error
+            })?;
         parse(&bytes)
     }
 
@@ -353,6 +408,58 @@ fn parse(bytes: &[u8]) -> Result<Vec<Container>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inventory_guidance_requires_a_known_exit_and_keeps_unknown_failures_distinct() {
+        let denied = "permission denied while trying to connect to the Docker daemon socket";
+        let down = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock";
+        for (status, message, prefix) in [
+            (127, "", "Docker CLI unavailable"),
+            (126, "", "Docker access denied"),
+            (1, denied, "Docker access denied"),
+            (1, down, "Docker daemon unreachable"),
+            (
+                1,
+                "dial tcp: connection refused",
+                "Docker daemon unreachable",
+            ),
+        ] {
+            assert!(
+                inventory_hint(Some(status), message)
+                    .unwrap()
+                    .starts_with(prefix)
+            );
+        }
+        assert!(inventory_hint(Some(1), "unknown flag").is_none());
+        assert!(inventory_hint(None, denied).is_none());
+        assert!(inventory_hint(Some(0), down).is_none());
+        assert!(parse(b"").unwrap().is_empty());
+    }
+
+    #[test]
+    fn scratchpad_checks_project_only_the_selected_containers_state_and_usage() {
+        let id = ContainerId::parse("ab".repeat(32)).unwrap();
+        let [state, usage] = id.scratchpad_checks();
+        for command in [&state, &usage] {
+            crate::ssh::ReviewedCheck::validate(command).unwrap();
+            assert!(command.ends_with(&format!(" w11term-docker-check {}", id.full())));
+            assert!(command.contains("exit 82"));
+            for forbidden in [
+                ".Config",
+                ".Args",
+                ".Name",
+                ".Error",
+                ".Log",
+                "json .",
+                "docker exec",
+            ] {
+                assert!(!command.contains(forbidden));
+            }
+        }
+        assert!(state.contains("{{.Id}} State: {{.State.Status}}"));
+        assert!(usage.contains("stats --no-stream --no-trunc"));
+        assert!(usage.contains("{{.ID}} CPU: {{.CPUPerc}}"));
+    }
 
     #[test]
     fn parses_all_states_and_targets_the_exact_container_id() -> Result<()> {

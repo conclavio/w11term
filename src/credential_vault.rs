@@ -2,7 +2,11 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::ptr::NonNull;
+use std::{
+    ptr::NonNull,
+    sync::{Arc, LazyLock},
+};
+use tokio::sync::{Semaphore, SemaphorePermit};
 use windows::{
     Win32::{
         Foundation::ERROR_NOT_FOUND,
@@ -14,6 +18,21 @@ use windows::{
     core::{PCWSTR, PWSTR},
 };
 use zeroize::{Zeroize, Zeroizing};
+
+// An in-flight CredWriteW cannot be canceled. SSH workers keep this permit
+// until the call returns, even when the original sign-in has timed out.
+pub(crate) static VAULT_SLOT: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(1)));
+
+fn forget_permit(slot: &Semaphore) -> Result<SemaphorePermit<'_>> {
+    // The profile editor already holds the catalog lock. Never wait for the
+    // vault here or report a successful removal ahead of an unfinished write.
+    slot.try_acquire().map_err(|_| {
+        anyhow::anyhow!(
+            "Windows Credential Manager is busy. Try forgetting the password again in a moment."
+        )
+    })
+}
 
 /// An opaque profile reference. The actual vault entry also requires the
 /// destination account and the fingerprint obtained by verifying its host key.
@@ -28,6 +47,7 @@ impl CredentialRef {
 
     /// Removes saved SSH passwords for this reference across all host-key scopes.
     pub fn forget_saved_passwords(&self) -> Result<usize> {
+        let _permit = forget_permit(&VAULT_SLOT)?;
         let prefix = self.target_prefix();
         let filter = wide(&format!("{prefix}*"));
         let mut count = 0;
@@ -263,6 +283,20 @@ fn wide(value: &str) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forget_cannot_overtake_a_pending_vault_write() -> Result<()> {
+        let slot = Arc::new(Semaphore::new(1));
+        let writer = Arc::clone(&slot).try_acquire_owned()?;
+        let error = forget_permit(&slot).unwrap_err().to_string();
+        assert!(error.contains("busy") && error.contains("Try forgetting"));
+        drop(writer);
+        let removal = forget_permit(&slot)?;
+        assert!(slot.try_acquire().is_err());
+        drop(removal);
+        assert_eq!(slot.available_permits(), 1);
+        Ok(())
+    }
 
     #[test]
     fn reference_roundtrips_and_cannot_name_an_external_credential() {

@@ -144,6 +144,48 @@ exit "$W11TERM_TEST_DF_STATUS"
             timeout=5,
         )
 
+    def test_executable_reveal_rejects_a_replacement_under_the_same_name(self):
+        probe = (SSH / "health-process-identity.sh").read_bytes() + (
+            SSH / "health-process-executable.sh"
+        ).read_bytes()
+        with tempfile.TemporaryDirectory(prefix="w11term-executable-") as directory:
+            folder = Path(directory).resolve() / "worker's binaries"
+            folder.mkdir()
+            executable = folder / "sleep"
+            shutil.copy("/bin/sleep", executable)
+            with subprocess.Popen([executable, "30"]) as worker:
+                try:
+                    stat = Path(f"/proc/{worker.pid}/stat").read_bytes()
+                    started = int(stat.rsplit(b") ", 1)[1].split()[19])
+
+                    def inspect(tick):
+                        return subprocess.run(
+                            ["/bin/sh", "-c", probe, "w11term-health-process-executable",
+                             str(worker.pid), str(tick)],
+                            capture_output=True, timeout=7,
+                        )
+
+                    result = inspect(started)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, os.fsencode(executable))
+                    stale = inspect(started + 1)
+                    self.assertEqual(stale.returncode, 82)
+                    self.assertEqual(stale.stdout, b"")
+
+                    # Simulate a deployment while the original inode is in use.
+                    replacement = Path(directory) / "replacement"
+                    shutil.copy("/bin/sleep", replacement)
+                    replacement.replace(executable)
+                    # Even the path now printed by readlink can be occupied.
+                    Path(str(executable) + " (deleted)").touch()
+                    result = inspect(started)
+                    self.assertIsNone(worker.poll())
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b"removed, replaced", result.stderr)
+                    self.assertEqual(result.stdout, b"")
+                finally:
+                    worker.terminate()
+
     def test_process_probe_retains_resources_after_a_partial_row(self):
         real_timeout = shutil.which("timeout")
         if real_timeout is None:
@@ -396,9 +438,12 @@ sys.stdin.buffer.read()
             self.assertTrue(any(row.startswith(b"process-io-units\t") for row in rows))
             prefix = f"process-io-linked\t{pid}\t".encode()
             row, = (row for row in rows if row.startswith(prefix))
-            read, write, faults = map(int, row.split(b"\t")[-3:])
+            fields = row.split(b"\t")
+            read, write, faults = map(int, fields[8:11])
+            self.assertRegex(fields[11], rb"^[A-Za-z]$")
             stat_tail = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
             self.assertEqual(faults, int(stat_tail[9]))
+            self.assertEqual(int(fields[12]), int(stat_tail[17]))
             storage = (read, write)
             counters = dict(line.split(b": ") for line in Path(f"/proc/{pid}/io").read_bytes().splitlines())
             self.assertEqual(storage, (int(counters[b"read_bytes"]), int(counters[b"write_bytes"])))
@@ -493,6 +538,9 @@ sys.stdin.buffer.read()
                     _, tid, _, user, system, _, _, name = fields
                     sample[tid] = int(user) + int(system), name
             before, after = samples[b"before"], samples[b"after"]
+            prefix = f"process-linked\t{child.pid}\t".encode()
+            row = next(row for row in self.probe("processes") if row.startswith(prefix))
+            self.assertEqual(int(row.split(b"\t")[10]), len(after))
             self.assertEqual(after[busy][1], b"busy)?worker")
             self.assertGreater(after[busy][0] - before[busy][0], after[idle][0] - before[idle][0])
             limited = subprocess.run([*args, str(started), "1"], input=probe, capture_output=True, check=True, timeout=9)
@@ -689,6 +737,20 @@ cgroup_mount_id() {
         finally:
             os.close(descriptor)
 
+    def test_process_state_identifies_an_exited_child_before_reaping(self):
+        child = os.fork()
+        if child == 0:
+            os._exit(0)
+        try:
+            os.waitid(os.P_PID, child, os.WEXITED | os.WNOWAIT)
+            lines = self.probe("processes")
+            prefix = f"process-linked\t{child}\t".encode()
+            entry = next(line.split(b"\t") for line in lines if line.startswith(prefix))
+            self.assertEqual(int(entry[2]), os.getpid())
+            self.assertEqual(entry[9], b"Z")
+        finally:
+            os.waitpid(child, 0)
+
     def test_process_rows_preserve_identity_and_sanitize_the_linux_comm_field(self):
         comm_path = Path("/proc/self/comm")
         original = comm_path.read_bytes().removesuffix(b"\n")
@@ -713,6 +775,8 @@ cgroup_mount_id() {
         self.assertEqual(entry[7], b"wk) x?end?z")
         self.assertLessEqual(int(before[9]), int(entry[8]))
         self.assertLessEqual(int(entry[8]), int(own[9]))
+        self.assertRegex(entry[9], rb"^[A-Za-z]$")
+        self.assertEqual(int(entry[10]), int(own[17]))
         self.assertIn(b"process-end\tcomplete", lines)
 
     def test_process_identity_uses_inherited_tools_and_reports_missing_cat(self):
@@ -833,7 +897,7 @@ cgroup_mount_id() {
                 self.assertEqual(bounded[2:4], [b"4", b"partial"])
                 self.assertEqual(bounded.index(b"end", 6), 6 + 4 * 3)
 
-    def disk_probe(self, path, mount_id=None, device=None):
+    def disk_probe(self, path, mount_id=None, device=None, *, files=False):
         if mount_id is None:
             mount_id = subprocess.check_output(
                 ["findmnt", "--noheadings", "--raw", "--output", "ID", "--target", path],
@@ -841,7 +905,9 @@ cgroup_mount_id() {
             ).strip()
         encoded = "".join(f"\\0{byte:03o}" for byte in os.fsencode(path))
         args = ["/bin/bash", ROOT / "src/ssh/health-disk-probe.sh", mount_id, encoded]
-        if device is not None:
+        if files:
+            args.extend([device or "", "files"])
+        elif device is not None:
             args.append(device)
         return subprocess.run(
             args,
@@ -886,6 +952,77 @@ cgroup_mount_id() {
             refused = self.disk_probe(link)
             self.assertEqual(refused.returncode, 2)
             self.assertIn(b"symbolic link", refused.stderr)
+
+    def test_disk_files_preserve_names_and_only_report_immediate_regular_files(self):
+        with tempfile.TemporaryDirectory(prefix="w11term files '") as root:
+            directory = os.fsencode(Path(root).resolve())
+            header = b"w11term-health-files-v1\0device=%d\0" % os.stat(directory).st_dev
+            footer = b"\0disk-end=complete\0"
+            empty = self.disk_probe(directory, files=True)
+            self.assertEqual(empty.returncode, 0, empty.stderr)
+            self.assertEqual(empty.stdout, header + footer)
+
+            log = directory + b"/-daily\tlog\xff\n"
+            sparse = directory + b"/.sparse file"
+            with open(log, "wb") as file:
+                file.write(b"x" * 131072)
+            with open(sparse, "wb") as file:
+                file.truncate(32 * 1024 * 1024)
+            os.mkdir(directory + b"/child")
+            os.link(log, directory + b"/child/hidden")
+            os.symlink(log, directory + b"/linked")
+            os.mkfifo(directory + b"/pipe")
+            result = self.disk_probe(directory, files=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stdout.startswith(header))
+            self.assertTrue(result.stdout.endswith(footer))
+            rows = result.stdout[len(header):-len(footer)].split(b"\0")
+            expected = [b""]
+            for name in log, sparse:
+                info = os.stat(name)
+                expected.append(b"%d\t%d\t%d\t%s" % (info.st_dev, info.st_blocks, info.st_size, name))
+            self.assertCountEqual(rows, expected)
+
+    def test_disk_files_require_the_original_mount_device_and_directory(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root).resolve()
+            device = subprocess.check_output(
+                ["findmnt", "--noheadings", "--raw", "--output", "MAJ:MIN", "--target", directory],
+                text=True,
+            ).strip()
+            self.assertEqual(self.disk_probe(directory, device=device, files=True).returncode, 0)
+            major, minor = map(int, device.split(":"))
+            for target in ({"mount_id": "0"}, {"device": f"{major}:{minor + 1}"}):
+                result = self.disk_probe(directory, files=True, **target)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(b"selected mount changed", result.stderr)
+            link = directory / "linked"
+            link.symlink_to(directory)
+            refused = self.disk_probe(link, files=True)
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn(b"symbolic link", refused.stderr)
+            regular = directory / "regular"
+            regular.touch()
+            self.assertEqual(self.disk_probe(regular, files=True).returncode, 2)
+
+    def test_disk_files_cap_rows_and_bytes(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root).resolve()
+            for index in range(1028):
+                (directory / str(index)).touch()
+            result = self.disk_probe(directory, files=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            body = result.stdout.split(b"\0", 2)[2].rsplit(b"\0disk-end=", 1)[0]
+            self.assertEqual(body.count(b"\0"), 1025)
+            # Long parent paths hit the byte limit before the row limit.
+            nested = directory / ("a" * 200) / ("b" * 200) / ("c" * 200)
+            nested.mkdir(parents=True)
+            for index in range(1028):
+                (nested / str(index)).touch()
+            result = self.disk_probe(nested, files=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            body = result.stdout.split(b"\0", 2)[2].rsplit(b"\0disk-end=", 1)[0]
+            self.assertEqual(len(body), 524288)
 
     def test_disk_probe_caps_large_directory_lists(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -4,7 +4,10 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, path::Path};
 
-const LIMITS: [(&str, BudgetMetric, bool); 12] = [
+const LIMITS: [(&str, BudgetMetric, bool); 15] = [
+    ("--max-load-1m-increase", BudgetMetric::Load1m, false),
+    ("--max-load-5m-increase", BudgetMetric::Load5m, false),
+    ("--max-load-15m-increase", BudgetMetric::Load15m, false),
     ("--max-cpu-busy-increase-pp", BudgetMetric::CpuBusy, true),
     // An individual process can use more than one CPU in the same interval.
     (

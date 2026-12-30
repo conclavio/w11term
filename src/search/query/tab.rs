@@ -1,6 +1,37 @@
 //! Tab filters are constraints, never extra text added to a tab title.
 use super::{MatchMode, Query, Rank, Subject};
-use crate::options::TabColor;
+use crate::{events::activity::ActivityKind, options::TabColor};
+
+/// Find pane, tab and window all use the reported kind, never words in titles.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum ActivityFilter {
+    Any,
+    Kind(ActivityKind),
+}
+
+impl ActivityFilter {
+    pub fn parse(word: &str) -> Option<Self> {
+        use ActivityKind::*;
+        [
+            ("has:status", Self::Any),
+            ("is:waiting", Self::Kind(Waiting)),
+            ("is:working", Self::Kind(Working)),
+            ("is:paused", Self::Kind(Paused)),
+            ("is:error", Self::Kind(Error)),
+            ("is:done", Self::Kind(Done)),
+        ]
+        .into_iter()
+        .find(|(term, _)| word.eq_ignore_ascii_case(term))
+        .map(|(_, filter)| filter)
+    }
+
+    pub fn matches(self, kind: Option<ActivityKind>) -> bool {
+        match self {
+            Self::Any => kind.is_some(),
+            Self::Kind(expected) => kind == Some(expected),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct TabState {
@@ -9,6 +40,7 @@ pub struct TabState {
     pub zoomed: bool,
     pub unread: bool,
     pub color: TabColor,
+    pub activity: Option<ActivityKind>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -18,10 +50,14 @@ pub(super) enum Filter {
     Zoomed,
     Unread,
     Color(TabColor),
+    Activity(ActivityFilter),
 }
 
 impl Filter {
     pub(super) fn parse(text: &str) -> Option<Self> {
+        if let Some(filter) = ActivityFilter::parse(text) {
+            return Some(Self::Activity(filter));
+        }
         Some(match text {
             "is:pinned" => Self::Pinned,
             "is:split" => Self::Split,
@@ -44,10 +80,11 @@ impl Filter {
             Self::Zoomed => state.zoomed,
             Self::Unread => state.unread,
             Self::Color(color) => state.color == color,
+            Self::Activity(filter) => filter.matches(state.activity),
         }
     }
 
-    fn label(self) -> &'static str {
+    fn label(self, activity: &str) -> &str {
         match self {
             Self::Pinned => "Pinned",
             Self::Split => "Split",
@@ -55,6 +92,7 @@ impl Filter {
             Self::Unread => "Unread",
             Self::Color(TabColor::None) => "No color",
             Self::Color(color) => color.label(),
+            Self::Activity(_) => activity,
         }
     }
 }
@@ -65,6 +103,13 @@ impl Query {
             .iter()
             .flatten()
             .any(|term| matches!(term.mode, MatchMode::Tab(_)))
+    }
+
+    /// Status text participates only in searches that request this activity.
+    pub fn searches_activity(&self, state: TabState) -> bool {
+        self.groups.iter().flatten().any(|term| {
+            !term.excluded && matches!(term.mode, MatchMode::Tab(Filter::Activity(filter)) if filter.matches(state.activity))
+        })
     }
 
     /// The final field is the candidate tab title. Report whether a positive
@@ -99,15 +144,15 @@ impl Query {
     }
 
     /// Only annotate predicates the user asked for, particularly in OR queries.
-    pub fn tab_labels(&self, state: TabState) -> Vec<&'static str> {
+    pub fn tab_labels<'a>(&self, state: TabState, activity: &'a str) -> Vec<&'a str> {
         let mut labels = Vec::new();
         for term in self.groups.iter().flatten() {
             if let MatchMode::Tab(filter) = term.mode
                 && !term.excluded
                 && filter.matches(state)
-                && !labels.contains(&filter.label())
+                && !labels.contains(&filter.label(activity))
             {
-                labels.push(filter.label());
+                labels.push(filter.label(activity));
             }
         }
         labels
@@ -133,7 +178,7 @@ mod tests {
             let (_, _, query) = Query::by_position(input, SearchLevel::Tab).unwrap();
             query
                 .rank_tab(tab, [(title, true)].into_iter(), None)
-                .map(|_| query.tab_labels(tab))
+                .map(|_| query.tab_labels(tab, ""))
         };
         assert_eq!(
             found("is:Pinned is:split is:zoomed !is:unread color:blue build").unwrap(),
@@ -159,6 +204,41 @@ mod tests {
         for level in [SearchLevel::Pane, SearchLevel::Window] {
             let (_, _, text) = Query::by_position("is:unread", level).unwrap();
             assert!(text.rank(title, title, "").is_some());
+        }
+    }
+
+    #[test]
+    fn activity_filters_share_pane_states_and_annotate_the_actual_status_once() {
+        use ActivityKind::*;
+        for (word, kind) in [
+            ("is:waiting", Waiting),
+            ("is:working", Working),
+            ("is:paused", Paused),
+            ("is:error", Error),
+            ("is:done", Done),
+        ] {
+            let state = TabState {
+                activity: Some(kind),
+                ..Default::default()
+            };
+            let found = |input: &str, state| {
+                let (_, _, query) = Query::by_position(input, SearchLevel::Tab).unwrap();
+                query
+                    .rank_tab(state, [(word, true)].into_iter(), None)
+                    .map(|_| {
+                        (
+                            query.searches_activity(state),
+                            query.tab_labels(state, "Status"),
+                        )
+                    })
+            };
+            assert!(found(word, TabState::default()).is_none());
+            assert!(found(&format!("!{word}"), state).is_none());
+            assert_eq!(
+                found(&format!("has:status {word}"), state),
+                Some((true, vec!["Status"]))
+            );
+            assert_eq!(found(&format!("'{word}"), state), Some((false, vec![])));
         }
     }
 }

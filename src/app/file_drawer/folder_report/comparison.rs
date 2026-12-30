@@ -123,6 +123,7 @@ pub(super) struct Browser {
     matches: Vec<Row>,
     viewport_revision: u64,
     saved: Option<SavedRows>,
+    offer: analysis::Offer,
 }
 
 struct SavedRows {
@@ -137,6 +138,7 @@ pub(super) enum Controls<'a> {
     },
     Saved {
         reference_label: &'a str,
+        analyze: bool,
     },
 }
 
@@ -161,6 +163,73 @@ impl Browser {
         let start = self.page * PAGE_SIZE;
         let end = (start + PAGE_SIZE).min(self.matches.len());
         &self.matches[start..end]
+    }
+
+    // Keep host identities, roots, path queries and raw digests in the report.
+    // A page contains at most 40 rows. Never fill a short page from other matches.
+    fn analysis_text(&self, report: &FolderComparison, checks: &Checks) -> Option<String> {
+        let rows = self.page_rows();
+        if rows.is_empty() {
+            return None;
+        }
+        let start = self.page * PAGE_SIZE;
+        let range = if rows.len() == 1 {
+            format!("row {}", start + 1)
+        } else {
+            format!("rows {}–{}", start + 1, start + rows.len())
+        };
+        let mut text = format!(
+            "Folder comparison · {} · {range} of {}{}\nRelative paths and captured metadata. Matching metadata alone does not establish equal file contents.",
+            self.filter.label(),
+            self.matches.len(),
+            if self.query.is_empty() {
+                ""
+            } else {
+                " · path filter applied"
+            },
+        );
+        if report.inventory_scope.is_some() {
+            text.push_str("\nThe capture covers only part of the folder.");
+        }
+        for &row in rows {
+            text.push_str("\n\n");
+            let path = match row {
+                Row::RecordedCheck(index) => {
+                    let path = self.saved.as_ref()?.check_paths.get(index)?;
+                    text.push_str(&format!("Recorded check · {path:?}"));
+                    path.as_str()
+                }
+                _ => {
+                    let item = row.get(report)?;
+                    text.push_str(&row_summary(&item, &format!("{:?}", item.path)));
+                    item.path
+                }
+            };
+            if let Some(check) = checks.get(path) {
+                text.push('\n');
+                text.push_str(check_outcome(check));
+            }
+        }
+        Some(text)
+    }
+
+    pub(super) fn choose_analysis(
+        &mut self,
+        report: &FolderComparison,
+        checks: &Checks,
+        revision: &Arc<()>,
+        choice: ReviewChoice,
+        current: Option<openrouter_assistance::QuoteTarget>,
+        available: bool,
+    ) -> Option<(Option<openrouter_assistance::QuoteTarget>, String)> {
+        let text = self.analysis_text(report, checks)?;
+        self.offer
+            .choose(revision, choice, current, available, || Some(text))
+    }
+
+    fn change_page(&mut self) {
+        self.viewport_revision = self.viewport_revision.wrapping_add(1);
+        self.offer.reset();
     }
 
     pub(super) fn verification_paths(
@@ -193,11 +262,11 @@ impl Browser {
             }
             Action::Previous if self.page > 0 => {
                 self.page -= 1;
-                self.viewport_revision = self.viewport_revision.wrapping_add(1);
+                self.change_page();
             }
             Action::Next if (self.page + 1) * PAGE_SIZE < self.matches.len() => {
                 self.page += 1;
-                self.viewport_revision = self.viewport_revision.wrapping_add(1);
+                self.change_page();
             }
             _ => {}
         }
@@ -219,6 +288,7 @@ impl Browser {
         report: &FolderComparison,
         checks: &Checks,
     ) {
+        self.offer.reset();
         if matches!(self.filter, Filter::Verification(_)) {
             self.rebuild(report, checks);
             self.page = self
@@ -228,7 +298,7 @@ impl Browser {
     }
 
     fn rebuild(&mut self, report: &FolderComparison, checks: &Checks) {
-        self.viewport_revision = self.viewport_revision.wrapping_add(1);
+        self.change_page();
         self.matches.clear();
         // The walker bounds full paths to 4096 bytes. A longer query in Unicode
         // scalars cannot match any path, even with case folding.
@@ -329,8 +399,11 @@ impl Browser {
         let offline = self.saved.is_some();
         let can_filter_by_digest = offline || super::verify::supports_checks(report);
         let saved_reference = report.reference_saved_source.is_some();
-        let (reveal_enabled, window, reference_label) = match controls {
-            Controls::Saved { reference_label } => (false, None, reference_label.to_owned()),
+        let (reveal_enabled, window, reference_label, analyze) = match controls {
+            Controls::Saved {
+                reference_label,
+                analyze,
+            } => (false, None, reference_label.to_owned(), analyze),
             Controls::Live {
                 reveal_enabled,
                 window,
@@ -346,7 +419,7 @@ impl Browser {
                     },
                     |window| window.reference.label(),
                 );
-                (reveal_enabled, window, label)
+                (reveal_enabled, window, label, reveal_enabled)
             }
         };
         let can_verify = !offline
@@ -586,6 +659,16 @@ impl Browser {
                     }),
                 )),
         ));
+        if analyze {
+            rows.push(KeyedView::new(
+                "review-page",
+                self.offer.actions(
+                    "Analyze page…",
+                    move |revision, choice| message(super::Action::Analyze(revision, choice)),
+                    context,
+                ),
+            ));
+        }
         if total > PAGE_SIZE {
             rows.push(KeyedView::new(
                 "pagination",
@@ -665,13 +748,7 @@ fn change_label(kind: Option<FolderChange>) -> &'static str {
     }
 }
 
-fn result_row(
-    item: RowDetails<'_>,
-    reveal: Option<View>,
-    verify: Option<View>,
-    check: Option<&CompletedCheck>,
-    show_saved_digests: bool,
-) -> KeyedView {
+fn row_summary(item: &RowDetails<'_>, path: &str) -> String {
     let label = item
         .change
         .map_or("Matching metadata", |change| change_label(Some(change)));
@@ -685,6 +762,16 @@ fn result_row(
         (Some(entry), None) | (None, Some(entry)) => entry_summary(entry),
         (None, None) => String::new(),
     };
+    format!("{label} · {path}\n{detail}")
+}
+
+fn result_row(
+    item: RowDetails<'_>,
+    reveal: Option<View>,
+    verify: Option<View>,
+    check: Option<&CompletedCheck>,
+    show_saved_digests: bool,
+) -> KeyedView {
     KeyedView::new(
         item.path,
         Grid::new()
@@ -693,7 +780,7 @@ fn result_row(
             .children((
                 StackPanel::new().spacing(4.0).children((
                     TextBlock::new()
-                        .text(format!("{label} · {}\n{detail}", item.path))
+                        .text(row_summary(&item, item.path))
                         .text_wrapping(TextWrapping::Wrap),
                     check.map_or_else(View::empty, |check| {
                         check_details(check, show_saved_digests)
@@ -727,12 +814,16 @@ fn saved_check_row(report: &FolderComparison, path: &str, index: usize) -> Row {
     }
 }
 
-fn check_details(check: &CompletedCheck, show_saved_digests: bool) -> View {
-    let outcome = if check.digests.contents_match() {
+fn check_outcome(check: &CompletedCheck) -> &'static str {
+    if check.digests.contents_match() {
         "Last SHA-256 check found matching contents"
     } else {
         "Last SHA-256 check found different contents"
-    };
+    }
+}
+
+fn check_details(check: &CompletedCheck, show_saved_digests: bool) -> View {
+    let outcome = check_outcome(check);
     if !show_saved_digests {
         return TextBlock::new()
             .text(outcome)
@@ -806,8 +897,12 @@ mod tests {
             Action::Filter(Filter::Verification(VerificationFilter::Different)),
         );
         assert_eq!(browser.matches, [Row::RecordedCheck(0)]);
+        let text = browser.analysis_text(&report, &checks).unwrap();
+        assert!(text.contains("legacy.txt") && text.contains("different contents"));
+        assert!(!text.contains(&"a".repeat(64)) && !text.contains(&"b".repeat(64)));
         browser.update(&report, &checks, Action::Query("other.txt".into()));
         assert!(browser.matches.is_empty());
+        assert!(browser.analysis_text(&report, &checks).is_none());
     }
 
     #[test]
@@ -832,15 +927,29 @@ mod tests {
         let checks = Checks::new();
         browser.index(&report, &checks);
         assert_eq!(browser.matches.len(), last + 1);
+        let first = browser.offer.revision();
+        let text = browser.analysis_text(&report, &checks).unwrap();
+        assert!(text.contains("rows 1–40 of 241"));
+        assert!(text.contains("logs/039.txt") && !text.contains("logs/040.txt"));
         for _ in 0..10 {
             browser.update(&report, &checks, Action::Next);
         }
         assert_eq!(browser.page * PAGE_SIZE, last);
+        assert!(
+            browser
+                .choose_analysis(&report, &checks, &first, ReviewChoice::Ask, None, true)
+                .is_none()
+        );
+        let text = browser.analysis_text(&report, &checks).unwrap();
+        assert!(text.contains("row 241 of 241") && text.contains("Ä[summary].txt"));
+        assert!(!text.contains("logs/"));
         browser.update(&report, &checks, Action::Previous);
         assert_eq!(browser.page * PAGE_SIZE, last - PAGE_SIZE);
         browser.update(&report, &checks, Action::Query("ä[SUMMARY]".into()));
         assert_eq!(browser.matches, [Row::Difference(last)]);
         assert_eq!(browser.page, 0);
+        let text = browser.analysis_text(&report, &checks).unwrap();
+        assert!(text.contains("path filter applied") && !text.contains("ä[SUMMARY]"));
         browser.update(
             &report,
             &checks,

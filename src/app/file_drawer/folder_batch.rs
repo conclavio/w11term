@@ -578,6 +578,7 @@ impl FileDrawer {
             self.entries.retain(|entry| entry.name != hit.name);
             if let Some(marked) = &mut self.marked_downloads {
                 marked.remove(&hit.name);
+                self.marks_revision = self.marks_revision.wrapping_add(1);
             }
             self.update_matches();
             self.set_page(self.page);

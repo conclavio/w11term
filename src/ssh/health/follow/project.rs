@@ -19,7 +19,10 @@ impl Target {
             ids.len() == sources.len(),
             "Duplicate project log source ID"
         );
-        let (follow, canceled, output) = Output::channel();
+        let (mut follow, canceled, output) = Output::channel();
+        // One lease change covers every surviving container, even when some
+        // sources have already ended or are still opening their channels.
+        let owner = owner::Owner::new(self.link.transport_id(), self.lease.clone());
         let rate = Arc::new(Mutex::new(Rate::new()));
         let sources: Vec<_> = sources
             .iter()
@@ -29,15 +32,16 @@ impl Target {
                     lease: self.lease.clone(),
                     generation: self.generation,
                 };
-                let stream = target.follow_with_rate(
+                let stream = target.follow_stream(
                     "SSH Docker project logs",
                     source.follow_command(),
                     FollowMode::Text { combined: true },
-                    Some(rate.clone()),
+                    Some((&owner, rate.clone())),
                 );
                 Source::new(source.name(), stream)
             })
             .collect();
+        follow.owner = Some(owner);
         crate::ssh::NETWORK.spawn(follow_project(sources, canceled, output));
         Ok(follow)
     }

@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 
@@ -68,7 +69,7 @@ try {
     $dialog = Wait-OwnedDialog 'Save process storage I/O budget report'
     $null = Wait-Until 'enter the budget report path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $guiReport) -or
-            [FixtureDialog]::SetFilename($dialog, $guiReport, 'process-storage-budget-check.json')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $guiReport, 'process-storage-budget-check.json')
     }
     $null = Wait-Until 'confirm the budget report path' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the budget report is written and the result is still visible' {
@@ -105,7 +106,7 @@ try {
     $dialog = Wait-OwnedDialog 'Save process storage I/O comparison'
     $null = Wait-Until 'enter the portable pair path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $archive) -or
-            [FixtureDialog]::SetFilename($dialog, $archive, 'process-storage-comparison.json')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $archive, 'process-storage-comparison.json')
     }
     $null = Wait-Until 'save the two loaded histories' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the comparison archive is written' { [IO.File]::Exists($archive) }
@@ -127,6 +128,15 @@ try {
     $null = Wait-Until 'the reopened archive has fresh budget fields' { Find-Element 'Enter a read or write limit.' }
     Set-Budget $readLimit '7168'
     $null = Wait-Until 'the archive can be checked offline in the GUI' { Find-Element 'Budgets passed' }
+    Click ('Review storage comparison with OpenRouter' + [char]0x2026)
+    $text = Read-AnalysisField 'OpenRouter request preview'
+    if (!$text.Contains('Different recorded SSH endpoints') -or !$text.Contains('Read peak change +7168 B/s') -or
+        !$text.Contains('Before [sample:24] 0 s | 5 | 0 | 3072') -or
+        !$text.Contains('After [sample:23] 5 s | 5 | ? | 0') -or
+        !$text.Contains('After [sample:24] 0 s | 5 | 8192 | 1024') -or
+        $text -match 'fixture|\.example|\.json|2026-11|portable pair' -or (Find-Element 'Send reviewed request' $button)) {
+        throw 'The archive preview lost measurement order or coverage, included private identifiers, or skipped review'
+    }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

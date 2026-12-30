@@ -14,6 +14,8 @@ $settings.shortcuts | Add-Member -NotePropertyName find_pane_activity -NotePrope
 $settings.shortcuts | Add-Member -NotePropertyName find_waiting_panes -NotePropertyValue 'F14'
 $settings.shortcuts | Add-Member -NotePropertyName focus_next_waiting -NotePropertyValue 'F15'
 $settings.shortcuts | Add-Member -NotePropertyName focus_previous_waiting -NotePropertyValue 'F16'
+$settings.shortcuts | Add-Member -NotePropertyName find_tab_activity -NotePropertyValue 'F17'
+$settings.shortcuts | Add-Member -NotePropertyName next_tab -NotePropertyValue 'F18'
 $settings | Add-Member -NotePropertyName interaction -NotePropertyValue @{tabSidebar=$true; restoreWindowOnTabSwitch=$false}
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($settings | ConvertTo-Json))
 
@@ -116,6 +118,16 @@ try {
     Press-Key 27
     $null = Wait-Until 'activity search returns to PowerShell' { !(Find-Element 'Find pane' ([System.Windows.Automation.ControlType]::Edit)) }
     Wait-Focus $local
+    Press-Key 0x80 # F17
+    $tabSearch = Wait-PickerEditor 'Search tabs' 'show tab activity'
+    $null = Wait-Until 'the shortcut starts with a filtered tab list and keeps both splits together' {
+        $tabSearch.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value.Trim() -ceq 'has:status' -and
+            (Find-Element "palette-ssh    Tab 1 $dot Paused 68%" $button) -and
+            !(Find-Element "Palette PowerShell    Tab 2 $dot Current" $button)
+    }
+    Press-Key 27
+    $null = Wait-Until 'close activity search' { !(Find-Element 'Search tabs' ([System.Windows.Automation.ControlType]::Edit)) }
+    Wait-Focus $local
     Set-SshProgress $left '2' "Error 42% $dot palette-ssh"
     Wait-Activity $left 'Error 42%'
     Assert-ActivityReport $left 'error' 42
@@ -170,6 +182,17 @@ try {
     }
     Press-Key 27
     $null = Wait-Until 'close the typed search' { !(Find-Element 'Find pane' ([System.Windows.Automation.ControlType]::Edit)) }
+    Post-Key 0x100 0x81 # Hold F18 to inspect the switcher without activating the SSH tab.
+    $null = Wait-Until 'the switcher shows the approval and the destination without the remote message' {
+        $row = Find-Element "Tab 1 $dot palette-ssh" $button -Visible
+        $row -and $row.Current.ItemStatus -ceq 'Selected' -and
+            $row.Current.HelpText.Contains('Needs approval') -and $row.Current.HelpText.Contains('127.0.0.1') -and
+            !$row.Current.HelpText.Contains('Continue?')
+    }
+    Press-Key 27
+    Post-Key 0x101 0x81
+    $null = Wait-Until 'cancel the tab switcher' { !(Find-Element 'Switch tab' ([System.Windows.Automation.ControlType]::Text)) }
+    Wait-Focus $local
     # Inspect the visible TextBlock separately from the full accessible name.
     $target = @('rename-tab','--window',"$($listed.window_id)",'--tab',"$($listed.tab_id)")
     foreach ($ending in @('.io','.dev',':6792')) {

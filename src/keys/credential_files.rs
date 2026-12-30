@@ -52,7 +52,7 @@ fn read_contents(mut file: impl Read, size: u64) -> Result<Zeroizing<Vec<u8>>> {
     }
 }
 
-fn file_namespace(path: &Path) -> bool {
+pub(crate) fn file_namespace(path: &Path) -> bool {
     let Some(Component::Prefix(prefix)) = path.components().next() else {
         return false;
     };

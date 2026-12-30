@@ -34,6 +34,10 @@ pub enum Processes {
 pub struct Process {
     pub pid: u32,
     pub parent_pid: Option<u32>,
+    pub state: Option<char>,
+    pub threads: Option<u32>,
+    /// Whole seconds at the start of the scan. A process can start during the scan.
+    pub age_seconds: Option<u64>,
     pub name: String,
     pub resident_bytes: u64,
     started: u64,
@@ -55,6 +59,18 @@ struct Units {
     clock_hz: NonZeroU64,
     page_size: NonZeroU64,
     storage: bool,
+}
+
+impl Units {
+    fn age_seconds(&self, started: u64) -> Option<u64> {
+        // Compare the fractional parts before flooring elapsed time. Scaling
+        // only the remainders also works for a large tick count or clock rate.
+        let hz = self.clock_hz.get();
+        let seconds = self.uptime.as_secs().checked_sub(started / hz)?;
+        let borrow = u128::from(self.uptime.subsec_nanos()) * u128::from(hz)
+            < u128::from(started % hz) * 1_000_000_000;
+        seconds.checked_sub(u64::from(borrow))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -137,7 +153,87 @@ impl<'a> ProcessReadings<'a, '_> {
     }
 }
 
+/// What a comparable earlier scan establishes about a process visible now.
+/// Absence from a partial scan cannot establish that a process is new.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProcessBaseline {
+    Continuing(u64),
+    Reused,
+    NewlyListed,
+    #[default]
+    Unknown,
+}
+
+impl ProcessBaseline {
+    pub fn resident_bytes(self) -> Option<u64> {
+        match self {
+            Self::Continuing(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+}
+
 impl ProcessSample {
+    /// A rolling comparison skips gaps. A deliberately pinned sample can
+    /// span a longer period, provided both snapshots use the same units.
+    pub fn resident_interval(&self, earlier: &Self, pinned: bool) -> Option<Duration> {
+        if self.units.clock_hz != earlier.units.clock_hz
+            || self.units.page_size != earlier.units.page_size
+        {
+            return None;
+        }
+        if pinned {
+            self.units
+                .uptime
+                .checked_sub(earlier.units.uptime)
+                .filter(|elapsed| !elapsed.is_zero())
+        } else {
+            comparable_interval(self.units.uptime, earlier.units.uptime)
+        }
+    }
+
+    pub fn resident_for(&self, pid: u32, start_ticks: u64) -> Option<u64> {
+        self.baseline_for(pid, start_ticks).resident_bytes()
+    }
+
+    pub fn baseline_for(&self, pid: u32, start_ticks: u64) -> ProcessBaseline {
+        match self.processes.get(&pid) {
+            Some(old) if old.started == start_ticks => {
+                ProcessBaseline::Continuing(old.resident_bytes)
+            }
+            Some(_) => ProcessBaseline::Reused,
+            None if self.partial => ProcessBaseline::Unknown,
+            None => ProcessBaseline::NewlyListed,
+        }
+    }
+
+    /// Match a historical observation only if this PID was already alive before it.
+    /// Measure elapsed from before starting the observation through receipt of
+    /// this sample, so neither SSH latency nor wall-clock differences weaken the check.
+    pub fn matching_process_before(
+        &self,
+        pid: u32,
+        name: &str,
+        elapsed: Duration,
+    ) -> Option<&Process> {
+        let process = self.processes.get(&pid)?;
+        if name.trim().is_empty() || process.name != name || process.started == 0 {
+            return None;
+        }
+        // Allow a whole second for uptime precision and round the start to
+        // the next kernel tick. Compare in scaled integers to avoid truncation.
+        let cutoff = self
+            .units
+            .uptime
+            .checked_sub(elapsed)?
+            .checked_sub(Duration::from_secs(1))?;
+        let scaled_cutoff = cutoff
+            .as_nanos()
+            .checked_mul(u128::from(self.units.clock_hz.get()))?;
+        let scaled_start = u128::from(process.started.checked_add(1)?) * 1_000_000_000;
+        (scaled_start < scaled_cutoff).then_some(process)
+    }
+
     pub fn readable_storage(&self) -> Option<usize> {
         self.units.storage.then(|| {
             self.processes
@@ -300,6 +396,30 @@ impl Decoder {
                         ),
                     }
                 };
+                let state = if kind == "process" {
+                    None
+                } else {
+                    match fields.next() {
+                        None | Some("-") => None,
+                        Some(value) => match value.as_bytes() {
+                            [code] if code.is_ascii_alphabetic() => Some(char::from(*code)),
+                            _ => bail!("Invalid Health process state"),
+                        },
+                    }
+                };
+                let threads = if kind == "process" {
+                    None
+                } else {
+                    match fields.next() {
+                        None | Some("-") => None,
+                        Some(value) => Some(
+                            value
+                                .parse::<std::num::NonZeroU32>()
+                                .context("Invalid Health process thread count")?
+                                .get(),
+                        ),
+                    }
+                };
                 ensure!(
                     self.processes.len() < PROCESS_LIMIT && pid != 0,
                     "Health process limit or invalid PID"
@@ -307,6 +427,9 @@ impl Decoder {
                 let process = Process {
                     pid,
                     parent_pid,
+                    state,
+                    threads,
+                    age_seconds: units.age_seconds(started),
                     name,
                     resident_bytes: resident_pages
                         .checked_mul(units.page_size.get())
@@ -373,6 +496,79 @@ mod tests {
     }
 
     #[test]
+    fn historical_match_requires_the_exact_process_before_the_observation() {
+        let readings = sample(concat!(
+            "process-units\t100\t100\t4096\n",
+            "process\t42\t800\t1\t0\t10\ttwo words\n",
+            "process\t43\t800\t1\t0\t10\t\n",
+            "process-end\tpartial"
+        ));
+        let elapsed = Duration::from_secs(60);
+        let found = readings
+            .matching_process_before(42, "two words", elapsed)
+            .unwrap();
+        assert_eq!(found.start_ticks(), 800);
+        assert!(
+            readings
+                .matching_process_before(41, "two words", elapsed)
+                .is_none()
+        );
+        for wrong in ["two", "Two words", "two words ", ""] {
+            assert!(
+                readings
+                    .matching_process_before(42, wrong, elapsed)
+                    .is_none()
+            );
+        }
+        assert!(readings.matching_process_before(43, "", elapsed).is_none());
+        // A replacement can reuse both a PID and a name during triage.
+        let reused = sample(concat!(
+            "process-units\t101\t100\t4096\n",
+            "process\t42\t7900\t1\t0\t10\ttwo words\n",
+            "process-end\tcomplete"
+        ));
+        assert!(
+            reused
+                .matching_process_before(42, "two words", elapsed)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn historical_match_rejects_uncertain_tick_boundaries_and_overflow() {
+        let readings = sample(concat!(
+            "process-units\t100\t100\t4096\n",
+            "process\t1\t899\t1\t0\t10\tworker\n",
+            "process\t2\t0\t1\t0\t10\tworker\n",
+            "process\t3\t10001\t1\t0\t10\tworker\n",
+            "process\t4\t18446744073709551615\t1\t0\t10\tworker\n",
+            "process-end\tcomplete"
+        ));
+        let matches = |pid, elapsed| {
+            readings
+                .matching_process_before(pid, "worker", elapsed)
+                .is_some()
+        };
+        // 899 ticks rounds up to 9 s. With the 1 s margin, exactly 90 s is too close.
+        assert!(matches(1, Duration::from_nanos(89_999_999_999)));
+        assert!(!matches(1, Duration::from_secs(90)));
+        assert!(!matches(1, Duration::MAX));
+        for pid in [2, 3, 4] {
+            assert!(!matches(pid, Duration::ZERO));
+        }
+        let extreme = sample(concat!(
+            "process-units\t1000000000000\t18446744073709551615\t4096\n",
+            "process\t1\t1\t1\t0\t10\tworker\n",
+            "process-end\tcomplete"
+        ));
+        assert!(
+            extreme
+                .matching_process_before(1, "worker", Duration::ZERO)
+                .is_none()
+        );
+    }
+
+    #[test]
     fn major_fault_rates_preserve_fractional_values_and_require_same_process() {
         let before = sample(concat!(
             "process-units\t100\t100\t4096\n",
@@ -418,7 +614,7 @@ mod tests {
         ));
         let after = sample(concat!(
             "process-io-units\t105.50\t100\t4096\n",
-            "process-io-linked\t2\t1\t10\t1\t1\t100\tworker\t45\t650\n",
+            "process-io-linked\t2\t1\t10\t1\t1\t100\tworker\t45\t650\t-\tD\t12\n",
             "process-io-linked\t3\t1\t21\t1\t1\t100\treused\t45\t650\n",
             "process-io-linked\t4\t1\t30\t1\t1\t100\treset\t9\t650\n",
             "process-io-linked\t5\t1\t40\t1\t1\t100\thidden\t-\t-\n",
@@ -428,6 +624,9 @@ mod tests {
         ));
         let interval = after.readings(Some(&before));
         assert_eq!(after.readable_storage(), Some(5));
+        assert_eq!(after.processes[&2].state, Some('D'));
+        assert_eq!(after.processes[&2].threads, Some(12));
+        assert_eq!(after.processes[&3].threads, None);
         assert_eq!(
             interval.storage_elapsed(),
             Some(Duration::from_millis(5500))
@@ -459,10 +658,111 @@ mod tests {
     }
 
     #[test]
-    fn reads_parent_ids_without_guessing_them_for_legacy_process_rows() {
+    fn only_a_complete_baseline_can_show_a_newly_listed_pid() {
+        for coverage in ["partial", "complete"] {
+            let old = sample(&format!(
+                "process-units\t100\t100\t4096\nprocess\t7\t12\t1\t1\t0\tworker\nprocess-end\t{coverage}"
+            ));
+            assert_eq!(old.baseline_for(7, 12), ProcessBaseline::Continuing(0));
+            assert_eq!(old.baseline_for(7, 13), ProcessBaseline::Reused);
+            assert_eq!(
+                old.baseline_for(17, 12),
+                if coverage == "partial" {
+                    ProcessBaseline::Unknown
+                } else {
+                    ProcessBaseline::NewlyListed
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn resident_comparisons_require_identity_and_compatible_forward_samples() {
+        let sample_at = |time, hz, size| {
+            sample(&format!(
+                "process-units\t{time}\t{hz}\t{size}\nprocess\t7\t12\t1\t1\t10\tworker\nprocess-end\tpartial"
+            ))
+        };
+        let old = sample_at(100, 100, 4096);
+        let next = sample_at(105, 100, 4096);
+        let late = sample_at(200, 100, 4096);
+        assert_eq!(old.resident_for(7, 12), Some(40960));
+        assert_eq!(old.resident_for(7, 15), None);
+        assert_eq!(old.resident_for(9, 12), None);
+        assert_eq!(
+            next.resident_interval(&old, false),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(late.resident_interval(&old, false), None);
+        assert_eq!(
+            late.resident_interval(&old, true),
+            Some(Duration::from_secs(100))
+        );
+        for pinned in [false, true] {
+            assert_eq!(old.resident_interval(&next, pinned), None);
+            assert_eq!(next.resident_interval(&next, pinned), None);
+            assert_eq!(
+                sample_at(105, 250, 4096).resident_interval(&old, pinned),
+                None
+            );
+            assert_eq!(
+                sample_at(105, 100, 8192).resident_interval(&old, pinned),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn process_age_uses_the_remote_clock_and_floors_only_after_subtraction() {
+        let reading = sample(concat!(
+            "process-units\t120.25\t250\t4096\n",
+            "process\t1\t0\t0\t0\t0\tboot\n",
+            "process-linked\t2\t1\t15062\t0\t0\t0\tolder\n",
+            "process-linked\t3\t1\t15063\t0\t0\t0\tnewer\n",
+            "process-linked\t4\t1\t30062\t0\t0\t0\tjust started\n",
+            "process-linked\t5\t1\t30063\t0\t0\t0\tduring scan\n",
+            "process-end\tpartial"
+        ));
+        assert_eq!(
+            reading
+                .processes
+                .values()
+                .map(|p| p.age_seconds)
+                .collect::<Vec<_>>(),
+            [Some(120), Some(60), Some(59), Some(0), None]
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_states_and_invalid_or_extra_thread_counts() {
+        for suffix in [
+            "",
+            "DD",
+            "8",
+            "é",
+            "D\tS",
+            "Z\t0",
+            "D\t4294967296",
+            "D\t1\t2",
+        ] {
+            let mut decoder = Decoder::default();
+            decoder
+                .record("process-units", "100.25\t100\t4096".split('\t'))
+                .unwrap();
+            let record = format!("2\t1\t32\t10\t5\t100\tlauncher\t8\t{suffix}");
+            assert!(
+                decoder
+                    .record("process-linked", record.split('\t'))
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn reads_parent_ids_and_states_without_guessing_them_for_legacy_process_rows() {
         let sample = sample(concat!(
             "process-units\t100.25\t100\t4096\n",
-            "process-linked\t2\t0\t32\t10\t5\t100\tlauncher\n",
+            "process-linked\t2\t0\t32\t10\t5\t100\tlauncher\t8\tS\n",
             "process-linked\t3\t2\t35\t20\t2\t9000\tworker\n",
             "process\t5\t40\t8\t1\t0\tlegacy\n",
             "process-end\tcomplete"
@@ -471,9 +771,9 @@ mod tests {
         assert_eq!(
             readings
                 .iter()
-                .map(|(process, _)| (process.pid, process.parent_pid))
+                .map(|(process, _)| (process.pid, process.parent_pid, process.state))
                 .collect::<Vec<_>>(),
-            [(2, Some(0)), (3, Some(2)), (5, None)]
+            [(2, Some(0), Some('S')), (3, Some(2), None), (5, None, None)]
         );
     }
 

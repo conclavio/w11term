@@ -35,7 +35,7 @@ pub(super) fn command_context(
 }
 
 pub(super) struct CommandRows {
-    pub spans: Arc<[(u64, isize, isize)]>,
+    pub spans: Arc<[wezterm_term::CommandOutput]>,
     pub failed: Arc<[isize]>,
 }
 
@@ -49,7 +49,7 @@ pub(super) fn command_rows(
     if let Some(old) = previous
         && Arc::ptr_eq(history, &old.command_history)
         && screen
-            .command_output_spans()
+            .retained_command_outputs()
             .eq(old.command_output_spans.iter().copied())
     {
         return CommandRows {
@@ -57,10 +57,11 @@ pub(super) fn command_rows(
             failed: old.failed_command_rows.clone(),
         };
     }
-    let spans: Arc<[_]> = screen.command_output_spans().collect();
+    let spans: Arc<[_]> = screen.retained_command_outputs().collect();
     let failed = spans
         .iter()
-        .filter_map(|&(id, row, _)| {
+        .filter_map(|span| {
+            let (id, row, _) = span.row_span();
             let entry = &history[history.binary_search_by_key(&id, |entry| entry.id).ok()?];
             entry.exit_code.is_some_and(|code| code != 0).then_some(row)
         })
@@ -100,9 +101,35 @@ pub struct BookmarkKey {
     pub id: u64,
 }
 
+/// A line can move into history or be repainted without its contents changing.
+/// Keep a bounded digest of its rows, never a second copy of the screen.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BookmarkRevision {
+    first: isize,
+    rows: usize,
+    seqno: usize,
+    geometry: Option<u64>,
+}
+
+fn bookmark_geometry(
+    term: &Terminal,
+    range: std::ops::Range<usize>,
+    budget: &mut usize,
+) -> Option<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let screen = term.screen();
+    let mut hash = DefaultHasher::new();
+    for line in screen.physical_lines().skip(range.start).take(range.len()) {
+        line.last_cell_was_wrapped().hash(&mut hash);
+        super::retained_rows::text_geometry(line, screen.physical_cols, budget)?.hash(&mut hash);
+    }
+    Some(hash.finish())
+}
+
 #[derive(Debug)]
 pub struct BookmarkEntry {
     pub key: BookmarkKey,
+    pub observed: BookmarkRevision,
     pub label: Option<String>,
     pub excerpt: String,
 }
@@ -122,20 +149,80 @@ impl BookmarkScreen {
         }
         let screen = term.screen();
         let mut entries = Vec::new();
+        let mut budget = super::retained_rows::TEXT_BUDGET;
+        let mut revisions = std::collections::BTreeMap::<usize, BookmarkRevision>::new();
         // Reflow can join two marked lines. Each mark keeps its own name.
         for (row, id, label) in screen.scrollback_bookmarks() {
-            if let Some(line) = screen
-                .stable_row_to_phys(row)
-                .and_then(|phys| screen.physical_lines().nth(phys))
-            {
-                entries.push(BookmarkEntry {
-                    key: BookmarkKey { row, id },
-                    label: label.map(str::to_owned),
-                    excerpt: bookmark_excerpt(line),
+            let at = screen.stable_row_to_phys(row)?;
+            let line = screen.physical_lines().nth(at)?;
+            let observed = revisions
+                .range(..=at)
+                .next_back()
+                .filter(|(first, rev)| at - **first < rev.rows)
+                .map(|(_, rev)| *rev)
+                .unwrap_or_else(|| {
+                    let range = crate::search::logical_line(term, at);
+                    let start = range.start;
+                    let revision = BookmarkRevision {
+                        first: screen.phys_to_stable_row_index(start),
+                        rows: range.len(),
+                        seqno: term.current_seqno(),
+                        geometry: bookmark_geometry(term, range, &mut budget),
+                    };
+                    revisions.insert(start, revision);
+                    revision
                 });
-            }
+            entries.push(BookmarkEntry {
+                key: BookmarkKey { row, id },
+                observed,
+                label: label.map(str::to_owned),
+                excerpt: bookmark_excerpt(line),
+            });
         }
         Some(entries)
+    }
+
+    pub(crate) fn line_text(
+        self,
+        term: &Terminal,
+        connection: u64,
+        key: BookmarkKey,
+        observed: BookmarkRevision,
+    ) -> Result<String, &'static str> {
+        use crate::interaction::{TextShape, TextVisibility, plain_text};
+        const CHANGED: &str = "Bookmark changed. Press F5 to refresh.";
+        self.offset(term, connection, key).ok_or(CHANGED)?;
+        let screen = term.screen();
+        let at = screen.stable_row_to_phys(key.row).ok_or(CHANGED)?;
+        let range = crate::search::logical_line(term, at);
+        let rows = || screen.physical_lines().skip(range.start).take(range.len());
+        if screen.phys_to_stable_row_index(range.start) != observed.first
+            || range.len() != observed.rows
+        {
+            return Err(CHANGED);
+        }
+        if rows().any(|row| row.current_seqno() > observed.seqno) {
+            let mut budget = super::retained_rows::TEXT_BUDGET;
+            if !observed
+                .geometry
+                .is_some_and(|old| bookmark_geometry(term, range.clone(), &mut budget) == Some(old))
+            {
+                return Err(CHANGED);
+            }
+        }
+        let cols = screen.physical_cols;
+        let text = plain_text(
+            rows().map(|row| (row, 0..cols)),
+            cols,
+            TextShape::Linear,
+            TextVisibility::Visible,
+            crate::clipboard::MAX_TEXT,
+            "Bookmarked line exceeds the 1 MiB clipboard limit.",
+        )?;
+        if text.is_empty() {
+            return Err("No visible text on this line.");
+        }
+        Ok(text)
     }
 
     pub(crate) fn offset(
@@ -163,11 +250,7 @@ fn bookmark_excerpt(line: &wezterm_term::Line) -> String {
     let mut remaining = MAX_CHARS;
     let mut text = String::new();
     for cell in line.visible_cells().take(MAX_CELLS) {
-        let visible = if cell.attrs().invisible() {
-            " "
-        } else {
-            cell.str()
-        };
+        let visible = super::visible_cell_text(&cell);
         if text.is_empty() && visible == " " {
             continue;
         }
@@ -207,6 +290,50 @@ pub struct ScrollbackView {
 }
 
 impl Snapshot {
+    pub(crate) fn command_output_rows(&self) -> impl Iterator<Item = isize> + '_ {
+        self.command_output_spans.iter().map(|span| span.start.0)
+    }
+
+    pub(crate) fn command_output_at(
+        &self,
+        cursor: crate::interaction::Point,
+    ) -> Option<(crate::interaction::Point, crate::interaction::Point)> {
+        use crate::interaction::Point;
+        if self.alternate || self.prompt.is_some() {
+            return None;
+        }
+        let position = (cursor.row, cursor.col);
+        // Prefer the exact output under the cursor. A jump to column zero
+        // can also land before a start marker on the same row.
+        let span = self
+            .command_output_spans
+            .iter()
+            .rev()
+            .find(|span| span.start <= position && span.end.is_some_and(|end| position < end))
+            .or_else(|| {
+                self.command_output_spans
+                    .iter()
+                    .rev()
+                    .find(|span| span.start.0 == cursor.row && cursor.col == 0)
+            })?;
+        let (row, col) = span.end.filter(|&end| span.start < end)?;
+        let start = Point {
+            row: span.start.0,
+            col: span.start.1,
+        };
+        // OSC 133 D commonly arrives just after CRLF. Select the preceding
+        // row through its right edge, leaving the new prompt untouched.
+        let end = if col == 0 {
+            Point {
+                row: row.checked_sub(1)?,
+                col: self.cols.checked_sub(1)?,
+            }
+        } else {
+            Point { row, col: col - 1 }
+        };
+        (start <= end && start.col < self.cols && end.col < self.cols).then_some((start, end))
+    }
+
     pub fn bookmark_screen(&self) -> Option<BookmarkScreen> {
         (!self.alternate && !self.rows.is_empty()).then_some(BookmarkScreen {
             epoch: self.row_epoch,
@@ -266,13 +393,36 @@ impl Snapshot {
         let visible = self
             .command_output_spans
             .iter()
-            .copied()
+            .map(|span| span.row_span())
             .filter(|&(_, start, limit)| start < bottom && top < limit);
         let (id, _, _) = if self.scroll_offset == 0 {
             visible.max_by_key(|&(id, _, _)| id)?
         } else {
             visible.min_by_key(|&(id, start, _)| (start.max(top), std::cmp::Reverse(id)))?
         };
+        self.retained_command_link(id)
+    }
+
+    /// Pick a completion covering this specific visible row. If several
+    /// commands share a row, the latest one owns the click.
+    pub fn command_on_row(&self, row: isize) -> Option<crate::events::CommandLink> {
+        let top = self.first_stable_row;
+        if self.alternate
+            || self.prompt.is_some()
+            || !(top..top.saturating_add_unsigned(self.rows.len())).contains(&row)
+        {
+            return None;
+        }
+        let (id, _, _) = self
+            .command_output_spans
+            .iter()
+            .rev()
+            .map(|span| span.row_span())
+            .find(|&(_, start, limit)| start <= row && row < limit)?;
+        self.retained_command_link(id)
+    }
+
+    fn retained_command_link(&self, id: u64) -> Option<crate::events::CommandLink> {
         let link = crate::events::CommandLink {
             generation: self.connection_generation,
             id,
@@ -287,7 +437,7 @@ impl Snapshot {
         let rows = self
             .command_output_spans
             .iter()
-            .map(|&(id, row, _)| (id, row));
+            .map(|span| (span.id, span.start.0));
         let (id, row) = if older {
             rows.filter(|&(_, row)| row < view.top)
                 .max_by_key(|&(_, row)| row)?

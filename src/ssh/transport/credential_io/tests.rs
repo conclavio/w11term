@@ -1,4 +1,4 @@
-use super::run;
+use super::{guarded, run};
 use crate::ssh::sharing::NETWORK;
 use anyhow::{Context, Result};
 use std::{
@@ -109,6 +109,45 @@ fn assert_timed_out(result: Poll<Result<()>>) {
         panic!("credential read did not return a timeout: {result:?}");
     };
     assert!(error.to_string().contains("timed out"), "{error:#}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn timed_out_storage_cannot_commit_when_a_slow_read_finishes() {
+    let slots = Arc::new(Semaphore::new(1));
+    let (operation, ready, release) = held_read();
+    let (finished, result) = mpsc::channel();
+    let mut work = pin!(guarded(Arc::clone(&slots), READ_BUDGET, move |check| {
+        operation()?;
+        finished.send(check().is_ok()).unwrap();
+        Ok(())
+    }));
+    assert!(poll_once(work.as_mut()).await.is_pending());
+    ready.recv_timeout(CHECK_TIMEOUT).unwrap();
+    advance(READ_BUDGET + Duration::from_millis(1)).await;
+    assert_timed_out(poll_once(work.as_mut()).await);
+    assert_eq!(slots.available_permits(), 0);
+    release.send(()).unwrap();
+    assert!(!result.recv_timeout(CHECK_TIMEOUT).unwrap());
+}
+
+#[tokio::test]
+async fn cancelling_a_storage_waiter_does_not_release_an_in_flight_rpc() -> Result<()> {
+    let slots = Arc::new(Semaphore::new(1));
+    let (operation, ready, release) = held_read();
+    let (finished, result) = mpsc::channel();
+    {
+        let mut work = pin!(guarded(Arc::clone(&slots), READ_BUDGET, move |check| {
+            operation()?;
+            finished.send(check().is_ok()).unwrap();
+            Ok(())
+        }));
+        assert!(poll_once(work.as_mut()).await.is_pending());
+        ready.recv_timeout(CHECK_TIMEOUT)?;
+    }
+    assert_eq!(slots.available_permits(), 0);
+    release.send(())?;
+    assert!(!result.recv_timeout(CHECK_TIMEOUT)?);
+    guarded(slots, CHECK_TIMEOUT, |check| check()).await
 }
 
 #[tokio::test(start_paused = true)]

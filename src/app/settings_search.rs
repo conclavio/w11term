@@ -500,8 +500,8 @@ fn interaction<'a>(
         ),
         (
             ctx.callback(|value| Message::Interaction(InteractionField::DetectUrls, value)),
-            "Detect URLs (Ctrl+click to open)",
-            "hyperlink clickable web link OSC 8",
+            "Detect URLs and SSH paths (Ctrl+click to open)",
+            "hyperlink clickable web link OSC 8 SFTP file diagnostic source line",
             options.detect_urls,
         ),
         (

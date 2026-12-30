@@ -48,6 +48,16 @@ function Search-Key([uint32]$Key) {
     $null = Wait-Until 'remote session search focus' { (Search-Field).Current.HasKeyboardFocus }
     $null = Press-FocusedKey $Key
 }
+function Wait-Selection([int]$Index, [int]$Total, [string]$Contains = '') {
+    $null = Wait-Until "keyboard selection $Index of $Total '$Contains' in view" {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $condition = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::ItemStatusProperty, "Selected $Index of $Total")
+        $row = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+        $row -and $row.Current.Name.StartsWith('Attach to ') -and $row.Current.Name.Contains($Contains) -and
+            !$row.Current.IsOffscreen -and (Search-Field).Current.HasKeyboardFocus
+    }
+}
 function Shell-Pid([string]$Tag, [int]$Pane = $localPane) {
     $line = "'$Tag=' + " + '$PID'
     foreach ($c in $line.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
@@ -99,6 +109,18 @@ try {
     Wait-Rows '38 sessions' 32
     Search-Key 13 # Empty query leaves all sessions available.
     Wait-Rows '38 sessions' 32
+    Search-Key 0x28 # Down selects the first result.
+    Wait-Selection 1 38
+    Search-Key 0x22 # Page Down keeps the position within the next page.
+    Wait-Rows '38 sessions' 6 $directory
+    Wait-Selection 33 38
+    Search-Key 0x26 # Up crosses the page boundary and reveals its last row.
+    Wait-Selection 32 38
+    Search-Key 0x21
+    Wait-Selection 1 38
+    Search-Key 27
+    Search-Key 13
+    Wait-Rows '38 sessions' 32
     Click 'Next sessions'
     Wait-Rows '38 sessions' 6 $directory
     Click 'Previous sessions'
@@ -137,10 +159,25 @@ try {
     Wait-Rows '2 matches' 2 'Night shift ($7)'
     Search-Key 13
     Wait-Rows '2 matches' 2 'Night shift ($8)'
+    Search-Key 0x28
+    Wait-Selection 1 2 'Night shift ($7)'
+    Search-Key 0x28
+    Wait-Selection 2 2 'Night shift ($8)'
+    Search-Key 27
+    Search-Key 13 # Escape removed the choice, so Enter must still disambiguate.
+    Wait-Rows '2 matches' 2 'Night shift ($8)'
+    Search-Key 0x26
+    Wait-Selection 2 2 'Night shift ($8)'
     Click 'Refresh'
     Wait-Rows '1 match' 1 'Night shift ($7)'
     if ((Search-Field).GetCurrentPattern($valuePattern).Current.Value -cne '^tmux$ nghtsh') { throw 'Refresh discarded the active query' }
     $null = Wait-CheckBox 'Fuzzy remote session search' On
+    Set-Query '^tmux$'
+    Wait-Rows '2 matches' 2 'Moved elsewhere ($8)'
+    Search-Key 13 # The previous choice cannot survive a listing or query change.
+    Wait-Rows '2 matches' 2 'Night shift ($7)'
+    Search-Key 0x28
+    Wait-Selection 1 2 'Night shift ($7)'
     Search-Key 13
     $null = Control @('wait-for-text','--pane',"$browser",'--timeout','15','restore-screen')
     if (Search-Field) { throw 'Browser search stayed open after attaching' }

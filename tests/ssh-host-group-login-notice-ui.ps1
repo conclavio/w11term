@@ -33,6 +33,7 @@ function Check-LoginReportExport([string]$Expected) {
     $destination = Join-Path $State 'verified-logins.txt'
     Click-Button $save
     $dialog = Wait-Until 'owned login report dialog' { Find-OwnedDialog $title }
+    Set-ExportFixtureName $dialog 'ssh-login-results-2.txt'
     $null = Wait-Until 'cancel login report export' { [FixtureDialog]::ClickButton($dialog, 2) }
     $null = Wait-Until 'the canceled dialog has closed' { !(Find-OwnedDialog $title) }
     if ([IO.File]::Exists((Join-Path $State 'ssh-login-results-2.txt'))) { throw 'Cancel saved a login report' }
@@ -40,7 +41,7 @@ function Check-LoginReportExport([string]$Expected) {
     Click-Button $save
     $dialog = Wait-Until 'reopened login report dialog' { Find-OwnedDialog $title }
     $null = Wait-Until 'enter the login report destination' {
-        [FixtureDialog]::SetFilename($dialog, $destination, 'ssh-login-results-2.txt')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $destination, 'ssh-login-results-2.txt')
     }
     $null = Wait-Until 'accept the login report destination' { [FixtureDialog]::ClickButton($dialog, 1) }
     $utf8 = [Text.UTF8Encoding]::new($false, $true)
@@ -99,6 +100,13 @@ try {
     $null = Wait-Until 'both original failed attempts are in the review' {
         (Find-Element 'Review SSH reconnects') -and (Find-Element $eastHost) -and (Find-Element $northHost)
     }
+    Click-Button 'Go back in active view'
+    $null = Wait-Until 'Back cancels the review without retrying a login' {
+        (Find-Element 'Review failed logins' $button) -and
+            (Control @('events','--pane',"$east")).restart_token -eq $eastExit -and
+            (Control @('events','--pane',"$north")).restart_token -eq $northExit
+    }
+    Click-Button 'Review failed logins'
     Click-Button 'Cancel reconnect review'
     Click-Button 'Review failed logins'
     $null = Wait-Until 'the reconnect offer awaits explicit approval' {
@@ -152,7 +160,7 @@ try {
         (Find-Element 'Mark matches read' $button) -and (Find-Element $viewResults $button)
     }
     Click-Button $viewResults
-    Click-Button 'Back to inbox'
+    Click-Button 'Go back in active view'
     $null = Wait-Until 'returning from the login report keeps the SSH group scope and query' {
         $field = Find-Element 'Filter alerts' ([System.Windows.Automation.ControlType]::Edit) -Visible
         (Find-Element "Alerts for $groupTitle" -Visible) -and $field -and

@@ -48,7 +48,7 @@ pub fn check(pins: &[Pin], original: Option<u64>, name: &str, text: &str) -> Res
     );
     ensure!(
         !text.trim().is_empty() && text.len() <= MAX_INPUT && !text.contains('\0'),
-        "Enter a question of up to 16 KiB."
+        "Enter a question of up to 256 KiB."
     );
     ensure!(
         original.is_some() || pins.len() < LIMIT,

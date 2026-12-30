@@ -3,6 +3,8 @@
 use super::*;
 
 mod paste;
+mod setup;
+pub use setup::SetupAction;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Section {
@@ -39,9 +41,10 @@ impl Field {
             | Self::Identity
             | Self::Certificate
             | Self::AgentFingerprint => None,
-            Self::ScrollbackLines | Self::FontSize | Self::CustomTerminal => {
-                Some(Section::Terminal)
-            }
+            Self::ScrollbackLines
+            | Self::LongCommandSeconds
+            | Self::FontSize
+            | Self::CustomTerminal => Some(Section::Terminal),
             Self::Bell => Some(Section::Game),
             Self::KeepaliveInterval
             | Self::KeepaliveMax
@@ -98,6 +101,27 @@ pub enum PendingEdit {
 pub(super) enum EditTarget<'a> {
     Field(&'a ElementRef<TextBox>),
     Review(&'a ElementRef<Button>),
+}
+
+pub(super) fn schedule_reveal(
+    id: TabId,
+    token: Arc<()>,
+    layout_changed: bool,
+    context: &ComponentContext<TerminalApp>,
+) {
+    context.sender().send(Message::RevealProfileField(
+        id,
+        token.clone(),
+        Reveal::Focus(0),
+    ));
+    if layout_changed {
+        // WinUI may accept focus while an expanding section still clips the input.
+        // Once layout settles repeat only the scroll, never the focus change.
+        context.spawn_background(move |_| {
+            std::thread::sleep(Duration::from_millis(350));
+            Message::RevealProfileField(id, token, Reveal::Scroll)
+        });
+    }
 }
 
 impl ProfileDraft {
@@ -185,19 +209,7 @@ impl ProfileDraft {
                 .section()
                 .is_some_and(|section| self.expanded.insert(section));
             let token = self.target_field(field);
-            context.sender().send(Message::RevealProfileField(
-                id,
-                token.clone(),
-                Reveal::Focus(0),
-            ));
-            if opening {
-                // WinUI may accept focus while the expander still clips its children.
-                // Repeat just the scroll once the opening animation has settled.
-                context.spawn_background(move |_| {
-                    std::thread::sleep(Duration::from_millis(350));
-                    Message::RevealProfileField(id, token, Reveal::Scroll)
-                });
-            }
+            schedule_reveal(id, token, opening, context);
         }
     }
 
@@ -218,20 +230,29 @@ impl ProfileDraft {
         reveal: Reveal,
         context: &ComponentContext<TerminalApp>,
     ) {
-        let Some(target) = self.reveal.as_ref().filter(|p| {
+        let input = if let Some(target) = self.reveal.as_ref().filter(|p| {
             Arc::ptr_eq(&p.token, &token)
                 && p.field.section().is_none_or(|s| self.expanded.contains(&s))
-        }) else {
+        }) {
+            let _ = target.input.request_bring_into_view();
+            &target.input
+        } else if let Some(input) = self
+            .dotfiles
+            .reveal_issue(&token)
+            .or_else(|| self.tool_bundle.reveal_issue(&token))
+            .or_else(|| self.forward_editor.reveal_name(&token))
+        {
+            input
+        } else {
             return;
         };
         // Expanding a section and publishing its native controls can take separate renders.
-        let _ = target.input.request_bring_into_view();
         let Reveal::Focus(attempt) = reveal else {
             return;
         };
         let sender = context.sender();
         let retry = token.clone();
-        let queued = target.input.request_focus_result(move |result| {
+        let queued = input.request_focus_result(move |result| {
             if attempt < 4 && !result.unwrap_or(false) {
                 sender.send(Message::RevealProfileField(
                     id,
@@ -281,7 +302,7 @@ impl ProfileDraft {
             return true;
         }
         // A successful save can normalize text (for example a host alias).
-        !self.saved && !self.same_profile_fields(&base)
+        !self.saved && !self.one_time_setup() && !self.same_profile_fields(&base)
     }
 
     fn same_profile_fields(&self, base: &Self) -> bool {
@@ -298,6 +319,8 @@ impl ProfileDraft {
             && self.font_size == base.font_size
             && self.tab_color == base.tab_color
             && self.scrollback_lines == base.scrollback_lines
+            && self.command_notifications == base.command_notifications
+            && self.long_command_seconds == base.long_command_seconds
             && self.terminal_preset == base.terminal_preset
             && self.custom_terminal == base.custom_terminal
             && self.identity == base.identity
@@ -339,6 +362,51 @@ impl ProfileDraft {
 }
 
 impl TerminalApp {
+    // Re-read the profile before staging a change from a live SSH pane.
+    // An existing editor can be reused only if it still matches the catalog.
+    pub(super) fn open_clean_profile_editor(
+        &mut self,
+        name: &str,
+        conflict: &'static str,
+        ctx: &ComponentContext<Self>,
+    ) -> Result<TabId, &'static str> {
+        let (catalog, base) = self
+            .store
+            .inspect_catalog(name)
+            .map_err(|_| "Could not open the saved SSH profile. Check it in Settings.")?;
+        if self.catalog.profiles.get(name) != Some(&base.options) {
+            return Err("The saved profile changed. Review its SSH destination in Settings.");
+        }
+        let existing = if let Some((id, draft)) = self.profile_editor(name) {
+            if draft.confirm_delete
+                || draft.has_changes()
+                || draft.save_blocker().is_some()
+                || !draft.dotfiles.can_open_setup()
+                || !draft.tool_bundle.can_open_setup()
+                || draft
+                    .origin
+                    .editing()
+                    .is_none_or(|original| original.options != base.options)
+            {
+                return Err(conflict);
+            }
+            Some(id)
+        } else {
+            None
+        };
+        self.catalog = catalog;
+        self.header.borrow_mut().take();
+        let id = if let Some(id) = existing {
+            self.tabs.select(id);
+            self.sync_selection(ctx);
+            self.activate(ctx);
+            id
+        } else {
+            self.insert_profile_editor(base, ctx)
+        };
+        Ok(id)
+    }
+
     pub(super) fn open_blank_profile(&mut self, from_menu: bool, context: &ComponentContext<Self>) {
         let mut draft = ProfileDraft::default();
         let token = draft.target_field(Field::Name);
@@ -396,6 +464,11 @@ impl TerminalApp {
         draft: &ProfileDraft,
         context: &ViewContext<Self>,
     ) -> View {
+        if draft.one_time_setup()
+            && let Some((section, _)) = draft.setup_source
+        {
+            return self.setup_form(id, draft, section, context);
+        }
         let form = Form { id, draft, context };
         let section = |kind, content| form.section(kind, content);
         let directory = self.store.path().parent().unwrap_or(Path::new("."));
@@ -432,8 +505,8 @@ impl TerminalApp {
                     .view(id, &draft.local_forwards, context),
                 section(Section::Device, form.device_key()),
                 section(Section::Game, form.game()),
-                draft.dotfiles.view(id, draft, directory, context),
-                draft.tool_bundle.view(id, draft, directory, context),
+                draft.dotfiles.view(id, draft, directory, self, context),
+                draft.tool_bundle.view(id, draft, directory, self, context),
             )),
             self.profile_management(id, draft, context),
         ));
@@ -448,10 +521,11 @@ impl TerminalApp {
                 KeyedView::new(format!("profile-{id}"), ScrollViewer::new().content(body)),
                 KeyedView::new(
                     "actions",
-                    StackPanel::new()
-                        .grid_row(1)
-                        .spacing(8.0)
-                        .children((form.feedback(), form.actions())),
+                    StackPanel::new().grid_row(1).spacing(8.0).children((
+                        form.feedback(),
+                        self.resume_ssh_review(id, context),
+                        form.actions(),
+                    )),
                 ),
             ])
     }
@@ -854,6 +928,24 @@ impl Form<'_> {
             ),
             KeyedView::new("tab", tab_color_editor(id, draft.tab_color, context)),
             KeyedView::new(
+                "command-notifications",
+                command_notification_editor(
+                    id,
+                    draft.command_notifications,
+                    draft.durable,
+                    context,
+                    || {
+                        long_command_editor(
+                            draft.input_for(Field::LongCommandSeconds),
+                            &draft.long_command_seconds,
+                            context.callback(move |value| {
+                                Message::Edit(id, Field::LongCommandSeconds, value)
+                            }),
+                        )
+                    },
+                ),
+            ),
+            KeyedView::new(
                 "term",
                 StackPanel::new().spacing(5.0).children((
                     TextBlock::new().text("SSH terminal type (TERM)"),
@@ -1168,6 +1260,34 @@ mod tests {
     }
 
     #[test]
+    fn hidden_command_threshold_preserves_a_valid_cutoff_without_blocking_save() {
+        let mut draft = ProfileDraft {
+            host: "host.test".into(),
+            user: "ops".into(),
+            command_notifications: CommandNotifications::Long,
+            ..Default::default()
+        };
+        draft.edit(Field::LongCommandSeconds, "45".into());
+        draft.command_notifications = CommandNotifications::Failed;
+        assert_eq!(
+            draft
+                .ssh_options()
+                .unwrap()
+                .long_command_seconds
+                .to_string(),
+            "45"
+        );
+        draft.edit(Field::LongCommandSeconds, String::new());
+        assert_eq!(
+            draft.ssh_options().unwrap().long_command_seconds,
+            LongCommandSeconds::default()
+        );
+        draft.command_notifications = CommandNotifications::Long;
+        assert!(draft.ssh_options().is_err());
+        assert!(profile_long_command_seconds("", draft.command_notifications, true).is_ok());
+    }
+
+    #[test]
     fn invalid_settings_point_to_the_field_in_the_correct_section() {
         let base = ProfileDraft {
             host: "host.test".into(),
@@ -1185,18 +1305,21 @@ mod tests {
             (Field::AgentPipe, "invalid"),
             (Field::ReconnectWindow, "0"),
             (Field::ScrollbackLines, "-1"),
+            (Field::LongCommandSeconds, "0"),
             (Field::FontSize, "bad"),
             (Field::CustomTerminal, ""),
             (Field::Bell, "bad/name"),
         ] {
             let mut draft = base.clone();
             draft.player.reconnect = true;
+            draft.command_notifications = CommandNotifications::Long;
             draft.terminal_preset = 2;
             draft.custom_terminal = "xterm".into();
             let section = match field {
-                Field::ScrollbackLines | Field::FontSize | Field::CustomTerminal => {
-                    Section::Terminal
-                }
+                Field::ScrollbackLines
+                | Field::LongCommandSeconds
+                | Field::FontSize
+                | Field::CustomTerminal => Section::Terminal,
                 Field::Bell => Section::Game,
                 _ => Section::Connection,
             };

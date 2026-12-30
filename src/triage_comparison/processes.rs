@@ -46,22 +46,17 @@ struct IntervalPeak {
 type IntervalGroups<'a> = BTreeMap<(&'a str, u32), Vec<IntervalPeak>>;
 
 fn intervals(report: &TriageReport) -> (usize, IntervalGroups<'_>) {
-    let mut reported = 0;
-    let mut clock = None;
+    let (reported, rows) = report.pidstat_intervals();
     let mut groups = IntervalGroups::new();
-    for row in report.pidstat_rows() {
-        if clock != Some(row.clock) {
-            reported += 1;
-            clock = Some(row.clock);
-        }
+    for (number, row) in rows {
         let slots = groups.entry((row.command, row.uid)).or_default();
-        if let Some(slot) = slots.last_mut().filter(|slot| slot.number == reported) {
+        if let Some(slot) = slots.last_mut().filter(|slot| slot.number == number) {
             if row.cpu > slot.peak.cpu {
                 slot.peak = Peak::from(&row);
             }
         } else {
             slots.push(IntervalPeak {
-                number: reported,
+                number,
                 clock: row.clock,
                 peak: Peak::from(&row),
             });
@@ -143,14 +138,11 @@ impl Comparison {
         };
         let report = &self.reports[side];
         let sample = &report.collection.samples[change.probe];
-        let mut lines = sample.stdout.text.lines();
-        let mut previous = 0;
         let observations = reading.intervals[side]
             .iter()
             .filter_map(|interval| {
                 let peak = interval.peak;
-                let text = lines.nth(peak.line.checked_sub(previous + 1)?)?.trim();
-                previous = peak.line;
+                let text = self.stdout_line(change.probe, side, peak.line)?;
                 Some(ProcessInterval {
                     interval: interval.number,
                     recorded_clock: interval.clock.format("%H:%M:%S").to_string(),
@@ -213,6 +205,9 @@ pub(super) fn changes(reports: [&TriageReport; 2], same_endpoint: bool) -> Vec<C
         .into_iter()
         .map(|((command, uid), intervals, peaks)| {
             let matched = peaks[0].zip(peaks[1]).filter(|_| qualified);
+            let delta = matched.and_then(|(before, after)| {
+                TriageDelta::from_measurements(before.cpu, after.cpu, Metric::ProcessCpu)
+            });
             Change {
                 probe,
                 kind: Kind::Process(ProcessChange {
@@ -223,9 +218,8 @@ pub(super) fn changes(reports: [&TriageReport; 2], same_endpoint: bool) -> Vec<C
                     intervals,
                     reported,
                 }),
-                delta: matched.and_then(|(before, after)| {
-                    TriageDelta::from_measurements(before.cpu, after.cpu, Metric::ProcessCpu)
-                }),
+                delta,
+                changed: delta.is_some() || peaks[0].is_some() != peaks[1].is_some(),
             }
         })
         .collect()

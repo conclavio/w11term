@@ -7,8 +7,16 @@ $value = [System.Windows.Automation.ValuePattern]::Pattern
 $providerKey = 'sk-or-v1-w11term-fixture'
 $env:W11TERM_OPENROUTER_FIXTURE_PORT = [IO.File]::ReadAllText((Join-Path $State 'port'))
 function Get-Draft {
-    $field = Find-Element 'OpenRouter request preview' $edit
-    if ($field) { $field.GetCurrentPattern($value).Current.Value }
+    Read-AnalysisField 'OpenRouter request preview'
+}
+function Invoke-LogTrim([string]$Choice) {
+    # The UIA flyout can be enumerated before WinUI shows its items.
+    # Invoke only the visible choice, once, and let it close before
+    # looking for controls in the updated editor.
+    Invoke-Button (Get-ScrollableMenuAction 'Trim log context' $Choice -VisibleItem)
+    $null = Wait-Until "trim menu to close after '$Choice'" {
+        !(Find-Element $Choice ([System.Windows.Automation.ControlType]::MenuItem) -Visible)
+    }
 }
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '150', '--rows', '40') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -34,13 +42,20 @@ try {
     Click ('Redact text' + [char]0x2026)
     Set-Field 'Text to redact' 'private-event'
     Click 'Replace all'
-    $null = Wait-Until 'sensitive event removed' { (Get-Draft).Contains('1015: [redacted] 1015') }
-    Invoke-Button (Get-ScrollableMenuAction 'Trim log context' 'Keep line 1015 only')
-    $null = Wait-Until 'only the original selected line remains and stays redacted after navigating elsewhere' {
+    $null = Wait-Until 'redaction applied with Undo available before trimming' {
+        (Get-Draft).Contains('1015: [redacted] 1015') -and (Find-Element 'Undo redaction' $button).Current.IsEnabled
+    }
+    Invoke-LogTrim 'Keep line 1015 only'
+    $null = Wait-Until 'single-line trim applied to the original selection after navigation' {
+        (Get-Draft).Contains('Page excerpt, line 1015.') -and !(Find-Element 'Trim log context' $button)
+    }
+    $null = Wait-Until 'trimmed line stays redacted without neighboring records' {
         $text = Get-Draft
-        $text -and $text.Contains('Page excerpt, line 1015.') -and $text.Contains('1015: [redacted] 1015') -and
-            $text -notmatch 'private-event|record' -and !(Find-Element 'Trim log context' $button) -and
-            !(Find-Element 'Undo redaction' $button).Current.IsEnabled
+        $text.Contains('1015: [redacted] 1015') -and $text -notmatch 'private-event|record'
+    }
+    $null = Wait-Until 'trimming disables Undo so it cannot restore untrimmed evidence' {
+        $undo = Find-Element 'Undo redaction' $button
+        $undo -and !$undo.Current.IsEnabled
     }
     Click 'Review OpenRouter request'
     $null = Wait-Until 'ready for explicit approval' { Find-Element 'Send reviewed request' $button }
@@ -66,7 +81,7 @@ try {
     }
     Click 'Review follow-up'
     $null = Wait-Until 'follow-up reviewed with the attachment' { Find-Element 'Send reviewed request' $button }
-    Invoke-Button (Get-ScrollableMenuAction 'Trim log context' ('Keep lines 1043' + [char]0x2013 + '1045'))
+    Invoke-LogTrim ('Keep lines 1043' + [char]0x2013 + '1045')
     $null = Wait-Until 'trimming the attachment keeps one neighbor per side and revokes the review' {
         $text = Get-Draft
         $text -and $text.Contains('1043: record 1043') -and $text.Contains('1045: record 1045') -and
@@ -105,7 +120,7 @@ try {
         $text -and $text.Contains('1015: [withheld here]') -and $text.Contains('1016: record 1016') -and
             !$text.Contains('private-event') -and !(Find-Element 'Send reviewed request' $button)
     }
-    Invoke-Button (Get-ScrollableMenuAction 'Trim log context' ('Keep lines 1015' + [char]0x2013 + '1017'))
+    Invoke-LogTrim ('Keep lines 1015' + [char]0x2013 + '1017')
     $null = Wait-Until 'the reduced overlap still withholds the original' {
         $text = Get-Draft
         $text -and $text.Contains('1015: [withheld here]') -and !$text.Contains('record 1018')

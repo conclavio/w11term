@@ -14,6 +14,8 @@ use std::{
 };
 
 const WORKER: &str = concat!(
+    include_str!("../tool-probe.sh"),
+    "\n",
     include_str!("../cpu-perf-data.sh"),
     include_str!("../cpu-launch-worker.sh")
 );
@@ -158,10 +160,13 @@ impl Target {
             .run_diagnostic(
                 "Linux command profile review",
                 command(&options, None, false)?,
-                Duration::from_secs(PROBE_SECONDS + SSH_MARGIN_SECONDS),
+                Duration::from_secs(super::REVIEW_TIMEOUT_SECONDS),
                 REVIEW_BYTES,
             )
-            .await?;
+            .await
+            .map_err(super::review_error)?;
+        use super::super::tool_help::{self, Tool};
+        tool_help::check_review(&stdout, Tool::Perf)?;
         let (resolved, remainder) = command_header(&stdout)?;
         ensure!(remainder.is_empty(), "Unexpected CPU command review output");
         let (host, user, port, fingerprint) = self.link.verified_endpoint();
@@ -395,6 +400,7 @@ mod tests {
             call_graph: CpuCallGraph::Fp,
         };
         let line = command(&options, None, false).unwrap();
+        assert!(line.contains(" 12 inspect "));
         assert!(line.ends_with("'quote'\\''and $text' '' '-Fliteral'"));
         options.directory = "relative".into();
         assert!(command(&options, None, false).is_err());

@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::syscall_view::summary::millis;
+use crate::app::syscall_view::summary::{distribution, millis, summary_scope};
 use trace::{SummaryChange, SummaryComparison, SummarySort};
 
 mod errnos;
@@ -107,8 +107,9 @@ impl TerminalApp {
                     }
                     let Some(pid) = input.parse::<u32>().ok().filter(|&pid| pid != 0) else {
                         page.status = Some(format!(
-                            "Enter a positive {} PID or leave it blank.",
-                            SIDES[side]
+                            "Enter a positive {} {} or leave it blank.",
+                            SIDES[side],
+                            state.id_label(side)
                         ));
                         return;
                     };
@@ -269,6 +270,18 @@ impl TerminalApp {
 }
 
 impl ViewState {
+    fn id_label(&self, side: usize) -> &'static str {
+        if self
+            .result
+            .as_ref()
+            .is_some_and(|result| result.source(side).0.captured_thread().is_some())
+        {
+            "TID"
+        } else {
+            "PID"
+        }
+    }
+
     fn set_result(&mut self, result: Arc<SummaryComparison>) {
         let current = self
             .result
@@ -334,10 +347,11 @@ impl ViewState {
             .as_ref()
             .map_or(SummarySort::Total, |result| result.sort());
         let pid_field = |side| {
+            let id = self.id_label(side);
             TextBox::new()
                 .grid_column(side as i32)
-                .automation_name(format!("{} summary PID", SIDES[side]))
-                .placeholder_text(format!("{} PID (all if blank)", SIDES[side]))
+                .automation_name(format!("{} summary {id}", SIDES[side]))
+                .placeholder_text(format!("{} {id} (all if blank)", SIDES[side]))
                 .is_enabled(idle)
                 .text(&self.pids[side])
                 .on_text_changed(ctx.callback(move |input| event(Action::Pid(tab, side, input))))
@@ -403,12 +417,13 @@ impl ViewState {
             "summary-ranking",
             ComboBox::new()
                 .automation_name("Syscall summary comparison sort")
-                .items_source([
-                    "Change in total duration",
-                    "Change in slowest call",
-                    "Change in call count",
-                    "Change in error count",
-                ])
+                .items_source(SummarySort::CHOICES.map(|(_, _, choice)| match choice {
+                    SummarySort::Total => "Change in total duration",
+                    SummarySort::Slowest => "Change in slowest call",
+                    SummarySort::Calls => "Change in call count",
+                    SummarySort::Errors => "Change in error count",
+                    SummarySort::P95 => "Change in 95th percentile",
+                }))
                 .selected_index(sort_index)
                 .is_enabled(idle)
                 .on_selection_changed(ctx.callback(move |index: Option<usize>| {
@@ -419,9 +434,7 @@ impl ViewState {
         ));
         for (side, label) in SIDES.into_iter().enumerate() {
             let (trace, scope) = result.source(side);
-            let pid = scope
-                .pid
-                .map_or_else(|| "All processes".into(), |pid| format!("PID {pid}"));
+            let pid = summary_scope(trace, scope);
             let file = trace
                 .first_path()
                 .file_name()
@@ -552,6 +565,7 @@ impl ViewState {
                 "max",
                 format!("Slowest call delta {}", signed_millis(timing.max_ns)),
             ),
+            line("p95", format!("p95 delta {}", signed_millis(timing.p95_ns))),
         ];
         fields.extend(self.errno_details(tab, row.errnos(), idle, ctx));
         for (side, label) in SIDES.into_iter().enumerate() {
@@ -578,6 +592,10 @@ impl ViewState {
                         millis(clock.total_ns),
                         millis(u128::from(clock.max_ns))
                     ),
+                ));
+                fields.push(line(
+                    format!("distribution-{side}"),
+                    format!("{label} · {}", distribution(clock)),
                 ));
                 fields.push(KeyedView::new(
                     format!("jump-{side}"),
@@ -614,6 +632,7 @@ fn ranked_delta(row: &SummaryChange, sort: SummarySort) -> String {
     match sort {
         SummarySort::Total => format!("Total duration {}", signed_millis(row.timing().total_ns)),
         SummarySort::Slowest => format!("Slowest call {}", signed_millis(row.timing().max_ns)),
+        SummarySort::P95 => format!("p95 {}", signed_millis(row.timing().p95_ns)),
         SummarySort::Calls => format!("Calls {:+}", row.counts().call_delta),
         SummarySort::Errors => format!("Errors {:+}", row.counts().error_delta),
     }

@@ -1,5 +1,6 @@
 use super::*;
 use std::{io::BufWriter, path::PathBuf};
+pub(super) use title_tools::toolbar_button as comparison_button;
 use w11term::diagnostic_history::Kind;
 
 use super::resource_history::saved_view;
@@ -78,6 +79,51 @@ impl ViewState {
         }
     }
 
+    pub(super) fn inspection_visit(&self) -> Option<&Arc<()>> {
+        match self {
+            Self::History(state) => state.recording_visit(),
+            Self::ProcessMemory(state) => state.recording_visit(),
+            Self::ProcessStorageHistory(state) => state.inspection_visit(),
+            Self::DockerUsage(state) => state.captured_recording_visit(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn back_message(&self, log_origin: Option<log_comparison::Origin>) -> Message {
+        // A comparison can own a suspended recording. Return to that
+        // recording before leaving its inspection or returning to Diagnostics.
+        let back = match self {
+            Self::HistoryComparison(state) => state.comparison_back(),
+            Self::ProcessMemory(state) => state.comparison_back(),
+            Self::ProcessStorageHistory(state) => state.comparison_back(),
+            _ => None,
+        };
+        if let Some(back) = back {
+            return back;
+        }
+        // The comparison keeps its own origin while inspecting a source
+        // entry. Only step out of the view that is currently visible.
+        if let Self::Log(state) = self
+            && let Some(ticket) = state.return_ticket()
+        {
+            Message::Health(Action::ReturnFromSavedLog(ticket.clone()))
+        } else if let Self::LogComparison(_) = self
+            && let Some(origin) = log_origin
+        {
+            Message::Health(Action::LogComparison(
+                log_comparison::Action::ReturnToSource(origin),
+            ))
+        } else if let Some(visit) = self.inspection_visit() {
+            recording::message(recording::Action::ReturnFromInspection(visit.clone()))
+        } else if let Self::Ready { visit, loaded, .. } = self
+            && loaded.live_comparison()
+        {
+            Message::Health(Action::ReturnFromLiveComparison(visit.clone()))
+        } else {
+            Message::Diagnostics(diagnostics::Action::Open)
+        }
+    }
+
     pub(super) fn pending(&self) -> Option<Arc<()>> {
         match self {
             Self::DockerUsage(state) => state.pending(),
@@ -140,16 +186,16 @@ impl ViewState {
             return state.view(export_idle, app.health.log_comparison_origin, ctx);
         }
         if let Self::LogTimeline(state) = self {
-            return state.view(export_idle, ctx);
+            return state.view(export_idle, app, ctx);
         }
         if let Self::OomComparison(state) = self {
             return state.view(export_idle, ctx);
         }
         if let Self::ProcessMemory(state) = self {
-            return state.view(export_idle, session, ctx);
+            return state.view(export_idle, app.can_start_analysis(), session, ctx);
         }
         if let Self::ProcessStorageHistory(state) = self {
-            return state.view(export_idle, session, ctx);
+            return state.view(export_idle, app.can_start_analysis(), session, ctx);
         }
         let mut action = None;
         let mut back = None;
@@ -358,24 +404,6 @@ fn section_rows(section: &document::Section, changes_only: bool) -> View {
             },
         ))
         .into()
-}
-
-pub(super) fn comparison_button(
-    name: &str,
-    glyph: &str,
-    enabled: bool,
-    callback: Callback<()>,
-) -> View {
-    title_tools::button(name)
-        .width(32.0)
-        .height(32.0)
-        .is_enabled(enabled)
-        .on_click(callback)
-        .content(
-            FontIcon::new()
-                .glyph(glyph)
-                .tooltip_with(title_tools::below(name)),
-        )
 }
 
 fn metadata(header: &document::Header, source: &str, prefix: &str, include_host: bool) -> View {
@@ -674,5 +702,42 @@ impl TerminalApp {
             move |file| document.write_comparison_markdown(BufWriter::new(file), false),
             ctx,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toolbar_back_uses_the_visible_comparisons_origin_even_if_capture_failed() {
+        use log_comparison::{Action::ReturnToSource, Origin, State};
+        let comparison = ViewState::LogComparison(State::Failed("Journal unavailable".into()));
+        for origin in [
+            Origin::ServiceRuns,
+            Origin::HealthPeaks,
+            Origin::Triage {
+                borrowed_health: true,
+            },
+            Origin::DockerSamples,
+            Origin::WatchRounds,
+        ] {
+            assert!(matches!(
+                comparison.back_message(Some(origin)),
+                Message::Health(Action::LogComparison(ReturnToSource(actual))) if actual == origin
+            ));
+        }
+        assert!(matches!(
+            comparison.back_message(None),
+            Message::Diagnostics(diagnostics::Action::Open)
+        ));
+        let other = ViewState::Failed {
+            error: String::new(),
+            comparison: false,
+        };
+        assert!(matches!(
+            other.back_message(Some(Origin::ServiceRuns)),
+            Message::Diagnostics(diagnostics::Action::Open)
+        ));
     }
 }

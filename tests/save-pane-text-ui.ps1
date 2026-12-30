@@ -30,6 +30,12 @@ try {
     $null = Wait-Until 'fixture control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $remote = (Control @('list')).sessions[0].id
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','ready-to-save')
+    Run-Palette 'Copy visible pane text' -Enter
+    $copied = Wait-Until 'copy visible SSH text' { Read-ClipboardFixture }
+    if (!$copied.Contains('left      right') -or $copied.Contains('secret')) {
+        throw 'Copy visible pane text exposed concealed cells or lost their width'
+    }
+    [IO.File]::Move($env:W11TERM_TEST_COPY_FILE, (Join-Path $State 'initial-copy.txt'))
     $document = Wait-Until 'terminal document' {
         Find-Element "Terminal$($dot)palette-ssh" ([System.Windows.Automation.ControlType]::Document)
     }
@@ -62,6 +68,7 @@ try {
         throw "The wait must wake on a new matching frame: $([IO.File]::ReadAllText($response))"
     }
     $text = Save-Text $dialog 'viewport.txt' "visible text from pane $remote"
+    if ($copied -cne $text) { throw 'Copy and Save disagree about visible pane text' }
     if ($text -cne [IO.File]::ReadAllText($cliPath) -or $export.bytes -ne [Text.Encoding]::UTF8.GetByteCount($text)) {
         throw 'Control pipe and native Save dialog produced different text'
     }

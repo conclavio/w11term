@@ -1,5 +1,5 @@
 use super::*;
-use crate::sftp::folder_check::{CheckResult, RequiredSha256, Status};
+use crate::sftp::folder_check::{CheckResult, Finding, RequiredSha256, Status};
 use tokio::{sync::Semaphore, task::JoinSet};
 
 pub const SFTP_DEPLOYMENT_MAX_TARGETS: usize = crate::sftp::DEPLOYMENT_TARGET_LIMIT;
@@ -87,22 +87,20 @@ pub struct SftpDeploymentSummary {
 
 pub struct SftpDeploymentFindings {
     pub summary: String,
-    pub lines: Vec<String>,
+    // Preserve the distinction between local source values and shareable
+    // relative paths. Analysis must never have to parse the on-screen text.
+    pub entries: Vec<Finding>,
     pub has_more: bool,
 }
 
 impl SftpDeploymentFindings {
     fn capture(check: &CheckResult<'_>) -> Self {
-        let mut lines = check
-            .finding_lines()
-            .take(MAX_REVIEW_FINDINGS + 1)
-            .collect::<Vec<_>>();
-        let has_more = lines.len() > MAX_REVIEW_FINDINGS;
-        lines.truncate(MAX_REVIEW_FINDINGS);
+        let mut findings = check.findings();
+        let entries = findings.by_ref().take(MAX_REVIEW_FINDINGS).collect();
         Self {
             summary: check.summary_line(),
-            lines,
-            has_more,
+            entries,
+            has_more: findings.next().is_some(),
         }
     }
 }

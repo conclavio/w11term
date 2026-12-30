@@ -18,6 +18,9 @@ pub(super) struct Panel {
 struct ResultRow {
     index: usize,
     snippet: String,
+    // Only answer text is available for quoting here. Searches can also
+    // match other fields of the submitted exchange.
+    reply_match: Option<std::ops::Range<usize>>,
 }
 
 impl Panel {
@@ -27,6 +30,15 @@ impl Panel {
 
     fn visible(&self, id: u64) -> bool {
         !self.filtered() || self.results.contains_key(&id)
+    }
+
+    // Interrupted text can be read explicitly from the unfiltered list. Keep
+    // it outside the completed-turn indices used for search and attachments.
+    fn interrupted<'a>(&self, entry: &'a Analysis) -> Option<&'a streaming::InterruptedReply> {
+        if self.filtered() {
+            return None;
+        }
+        entry.draft.as_ref()?.interrupted_reply.as_ref()
     }
 
     fn filter(&mut self, query: String, recent: &[Analysis]) {
@@ -56,6 +68,9 @@ impl Panel {
                     ResultRow {
                         index: hit.index,
                         snippet: hit.snippet,
+                        reply_match: (hit.part == Some(SavedPart::Reply)
+                            && passage::bounds(hit.text, hit.range.clone()).is_some())
+                        .then_some(hit.range),
                     },
                 );
             }
@@ -68,6 +83,7 @@ enum Detail {
     #[default]
     List,
     Preview(u64, usize, std::cell::OnceCell<View>),
+    Interrupted(u64, std::cell::OnceCell<View>),
     Remove(Option<u64>),
 }
 
@@ -80,19 +96,30 @@ pub enum Change {
     Preview(u64),
     Step(bool),
     Attach(u64),
+    QuoteMatch(u64),
     Remove(Option<u64>),
     Confirm(Option<u64>),
 }
 
 pub(super) struct Analysis {
+    input_limit: openrouter::InputLimit,
+    reply_limit: openrouter::ReplyLimit,
+    scratchpad: scratchpad::State,
     pub(super) destination: provider::Destination,
     pub(super) saved_origin: Option<openrouter::saved::Origin>,
     pub(super) created_chat: Option<webui::Snapshot>,
     report: std::sync::Weak<TriageReport>,
+    report_selection: Option<usize>,
+    report_table: Option<citations::ReviewedTable>,
+    report_bytes: Option<usize>,
     health_history: std::sync::Weak<()>,
     interval_source: Option<health_interval::Source>,
+    memory_source: Option<memory::Source>,
+    process_key: Option<Arc<health::ReviewedProcesses>>,
     syscall_source: Option<syscalls::Source>,
+    timing_source: Option<timings::Source>,
     compared_logs: Option<log_comparison::Source>,
+    log_timeline: Option<log_timeline::Source>,
     cpu_comparison: Option<cpu_comparison::Source>,
     triage_changes: Option<triage_changes::Source>,
     watch_source: Option<watch::Source>,
@@ -100,6 +127,7 @@ pub(super) struct Analysis {
     cpu_source: Option<cpu::Source>,
     log_source: Option<u64>,
     output_source: Option<output::Source>,
+    scrollback: Option<source::Scrollback>,
     comparison: Option<Arc<output::Comparison>>,
     last_result: u32,
     switched_at: chrono::DateTime<chrono::Local>,
@@ -115,13 +143,15 @@ pub(super) struct Analysis {
 }
 
 struct Draft {
-    alternate: Option<Box<source::Draft>>,
+    alternates: Vec<source::Draft>,
+    interrupted_reply: Option<streaming::InterruptedReply>,
     staged_output: Option<CapturedOutput>,
     input_edited: bool,
     staged_review: bool,
     question: String,
     attachment: Option<Attachment>,
     command: Option<command::Line>,
+    edit_primary: bool,
     redaction: Option<redaction::Editor>,
 }
 
@@ -160,8 +190,15 @@ impl Analysis {
         if self.created_chat.is_some() {
             label.push_str("  ·  Open WebUI copy");
         }
-        if self.draft.is_some() {
+        if let Some(draft) = &self.draft {
             label.push_str("  ·  Draft");
+            if draft.interrupted_reply.is_some() {
+                label.push_str("  ·  Interrupted reply");
+            }
+        }
+        if let Some(cost) = billing::recorded_cost(self.turns.iter().map(|turn| &turn.reply)) {
+            label.push_str("  ·  ");
+            label.push_str(&cost);
         }
         match self.turns.len() {
             0 => (),
@@ -177,38 +214,62 @@ impl Analysis {
 }
 
 impl PageState {
-    pub(super) fn switch_away(&mut self) {
-        let alternate = self.take_edited_alternate();
-        // Untouched captures can contain secrets. Only retain an initial
-        // request when the user has worked on it.
-        let draft = (self.input_edited
+    pub(super) fn keep_draft(&self) -> bool {
+        self.input_edited
             || !self.question.is_empty()
             || self.attachment.is_some()
-            || self.redaction_pending())
-        .then(|| {
+            || (self.task == Some(Task::Scratchpad) && self.scratchpad.has_results())
+            || self.redaction_pending()
+            || self
+                .interrupted_reply
+                .as_ref()
+                .is_some_and(|reply| reply.keep_with_draft)
+    }
+
+    pub(super) fn switch_away(&mut self) {
+        self.file_return = None;
+        self.direct = direct::State::default();
+        self.terminal_output = None;
+        let alternates = self.take_edited_alternates();
+        // An untouched capture may contain secrets. Retain it only when the
+        // user worked on the draft or opted to keep it with an interrupted reply.
+        let draft = self.keep_draft().then(|| {
             let mut redaction = self.redaction.take();
             if let Some(editor) = &mut redaction {
                 // Keep unfinished replacements blocking review, never the pre-mask text.
                 editor.clear_undo();
             }
             Draft {
-                alternate,
+                alternates,
+                interrupted_reply: self.take_retained_reply(),
                 staged_output: self.staged_output.take(),
                 input_edited: std::mem::take(&mut self.input_edited),
                 staged_review: std::mem::take(&mut self.staged_review),
                 question: std::mem::take(&mut self.question),
                 attachment: self.attachment.take(),
                 command: self.command.take(),
+                edit_primary: self.edit_primary,
                 redaction,
             }
         });
-        self.archive_with(draft);
+        self.scratchpad.dismiss();
+        let scratchpad = std::mem::take(&mut self.scratchpad);
+        self.archive_with(draft, scratchpad);
+        self.input_limit = Default::default();
+        self.reply_limit = Default::default();
         self.saved_origin = None;
         self.report = Default::default();
+        self.report_selection = None;
+        self.report_table = None;
+        self.report_bytes = None;
         self.health_history = Default::default();
         self.interval_source = None;
+        self.memory_source = None;
+        self.process_key = None;
         self.syscall_source = None;
+        self.timing_source = None;
         self.compared_logs = None;
+        self.log_timeline = None;
         self.cpu_comparison = None;
         self.triage_changes = None;
         self.watch_source = None;
@@ -216,6 +277,7 @@ impl PageState {
         self.cpu_source = None;
         self.log_source = None;
         self.output_source = None;
+        self.scrollback = None;
         self.comparison = None;
         self.last_result = 0;
         self.reviewed_prompt = None;
@@ -226,10 +288,13 @@ impl PageState {
 
     // Branches carry the draft forward and only archive the previous answers.
     pub(super) fn archive(&mut self) {
-        self.archive_with(None);
+        self.archive_with(None, self.scratchpad.branch());
     }
 
-    fn archive_with(&mut self, draft: Option<Draft>) {
+    fn archive_with(&mut self, draft: Option<Draft>, scratchpad: scratchpad::State) {
+        // Only an explicitly retained draft can carry interrupted output.
+        // Branches, transcripts and requests use completed turns alone.
+        self.interrupted_reply = None;
         self.find = None;
         self.link_commands = false;
         self.output_focus = None;
@@ -253,14 +318,24 @@ impl PageState {
         self.recent.insert(
             0,
             Analysis {
+                scratchpad,
+                input_limit: self.input_limit,
+                reply_limit: self.reply_limit,
                 destination: provider::Destination::capture(self),
                 saved_origin: self.saved_origin,
                 created_chat,
                 report: self.report.clone(),
+                report_selection: self.report_selection,
+                report_table: self.report_table.clone(),
+                report_bytes: self.report_bytes,
                 health_history: self.health_history.clone(),
                 interval_source: self.interval_source.clone(),
+                memory_source: self.memory_source.clone(),
+                process_key: self.process_key.clone(),
                 syscall_source: self.syscall_source.clone(),
+                timing_source: self.timing_source.clone(),
                 compared_logs: self.compared_logs.clone(),
+                log_timeline: self.log_timeline.clone(),
                 cpu_comparison: self.cpu_comparison.clone(),
                 triage_changes: self.triage_changes.clone(),
                 watch_source: self.watch_source.clone(),
@@ -268,6 +343,7 @@ impl PageState {
                 cpu_source: self.cpu_source.clone(),
                 log_source: self.log_source,
                 output_source: self.output_source.clone(),
+                scrollback: self.scrollback,
                 comparison: self.comparison.clone(),
                 last_result: self.last_result,
                 switched_at: chrono::Local::now(),
@@ -292,16 +368,26 @@ impl PageState {
         let saved = self.recent.remove(index);
         self.switch_away();
         saved.destination.restore(self);
+        self.scratchpad = saved.scratchpad;
+        self.input_limit = saved.input_limit;
+        self.reply_limit = saved.reply_limit;
         self.saved_origin = saved.saved_origin;
         self.created_chat = saved.created_chat;
         self.task = Some(saved.task);
         self.pane = saved.pane;
         self.linked = saved.linked;
         self.report = saved.report;
+        self.report_selection = saved.report_selection;
+        self.report_table = saved.report_table;
+        self.report_bytes = saved.report_bytes;
         self.health_history = saved.health_history;
         self.interval_source = saved.interval_source;
+        self.memory_source = saved.memory_source;
+        self.process_key = saved.process_key;
         self.syscall_source = saved.syscall_source;
+        self.timing_source = saved.timing_source;
         self.compared_logs = saved.compared_logs;
+        self.log_timeline = saved.log_timeline;
         self.cpu_comparison = saved.cpu_comparison;
         self.triage_changes = saved.triage_changes;
         self.watch_source = saved.watch_source;
@@ -309,6 +395,7 @@ impl PageState {
         self.cpu_source = saved.cpu_source;
         self.log_source = saved.log_source;
         self.output_source = saved.output_source;
+        self.scrollback = saved.scrollback;
         self.comparison = saved.comparison;
         self.last_result = saved.last_result;
         self.reviewed_prompt = saved.reviewed_prompt;
@@ -316,13 +403,15 @@ impl PageState {
         self.evidence = saved.evidence;
         self.turns = saved.turns;
         if let Some(draft) = saved.draft {
-            self.alternate = draft.alternate;
+            self.alternates = draft.alternates;
+            self.interrupted_reply = draft.interrupted_reply;
             self.staged_output = draft.staged_output;
             self.input_edited = draft.input_edited;
             self.staged_review = draft.staged_review;
             self.question = draft.question;
             self.attachment = draft.attachment;
             self.command = draft.command;
+            self.edit_primary = draft.edit_primary;
             self.redaction = draft.redaction;
             self.status = Some("Draft restored. Review before sending.".into());
         }
@@ -353,8 +442,15 @@ impl PageState {
             }
             (_, Change::List) => Detail::List,
             (Detail::List, Change::Resume(id)) if panel.visible(id) => return self.resume(id),
-            (Detail::Preview(entry, ..), Change::Resume(id)) if *entry == id => {
+            (Detail::Preview(entry, ..) | Detail::Interrupted(entry, _), Change::Resume(id))
+                if *entry == id =>
+            {
                 return self.resume(id);
+            }
+            (Detail::Interrupted(entry, _), Change::Step(false))
+                if let Some(last) = item(*entry).and_then(|a| a.turns.len().checked_sub(1)) =>
+            {
+                Detail::Preview(*entry, last, Default::default())
             }
             (Detail::Preview(entry, index, _), Change::Step(later)) => {
                 let Some(next) = (if later {
@@ -364,14 +460,38 @@ impl PageState {
                 }) else {
                     return;
                 };
-                if item(*entry).and_then(|item| item.turns.get(next)).is_none() {
+                let Some(analysis) = item(*entry) else {
+                    return;
+                };
+                if next < analysis.turns.len() {
+                    Detail::Preview(*entry, next, Default::default())
+                } else if next == analysis.turns.len() && panel.interrupted(analysis).is_some() {
+                    Detail::Interrupted(*entry, Default::default())
+                } else {
                     return;
                 }
-                Detail::Preview(*entry, next, Default::default())
+            }
+            (Detail::Preview(entry, index, _), Change::QuoteMatch(id)) if *entry == id => {
+                let Some(range) = panel
+                    .results
+                    .get(&id)
+                    .filter(|row| row.index == *index)
+                    .and_then(|row| row.reply_match.clone())
+                else {
+                    return;
+                };
+                let index = *index;
+                if self.quote_target().is_some()
+                    && let Some(turn) = self.item(id).and_then(|item| item.turns.get(index))
+                    && let Some(recent_reply) = passage::around(&turn.reply.text, range)
+                {
+                    self.stage_excerpt(Attachment::RecentReply { recent_reply });
+                }
+                return;
             }
             (Detail::Preview(entry, index, _), Change::Attach(id)) if *entry == id => {
                 let index = *index;
-                if self.can_attach()
+                if self.quote_target().is_some()
                     && let Some(turn) = self.item(id).and_then(|item| item.turns.get(index))
                 {
                     self.stage_excerpt(Attachment::RecentReply {
@@ -379,6 +499,11 @@ impl PageState {
                     });
                 }
                 return;
+            }
+            (Detail::List, Change::Preview(id))
+                if panel.visible(id) && item(id).and_then(|a| panel.interrupted(a)).is_some() =>
+            {
+                Detail::Interrupted(id, Default::default())
             }
             (Detail::List, Change::Preview(id))
                 if panel.visible(id)
@@ -435,6 +560,49 @@ mod tests {
 
     fn ticket(page: &PageState) -> Arc<()> {
         page.recent_panel.as_ref().unwrap().ticket.clone()
+    }
+
+    #[test]
+    fn recent_costs_follow_recorded_providers_and_only_include_submitted_turns() {
+        use openrouter::ledger::Provider;
+        let priced = |provider, nanos| {
+            let mut item = turn("private answer");
+            item.reply.usage = Some(openrouter::Usage {
+                provider: Some(provider),
+                cost_usd_nanos: Some(nanos),
+                ..Default::default()
+            });
+            item
+        };
+        let mut page = PageState::default();
+        page.question = "draft".into();
+        page.switch_away();
+        let draft = page.recent[0].details();
+        assert!(draft.contains("Draft"));
+        assert!(!draft.contains("Unpriced"));
+        assert!(!draft.contains('$'));
+
+        page.turns = vec![
+            priced(Provider::OpenRouter, 15_000_000),
+            priced(Provider::OpenAI, 500_000),
+            turn("legacy"),
+        ];
+        page.switch_away();
+        let entry = page
+            .recent
+            .iter_mut()
+            .find(|entry| entry.turns.len() == 3)
+            .unwrap();
+        assert!(
+            entry
+                .label()
+                .contains("Charged $0.015 · Estimated $0.0005 · 1 unpriced")
+        );
+        entry.turns = vec![priced(Provider::OpenRouter, 0)];
+        assert!(entry.details().contains("Charged $0.00"));
+        entry.turns = vec![turn("legacy")];
+        assert!(entry.details().contains("Unpriced"));
+        assert!(!entry.details().contains('$'));
     }
 
     #[test]
@@ -512,6 +680,109 @@ mod tests {
         page.recent_action(panel.input.clone(), Change::Filter(String::new()));
         assert!(page.recent_panel.as_ref().unwrap().visible(1));
         assert_eq!(page.recent.len(), 1);
+    }
+
+    #[test]
+    fn recent_preview_reads_partial_markdown_without_exposing_it_as_a_turn() {
+        let mut page = PageState::default();
+        page.turns.push(turn("finished answer"));
+        page.question = "private edits".into();
+        let saved = streaming::tests::interrupt_and_go_back(&mut page);
+        page.recover_reply(&saved, streaming::Recovery::KeepWithDraft(true));
+        page.switch_away();
+        let key = page.recent[0].id;
+        assert!(!page.recent[0].label().contains("buffered"));
+        page.turns.push(turn("active answer"));
+        page.question = "current draft".into();
+        page.recent_panel = Some(Box::default());
+
+        let act = |p: &mut PageState, change| p.recent_action(ticket(p), change);
+        let filter = |p: &mut PageState, text: &str| {
+            let input = p.recent_panel.as_ref().unwrap().input.clone();
+            p.recent_action(input, Change::Filter(text.into()));
+        };
+        filter(&mut page, "buffered");
+        assert!(!page.recent_panel.as_ref().unwrap().visible(key));
+        filter(&mut page, "finished answer");
+        act(&mut page, Change::Preview(key));
+        act(&mut page, Change::Step(true));
+        assert!(matches!(
+            page.recent_panel.as_ref().unwrap().detail,
+            Detail::Preview(_, 0, _)
+        ));
+
+        act(&mut page, Change::List);
+        filter(&mut page, "");
+        act(&mut page, Change::Preview(key));
+        assert!(matches!(
+            page.recent_panel.as_ref().unwrap().detail,
+            Detail::Interrupted(..)
+        ));
+        act(&mut page, Change::Step(false));
+        assert!(matches!(
+            page.recent_panel.as_ref().unwrap().detail,
+            Detail::Preview(_, 0, _)
+        ));
+        let stale = ticket(&page);
+        act(&mut page, Change::Step(true));
+        page.recent_action(stale, Change::Attach(key));
+        act(&mut page, Change::Attach(key));
+        act(&mut page, Change::QuoteMatch(key));
+        assert!(page.attachment.is_none() && page.pending.is_none());
+        assert_eq!(page.question, "current draft");
+        assert_eq!(page.turns[0].reply.text, "active answer");
+        assert!(matches!(
+            page.recent_panel.as_ref().unwrap().detail,
+            Detail::Interrupted(..)
+        ));
+        act(&mut page, Change::Resume(key));
+        assert_eq!(page.question, "private edits");
+        assert!(page.interrupted_reply.is_some());
+        assert_eq!(page.turns.len(), 1);
+    }
+
+    #[test]
+    fn recent_passages_follow_the_open_reply_and_exclude_unmatched_or_unsent_text() {
+        let mut page = PageState::default();
+        let long = format!(
+            "private-before {}\na\nb\nneedle[1] 雪\nc\nd\nprivate-after",
+            "y".repeat(openrouter::MAX_INPUT)
+        );
+        page.turns = vec![turn(&long), turn("other answer")];
+        page.question = "unsent question".into();
+        page.switch_away();
+        page.task = Some(Task::Viewport);
+        page.evidence = "visible now".into();
+        page.question = "Compare?".into();
+        let mut panel = Panel::default();
+        for query in ["private question", "private attachment", "other answer"] {
+            panel.filter(query.into(), &page.recent);
+            assert!(panel.results[&1].reply_match.is_none());
+        }
+        panel.filter("NEEDLE[1]".into(), &page.recent);
+        page.recent_panel = Some(Box::new(panel));
+        page.recent_action(ticket(&page), Change::Preview(1));
+        let stale = ticket(&page);
+        page.recent_action(ticket(&page), Change::Step(true));
+        page.recent_action(ticket(&page), Change::QuoteMatch(1));
+        assert!(page.attachment.is_none());
+        page.recent_action(ticket(&page), Change::Step(false));
+        page.recent_action(stale, Change::QuoteMatch(1));
+        page.recent_action(ticket(&page), Change::QuoteMatch(2));
+        assert!(page.attachment.is_none());
+        page.attachment = Some(Attachment::Command("pending".into()));
+        page.recent_action(ticket(&page), Change::QuoteMatch(1));
+        assert_eq!(page.draft_text(), "pending");
+        page.detach();
+        page.recent_action(ticket(&page), Change::QuoteMatch(1));
+        assert!(page.recent_panel.is_none());
+        assert_eq!(
+            page.draft_text(),
+            "[Excerpt from lines 2–6]\r[Earlier text omitted]\ra\rb\rneedle[1] 雪\rc\rd\r[Later text omitted]"
+        );
+        assert_eq!(page.evidence, "visible now");
+        assert_eq!(page.question, "Compare?");
+        assert_eq!(page.recent[0].turns[0].reply.text, long);
     }
 
     #[test]
@@ -613,12 +884,15 @@ mod tests {
         page.redact(redaction::Edit::Toggle);
         page.redact(redaction::Edit::Find("private".into()));
         page.redact(redaction::Edit::Apply);
+        page.change_reply_limit(openrouter::ReplyLimit::CHOICES[2]);
         page.switch_away();
+        assert_eq!(page.reply_limit, openrouter::ReplyLimit::default());
         let id = page.recent[0].id;
         assert!(page.recent[0].label().contains("Draft"));
         assert!(!page.recent[0].label().contains("original"));
         page.set_evidence(Ok("different".into()));
         page.resume(id);
+        assert_eq!(page.reply_limit, openrouter::ReplyLimit::CHOICES[2]);
         page.redact(redaction::Edit::Undo);
         assert_eq!(page.evidence, "[redacted] original");
         page.redact(redaction::Edit::Find("original".into()));

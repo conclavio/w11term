@@ -7,11 +7,24 @@ pub struct Offer {
     origin: clipboard_paste::Origin,
     epoch: u64,
     target: LineTarget,
+    follow_up: Option<openrouter_assistance::ConversationTarget>,
+    reference: Option<pane_text::ReferenceTarget>,
+}
+
+pub enum Delivery {
+    Clipboard(&'static str),
+    Review {
+        with_context: bool,
+    },
+    Excerpt {
+        operation: pane_text::ExcerptAction,
+        with_context: bool,
+    },
 }
 
 pub enum Action {
-    Request(Offer, LineRequest),
-    Ready(Offer, &'static str, u64, Result<String, &'static str>),
+    Request(Offer, LineRequest, bool),
+    Ready(Offer, Delivery, u64, Result<String, &'static str>),
 }
 
 #[derive(Clone)]
@@ -39,44 +52,174 @@ impl Component for LineMenu {
 
     fn view(&self, input: &MenuInput, _: &mut ViewContext<Self>) -> View {
         const LINE: &str = "Copy current line";
+        const SELECT: &str = "Select match in copy mode";
         const ALL: &str = "Copy all matching lines";
         const SAVE: &str = "Save all matching lines…";
+        const LINE_CONTEXT: &str = "Copy current line with context";
+        const ALL_CONTEXT: &str = "Copy all matches with context";
+        const SAVE_CONTEXT: &str = "Save all matches with context…";
+        const PIN_CONTEXT: &str = "Use matches and context as reference";
+        const COMPARE_CONTEXT: &str = "Compare matches and context";
+        const REVIEW: &str = "Explain current line with OpenRouter…";
+        const REVIEW_ALL: &str = "Explain all matching lines with OpenRouter…";
+        const REVIEW_CONTEXT: &str = "Explain current line with context…";
+        const REVIEW_ALL_CONTEXT: &str = "Explain all matches with context…";
+        const ATTACH: &str = "Current line";
+        const ATTACH_ALL: &str = "All matching lines";
+        const ATTACH_CONTEXT: &str = "Current line with context";
+        const ATTACH_ALL_CONTEXT: &str = "All matches with context";
         let offer = input.offer;
+        let reference = offer.and_then(|o| o.reference);
+        let [pin_context, compare_context] =
+            pane_text::named_excerpt_items(reference, PIN_CONTEXT, COMPARE_CONTEXT);
+        let mut items = vec![
+            MenuItem::item("select", SELECT),
+            MenuItem::item("line", LINE),
+            MenuItem::item("all", ALL),
+            MenuItem::item("save", SAVE),
+            MenuItem::submenu(
+                "comparison",
+                "Compare matching lines",
+                pane_text::excerpt_items(reference),
+            ),
+            MenuItem::submenu(
+                "context",
+                "With context (2 lines each side)",
+                [
+                    MenuItem::item("line-context", LINE_CONTEXT),
+                    MenuItem::item("all-context", ALL_CONTEXT),
+                    MenuItem::item("save-context", SAVE_CONTEXT),
+                    MenuItem::separator("compare-separator"),
+                    pin_context,
+                    compare_context,
+                    MenuItem::separator("review-separator"),
+                    MenuItem::item("review-context", REVIEW_CONTEXT),
+                    MenuItem::item("review-all-context", REVIEW_ALL_CONTEXT),
+                ],
+            ),
+            MenuItem::separator("analysis"),
+            MenuItem::item("review", REVIEW),
+            MenuItem::item("review-all", REVIEW_ALL),
+        ];
+        if offer.is_some_and(|o| o.follow_up.is_some()) {
+            items.push(MenuItem::submenu(
+                "attach",
+                "Attach to follow-up",
+                [
+                    MenuItem::item("attach-current", ATTACH),
+                    MenuItem::item("attach-all", ATTACH_ALL),
+                    MenuItem::item("attach-context", ATTACH_CONTEXT),
+                    MenuItem::item("attach-all-context", ATTACH_ALL_CONTEXT),
+                ],
+            ));
+        }
         title_tools::button("Find copy options")
             .width(20.0)
             .height(32.0)
             .is_enabled(offer.is_some())
-            .content(
-                TextBlock::new()
-                    .text("▾")
-                    .tooltip_with(title_tools::below("Copy or save matching lines")),
-            )
+            .content(TextBlock::new().text("▾").tooltip_with(title_tools::below(
+                "Select, copy, save, compare or analyze matches",
+            )))
             .menu(Menu::new(
-                [
-                    MenuItem::item("line", LINE),
-                    MenuItem::item("all", ALL),
-                    MenuItem::item("save", SAVE),
-                ],
+                items,
                 input.sender.callback(move |label: String| {
-                    let Some(offer) = offer else {
+                    let Some(mut offer) = offer else {
                         return Message::ControlIdle;
                     };
-                    let request = match label.as_str() {
-                        LINE => LineRequest::CopyCurrent,
-                        ALL => LineRequest::CopyAll,
-                        SAVE => LineRequest::SaveAll,
+                    let (request, with_context) = match label.as_str() {
+                        SELECT => return Message::SelectFindMatch(offer),
+                        LINE => (LineRequest::CopyCurrent, false),
+                        ALL => (LineRequest::CopyAll, false),
+                        SAVE => (LineRequest::SaveAll, false),
+                        LINE_CONTEXT => (LineRequest::CopyCurrent, true),
+                        ALL_CONTEXT => (LineRequest::CopyAll, true),
+                        SAVE_CONTEXT => (LineRequest::SaveAll, true),
+                        pane_text::PIN_EXCERPT => (LineRequest::PinAll, false),
+                        pane_text::COMPARE_EXCERPT => (LineRequest::CompareAll, false),
+                        PIN_CONTEXT => (LineRequest::PinAll, true),
+                        COMPARE_CONTEXT => (LineRequest::CompareAll, true),
+                        REVIEW | ATTACH => (LineRequest::ReviewCurrent, false),
+                        REVIEW_ALL | ATTACH_ALL => (LineRequest::ReviewAll, false),
+                        REVIEW_CONTEXT | ATTACH_CONTEXT => (LineRequest::ReviewCurrent, true),
+                        REVIEW_ALL_CONTEXT | ATTACH_ALL_CONTEXT => (LineRequest::ReviewAll, true),
                         _ => return Message::ControlIdle,
                     };
-                    Message::CopyFindLines(Action::Request(offer, request))
+                    if matches!(
+                        label.as_str(),
+                        ATTACH | ATTACH_ALL | ATTACH_CONTEXT | ATTACH_ALL_CONTEXT
+                    ) {
+                        if offer.follow_up.is_none() {
+                            return Message::ControlIdle;
+                        }
+                    } else {
+                        offer.follow_up = None;
+                    }
+                    Message::CopyFindLines(Action::Request(offer, request, with_context))
                 }),
             ))
     }
 }
 
 impl TerminalApp {
+    pub(super) fn select_find_match(&mut self, clicked: Option<Offer>) {
+        let (Some(origin), Some(id)) = (self.paste_origin(), self.tabs.active_id()) else {
+            return;
+        };
+        let Some(AppTab {
+            page: Page::Terminal(tab),
+            ..
+        }) = self.tabs.active()
+        else {
+            return;
+        };
+        if !tab.find.open
+            || tab.find.pending
+            || !tab.find_available()
+            || self.picker.is_some()
+            || self.switcher.is_some()
+            || tab.files.entry_dialog_open()
+            || tab.files.filter_editing()
+            || self.title_editor.is_some()
+            || self.clipboard.is_open()
+        {
+            return;
+        }
+        let frame = tab.session.frames.load();
+        let Some(result) = frame.search.as_ref().filter(|s| tab.find.matches(s)) else {
+            return;
+        };
+        // A flyout can outlive its scan. Never select another occurrence,
+        // even if the new match has the same text.
+        if frame.connection_generation != origin.connection
+            || clicked.is_some_and(|offer| {
+                offer.origin != origin
+                    || offer.epoch != tab.find.epoch
+                    || result.line_target != Some(offer.target)
+            })
+        {
+            return;
+        }
+        let Some(state) = w11term::copy_mode::CopyMode::from_find_match(&frame) else {
+            return;
+        };
+        // Capture keyboard input before releasing Find, so focus-reporting
+        // applications don't see a spurious return to the terminal.
+        self.start_copy_mode(id, tab, state);
+        drop(frame);
+        if let Some(AppTab {
+            page: Page::Terminal(tab),
+            ..
+        }) = self.tabs.get_mut(id)
+        {
+            tab.close_find();
+        }
+        self.keyboard.set_search(false);
+        self.invalidator.invalidate();
+    }
+
     pub(super) fn copy_find_lines(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let offer = match &action {
-            Action::Request(offer, _) | Action::Ready(offer, ..) => *offer,
+            Action::Request(offer, ..) | Action::Ready(offer, ..) => *offer,
         };
         if self.picker.is_some() || self.paste_origin() != Some(offer.origin) {
             return;
@@ -84,11 +227,26 @@ impl TerminalApp {
         let Some(id) = self.tabs.active_id() else {
             return;
         };
-        let Some(AppTab {
-            page: Page::Terminal(tab),
-            ..
-        }) = self.tabs.get_mut(id)
-        else {
+        // Check again after the worker returns. A dialog or a previous analysis
+        // may have become active while collecting a large set of matches.
+        let review_blocked = matches!(
+            action,
+            Action::Request(_, LineRequest::ReviewCurrent | LineRequest::ReviewAll, _)
+                | Action::Ready(_, Delivery::Review { .. }, ..)
+        ) && !self.can_start_analysis();
+        let follow_up_changed =
+            offer.follow_up.is_some() && self.terminal_text_follow_up() != offer.follow_up;
+        let comparison_blocked = matches!(
+            action,
+            Action::Request(_, LineRequest::PinAll | LineRequest::CompareAll, _)
+                | Action::Ready(_, Delivery::Excerpt { .. }, ..)
+        ) && (!self.can_open_window_dialog()
+            || self.export.pending.is_some()
+            || self.switcher.is_some());
+        let Some(active) = self.tabs.get_mut(id) else {
+            return;
+        };
+        let Page::Terminal(tab) = &mut active.page else {
             return;
         };
         if !tab.find.open
@@ -105,11 +263,19 @@ impl TerminalApp {
         let changed = "Results changed. Try again.";
         let notice = match action {
             Action::Ready(_, _, serial, _) if serial != tab.find.copy_serial => return,
-            _ if result.line_target != Some(offer.target) => changed,
-            Action::Request(_, LineRequest::SaveAll) if self.export.pending.is_some() => {
+            _ if frame.connection_generation != offer.origin.connection
+                || result.line_target != Some(offer.target) =>
+            {
+                changed
+            }
+            _ if follow_up_changed => "Conversation changed. Choose the lines again.",
+            _ if review_blocked || comparison_blocked => {
+                "Finish the active review or dialog first."
+            }
+            Action::Request(_, LineRequest::SaveAll, _) if self.export.pending.is_some() => {
                 "Another export is in progress"
             }
-            Action::Request(_, request) => {
+            Action::Request(_, request, with_context) => {
                 tab.find.copy_serial += 1;
                 let serial = tab.find.copy_serial;
                 let (reply, rx) = tokio::sync::oneshot::channel();
@@ -119,13 +285,31 @@ impl TerminalApp {
                     .send(Command::SearchReadLines {
                         target: offer.target,
                         request,
+                        with_context,
                         reply,
                     })
                     .is_ok()
                 {
-                    let notice = match request {
-                        LineRequest::CopyCurrent => "Line copied",
-                        LineRequest::CopyAll => "Matching lines copied",
+                    let delivery = match request {
+                        LineRequest::CopyCurrent if with_context => {
+                            Delivery::Clipboard("Line and context copied")
+                        }
+                        LineRequest::CopyAll if with_context => {
+                            Delivery::Clipboard("Matches and context copied")
+                        }
+                        LineRequest::CopyCurrent => Delivery::Clipboard("Line copied"),
+                        LineRequest::CopyAll => Delivery::Clipboard("Matching lines copied"),
+                        LineRequest::PinAll => Delivery::Excerpt {
+                            operation: pane_text::ExcerptAction::Pin,
+                            with_context,
+                        },
+                        LineRequest::CompareAll => Delivery::Excerpt {
+                            operation: pane_text::ExcerptAction::Compare,
+                            with_context,
+                        },
+                        LineRequest::ReviewCurrent | LineRequest::ReviewAll => {
+                            Delivery::Review { with_context }
+                        }
                         LineRequest::SaveAll => {
                             drop(frame);
                             self.capture_text_export(
@@ -142,14 +326,57 @@ impl TerminalApp {
                     };
                     ctx.spawn_background(move |_| {
                         let text = rx.blocking_recv().unwrap_or(Err("Pane closed"));
-                        Message::CopyFindLines(Action::Ready(offer, notice, serial, text))
+                        Message::CopyFindLines(Action::Ready(offer, delivery, serial, text))
                     });
                     return;
                 }
                 "Pane closed"
             }
             Action::Ready(_, _, _, Err(reason)) => reason,
-            Action::Ready(_, notice, _, Ok(text)) => {
+            Action::Ready(
+                _,
+                Delivery::Excerpt {
+                    operation,
+                    with_context,
+                },
+                _,
+                Ok(text),
+            ) => {
+                let (scope, notice) = if with_context {
+                    ("Matches and context", "Matches and context pinned")
+                } else {
+                    ("Matching lines", "Matching lines pinned")
+                };
+                let pane = pane_text::pane_label(offer.origin.pane, &active.label);
+                let label = format!("{scope} · {pane}");
+                match self
+                    .pane_text
+                    .apply_excerpt(offer.reference, operation, label, text)
+                {
+                    Err(reason) => reason,
+                    Ok(pane_text::ExcerptResult::Pinned(status)) => {
+                        self.export.status = Some(status);
+                        notice
+                    }
+                    Ok(pane_text::ExcerptResult::Compare(read)) => {
+                        tab.find.copy_notice = None;
+                        drop(frame);
+                        self.inspect_pane_text(None, read, ctx);
+                        return;
+                    }
+                }
+            }
+            Action::Ready(_, Delivery::Review { with_context }, _, Ok(text)) => {
+                tab.find.copy_notice = None;
+                drop(frame);
+                if let Some(target) = offer.follow_up {
+                    self.attach_scrollback(target, text, with_context, ctx);
+                } else {
+                    self.review_scrollback(offer.origin, text, with_context, ctx);
+                }
+                return;
+            }
+            Action::Ready(_, Delivery::Clipboard(notice), _, Ok(text)) => {
                 if w11term::clipboard::write(&text).is_err() {
                     "Could not copy lines"
                 } else {
@@ -224,6 +451,8 @@ impl TerminalApp {
                 origin,
                 epoch,
                 target: result?.line_target?,
+                follow_up: self.terminal_text_follow_up(),
+                reference: self.pane_text.excerpt_target(),
             })
         });
         let primary = title_tools::button("Copy current match")

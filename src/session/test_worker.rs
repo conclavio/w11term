@@ -350,6 +350,7 @@ pub(super) async fn with_worker(
             events: Default::default(),
             player: Default::default(),
             notices,
+            shutdown_requested: Default::default(),
             live_frames: FrameStore::new(initial),
             sharing: Default::default(),
             durable: None,

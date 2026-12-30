@@ -10,11 +10,12 @@ const TAIL_POLL_MS: u32 = 1000;
 
 mod controls;
 mod local_find;
+mod source_pin;
 use local_find::PreviewFind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewKind {
-    Text(Option<std::num::NonZeroUsize>),
+    Text(Option<SourcePosition>),
     Image,
     Tail,
     Log(LogStart),
@@ -27,9 +28,9 @@ impl PreviewKind {
         matches!(self, Self::Text(_))
     }
 
-    fn source_line(self) -> Option<std::num::NonZeroUsize> {
+    fn source_position(self) -> Option<SourcePosition> {
         match self {
-            Self::Text(line) => line,
+            Self::Text(position) => position,
             _ => None,
         }
     }
@@ -67,6 +68,7 @@ pub(super) struct EntryPreview {
     content: Contents,
     text_match: Option<MatchPreview>,
     find: Option<PreviewFind>,
+    source_pin: Option<source_pin::Feedback>,
     markdown: Option<markdown::Preview>,
     full_text: bool,
     checksum_available: bool,
@@ -85,6 +87,9 @@ pub(super) struct EntryPreview {
 
 #[derive(Default)]
 struct PreviewCache {
+    // A queued review must refer to the view that the user actually saw.
+    revision: Arc<()>,
+    question: Option<openrouter_assistance::QuoteTarget>,
     saved: RefCell<Option<CachedPreview>>,
 }
 
@@ -112,6 +117,8 @@ impl PreviewCache {
     }
 
     fn take(&mut self) {
+        self.revision = Arc::new(());
+        self.question = None;
         self.saved.get_mut().take();
     }
 }
@@ -346,6 +353,26 @@ impl Comparison {
         }
     }
 
+    fn snapshots<'a>(&self, comparison: &'a ComparedText) -> comparison_view::Snapshots<'a> {
+        comparison_view::Snapshots {
+            before: &comparison.before,
+            after: &comparison.after,
+            difference: comparison.difference.selected(&self.review),
+            labels: match &self.files {
+                ComparisonFiles::Local { .. } => ("− Remote", "+ Local"),
+                ComparisonFiles::Remote { .. } => ("− Reference", "+ Current"),
+            },
+            wrap: false,
+        }
+    }
+
+    fn reviewable(&self) -> Option<comparison_view::Snapshots<'_>> {
+        if self.saving || self.refreshing {
+            return None;
+        }
+        Some(self.snapshots(self.compared_text()?))
+    }
+
     fn text_view(
         &self,
         pane: u64,
@@ -360,17 +387,9 @@ impl Comparison {
                 .text_wrapping(TextWrapping::Wrap)
         };
         let (before, after) = self.files.labels();
-        let (before_line, after_line, identical) = match &self.files {
-            ComparisonFiles::Local { .. } => (
-                "− Remote",
-                "+ Local",
-                "The local file matches the remote preview.",
-            ),
-            ComparisonFiles::Remote { .. } => (
-                "− Reference",
-                "+ Current",
-                "The current preview matches the reference.",
-            ),
+        let identical = match &self.files {
+            ComparisonFiles::Local { .. } => "The local file matches the remote preview.",
+            ComparisonFiles::Remote { .. } => "The current preview matches the reference.",
         };
         let content = match &self.result {
             None => summary("Comparing text…").into(),
@@ -384,23 +403,15 @@ impl Comparison {
                         pane, generation, serial, id, action,
                     ))
                 };
-                let difference = comparison.difference.selected(&self.review);
-                let changes = if difference.is_empty() {
-                    summary(if self.review.ignore_endings {
-                        comparison_view::MATCH_WITHOUT_ENDINGS
-                    } else {
-                        identical
-                    })
+                let snapshots = self.snapshots(comparison);
+                let changes = if snapshots.difference.is_empty() {
+                    summary(crate::app::text_diff::match_message(
+                        self.review.options,
+                        identical,
+                    ))
                     .into()
                 } else {
-                    comparison_view::Snapshots {
-                        before: &comparison.before,
-                        after: &comparison.after,
-                        difference,
-                        labels: (before_line, after_line),
-                        wrap: false,
-                    }
-                    .changes(&self.review, inspect, context)
+                    snapshots.changes(&self.review, inspect, context)
                 };
                 let mode = comparison.difference.toggle(
                     &self.review,
@@ -460,23 +471,31 @@ impl MatchContext {
         })
     }
 
-    fn view(self, title: String, copy: View) -> View {
+    fn view(self, title: String, copy: View, pin: View, feedback: Option<View>) -> View {
         let Self {
             excerpt,
             before,
             after,
         } = self;
         let preceding = before.len();
-        let heading = StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(4.0)
+        let heading = Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
             .children((
                 TextBlock::new()
                     .text(title)
+                    .text_wrapping(TextWrapping::Wrap)
                     .vertical_alignment(VerticalAlignment::Center),
-                copy,
+                Border::new().grid_column(1).content(
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(4.0)
+                        .children((copy, pin)),
+                ),
             ));
         let mut fields = vec![KeyedView::new("line", heading)];
+        if let Some(feedback) = feedback {
+            fields.push(KeyedView::new("pin", Border::new().content(feedback)));
+        }
         for (index, text) in before.into_iter().chain([excerpt]).chain(after).enumerate() {
             let mut block = TextBlock::new()
                 .text(text)
@@ -517,10 +536,25 @@ impl Drop for EntryPreview {
 }
 
 impl EntryPreview {
+    pub(super) fn target_is_current(&self, files: &FileDrawer) -> bool {
+        files.checked_target_path(&self.target).is_ok()
+    }
+
     fn selected_line(&self) -> Option<NonZeroUsize> {
         self.current_matches()
             .and_then(|hits| hits.lines.get(hits.selected))
             .and_then(|hit| NonZeroUsize::new(hit.line))
+    }
+
+    // A search result or manual line jump has its own coordinates. Even a
+    // match on the original line need not refer to the same character.
+    fn selected_position(&self) -> Option<SourcePosition> {
+        let line = self.selected_line()?;
+        Some(
+            self.current_position()
+                .filter(|p| p.line == line)
+                .unwrap_or_else(|| line.into()),
+        )
     }
 
     pub(super) fn log_capture_cancel(&self) -> TransferCancel {
@@ -541,6 +575,41 @@ impl EntryPreview {
         self.comparison
             .as_ref()
             .is_some_and(|task| task.result.is_none() || task.refreshing)
+    }
+
+    fn analysis_text(&self) -> Option<Cow<'_, str>> {
+        if !self.kind.is_text() || self.saving_snapshot {
+            return None;
+        }
+        let Contents::Ready(text) = &self.content else {
+            return None;
+        };
+        if let Some(comparison) = &self.comparison {
+            return comparison
+                .reviewable()?
+                .analysis_text(&comparison.review)
+                .map(Cow::Owned);
+        }
+        if !self.searchable() {
+            return None;
+        }
+        // An invalid jump or a failed search must never expand to the entire file.
+        let visible = if let Some(hits) = self.current_matches()
+            && !self.full_text
+        {
+            let hit = *hits.lines.get(hits.selected)?;
+            let MatchContext {
+                mut before,
+                excerpt,
+                after,
+            } = MatchContext::from_file(text, hit)?;
+            before.push(excerpt);
+            before.extend(after);
+            Cow::Owned(before.join("\n"))
+        } else {
+            Cow::Borrowed(text.strip_prefix('\u{feff}').unwrap_or(text))
+        };
+        (!visible.trim().is_empty()).then_some(visible)
     }
 
     fn dotfile_text(&self) -> Option<&str> {
@@ -583,7 +652,14 @@ impl EntryPreview {
                 let markdown = self.markdown.as_ref().filter(|_| self.editable());
                 let formatted = markdown.filter(|markdown| markdown.shown);
                 let body = match &self.content {
-                    Contents::Ready(_) if let Some(markdown) = formatted => markdown.view(),
+                    Contents::Ready(_) if let Some(markdown) = formatted => {
+                        let line = self.selected_line().filter(|_| !self.full_text);
+                        markdown.view(line, |action| {
+                            context.sender().send(Message::Files(FileAction::Markdown(
+                                pane, generation, self.serial, action,
+                            )));
+                        })
+                    }
                     Contents::Loading => TextBlock::new()
                         .text(match self.kind {
                             PreviewKind::Text(_) => "Loading preview…",
@@ -629,7 +705,10 @@ impl EntryPreview {
                     Contents::Ready(text) => {
                         let match_view = matches.filter(|_| !self.full_text).and_then(|hits| {
                             let hit = hits.lines[hits.selected];
-                            let title = if let Some(line) = self.current_line() {
+                            let position = self.selected_position()?;
+                            let title = if let Some(column) = position.column {
+                                format!("Source line {} · Column {column}", hit.line)
+                            } else if let Some(line) = self.current_line() {
                                 format!("Source line {line}")
                             } else if hits.lines.len() == 1 {
                                 format!("Match on line {}", hit.line)
@@ -649,7 +728,7 @@ impl EntryPreview {
                                 .is_enabled(!picking)
                                 .on_click(context.callback(move |_| {
                                     Message::Files(FileAction::CopySourceLocation(
-                                        pane, generation, serial, hit.line,
+                                        pane, generation, serial, position,
                                     ))
                                 }))
                                 .content(StackPanel::new()
@@ -659,7 +738,12 @@ impl EntryPreview {
                                         FontIcon::new().glyph("\u{e8c8}"),
                                         TextBlock::new().text("Copy location"),
                                     )));
-                            Some(MatchContext::from_file(text, hit)?.view(title, copy))
+                            let (pin, feedback) = if named_profile {
+                                self.source_pin_controls(pane, generation, position, picking, context)
+                            } else {
+                                (View::empty(), None)
+                            };
+                            Some(MatchContext::from_file(text, hit)?.view(title, copy, pin, feedback))
                         });
                         match_view.unwrap_or_else(|| self.full_text_view(text))
                     }
@@ -722,19 +806,36 @@ impl EntryPreview {
                             }))
                             .content(label)
                     };
+                    // The outline arrives asynchronously after the mode buttons.
+                    let mut modes = vec![
+                        KeyedView::new("source", toggle(
+                            "Source", false, !markdown.shown && (matches.is_none() || self.full_text),
+                        )),
+                        KeyedView::new("preview", toggle("Preview", true, markdown.shown)),
+                    ];
+                    if let Some(picker) = markdown.outline_picker(pane, generation, serial, context) {
+                        modes.push(KeyedView::new("outline", picker));
+                    }
+                    if let Some((ticket, line)) = markdown.selected_line() {
+                        let ticket = ticket.clone();
+                        modes.push(KeyedView::new(
+                            "heading-line",
+                            HyperlinkButton::new()
+                                .automation_name(format!("Show heading in Source at line {line}"))
+                                .on_click(context.callback(move |_| {
+                                    Message::Files(FileAction::Markdown(
+                                        pane, generation, serial, markdown::Action::SourceLine(ticket.clone(), line)
+                                    ))
+                                }))
+                                .content(format!("Line {line}")),
+                        ));
+                    }
                     fields.push(KeyedView::new(
                         "markdown-mode",
                         StackPanel::new()
                             .orientation(Orientation::Horizontal)
                             .spacing(6.0)
-                            .children((
-                                toggle(
-                                    "Source",
-                                    false,
-                                    !markdown.shown && (matches.is_none() || self.full_text),
-                                ),
-                                toggle("Preview", true, markdown.shown),
-                            )),
+                            .keyed_children(modes),
                     ));
                 }
                 let body_index = fields.len();
@@ -757,10 +858,10 @@ impl EntryPreview {
                             .content("Compare with local file…"),
                     ));
                 }
-                if let Some(comparison) = text_compare {
+                if text_compare.is_some() {
                     fields.push(KeyedView::new(
                         "comparison-actions",
-                        comparison.actions(pane, generation, serial, picking, context),
+                        self.document_actions(pane, files, named_profile, context),
                     ));
                 }
                 if let Some(tail) = &self.tail {
@@ -1089,6 +1190,52 @@ impl EntryPreview {
 }
 
 impl FileDrawer {
+    pub(super) fn take_text_review(
+        &mut self,
+        serial: u64,
+        revision: &Arc<()>,
+        available: bool,
+        choice: ReviewChoice,
+        question: Option<openrouter_assistance::QuoteTarget>,
+    ) -> Option<(Option<openrouter_assistance::QuoteTarget>, String)> {
+        if self.picking.is_some() || self.pending.is_some() {
+            return None;
+        }
+        let (preview, _) = self.ready_preview(serial)?;
+        if !Arc::ptr_eq(revision, &preview.view.revision) {
+            return None;
+        }
+        let text = preview.analysis_text()?;
+        let target = match choice.resolve(preview.view.question, question, available) {
+            analysis::Decision::Review(target) => target,
+            analysis::Decision::Stay { offer, notice } => {
+                let preview = self.preview.as_mut()?;
+                preview.view.take();
+                preview.view.question = offer;
+                preview.status = notice.map(str::to_owned);
+                return None;
+            }
+        };
+        let text = text.into_owned();
+        let mut preview = self.take_preview()?;
+        // The old dialog can still post Close or Find while Analysis opens.
+        // Keep the captured contents, but retire every callback from that view.
+        self.dialog_serial = self.dialog_serial.wrapping_add(1);
+        preview.serial = self.dialog_serial;
+        preview.view.take();
+        if let Some(comparison) = &mut preview.comparison {
+            comparison.review.renew_controls();
+        }
+        if let Some(markdown) = &mut preview.markdown {
+            // A pending render will report back to the old dialog serial.
+            markdown.parsing = false;
+            markdown.set_shown(false);
+        }
+        self.analysis_return = Some(analysis::Snapshot::Preview(Box::new(preview)));
+        self.cached.get_mut().take();
+        Some((target, text))
+    }
+
     pub(super) fn dotfile_preview(&self, serial: u64) -> Option<(String, String)> {
         if !self.open || self.picking.is_some() {
             return None;
@@ -1104,7 +1251,7 @@ impl FileDrawer {
     pub(super) fn take_preview_for_edit(
         &mut self,
         serial: u64,
-    ) -> Option<(FileTarget, String, Option<NonZeroUsize>)> {
+    ) -> Option<(FileTarget, String, Option<SourcePosition>)> {
         let preview = self.preview.as_ref()?;
         if !self.open
             || preview.serial != serial
@@ -1115,12 +1262,12 @@ impl FileDrawer {
         }
         let target = preview.target.clone();
         let mut preview = self.take_preview()?;
-        let line = preview.selected_line();
+        let position = preview.selected_position();
         let Contents::Ready(text) = std::mem::replace(&mut preview.content, Contents::Loading)
         else {
             unreachable!()
         };
-        Some((target, text, line))
+        Some((target, text, position))
     }
     pub(super) fn begin_preview(
         &mut self,
@@ -1181,6 +1328,7 @@ impl FileDrawer {
             content: Contents::Loading,
             text_match: None,
             find: None,
+            source_pin: None,
             markdown,
             full_text: false,
             checksum_available: false,
@@ -1246,6 +1394,12 @@ impl FileDrawer {
         }
     }
 
+    pub(in crate::app) fn log_buttons(&self, pane: u64) -> Option<crate::input::NavigationButtons> {
+        let preview = self.preview.as_ref()?;
+        let document = preview.log.as_ref()?;
+        Some(document.navigation_buttons(pane, self.generation, preview.serial))
+    }
+
     pub(super) fn log_preview_serial(&self) -> Option<u64> {
         self.preview
             .as_ref()
@@ -1295,6 +1449,26 @@ impl FileDrawer {
             .log
             .as_mut()?
             .capture_export(endpoint, kind)
+    }
+
+    pub(super) fn move_log_to_window(
+        &mut self,
+        serial: u64,
+        endpoint: String,
+        page: Arc<crate::app::log_index::Page>,
+        timestamps: crate::app::log_text::TimestampFormat,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        if let Some(log) = self
+            .preview
+            .as_mut()
+            .filter(|preview| preview.serial == serial)
+            .and_then(|preview| preview.log.as_mut())
+            && log.move_to_window(endpoint, page, timestamps, context)
+        {
+            // Retire this preview before a follow poll can append to its index.
+            self.cancel_preview();
+        }
     }
 
     pub(super) fn take_log_review(
@@ -1479,11 +1653,13 @@ impl FileDrawer {
         let preview = self.preview.as_mut().unwrap();
         preview.content = match content {
             Ok(content) => {
-                if let Some(line) = preview.kind.source_line()
+                if let Some(position) = preview.kind.source_position()
                     && let Contents::Ready(text) = &content
                 {
                     preview.text_match = Some(MatchPreview {
-                        lines: FileTextMatch::at_line(text, line).into_iter().collect(),
+                        lines: FileTextMatch::at_line(text, position.line)
+                            .into_iter()
+                            .collect(),
                         selected: 0,
                     });
                 } else if preview.kind.is_text()
@@ -1737,10 +1913,35 @@ impl FileDrawer {
             return;
         };
         match action {
+            markdown::Action::RevealMatch(ticket) if preview.comparison.is_none() => {
+                markdown.reveal_match(&ticket);
+                return;
+            }
+            markdown::Action::Jump(ticket, index) if preview.comparison.is_none() => {
+                markdown.jump(&ticket, index);
+            }
+            markdown::Action::SourceLine(ticket, line) if preview.comparison.is_none() => {
+                if !markdown.selected_line().is_some_and(|(current, selected)| {
+                    Arc::ptr_eq(current, &ticket) && selected == line
+                }) {
+                    return;
+                }
+                markdown.set_shown(false);
+                preview.view.take();
+                self.find_in_preview(serial, format!(":{line}"));
+                // A previous visit may already have this query in full-file mode.
+                self.show_full_preview(serial, false);
+                return;
+            }
             markdown::Action::Show(shown) if preview.comparison.is_none() => {
-                markdown.shown = shown;
+                let returning = markdown.shown;
+                markdown.set_shown(shown);
                 if !shown {
-                    preview.full_text = true;
+                    // Return to the selected match. A second Source click still
+                    // switches to the full text without losing that match.
+                    if !returning {
+                        preview.full_text = true;
+                    }
                 } else if markdown.result.is_none() && !markdown.parsing {
                     markdown.parsing = true;
                     let source = text.clone();
@@ -1786,6 +1987,7 @@ impl FileDrawer {
             && preview.full_text != full
         {
             preview.full_text = full;
+            preview.source_pin = None;
             preview.view.take();
         }
     }
@@ -1805,14 +2007,16 @@ impl FileDrawer {
             && selected < hits.lines.len()
         {
             hits.selected = selected;
+            preview.source_pin = None;
             preview.view.take();
         }
     }
 
     fn ready_preview(&self, serial: u64) -> Option<(&EntryPreview, &str)> {
-        let preview = self.preview.as_ref().filter(|p| {
-            p.serial == serial && self.open && self.checked_target_path(&p.target).is_ok()
-        })?;
+        let preview = self
+            .preview
+            .as_ref()
+            .filter(|p| p.serial == serial && self.open && p.target_is_current(self))?;
         let Contents::Ready(text) = &preview.content else {
             return None;
         };
@@ -2391,7 +2595,7 @@ impl FileDrawer {
         let (before, after) = comparison.files.labels();
         let owner = crate::input::window().map(|window| window.0 as usize);
         comparison.saving = true;
-        let ignore_endings = comparison.review.ignore_endings;
+        let options = comparison.review.options;
         preview.status = Some("Saving the comparison…".into());
         preview.view.take();
         let generation = self.generation;
@@ -2413,7 +2617,7 @@ impl FileDrawer {
                             format,
                             (&before, &text.before),
                             (&after, &text.after),
-                            ignore_endings,
+                            options,
                         )
                     });
                 ready(save.map_err(|error| format!("{error:#}")))
@@ -2485,23 +2689,28 @@ impl FileDrawer {
         }
     }
 
-    fn source_location(&self, serial: u64, line: usize) -> Option<String> {
+    fn selected_source_path(&self, serial: u64, expected: SourcePosition) -> Option<String> {
         let preview = self.preview.as_ref()?;
+        let position = preview.selected_position()?;
         if !self.open
             || self.picking.is_some()
             || preview.serial != serial
             || !preview.searchable()
             || preview.full_text
-            || preview.selected_line()?.get() != line
+            || position != expected
         {
             return None;
         }
-        let path = self.checked_target_path(&preview.target).ok()?;
-        Some(format!("{path}:{line}"))
+        self.checked_target_path(&preview.target).ok()
     }
 
-    pub(super) fn copy_source_location(&mut self, serial: u64, line: usize) {
-        let Some(location) = self.source_location(serial, line) else {
+    fn source_location(&self, serial: u64, position: SourcePosition) -> Option<String> {
+        let path = self.selected_source_path(serial, position)?;
+        Some(format!("{path}:{position}"))
+    }
+
+    pub(super) fn copy_source_location(&mut self, serial: u64, position: SourcePosition) {
+        let Some(location) = self.source_location(serial, position) else {
             return;
         };
         let status =
@@ -2509,7 +2718,7 @@ impl FileDrawer {
                 "Cannot copy a source location containing control characters or line breaks".into()
             } else {
                 match w11term::clipboard::write(&location) {
-                    Ok(()) => format!("Copied location for line {line}"),
+                    Ok(()) => format!("Copied location for line {}", position.line),
                     Err(error) => format!("Could not copy source location. {error}"),
                 }
             };
@@ -2555,7 +2764,7 @@ impl FileDrawer {
         // match chosen during local search wins over the original diagnostic.
         let kind = match (&preview.kind, &preview.content) {
             (PreviewKind::Text(_), Contents::Ready(_)) => {
-                PreviewKind::Text(preview.selected_line())
+                PreviewKind::Text(preview.selected_position())
             }
             (PreviewKind::Image, Contents::Image(_)) => PreviewKind::Image,
             _ => return Some(preview),
@@ -2589,6 +2798,129 @@ impl FileDrawer {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn file_analysis_copies_the_displayed_context_and_rejects_retired_actions() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (serial, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
+            .unwrap();
+        let raw = format!(
+            "private\n{}hidden\nbefore\nwarning 雪\nafter\nend\nprivate",
+            "a".repeat(160)
+        );
+        files.finish_preview(serial, Ok(json!({"text": raw})));
+        let revision = |files: &FileDrawer| files.preview.as_ref().unwrap().view.revision.clone();
+        let full = revision(&files);
+        files.find_in_preview(serial, "warning".into());
+        assert!(
+            files
+                .take_text_review(serial, &full, true, ReviewChoice::Ask, None)
+                .is_none()
+        );
+        let found = revision(&files);
+        assert!(
+            files
+                .take_text_review(serial, &found, false, ReviewChoice::Ask, None)
+                .is_none()
+        );
+        assert!(files.preview.as_ref().unwrap().status.is_some());
+        assert!(
+            files
+                .take_text_review(serial, &found, true, ReviewChoice::Ask, None)
+                .is_none()
+        );
+        let current = revision(&files);
+        let (_, text) = files
+            .take_text_review(serial, &current, true, ReviewChoice::Ask, None)
+            .unwrap();
+        assert_eq!(
+            text,
+            format!("{}…\nbefore\nwarning 雪\nafter\nend", "a".repeat(160))
+        );
+        assert!(!files.entry_dialog_open() && files.busy());
+        let visit = files.analysis_visit(1, 7).unwrap();
+        files.resume_analysis_snapshot(files.generation, true);
+        files.close_preview(serial);
+        files.find_in_preview(serial, ":1".into());
+        let restored = files.preview.as_ref().unwrap();
+        assert_ne!(restored.serial, serial);
+        assert!(!Arc::ptr_eq(&current, &revision(&files)));
+        assert_eq!(restored.analysis_text().as_deref(), Some(text.as_str()));
+        let next = restored.serial;
+        assert!(
+            files
+                .take_text_review(next, &current, true, ReviewChoice::Ask, None)
+                .is_none()
+        );
+        let fresh = revision(&files);
+        assert_eq!(
+            files
+                .take_text_review(next, &fresh, true, ReviewChoice::Ask, None)
+                .unwrap()
+                .1,
+            text
+        );
+        assert_ne!(files.analysis_visit(1, 7).unwrap(), visit);
+        files.selected = None;
+        assert!(files.analysis_visit(1, 7).is_none());
+        files.resume_analysis_snapshot(files.generation, true);
+        assert!(!files.entry_dialog_open() && !files.busy());
+    }
+
+    #[test]
+    fn reconnect_discards_parked_file_and_pending_markdown_cannot_stall_a_return() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (serial, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
+            .unwrap();
+        files.finish_preview(serial, Ok(json!({"text": "before"})));
+        let preview = files.preview.as_mut().unwrap();
+        let mut markdown = markdown::Preview::default();
+        markdown.parsing = true;
+        preview.markdown = Some(markdown);
+        let first = preview.view.revision.clone();
+        files
+            .take_text_review(serial, &first, true, ReviewChoice::Ask, None)
+            .unwrap();
+        files.resume_analysis_snapshot(files.generation, true);
+        let preview = files.preview.as_ref().unwrap();
+        assert!(!preview.markdown.as_ref().unwrap().parsing);
+        let next = preview.serial;
+        let revision = preview.view.revision.clone();
+        files
+            .take_text_review(next, &revision, true, ReviewChoice::Ask, None)
+            .unwrap();
+        files.observe_connection(3);
+        files.resume_analysis_snapshot(3, true);
+        assert!(!files.entry_dialog_open() && !files.busy());
+    }
+
+    #[test]
+    fn file_analysis_requires_source_and_never_falls_back_to_hidden_text() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (serial, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
+            .unwrap();
+        files.finish_preview(serial, Ok(json!({"text": "\u{feff}one\ntwo"})));
+        for query in ["no match", ":99", ":0"] {
+            files.find_in_preview(serial, query.into());
+            assert!(files.preview.as_ref().unwrap().analysis_text().is_none());
+        }
+        files.find_in_preview(serial, ":2".into());
+        files.show_full_preview(serial, true);
+        let preview = files.preview.as_mut().unwrap();
+        assert_eq!(preview.analysis_text().as_deref(), Some("one\ntwo"));
+        let mut formatted = markdown::Preview::default();
+        formatted.shown = true;
+        preview.markdown = Some(formatted);
+        assert!(preview.analysis_text().is_none());
+        preview.markdown = None;
+        preview.content = Contents::Ready("  \t\r\n".into());
+        assert!(preview.analysis_text().is_none());
+        preview.content = Contents::Error("unavailable".into());
+        assert!(preview.analysis_text().is_none());
+    }
 
     #[test]
     fn match_preview_keeps_nearby_lines_and_caps_long_context() {
@@ -2633,7 +2965,7 @@ mod tests {
 
         for (number, found) in [(3, true), (4, false)] {
             let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
-            let kind = PreviewKind::Text(std::num::NonZeroUsize::new(number));
+            let kind = PreviewKind::Text(NonZeroUsize::new(number).map(Into::into));
             let (serial, _) = files
                 .begin_preview(FileTarget::Listed(entry), kind)
                 .unwrap();
@@ -2646,7 +2978,10 @@ mod tests {
             assert_eq!(files.preview.as_ref().unwrap().full_text, found);
             let (_, original, source_line) = files.take_preview_for_edit(serial).unwrap();
             assert_eq!(original, text);
-            assert_eq!(source_line, NonZeroUsize::new(number).filter(|_| found));
+            assert_eq!(
+                source_line,
+                NonZeroUsize::new(number).filter(|_| found).map(Into::into)
+            );
         }
     }
 
@@ -2657,24 +2992,125 @@ mod tests {
             .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
             .unwrap();
         files.finish_preview(serial, Ok(json!({"text":"hit\nskip\nhit"})));
-        assert_eq!(files.source_location(serial, 1), None);
+        let at = |n| SourcePosition::from(NonZeroUsize::new(n).unwrap());
+        assert_eq!(files.source_location(serial, at(1)), None);
         files.find_in_preview(serial, "hit".into());
         assert_eq!(
-            files.source_location(serial, 1).as_deref(),
+            files.source_location(serial, at(1)).as_deref(),
             Some("/srv/雪/résumé 100% [pilot].txt:1")
         );
         files.move_preview_match(serial, true);
-        assert_eq!(files.source_location(serial, 1), None);
-        assert_eq!(files.source_location(serial.wrapping_add(1), 3), None);
+        assert_eq!(files.source_location(serial, at(1)), None);
+        assert_eq!(files.source_location(serial.wrapping_add(1), at(3)), None);
         assert_eq!(
-            files.source_location(serial, 3).as_deref(),
+            files.source_location(serial, at(3)).as_deref(),
             Some("/srv/雪/résumé 100% [pilot].txt:3")
         );
         files.show_full_preview(serial, true);
-        assert_eq!(files.source_location(serial, 3), None);
+        assert_eq!(files.source_location(serial, at(3)), None);
         files.show_full_preview(serial, false);
         files.listing_revision += 1;
-        assert_eq!(files.source_location(serial, 3), None);
+        assert_eq!(files.source_location(serial, at(3)), None);
+    }
+
+    #[test]
+    fn saving_a_preview_pin_requires_the_reviewed_column_and_a_current_offer() -> Result<()> {
+        use w11term::profiles::{ProfileStore, SftpFilePin, SftpPinList};
+        let dir = tempfile::tempdir()?;
+        let catalog = dir.path().join("profiles.json");
+        std::fs::write(
+            &catalog,
+            json!({"profiles":{"dev":{
+                "host":"test.example","user":"pilot","auth":"none"
+            }}})
+            .to_string(),
+        )?;
+        let store = ProfileStore::new(catalog)?;
+        let peer: BookmarkPeer = serde_json::from_value(json!({
+            "host":"test.example","user":"pilot","port":22,"fingerprint":"SHA256:original"
+        }))?;
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let path = entry_path(&entry.parent, &entry.name)?;
+        let original = document_position("1:2").unwrap().unwrap();
+        let moved = document_position("1:4").unwrap().unwrap();
+        let (serial, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(Some(original)))
+            .unwrap();
+        files.finish_preview(serial, Ok(json!({"text":"source\n"})));
+        let saved = || {
+            store
+                .sftp_pins("dev", &peer, SftpPinList::Files)
+                .unwrap()
+                .get(&path)
+                .copied()
+        };
+        let save = |files: &mut FileDrawer, at, expected| {
+            files.pin_source_location(serial, at, expected, &store, "dev", &peer)
+        };
+        save(&mut files, moved, None);
+        assert_eq!(saved(), None);
+        save(&mut files, original, None);
+        let old = saved().unwrap();
+        files.find_in_preview(serial, ":1:4".into());
+        save(&mut files, moved, None);
+        assert_eq!(saved(), Some(old));
+        files.find_in_preview(serial, String::new());
+        files.find_in_preview(serial, ":1:4".into());
+        save(&mut files, moved, Some(old));
+        assert_eq!(saved(), Some(old));
+        save(&mut files, moved, None);
+        save(&mut files, moved, Some(old));
+        assert_eq!(
+            saved(),
+            Some(SftpFilePin::Text {
+                line: Some(moved.line),
+                column: moved.column
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn manual_positions_and_local_matches_do_not_inherit_each_others_columns() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let path = entry_path(&entry.parent, &entry.name).unwrap();
+        let (serial, _) = files
+            .begin_preview(
+                FileTarget::Listed(entry),
+                PreviewKind::Text(document_position("2:5").unwrap()),
+            )
+            .unwrap();
+        files.finish_preview(serial, Ok(json!({"text":"first\nsecond :2:3\nthird\n"})));
+        let original = document_position("2:5").unwrap().unwrap();
+        for (query, expected) in [
+            ("second", "2"),
+            (":2:3", "2:3"),
+            ("::2:3", "2"),
+            (":2", "2"),
+            ("", "2:5"),
+        ] {
+            files.find_in_preview(serial, query.into());
+            let position = document_position(expected).unwrap().unwrap();
+            if position != original {
+                assert!(files.source_location(serial, original).is_none());
+            }
+            assert_eq!(
+                files.source_location(serial, position),
+                Some(format!("{path}:{expected}")),
+                "{query}"
+            );
+        }
+        for invalid in [":0:3", ":2:0", ":2:", ":99:5"] {
+            files.find_in_preview(serial, invalid.into());
+            assert!(files.source_location(serial, original).is_none());
+        }
+        files.find_in_preview(serial, ":3:4".into());
+        let position = document_position("3:4").unwrap();
+        assert_eq!(files.take_preview_for_edit(serial).unwrap().2, position);
+        assert_eq!(
+            files.history.recent_preview(&path),
+            Some(PreviewKind::Text(position))
+        );
     }
 
     #[test]
@@ -2684,7 +3120,7 @@ mod tests {
         let (serial, _) = files
             .begin_preview(
                 FileTarget::Listed(entry),
-                PreviewKind::Text(NonZeroUsize::new(2)),
+                PreviewKind::Text(NonZeroUsize::new(2).map(Into::into)),
             )
             .unwrap();
         let text = "\u{feff}Écho [a] :443\r\nunrelated\nécho [a] again\n";
@@ -2720,7 +3156,7 @@ mod tests {
         assert!(!files.preview.as_ref().unwrap().full_text);
         let (_, original, line) = files.take_preview_for_edit(serial).unwrap();
         assert_eq!(original, text);
-        assert_eq!(line, NonZeroUsize::new(3));
+        assert_eq!(line, NonZeroUsize::new(3).map(Into::into));
         assert_eq!(
             files.history.recent_preview(&path),
             Some(PreviewKind::Text(line))
@@ -2785,7 +3221,7 @@ mod tests {
         files.move_preview_match(serial, true);
         let (_, original, source_line) = files.take_preview_for_edit(serial).unwrap();
         assert_eq!(original, text);
-        assert_eq!(source_line, NonZeroUsize::new(4));
+        assert_eq!(source_line, NonZeroUsize::new(4).map(Into::into));
     }
 
     #[test]
@@ -2907,6 +3343,52 @@ mod tests {
         assert!(files.begin_comparison_refresh(serial, 21).is_none());
         files.dismiss_comparison(serial);
         assert_eq!(files.ready_preview(serial).unwrap().1, "remote text\n");
+    }
+
+    #[test]
+    fn comparison_analysis_never_falls_back_to_raw_contents_or_a_retired_page() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (serial, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
+            .unwrap();
+        files.finish_preview(serial, Ok(json!({"text":"secret raw file"})));
+        let preview = files.preview.as_mut().unwrap();
+        preview.comparison = Some(Comparison {
+            id: 42,
+            files: ComparisonFiles::Remote {
+                reference: "/secret-before".into(),
+                current: "/secret-after".into(),
+            },
+            result: None,
+            cancel: TransferCancel::default(),
+            saving: false,
+            refreshing: false,
+            review: Default::default(),
+        });
+        assert!(preview.analysis_text().is_none());
+        let result = ComparedText::new("secret old\n".into(), "visible\n".into());
+        files.finish_comparison(serial, 42, Ok(ComparisonOutput::Text(result)));
+        let retired = files.preview.as_ref().unwrap().view.revision.clone();
+        files.review_comparison(
+            serial,
+            42,
+            comparison_view::Action::Filter("visible".into()),
+        );
+        assert!(
+            files
+                .take_text_review(serial, &retired, true, ReviewChoice::Ask, None)
+                .is_none()
+        );
+        let preview = files.preview.as_mut().unwrap();
+        let text = preview.analysis_text().unwrap();
+        assert!(text.contains("+ Current line 1") && text.contains("visible"));
+        assert!(!text.contains("secret"));
+        preview.comparison.as_mut().unwrap().refreshing = true;
+        assert!(preview.analysis_text().is_none());
+        let comparison = preview.comparison.as_mut().unwrap();
+        comparison.refreshing = false;
+        comparison.saving = true;
+        assert!(preview.analysis_text().is_none());
     }
 
     #[test]

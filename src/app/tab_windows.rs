@@ -189,11 +189,14 @@ fn match_windows<'a>(
                     return None;
                 }
                 let title = tab.title.to_lowercase();
+                let status = tab.status_for(&pattern);
+                let folded_status = status.to_lowercase();
                 let (rank, used_title) = pattern.rank_window_tab(
                     tab.state,
-                    fields
-                        .into_iter()
-                        .chain([(tab.title.as_str(), title.as_str(), true)]),
+                    fields.into_iter().chain([
+                        (status, folded_status.as_str(), false),
+                        (tab.title.as_str(), title.as_str(), true),
+                    ]),
                 )?;
                 if i != active && !used_title && !tab_filter {
                     return None;
@@ -227,7 +230,7 @@ fn match_windows<'a>(
         }
         if background || tab_filter {
             detail.push_str(&format!("Tab {} · ", index + 1));
-            for label in pattern.tab_labels(tab.state) {
+            for label in pattern.tab_labels(tab.state, tab.status_for(&pattern)) {
                 detail.push_str(label);
                 detail.push_str(" · ");
             }
@@ -514,7 +517,7 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) -> anyhow::Result<()> {
         let workspace = match &launch {
-            ChildLaunch::Workspace { opening, .. } => Some(opening.key.clone()),
+            ChildLaunch::Workspace { opening, .. } => opening.key.clone(),
             _ => None,
         };
         let window = self.reserve_child_window(workspace)?;
@@ -760,6 +763,7 @@ impl TerminalApp {
                             .interaction
                             .application_tab_titles,
                         &unread,
+                        &taskbar::Reports::collect(&self.tabs),
                     );
                     let active_group = self.tabs.active_group_id();
                     let presentation = self.window_presentation();
@@ -775,7 +779,7 @@ impl TerminalApp {
                                 summon: self.keyboard.summon_chord(),
                                 presentation,
                                 active_group,
-                                tabs: tabs.into(),
+                                tabs,
                                 unread_panes: unread.panes,
                                 panes: self.pane_search_entries().into(),
                                 search: self.active_window_search(),
@@ -801,6 +805,9 @@ impl TerminalApp {
                             offer.phase.set(TransferPhase::Ready);
                         }
                     } else if !self.window_restored {
+                        // Binding can win the race with the first WindowSize.
+                        // A second delayed restore would undo a manual resize.
+                        self.window_restored = true;
                         self.restore_window();
                     }
                     if let Some(launch) = self.window_launch.diagnostic.take() {
@@ -829,16 +836,15 @@ impl TerminalApp {
             && !unsafe { IsIconic(child) }.as_bool()
         {
             let source = registered_hwnd(request.source);
+            let ready = already_bound && unsafe { IsWindowVisible(child) }.as_bool();
             self.child_activation = request.advance(
-                already_bound,
+                ready,
                 source,
                 child,
                 foreground_root(),
                 last_input_time(),
                 || unsafe {
-                    if IsWindowVisible(child).as_bool() {
-                        let _ = SetForegroundWindow(child);
-                    }
+                    let _ = SetForegroundWindow(child);
                 },
             );
         }
@@ -973,11 +979,10 @@ impl TerminalApp {
 
     pub(super) fn publish_tab_search_entries(
         &self,
-        follow_titles: bool,
+        entries: Rc<[command_palette::SearchTab]>,
         unread: &attention::UnreadCounts,
     ) {
         let source = self.registry.window_id();
-        let entries = self.tab_search_entries(follow_titles, unread);
         let active_group = self.tabs.active_group_id();
         let summon = self.keyboard.summon_chord();
         let presentation = self.window_presentation();
@@ -988,7 +993,7 @@ impl TerminalApp {
             if alerts_changed {
                 endpoint.unread_panes.clone_from(&unread.panes);
             }
-            let tabs_changed = !(endpoint.tabs.as_ref() == entries
+            let tabs_changed = !(endpoint.tabs == entries
                 && endpoint.active_group == active_group
                 && endpoint.summon == summon
                 && endpoint.presentation == presentation);
@@ -996,7 +1001,7 @@ impl TerminalApp {
                 self.publish_control_window(&entries, active_group, presentation);
                 endpoint.summon = summon;
                 endpoint.presentation = presentation;
-                endpoint.tabs = entries.into();
+                endpoint.tabs = entries;
                 endpoint.active_group = active_group;
             }
             // Alert delivery is independent of picker actions, including in this window.
@@ -2180,20 +2185,24 @@ fn last_input_time() -> Option<u32> {
 
 pub(super) struct ChildActivation {
     source: u64,
-    retry_if_idle_since: Option<u32>,
+    bound_at: Option<Instant>,
+    idle_since: Option<u32>,
+    verifying: bool,
 }
 
 impl ChildActivation {
     pub(super) fn new(source: u64) -> Self {
         Self {
             source,
-            retry_if_idle_since: None,
+            bound_at: None,
+            idle_since: None,
+            verifying: false,
         }
     }
 
     fn advance(
-        self,
-        already_bound: bool,
+        mut self,
+        ready: bool,
         source: Option<HWND>,
         child: HWND,
         current: Option<HWND>,
@@ -2201,33 +2210,46 @@ impl ChildActivation {
         activate: impl FnOnce(),
     ) -> Option<Self> {
         let source = source?;
-        // Let the first bound render finish. If WinUI activated the child
-        // during layout, only verify that handoff on the following tick.
-        if !already_bound && current == Some(child) {
+        // WindowTick runs both immediately and on a timer. The first two
+        // observations can be adjacent, before XAML finishes its focus work.
+        // Bound the whole handoff in wall time, including visibility waits.
+        let binding = self.bound_at.is_none();
+        let bound_at = self.bound_at.get_or_insert_with(Instant::now);
+        if bound_at.elapsed() >= Duration::from_millis(600)
+            || (self.idle_since.is_some() && self.idle_since != last_input)
+        {
+            return None;
+        }
+        if current == Some(child) {
+            // Observing the child once does not rule out a delayed bounce to
+            // the opener. Keep watching without issuing another activation.
             return self.verify(last_input);
         }
         if current != Some(source) {
             return None;
         }
-        if !already_bound {
+        if !ready {
+            // A normal bind defers activation until the first rendered frame.
+            // Extra ticks waiting on visibility must also respect user input.
+            if !binding {
+                self.idle_since = Some(last_input?);
+            }
             return Some(self);
         }
         // A pending XAML focus change can return focus to the source even
         // after SetForegroundWindow succeeds. Allow one follow-up attempt
         // only if the user has not interacted with the desktop since then.
-        if let Some(stamp) = self.retry_if_idle_since {
-            if last_input == Some(stamp) {
-                activate();
-            }
+        activate();
+        if self.verifying {
             return None;
         }
-        activate();
         self.verify(last_input)
     }
 
     fn verify(self, last_input: Option<u32>) -> Option<Self> {
         Some(Self {
-            retry_if_idle_since: Some(last_input?),
+            idle_since: Some(last_input?),
+            verifying: true,
             ..self
         })
     }
@@ -2292,7 +2314,7 @@ mod tests {
         assert!(
             check
                 .advance(true, source, child, Some(child), Some(2), unexpected)
-                .is_none()
+                .is_some()
         );
         for bound in [false, true] {
             for (owner, current) in [
@@ -2321,7 +2343,7 @@ mod tests {
             (source, None, false),
             (other, Some(10), false),
             (None, Some(10), false),
-            (Some(child), Some(10), false),
+            (Some(child), Some(11), false),
         ] {
             let mut attempts = 0;
             let check = ChildActivation::new(1)
@@ -2340,6 +2362,65 @@ mod tests {
                 .advance(true, source, child, source, None, || {})
                 .is_none()
         );
+    }
+
+    #[test]
+    fn child_focus_waits_for_visibility_and_recovers_one_delayed_idle_bounce() {
+        let source = Some(HWND(std::ptr::without_provenance_mut(1)));
+        let child = HWND(std::ptr::without_provenance_mut(2));
+        let mut attempts = 0;
+        let mut pending = Some(ChildActivation::new(1));
+        for (ready, current, expected) in [
+            (false, source, 0),
+            (false, source, 0),
+            (false, source, 0),
+            (true, source, 1),
+            (true, Some(child), 1),
+            (true, Some(child), 1),
+            (true, source, 2),
+        ] {
+            pending = pending
+                .unwrap()
+                .advance(ready, source, child, current, Some(10), || attempts += 1);
+            assert_eq!(attempts, expected);
+        }
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn child_focus_expires_and_never_follows_a_user_back_to_the_source() {
+        let source = Some(HWND(std::ptr::without_provenance_mut(1)));
+        let child = HWND(std::ptr::without_provenance_mut(2));
+        let unexpected = || panic!("unexpected activation");
+        let waiting = ChildActivation::new(1)
+            .advance(false, source, child, source, Some(10), unexpected)
+            .unwrap()
+            .advance(false, source, child, source, Some(10), unexpected)
+            .unwrap();
+        assert!(
+            waiting
+                .advance(true, source, child, source, Some(11), unexpected)
+                .is_none()
+        );
+        for current in [source, Some(child)] {
+            let pending = ChildActivation::new(1)
+                .advance(true, source, child, Some(child), Some(10), unexpected)
+                .unwrap();
+            assert!(
+                pending
+                    .advance(true, source, child, current, Some(11), unexpected)
+                    .is_none()
+            );
+        }
+        for ready in [false, true] {
+            let mut pending = ChildActivation::new(1);
+            pending.bound_at = Some(Instant::now() - Duration::from_secs(1));
+            assert!(
+                pending
+                    .advance(ready, source, child, source, Some(10), unexpected)
+                    .is_none()
+            );
+        }
     }
 
     #[test]
@@ -2408,6 +2489,11 @@ mod tests {
         tabs[0].state.split = true;
         tabs[0].state.unread = true;
         tabs[2].state.color = TabColor::Blue;
+        tabs[0].state.activity = Some(taskbar::ActivityKind::Error);
+        tabs[0].activity = Some(taskbar::Activity {
+            kind: taskbar::ActivityKind::Error,
+            label: "Reply interrupted".into(),
+        });
         let name = TabTitle::try_from("Production".to_owned()).unwrap();
         let search = |query| {
             match_windows(
@@ -2455,6 +2541,14 @@ mod tests {
             );
         }
         assert_eq!(search("color:blue").window_matches.get(&2), Some(&42));
+        let interrupted = search("minimized is:error interrupted");
+        assert_eq!(interrupted.window_matches.get(&2), Some(&17));
+        assert_eq!(
+            interrupted.rows[0].chord,
+            "Minimized · Tab 1 · Reply interrupted · conclav.dev · Active · Windows PowerShell"
+        );
+        assert!(search("has:status color:blue").rows.is_empty());
+        assert!(search("is:working").rows.is_empty());
         assert!(matches!(
             search("color:blue").match_offer(0),
             Some((_, pane_picker::CommandAction::FocusTabMatch(42)))
@@ -2777,7 +2871,7 @@ mod tests {
         tab.selection.replace(Some(selection));
         tab.scroll_direction = 2;
         tab.scroll_tick = true;
-        tab.clicked_link = Some("example".into());
+        tab.clicked_link = Some(pointer_links::Click::Url("example".into()));
 
         let press = MouseEvent {
             kind: MouseEventKind::Press,

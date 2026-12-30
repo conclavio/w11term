@@ -13,6 +13,28 @@ LIVE_STARTUP_TIMEOUT = 20
 STOP_TIMEOUT = 8
 
 
+def run_perf_review(supervisor, worker, *arguments, deadline=12, check=True, **kwargs):
+    # Match the worker deadline and SSH margin for both PID and command reviews.
+    started = time.monotonic()
+    try:
+        result = subprocess.run(
+            ["/bin/sh", "-c", supervisor, "w11term-cpu-profile", worker,
+             str(deadline), "inspect", *arguments],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=deadline + 6, **kwargs,
+        )
+        if not check or result.returncode == 0:
+            return result
+        status, stderr = f"exited with status {result.returncode}", result.stderr
+    except subprocess.TimeoutExpired as error:
+        status, stderr = "exceeded the client timeout", error.stderr
+    # Printing CalledProcessError would include the entire embedded worker.
+    diagnostic = (stderr or b"")[:4096].decode("utf-8", errors="replace").strip()
+    raise AssertionError(
+        f"Perf review {status} after {time.monotonic() - started:.2f}s "
+        f"(worker deadline {deadline}s). stderr: {diagnostic or '(empty)'}"
+    )
+
+
 def split_perf_data(stdout):
     header, remainder = stdout.split(b"\n", 1)
     marker, length, digest = header.split(b"\t")

@@ -5,11 +5,14 @@ use w11term::diagnostic_text::bytes;
 use w11term::ssh::health::{JournalSeverity, Process, ProcessScope, Processes, Snapshot};
 
 mod block_io;
+mod capture;
+pub(super) use capture::Capture;
 mod command_logs;
 mod disk;
 pub(in crate::app) mod group_comparison;
 mod group_saved;
 mod history_comparison;
+mod interruption;
 mod inventory;
 mod inventory_control;
 mod journal_services;
@@ -21,21 +24,27 @@ mod network;
 mod oom;
 mod oom_comparison;
 mod pressure;
+mod process_arguments;
+mod process_executable;
 mod process_handles;
 mod process_inspection;
 mod process_list;
 mod process_storage_history;
 mod process_tools;
+mod recent;
 mod recording;
 mod report;
 mod resource_history;
 mod saved;
 mod saved_docker_usage;
 mod saved_logs;
+mod selection;
 mod width;
 pub(super) use inventory::LogDestination;
+pub(super) use process_list::review::ReviewedProcesses;
 pub(super) use resource_history::saved_view::{IntervalReview, review_offset};
 pub(super) use saved::artifact_kind as saved_artifact_kind;
+pub(super) use selection::Lookup;
 
 pub(super) const LABEL: &str = "SSH Health";
 const POLL: Duration = w11term::ssh::health::HISTORY_INTERVAL;
@@ -46,6 +55,17 @@ struct Connection {
     generation: u64,
 }
 
+/// Live Health context for a local placeholder preview. A process includes
+/// its start tick so queued actions cannot match a replacement with the same PID.
+#[derive(Clone, PartialEq, Eq)]
+pub enum CheckSubject {
+    Process(std::num::NonZeroU32, u64),
+    Service(w11term::ssh::health::ServiceUnit),
+    Container(w11term::ssh::health::ContainerId),
+    Interface(w11term::ssh::health::NamedInterface),
+    BlockDevice(w11term::ssh::health::NamedBlockDevice),
+}
+
 enum Resource {
     Cpu,
     Memory,
@@ -53,6 +73,45 @@ enum Resource {
     Pressure,
     Network,
     BlockIo,
+}
+
+#[derive(Clone, Copy)]
+pub enum OverviewChecks {
+    Cpu,
+    Memory,
+    Pressure(w11term::ssh::triage_intervals::PressureChecks),
+}
+
+impl OverviewChecks {
+    fn commands(self) -> [String; 2] {
+        use w11term::ssh::triage_intervals::{CPU, LOADAVG, MEMINFO, MEMORY};
+        match self {
+            Self::Cpu => [LOADAVG, CPU],
+            Self::Memory => [MEMINFO, MEMORY],
+            Self::Pressure(checks) => return checks.commands(),
+        }
+        .map(str::to_owned)
+    }
+
+    fn button(self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+        let (label, hint) = match self {
+            Self::Cpu => (
+                "Review CPU checks in SSH scratchpad",
+                "Review load averages and a two-second per-core CPU sample.",
+            ),
+            Self::Memory => (
+                "Review memory checks in SSH scratchpad",
+                "Review memory, paging, swap and major faults.",
+            ),
+            Self::Pressure(_) => (
+                "Review pressure checks in SSH scratchpad",
+                "Review rolling pressure averages and measure stall time over two seconds.",
+            ),
+        };
+        process_tools::checks_button(app, ctx, label, hint, true, move |origin| {
+            Message::Health(Action::CheckOverview(origin, self))
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -68,7 +127,8 @@ pub enum Action {
     Open,
     Close,
     Poll,
-    Refresh,
+    Refresh(flame_graph::Connection),
+    PauseSampling(flame_graph::Connection, bool),
     Expanded(usize, bool),
     CorePage(usize),
     Sample(Arc<()>, Result<Box<Snapshot>, String>),
@@ -78,8 +138,20 @@ pub enum Action {
     GroupComparison(group_comparison::Target, group_comparison::Action),
     GroupSaved(group_saved::Action),
     Processes(process_list::Action),
-    ProfileInspected(Arc<()>),
-    InspectedJournal(Arc<()>),
+    CaptureInspected(Arc<()>, process_tools::Tool),
+    ReviewProcessChecks(Arc<()>, clipboard_paste::Origin, std::num::NonZeroU32, u64),
+    ReviewTriage(flame_graph::Connection),
+    ReturnFromCapture,
+    InspectedService(Arc<()>, inventory::ProcessDestination),
+    InspectedShell(
+        Arc<()>,
+        directory_split::SharedSshOrigin,
+        directory_split::Destination,
+    ),
+    ProcessArguments(Arc<()>, process_arguments::Edit),
+    RevealProcessRow(Arc<()>),
+    ShowExecutable(Arc<()>, String),
+    ExecutableChecked(Arc<()>, Result<(String, String), String>),
     ProcessHandles(process_handles::Action),
     ProcessInspection(process_inspection::Action),
     SavedProcessMemory(process_inspection::review::Action),
@@ -88,15 +160,25 @@ pub enum Action {
         Result<Option<Box<process_storage_history::Loaded>>, String>,
     ),
     ProcessStorageHistory(process_storage_history::HistoryAction),
-    CaptureInterface(flame_graph::Connection, String),
+    CaptureInterface(flame_graph::Connection, network::InterfaceId),
     ToggleNetworkHistory(flame_graph::Connection, network::InterfaceId),
+    CheckInterface(
+        clipboard_paste::Origin,
+        w11term::ssh::health::NamedInterface,
+    ),
+    CheckOverview(clipboard_paste::Origin, OverviewChecks),
+    CheckBlockDevice(
+        clipboard_paste::Origin,
+        w11term::ssh::health::NamedBlockDevice,
+    ),
     ToggleDiskHistory(flame_graph::Connection, disk::Device),
     OpenOomJournal(oom::Request),
+    InterruptionJournal(interruption::Request),
     SavedPeakJournal(saved_logs::PeakRequest),
     SaveSnapshot(flame_graph::Connection),
     SavedDockerUsage(saved_docker_usage::Action),
     SaveHistory(flame_graph::Connection),
-    InspectRecent(flame_graph::Connection),
+    InspectRecent(flame_graph::Connection, Option<resource_history::Peak>),
     Recording(recording::Action),
     CompareLive(flame_graph::Connection),
     LiveComparisonLoaded(Arc<()>, Result<Option<Box<saved::Loaded>>, String>),
@@ -127,6 +209,7 @@ pub enum Action {
     LocateSavedLogBookmark(Arc<()>),
     SavedLogBookmarkLocated(Arc<()>, Result<Option<PathBuf>, String>),
     ToggleSavedHistoryBaseline(Arc<()>),
+    CompareSavedHistoryIntervals(Arc<()>, usize, usize),
     SavedHistoryChangesOnly(Arc<()>, bool),
     SavedHistoryProcessReview(Arc<()>, IntervalReview, bool),
     SavedHistoryTrace(Arc<()>, resource_history::saved_view::TraceAction),
@@ -145,6 +228,7 @@ pub enum Action {
 }
 
 struct Pending {
+    source: Connection,
     ticket: Arc<()>,
     _cancel: oneshot::Sender<()>,
     processes: ProcessScope,
@@ -159,6 +243,7 @@ struct Reading {
     cpu: Option<u8>,
     core_usage: Arc<[(u32, Option<u8>)]>,
     history: resource_history::Window,
+    network_peak: Option<Arc<resource_history::NetworkPeak>>,
     oom_increase: Option<w11term::ssh::health::OomIncrease>,
     mounts: disk::MountRows,
     network: Option<network::Rows>,
@@ -198,13 +283,17 @@ pub struct RankedTarget {
 }
 
 impl RankedTarget {
-    fn current(self, panel: &Panel) -> Option<&RankedProcess> {
+    fn table_open(self, panel: &Panel) -> bool {
         let resource = if self.cpu {
             Resource::Cpu
         } else {
             Resource::Memory
         };
-        if !panel.resource_is_open(resource, self.source) {
+        panel.resource_is_open(resource, self.source)
+    }
+
+    fn current(self, panel: &Panel) -> Option<&RankedProcess> {
+        if !self.table_open(panel) {
             return None;
         }
         self.in_ranking(panel.reading.as_ref()?.rankings.as_ref()?)
@@ -230,6 +319,20 @@ struct Rankings {
     storage: Option<process_list::StorageCoverage>,
 }
 
+enum SharedView {
+    Inventory(inventory::SharedView, Option<SharedProcessTool>),
+    Process(Box<process_list::details::SharedProcess>),
+    PausedList(Box<process_list::Browser>),
+    Disk(Box<disk::SharedDisk>),
+}
+
+// Both the process list and a systemd service can own the same inspectors.
+// Only transfer a completed child bound to the current visit and process.
+enum SharedProcessTool {
+    Inspector(Box<process_inspection::Browser>),
+    Handles(Box<process_handles::Browser>),
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     pub(super) open: bool,
@@ -239,10 +342,20 @@ pub(super) struct Panel {
     pinned_saved_log: Option<Connection>,
     log_comparison_origin: Option<log_comparison::Origin>,
     command_logs: Option<command_logs::Context>,
-    compose_files_return: Option<Connection>,
+    files_return: Option<Connection>,
+    process_return_row: Option<process_tools::ReturnRow>,
+    timeline_jump: Option<log_timeline::Jump>,
+    capture_return: Option<Capture>,
+    pub(super) trace_draft: Option<syscall_view::ProcessDraft>,
     baseline_picker: Option<Arc<()>>,
     baseline_error: Option<String>,
     connection: Option<Connection>,
+    // Live measurements belong to the transport. Actions still belong to a
+    // specific pane and generation, including when splitting a shell.
+    transport: Option<u64>,
+    recent: recent::Connections,
+    suspended_reading: Option<Box<Reading>>,
+    suspended_view: Option<SharedView>,
     endpoint: Option<String>,
     expanded: [bool; 6],
     core_page: usize,
@@ -253,13 +366,18 @@ pub(super) struct Panel {
     recording: recording::State,
     network_history: Option<network::InterfaceId>,
     disk_history: Option<disk::Device>,
+    // Network and Disk I/O histories can be open at the same time.
+    prefer_disk_checks: bool,
     reading: Option<Reading>,
     error: Option<String>,
     disk: Option<disk::Navigation>,
     device_mounts: Option<disk::DeviceMounts>,
     disk_revision: u64,
     inventory: Option<inventory::Browser>,
+    inventory_preferences: inventory::Preferences,
     processes: Option<process_list::Browser>,
+    process_preferences: process_list::Preferences,
+    executable: Option<process_executable::Check>,
     handles: Option<process_handles::Browser>,
     process_inspection: Option<process_inspection::Browser>,
     inventory_control: inventory_control::Operations,
@@ -305,9 +423,11 @@ impl Panel {
                         .as_ref()
                         .is_some_and(process_inspection::Browser::has_filter)
                     || self.inventory.as_ref().map_or(
-                        self.processes
-                            .as_ref()
-                            .is_some_and(|browser| browser.inspection().is_none()),
+                        self.processes.as_ref().is_some_and(|browser| {
+                            browser
+                                .inspection()
+                                .is_none_or(|view| view.has_search_field())
+                        }),
                         |browser| browser.has_search_field(app),
                     )))
     }
@@ -338,7 +458,10 @@ impl Panel {
         self.pinned_saved_log = None;
         self.log_comparison_origin = None;
         self.command_logs = None;
-        self.compose_files_return = None;
+        self.files_return = None;
+        self.process_return_row = None;
+        self.timeline_jump = None;
+        self.capture_return = None;
         self.resize.close();
         self.timer = None;
         self.inventory = None;
@@ -347,7 +470,15 @@ impl Panel {
     }
 
     fn select(&mut self, connection: Option<Connection>, endpoint: Option<String>) {
+        self.recent = Default::default();
+        self.change_transport(None, connection, endpoint);
+    }
+
+    fn reset_pane(&mut self, connection: Option<Connection>, endpoint: Option<String>) {
+        let was_connected = self.connection.is_some();
+        self.trace_draft = None;
         self.connection = connection;
+        self.executable = None;
         self.handles = None;
         self.process_inspection = None;
         if self
@@ -357,23 +488,162 @@ impl Panel {
         {
             self.inventory = None;
         } else if let Some(inventory) = &mut self.inventory {
-            inventory.reset();
+            // While a split connects, keep the old preferences private. Only
+            // a verified sibling can reuse them, with a new inventory read.
+            inventory.reset(connection.map(|_| &self.inventory_preferences));
         }
         if let Some(processes) = &mut self.processes {
-            *processes = process_list::Browser::new(None);
+            if connection.is_none() {
+                *processes = process_list::Browser::default();
+            } else if !was_connected || self.reading.is_none() || processes.inspection().is_some() {
+                *processes = self.process_preferences.open(self.reading.as_ref());
+            } else {
+                // Retain the live list and expanded branches, but discard
+                // callbacks bound to the previously focused pane.
+                processes.visit = Arc::new(());
+            }
         }
         self.endpoint = endpoint;
-        self.pending = None;
-        self.reading = None;
         self.disk = None;
         self.device_mounts = None;
-        self.sampling = live_sampling::Schedule::default();
-        self.history = resource_history::History::default();
-        self.network_history = None;
-        self.disk_history = None;
-        self.error = None;
         self.baseline_picker = None;
         self.baseline_error = None;
+    }
+
+    fn take_shared_process_tool(&mut self) -> Option<SharedProcessTool> {
+        if let Some(view) = self
+            .process_inspection
+            .take()
+            .filter(|view| view.matches_live(self))
+        {
+            return view
+                .prepare_for_sibling()
+                .map(Box::new)
+                .map(SharedProcessTool::Inspector);
+        }
+        self.handles
+            .take()
+            .filter(|view| view.matches_live(self))
+            .and_then(process_handles::Browser::prepare_for_sibling)
+            .map(Box::new)
+            .map(SharedProcessTool::Handles)
+    }
+
+    fn restore_shared_process_tool(
+        &mut self,
+        tool: Option<SharedProcessTool>,
+        source: Connection,
+        owner: Arc<()>,
+    ) {
+        match tool {
+            Some(SharedProcessTool::Inspector(mut view)) => {
+                view.rebind(source, owner);
+                if view.matches_live(self) {
+                    self.process_inspection = Some(*view);
+                }
+            }
+            Some(SharedProcessTool::Handles(mut view)) => {
+                view.rebind(source, owner);
+                if view.matches_live(self) {
+                    self.handles = Some(*view);
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn take_shared_view(&mut self) -> Option<SharedView> {
+        if self.inventory.is_some() {
+            // A change finishes on its original pane. Let a sibling load
+            // fresh inventory instead of keeping the pre-change details.
+            if self.inventory_control.busy() {
+                return None;
+            }
+            // Verify the old owner before the inventory renews its visit.
+            let child = self.take_shared_process_tool();
+            let view = self.inventory.as_mut()?.take_shared_view()?;
+            return Some(SharedView::Inventory(view, child));
+        }
+        if self.processes.is_some() {
+            if let Some(list) = self.take_paused_list() {
+                return Some(SharedView::PausedList(list));
+            }
+            return self.take_shared_process().map(SharedView::Process);
+        }
+        self.take_shared_disk().map(SharedView::Disk)
+    }
+
+    fn select_live(&mut self, connection: Connection, endpoint: String, transport: u64) {
+        if self.transport == Some(transport) {
+            let view = self
+                .suspended_view
+                .take()
+                .or_else(|| self.take_shared_view());
+            if let Some(reading) = self.suspended_reading.take() {
+                self.reading = Some(*reading);
+            }
+            self.reset_pane(Some(connection), Some(endpoint));
+            match view {
+                Some(SharedView::Inventory(view, child))
+                    if let Some(browser) = &mut self.inventory =>
+                {
+                    browser.restore_shared_view(view);
+                    if let Some(owner) = browser.main_process_visit() {
+                        self.restore_shared_process_tool(child, connection, owner);
+                    }
+                }
+                Some(SharedView::Process(process))
+                    if self.inventory.is_none() && self.processes.is_some() =>
+                {
+                    self.restore_shared_process(*process, connection);
+                }
+                Some(SharedView::PausedList(list))
+                    if self.inventory.is_none() && self.processes.is_some() =>
+                {
+                    self.processes = Some(*list);
+                }
+                Some(SharedView::Disk(disk))
+                    if self.inventory.is_none() && self.processes.is_none() =>
+                {
+                    self.restore_shared_disk(*disk);
+                }
+                _ => {}
+            }
+        } else {
+            self.change_transport(Some(transport), Some(connection), Some(endpoint));
+        }
+    }
+
+    // A new split receives focus before SSH has acknowledged its shell. Hide
+    // the old sample until we know whether the new pane reused its transport.
+    fn suspend_live(&mut self) {
+        self.suspended_reading = self.reading.take().map(Box::new);
+        self.suspended_view = self.take_shared_view();
+        self.pending = None;
+        self.reset_pane(None, None);
+    }
+
+    // Keep the failure with its retry deadline, but don't display a host's
+    // error while a connecting pane's identity is still unknown.
+    fn sample_error(&self) -> Option<&str> {
+        self.connection?;
+        self.error.as_deref()
+    }
+
+    fn can_control_sampling(&self, source: flame_graph::Connection) -> bool {
+        self.open
+            && self.saved.is_none()
+            && self.inventory.is_none()
+            && self
+                .processes
+                .as_ref()
+                .and_then(process_list::Browser::inspection)
+                .is_none()
+            && self.connection
+                == Some(Connection {
+                    pane: source.pane,
+                    generation: source.generation,
+                })
     }
 
     fn resource_is_open(&self, resource: Resource, source: flame_graph::Connection) -> bool {
@@ -433,7 +703,7 @@ impl Panel {
         self.sampling.scope_changed(next, canceled, now);
     }
 
-    fn open_processes(&mut self, order: process_list::Order) {
+    fn open_processes(&mut self, ranking: Option<process_list::Order>) {
         if self.connection.is_some()
             && self.saved.is_none()
             && self.inventory.is_none()
@@ -441,9 +711,10 @@ impl Panel {
             && self.processes.is_none()
         {
             self.disk = None;
-            let mut browser = process_list::Browser::new(self.reading.as_ref());
-            browser.order(order);
-            self.processes = Some(browser);
+            self.processes = Some(match ranking {
+                Some(order) => process_list::Preferences::ranked(order).open(self.reading.as_ref()),
+                None => self.process_preferences.open(self.reading.as_ref()),
+            });
         }
     }
 
@@ -451,12 +722,41 @@ impl Panel {
         use process_list::Action;
         let was = self.process_scope();
         match action {
-            Action::Open => self.open_processes(process_list::Order::Cpu),
+            Action::Open => self.open_processes(None),
             Action::OpenStorage(source) if self.resource_is_open(Resource::BlockIo, source) => {
-                self.open_processes(process_list::Order::Storage);
+                self.open_processes(Some(process_list::Order::Storage));
             }
             Action::OpenMajorFaults(source) if self.resource_is_open(Resource::Memory, source) => {
-                self.open_processes(process_list::Order::MajorFaults);
+                self.open_processes(Some(process_list::Order::MajorFaults));
+            }
+            Action::WatchEarlier(visit, query, enabled) => {
+                if self.connection.is_some()
+                    && !self.sampling.paused()
+                    && let Some(browser) = self.process_browser(&visit)
+                {
+                    browser.watch_earlier(&query, enabled);
+                }
+            }
+            Action::WatchMatch(visit, query, enabled) => {
+                if self.connection.is_some()
+                    && !self.sampling.paused()
+                    && let Some(browser) = self.process_browser(&visit)
+                {
+                    browser.watch_match(&query, enabled);
+                }
+            }
+            Action::CopyTable(visit, revision) => {
+                if let Some(reading) = self.reading.as_ref() {
+                    let stamp = reading
+                        .timestamp
+                        .format("%Y-%m-%d %H:%M:%S %:z")
+                        .to_string();
+                    if self.connection.is_some()
+                        && let Some(browser) = self.process_browser(&visit)
+                    {
+                        browser.copy_table(&revision, &stamp);
+                    }
+                }
             }
             Action::Back(visit)
                 if self.processes.as_ref().is_some_and(|browser| {
@@ -465,32 +765,13 @@ impl Panel {
             {
                 self.processes = None;
             }
-            Action::Filter(visit, query) => {
-                if let Some(browser) = self.process_browser(&visit) {
-                    browser.filter(query);
+            _ => {
+                if let Some(browser) = &mut self.processes
+                    && self.connection.is_some()
+                {
+                    browser.edit(action, &mut self.process_preferences);
                 }
             }
-            Action::Order(visit, order) => {
-                if let Some(browser) = self.process_browser(&visit) {
-                    browser.order(order);
-                }
-            }
-            Action::Page(visit, page) => {
-                if let Some(browser) = self.process_browser(&visit) {
-                    browser.page(page);
-                }
-            }
-            Action::Tree(visit, enabled) => {
-                if let Some(browser) = self.process_browser(&visit) {
-                    browser.set_tree(enabled);
-                }
-            }
-            Action::ExpandBranch(visit, id, expanded) => {
-                if let Some(browser) = self.process_browser(&visit) {
-                    browser.set_branch(id, expanded);
-                }
-            }
-            _ => {}
         }
         self.adjust_process_sampling(was);
     }
@@ -506,10 +787,9 @@ impl Panel {
         result: Result<Box<Snapshot>, String>,
         pending: Pending,
         ctx: &ComponentContext<TerminalApp>,
-    ) {
-        let Some(connection) = self.connection else {
-            return;
-        };
+    ) -> Option<(Connection, usize)> {
+        let connection = self.connection?;
+        let mut matched = None;
         let now = Instant::now();
         match result {
             Ok(snapshot) => {
@@ -558,14 +838,22 @@ impl Panel {
                 self.reading = Some(reading);
                 if let Some(browser) = &mut self.processes {
                     browser.replace(self.reading.as_ref());
+                    if let Some(count) = browser.hold_match() {
+                        matched = Some((connection, count));
+                        self.set_sampling_paused(true);
+                    }
                 }
                 self.error = None;
                 let requested = self.process_scope();
                 self.sampling
                     .completed(pending.slot_at, pending.processes, requested, now);
             }
+            // Closing the original shell can invalidate its sample lease while
+            // a sibling is still connected. Retry on the current pane.
+            Err(_) if pending.source != connection => self.refresh_live_sample(),
             Err(error) => self.sample_failed(error, now),
         }
+        matched
     }
 
     fn sample_failed(&mut self, error: String, now: Instant) {
@@ -671,8 +959,11 @@ impl Reading {
             previous_timestamp: previous.map(|before| before.timestamp),
             cpu: sample.total,
             core_usage: sample.cores,
+            network_peak: sample.window.network_peak().map(Arc::new),
             history: sample.window,
-            oom_increase,
+            // A journal bundle must match the whole interval saved in history.
+            // Only the fresh delta above contributes to the next history update.
+            oom_increase: sample.oom_interval.or(oom_increase),
             mounts,
             network,
             block_io,
@@ -793,7 +1084,7 @@ fn ranked_process(process: &Process, amount: u64) -> RankedProcess {
     }
 }
 
-fn ranking_row(pid: &str, name: &str, value: &str, header: bool) -> View {
+pub(super) fn ranking_row(pid: &str, name: &str, value: &str, header: bool) -> View {
     let cell = |column, text: &str| {
         let cell = TextBlock::new()
             .grid_column(column)
@@ -830,6 +1121,27 @@ fn ranking_row(pid: &str, name: &str, value: &str, header: bool) -> View {
                 .column_spacing(4.0)
                 .children((cell(0, pid), cell(1, name), cell(2, value))),
         )
+}
+
+pub(super) fn process_button(
+    content: View,
+    label: String,
+    enabled: bool,
+    click: windows_reactor::Callback<()>,
+) -> View {
+    Grid::new().children((
+        content,
+        Button::new()
+            .automation_name(&label)
+            .style(ButtonStyle::Subtle)
+            .is_enabled(enabled)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .vertical_alignment(VerticalAlignment::Stretch)
+            .padding(Thickness::xy(0.0, 0.0))
+            .on_click(click)
+            .content("")
+            .tooltip_with(title_tools::below(label)),
+    ))
 }
 
 fn process_ranking(
@@ -869,7 +1181,10 @@ fn process_ranking(
         .spacing(4.0)
         .keyed_children(
             [
-                KeyedView::new("heading", TextBlock::new().text(title)),
+                KeyedView::new(
+                    "heading",
+                    health.ranking_item(cpu, None, TextBlock::new().text(title).into(), ctx),
+                ),
                 KeyedView::new("measurement", caption(measurement)),
             ]
             .into_iter()
@@ -900,22 +1215,21 @@ fn process_ranking(
                 let label = format!("Inspect {metric} process {} · PID {}", row.name, row.pid);
                 KeyedView::new(
                     key,
-                    Grid::new().children((
-                        content,
-                        Button::new()
-                            .automation_name(&label)
-                            .style(ButtonStyle::Subtle)
-                            .horizontal_alignment(HorizontalAlignment::Stretch)
-                            .vertical_alignment(VerticalAlignment::Stretch)
-                            .padding(Thickness::xy(0.0, 0.0))
-                            .on_click(ctx.callback(move |_| {
+                    health.ranking_item(
+                        cpu,
+                        Some(row),
+                        process_button(
+                            content,
+                            label,
+                            true,
+                            ctx.callback(move |_| {
                                 Message::Health(Action::Processes(process_list::Action::Details(
                                     process_list::details::Action::Ranked(target),
                                 )))
-                            }))
-                            .content("")
-                            .tooltip_with(title_tools::below(label)),
-                    )),
+                            }),
+                        ),
+                        ctx,
+                    ),
                 )
             })),
         )
@@ -945,6 +1259,10 @@ fn memory_activity_view(reading: &Reading) -> View {
 }
 
 fn detail(label: &str, value: &str) -> View {
+    detail_with_caption(label, caption(value).into())
+}
+
+fn detail_with_caption(label: &str, subtitle: View) -> View {
     StackPanel::new()
         .spacing(2.0)
         .margin(Thickness::xy(0.0, 4.0))
@@ -953,8 +1271,29 @@ fn detail(label: &str, value: &str) -> View {
                 .text(label)
                 .text_trimming(TextTrimming::CharacterEllipsis)
                 .tooltip_with(title_tools::below(label)),
-            caption(value),
+            subtitle,
         ))
+}
+
+// The log reader and the multi-file timeline show the same signed seconds.
+fn log_elapsed(delta: chrono::TimeDelta) -> String {
+    if delta.is_zero() {
+        return "0 s".into();
+    }
+    let sign = if delta < chrono::TimeDelta::zero() {
+        "−"
+    } else {
+        "+"
+    };
+    let elapsed = delta.abs();
+    let seconds = elapsed.num_seconds();
+    let fraction = elapsed.subsec_nanos();
+    if fraction == 0 {
+        format!("{sign}{seconds} s")
+    } else {
+        let digits = format!("{fraction:09}");
+        format!("{sign}{seconds}.{} s", digits.trim_end_matches('0'))
+    }
 }
 
 fn caption(value: &str) -> TextBlock {
@@ -986,11 +1325,48 @@ impl TerminalApp {
         )
     }
 
+    pub(super) fn health_back_message(&self) -> Option<Message> {
+        let panel = &self.health;
+        if let Some(draft) = &panel.trace_draft {
+            return draft.back_message();
+        }
+        if let Some(saved) = &panel.saved {
+            return Some(saved.back_message(panel.log_comparison_origin));
+        }
+        if panel.sftp_review.is_some() || self.reviewing_local_log() {
+            return None;
+        }
+        let action = if panel.log_inspection.is_none()
+            && let Some(handles) = &panel.handles
+        {
+            Action::ProcessHandles(process_handles::Action::Back(handles.visit.clone()))
+        } else if panel.log_inspection.is_none()
+            && let Some(tool) = &panel.process_inspection
+        {
+            tool.back_action()
+        } else if panel.inventory.is_some() {
+            Action::Inventory(inventory::Action::Back)
+        } else if let Some(processes) = &panel.processes {
+            Action::Processes(if let Some(details) = processes.inspection() {
+                details.back_action()
+            } else {
+                process_list::Action::Back(processes.visit.clone())
+            })
+        } else if let Some(disk) = &panel.disk {
+            Action::Disk(disk.back_action())
+        } else if let Some(mounts) = &panel.device_mounts {
+            Action::Disk(mounts.back_action())
+        } else {
+            Action::Close
+        };
+        Some(Message::Health(action))
+    }
+
     pub(super) fn close_health(&mut self) {
         self.health.close(&mut self.diagnostic_control);
     }
 
-    fn show_files_from_compose(
+    fn show_files_from_health(
         &mut self,
         source: Connection,
         action: FileAction,
@@ -998,21 +1374,30 @@ impl TerminalApp {
     ) {
         self.health.resize.close();
         self.health.open = false;
+        self.health.process_return_row = None;
         self.file_action(action, ctx);
-        if matches!(
-            self.tabs.active().map(|tab| &tab.page),
-            Some(Page::Terminal(live)) if live.session.pane_id == source.pane && live.files.open
-        ) {
-            self.health.compose_files_return = Some(source);
+        if let Some(id) = self.tabs.active_id()
+            && let Some(Page::Terminal(live)) = self.tabs.get_mut(id).map(|tab| &mut tab.page)
+            && live.session.pane_id == source.pane
+            && live.files.open
+        {
+            live.files.begin_parent_visit();
+            self.health.files_return = Some(source);
         } else {
             self.health.open = true;
         }
     }
 
-    pub(super) fn resume_compose_after_files(&mut self, pane: u64, generation: Option<u64>) {
+    pub(super) fn files_from_health(&self, pane: u64, generation: Option<u64>) -> bool {
+        self.health
+            .files_return
+            .is_some_and(|source| source.pane == pane && generation == Some(source.generation))
+    }
+
+    pub(super) fn resume_health_after_files(&mut self, pane: u64, generation: Option<u64>) {
         let Some(source) = self
             .health
-            .compose_files_return
+            .files_return
             .take_if(|source| source.pane == pane)
         else {
             return;
@@ -1028,6 +1413,10 @@ impl TerminalApp {
         self.close_health();
         self.command_reference.close();
         self.set_diagnostics_drawer(None);
+        self.show_live_health(ctx);
+    }
+
+    fn show_live_health(&mut self, ctx: &ComponentContext<Self>) {
         self.health.open = true;
         let sender = ctx.sender();
         self.health.timer = crate::ui_timer::RetryTimer::with_next_delay(1000, move || {
@@ -1073,7 +1462,23 @@ impl TerminalApp {
                     ),
                 }
             }
-            Action::Refresh => self.health.refresh_live_sample(),
+            Action::Poll => self.health.recent.prune(),
+            Action::Refresh(source)
+                if self.health.can_control_sampling(source) && self.health.pending.is_none() =>
+            {
+                self.health.sampling.request_reading();
+                if let Some(browser) = &mut self.health.processes {
+                    browser.unlink_review();
+                    browser.release_match();
+                }
+            }
+            Action::PauseSampling(source, paused) if self.health.can_control_sampling(source) => {
+                if let Some(browser) = &mut self.health.processes {
+                    browser.clear_watch();
+                    browser.unlink_review();
+                }
+                self.health.set_sampling_paused(paused);
+            }
             Action::Expanded(index, open) => self.health.set_expanded(index, open),
             Action::CorePage(page) => self.health.core_page = page,
             Action::Disk(action)
@@ -1089,17 +1494,17 @@ impl TerminalApp {
                 self.group_comparison_action(target, action, ctx);
             }
             Action::GroupSaved(action) => self.group_saved_action(action, ctx),
-            Action::Processes(process_list::Action::Profile(visit, pid, started))
+            Action::Processes(process_list::Action::Capture(visit, pid, started, tool))
                 if self.health.open && self.health.inventory.is_none() =>
             {
-                if self.health.process_browser(&visit).is_some()
-                    && let Some(Connection { pane, generation }) = self.health.connection
-                    && let Some(pid) = std::num::NonZeroU32::new(pid)
+                if let Some((pid, Connection { pane, generation }, _)) =
+                    self.selected_health_process(&visit, pid, started)
                 {
-                    self.show_health_process_profile(
+                    self.capture_health_process(
                         flame_graph::Connection { pane, generation },
                         pid,
                         started,
+                        tool,
                     );
                 }
             }
@@ -1107,6 +1512,22 @@ impl TerminalApp {
                 if self.health.open && self.health.inventory.is_none() =>
             {
                 self.open_process_service_journal(&visit, pid, started);
+            }
+            Action::Processes(process_list::Action::ReviewPage(visit, revision, page, target))
+                if self.health.open && self.health.inventory.is_none() =>
+            {
+                if self.health.sampling.paused()
+                    && self.health.pending.is_none()
+                    && let Some(source) = self.health.connection
+                    && let Some(session) = self.triage_session()
+                    && session.pane_id == source.pane
+                    && session.health_connection_generation() == Some(source.generation)
+                    && let Some(browser) = self.health.process_browser(&visit)
+                    && let Some((text, key)) = browser.review_page(&revision, page)
+                {
+                    let origin = browser.link_review(source, key);
+                    self.review_process_page(text, origin, target, ctx);
+                }
             }
             Action::Processes(process_list::Action::Details(action))
                 if self.health.open && self.health.inventory.is_none() =>
@@ -1116,9 +1537,36 @@ impl TerminalApp {
             Action::Processes(action) if self.health.open && self.health.inventory.is_none() => {
                 self.health.process_action(action)
             }
-            Action::ProfileInspected(owner) => self.profile_inspected_process(&owner),
-            Action::InspectedJournal(owner) => self.open_inspected_journal(&owner),
-            Action::ProcessHandles(action) if self.health.open => {
+            Action::CaptureInspected(owner, tool) => self.capture_inspected_process(&owner, tool),
+            Action::ReviewProcessChecks(owner, origin, pid, started) => {
+                if self.inspection_checks_origin() == Some(origin)
+                    && let Some((_, current_pid, current_start)) = self.inspected_process(&owner)
+                    && (current_pid, current_start) == (pid, started)
+                {
+                    self.review_health_checks(
+                        origin,
+                        w11term::ssh::health::process_scratchpad_checks(pid, started),
+                        ctx,
+                    );
+                }
+            }
+            Action::InspectedShell(owner, origin, destination) => {
+                self.open_inspected_shell(&owner, origin, destination, ctx)
+            }
+            Action::ProcessArguments(owner, edit) => self.edit_process_arguments(&owner, edit, ctx),
+            Action::RevealProcessRow(ticket) => self.reveal_process_row(&ticket),
+            Action::ReviewTriage(source) => self.review_health_triage(source),
+            Action::ReturnFromCapture => self.resume_after_capture(ctx),
+            Action::ShowExecutable(owner, path) => self.check_executable(owner, path, ctx),
+            Action::ExecutableChecked(ticket, result) => {
+                self.executable_checked(ticket, result, ctx)
+            }
+            Action::InspectedService(owner, destination) => {
+                self.open_inspected_service(&owner, destination)
+            }
+            Action::ProcessHandles(action)
+                if self.health.open || self.health.files_return.is_some() =>
+            {
                 self.process_handles_action(action, ctx);
             }
             Action::ProcessInspection(action)
@@ -1127,6 +1575,8 @@ impl TerminalApp {
                         || matches!(
                             action,
                             process_inspection::Action::StorageSample(..)
+                                | process_inspection::Action::ThreadSample(..)
+                                | process_inspection::Action::MemorySample(..)
                                 | process_inspection::Action::Loaded(..)
                         )) =>
             {
@@ -1140,15 +1590,60 @@ impl TerminalApp {
             Action::ProcessStorageHistory(action) => {
                 self.process_storage_history_action(action, ctx)
             }
-            Action::CaptureInterface(source, name) => self.capture_health_interface(source, name),
+            Action::CaptureInterface(source, id) => self.capture_health_interface(source, id),
             Action::ToggleNetworkHistory(source, id) => self.toggle_network_history(source, id),
+            Action::CheckInterface(origin, interface) => {
+                if self.inspection_checks_origin() == Some(origin)
+                    && self.health.inspected_interface().as_ref() == Some(&interface)
+                {
+                    self.health.prefer_disk_checks = false;
+                    self.review_health_checks(origin, interface.scratchpad_checks(), ctx);
+                }
+            }
+            Action::CheckOverview(origin, checks) => {
+                let resource = match checks {
+                    OverviewChecks::Cpu => Resource::Cpu,
+                    OverviewChecks::Memory => Resource::Memory,
+                    OverviewChecks::Pressure(requested) => {
+                        // A later Health sample may have changed the available files.
+                        let current = self.health.reading.as_ref().and_then(|reading| {
+                            w11term::ssh::triage_intervals::PressureChecks::available(
+                                &reading.snapshot.pressure,
+                            )
+                        });
+                        if current != Some(requested) {
+                            return;
+                        }
+                        Resource::Pressure
+                    }
+                };
+                let source = flame_graph::Connection {
+                    pane: origin.pane,
+                    generation: origin.connection,
+                };
+                if self.inspection_checks_origin() == Some(origin)
+                    && self.health.resource_is_open(resource, source)
+                    && self.health.reading.is_some()
+                {
+                    self.review_health_checks(origin, checks.commands(), ctx);
+                }
+            }
+            Action::CheckBlockDevice(origin, device) => {
+                if self.inspection_checks_origin() == Some(origin)
+                    && self.health.inspected_block_device().as_ref() == Some(&device)
+                {
+                    self.health.prefer_disk_checks = true;
+                    self.review_health_checks(origin, device.scratchpad_checks(), ctx);
+                }
+            }
             Action::ToggleDiskHistory(source, id) => self.toggle_disk_history(source, id),
             Action::OpenOomJournal(request) => {
                 self.open_oom_journal(request);
             }
+            Action::InterruptionJournal(request) => self.open_interruption_journal(request),
             Action::SaveSnapshot(source) => self.save_health_snapshot(source, ctx),
             Action::SaveHistory(source) => self.save_health_history(source, ctx),
-            Action::InspectRecent(source) => self.inspect_recent_health(source, ctx),
+            Action::InspectRecent(source, peak) => self.inspect_recent_health(source, peak, ctx),
             Action::Recording(action) => self.health_recording_action(action, ctx),
             Action::CompareLive(source) => self.compare_live_health(source, ctx),
             Action::LiveComparisonLoaded(ticket, result) => {
@@ -1219,6 +1714,9 @@ impl TerminalApp {
                 self.saved_health_log_loaded(ticket, result, ctx)
             }
             Action::ToggleSavedHistoryBaseline(visit) => self.toggle_saved_health_baseline(&visit),
+            Action::CompareSavedHistoryIntervals(visit, selected, other) => {
+                self.compare_saved_health_intervals(&visit, selected, other)
+            }
             Action::SavedHistoryChangesOnly(visit, enabled) => self
                 .set_saved_history_filter(&visit, |inspection| inspection.changes_only = enabled),
             Action::SavedHistoryProcessReview(visit, review, enabled) => {
@@ -1254,13 +1752,85 @@ impl TerminalApp {
                     .is_some_and(|pending| Arc::ptr_eq(&pending.ticket, &ticket)) =>
             {
                 let pending = self.health.pending.take().unwrap();
-                self.health.finish(result, pending, ctx);
+                if let Some((source, count)) = self.health.finish(result, pending, ctx)
+                    && let Some(session) = self.triage_session()
+                    && session.pane_id == source.pane
+                    && session.health_connection_generation() == Some(source.generation)
+                {
+                    session
+                        .events
+                        .record_process_match(source.generation, count);
+                }
             }
             _ => {}
         }
     }
 
+    fn select_health_connection(&mut self, connection: Connection, ctx: &ComponentContext<Self>) {
+        let link = self.triage_session().and_then(|session| {
+            (session.pane_id == connection.pane)
+                .then(|| session.ssh_connection_at(connection.generation))?
+        });
+        let Some(link) = link else {
+            self.health.change_transport(None, None, None);
+            return;
+        };
+        let (host, user, port, _) = link.verified_endpoint();
+        self.health.select_live(
+            connection,
+            diagnostics::ssh_endpoint(user, host, port),
+            link.transport_id(),
+        );
+        self.health.recent.observe(link.transport_changes());
+        if let Some(scan) = &mut self.health.disk {
+            scan.bind_visit(ctx.sender());
+        }
+        if let Some(stream) = self
+            .health
+            .inventory
+            .as_ref()
+            .and_then(inventory::Browser::active_follow)
+            && let Some(session) = self
+                .triage_session()
+                .filter(|session| session.pane_id == connection.pane)
+            && let Ok(target) = session.health_target(connection.generation)
+        {
+            // Losing a race with retirement leaves the final lines in place.
+            // Never restart a finished follow or issue a new exec request.
+            stream.move_to_sibling(target);
+        }
+        if let Some(reading) = &mut self.health.reading {
+            // Virtual mount rows capture the original pane in their callbacks.
+            reading.mounts = disk::MountRows::new(
+                &reading.snapshot.mounts,
+                reading.snapshot.block_io.as_ref(),
+                Some(&reading.mounts),
+                connection,
+                ctx.sender(),
+            );
+        }
+    }
+
     pub(super) fn reconcile_health(&mut self, ctx: &ComponentContext<Self>) {
+        self.reconcile_scratchpad_visit(ctx);
+        self.release_stale_capture();
+        // Closing or moving the source pane can bypass Files' close action.
+        // Keep a covered inspector only while its original SSH session exists.
+        if self.health.files_return.is_some_and(|source| {
+            self.history_log_session(source.pane, source.generation)
+                .is_none()
+        }) {
+            self.close_health();
+            return;
+        }
+        if self
+            .health
+            .executable
+            .as_ref()
+            .is_some_and(|check| !check.current(self))
+        {
+            self.health.executable = None;
+        }
         // The local SFTP index belongs to one analysis. Hide the sidebar on
         // other tabs, and release the file when that conversation is replaced.
         if let Some(source) = &self.health.sftp_review {
@@ -1329,7 +1899,7 @@ impl TerminalApp {
         if let Some(logs) = self.health.command_logs {
             if self.health_log_session().is_some() {
                 self.poll_descriptor_watch(ctx);
-                self.poll_process_storage_watch(ctx);
+                self.poll_process_watch(ctx);
                 self.reconcile_inventory(logs.source, ctx);
             } else {
                 self.close_health();
@@ -1351,7 +1921,7 @@ impl TerminalApp {
         if let Some(source) = self.health.pinned_saved_log {
             if self.health_log_session().is_some() {
                 self.poll_descriptor_watch(ctx);
-                self.poll_process_storage_watch(ctx);
+                self.poll_process_watch(ctx);
                 self.reconcile_inventory(source, ctx);
             } else {
                 self.return_from_saved_health_logs();
@@ -1365,23 +1935,41 @@ impl TerminalApp {
                 generation,
             })
         });
-        if self.health.connection != connection {
+        if self.health.connection != connection
+            || (connection.is_none() && self.health.transport.is_some())
+        {
             // A historical log range belongs to the pane used to open it.
-            if self.return_from_saved_health_logs() {
+            if self.leave_triage_journal() || self.return_from_saved_health_logs() {
                 return;
             }
-            let endpoint = connection.and_then(|connection| {
-                let link = self
-                    .triage_session()?
-                    .ssh_connection_at(connection.generation)?;
-                let (host, user, port, _) = link.verified_endpoint();
-                Some(diagnostics::ssh_endpoint(user, host, port))
-            });
-            self.health.select(connection, endpoint);
+            if let Some(connection) = connection {
+                self.select_health_connection(connection, ctx);
+            } else if self.health.transport.is_some()
+                && self.triage_session().is_some_and(|session| {
+                    matches!(
+                        session.events.ssh_connection_phase(),
+                        Some(w11term::events::SshConnectionPhase::Connecting)
+                    )
+                })
+            {
+                if self.health.connection.is_some() {
+                    self.health.suspend_live();
+                }
+            } else {
+                self.health.change_transport(None, None, None);
+            }
+            if self.health.connection.is_none() {
+                return;
+            }
+        }
+        if self.health.trace_draft.is_some() {
+            // Keep the inspected sample intact until the user returns or
+            // chooses a destination. The draft has its own review channel.
+            return;
         }
         let Some(connection) = connection else { return };
         self.poll_descriptor_watch(ctx);
-        self.poll_process_storage_watch(ctx);
+        self.poll_process_watch(ctx);
         if self.health.inventory.is_some() {
             self.reconcile_inventory(connection, ctx);
             return;
@@ -1420,6 +2008,7 @@ impl TerminalApp {
         let processes = self.health.process_scope();
         let slot_at = self.health.sampling.begin(processes, Instant::now());
         self.health.pending = Some(Pending {
+            source: connection,
             ticket: ticket.clone(),
             _cancel: cancel,
             processes,
@@ -1444,6 +2033,9 @@ impl TerminalApp {
 
     fn health_view(&self, ctx: &ViewContext<Self>) -> View {
         let health = &self.health;
+        if let Some(draft) = &health.trace_draft {
+            return draft.view(self, ctx);
+        }
         if let Some(saved) = &health.saved {
             return saved.view(self, ctx);
         }
@@ -1483,6 +2075,9 @@ impl TerminalApp {
             .unwrap_or("Select a connected Linux SSH pane");
         let mut body = Vec::new();
         let can_export = self.export.pending.is_none();
+        let files_allowed = health
+            .connection
+            .is_some_and(|source| self.can_reveal_health_path(source));
         if !reviewing_journal {
             body.extend(health.recording.status(can_export, ctx));
         }
@@ -1490,55 +2085,45 @@ impl TerminalApp {
             body.push(KeyedView::new("control-outcome", caption(&status)));
         }
         if let Some(handles) = handles {
-            body.extend(handles.view(
-                self.packet_capture.pending.is_none(),
-                handles.can_reveal_path(self),
+            body.extend(handles.view(Some(self), ctx));
+        } else if let Some(tool) = process_tool {
+            body.extend(tool.view(self, ctx));
+        } else if let Some(inventory) = inventory {
+            body.extend(inventory.view(
+                self,
+                health.connection.is_some(),
+                self.control_connection().is_some() && !health.inventory_control.busy(),
+                can_export,
+                files_allowed,
                 ctx,
             ));
-        } else if let Some(tool) = process_tool {
-            body.extend(tool.view(ctx));
-        } else if let Some(inventory) = inventory {
-            body.extend(
-                inventory.view(
-                    self,
-                    health.connection.is_some(),
-                    self.control_connection().is_some() && !health.inventory_control.busy(),
-                    can_export,
-                    health
-                        .connection
-                        .is_some_and(|source| self.can_reveal_health_path(source)),
-                    ctx,
-                ),
-            );
         } else if let Some(inspection) = inspection {
             body.extend(inspection.view(self, ctx));
         } else if let Some(processes) = processes {
             body.extend(sampling_label(health, can_export, false, ctx));
-            body.extend(processes.view(
-                health.connection.is_some(),
-                self.flame_graph.pending.is_none(),
-                ctx,
-            ));
+            body.extend(processes.view(self, ctx));
         } else if let Some(device_mounts) = &health.device_mounts {
             body.extend(sampling_label(health, can_export, false, ctx));
             body.push(KeyedView::new(
                 "device-mounts",
-                device_mounts.view(health, ctx),
+                device_mounts.view(health, files_allowed, ctx),
             ));
         } else {
             body.extend(sampling_label(health, can_export, true, ctx));
+            body.extend(self.interruption_journals(ctx));
             if let Some(reading) = &health.reading {
                 body.extend(health_resources(
-                    health,
+                    self,
                     reading,
-                    self.packet_capture.pending.is_none(),
+                    can_export,
+                    files_allowed,
                     ctx,
                 ));
             }
         }
         if handles.is_none()
             && inventory.is_none()
-            && let Some(error) = &health.error
+            && let Some(error) = health.sample_error()
         {
             body.insert(
                 0,
@@ -1596,8 +2181,10 @@ impl TerminalApp {
                         },
                         if let Some(tool) = process_tool {
                             tool.refresh_button(ctx)
-                        } else if inspection.is_some() && handles.is_none() {
-                            View::empty()
+                        } else if let Some(details) =
+                            inspection.filter(|_| inventory.is_none() && handles.is_none())
+                        {
+                            details.refresh_button(ctx)
                         } else {
                             title_tools::button(refresh)
                                 .grid_column(2)
@@ -1614,6 +2201,7 @@ impl TerminalApp {
                                 .on_click(ctx.callback({
                                     let inventory = inventory.is_some();
                                     let handles = handles.map(|browser| browser.visit.clone());
+                                    let source = health.connection;
                                     move |_| {
                                         Message::Health(if let Some(visit) = &handles {
                                             Action::ProcessHandles(
@@ -1621,8 +2209,14 @@ impl TerminalApp {
                                             )
                                         } else if inventory {
                                             Action::Inventory(inventory::Action::Refresh)
+                                        } else if let Some(Connection { pane, generation }) = source
+                                        {
+                                            Action::Refresh(flame_graph::Connection {
+                                                pane,
+                                                generation,
+                                            })
                                         } else {
-                                            Action::Refresh
+                                            return Message::ControlIdle;
                                         })
                                     }
                                 }))
@@ -1638,6 +2232,7 @@ impl TerminalApp {
                             health.resize.menu(
                                 self.workspace_width(),
                                 self.appearance.read().unwrap().ssh_health_width,
+                                self.health_triage_source(),
                                 ctx,
                             )
                         },
@@ -1668,17 +2263,19 @@ fn sampling_label(
     show_record: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> Option<KeyedView> {
-    let source = health
+    let live = health
         .connection
-        .filter(|_| show_record)
         .map(|Connection { pane, generation }| flame_graph::Connection { pane, generation });
-    if health.reading.is_none() && source.is_none() {
+    let source = live.filter(|_| show_record);
+    let paused = health.sampling.paused();
+    if health.reading.is_none() && source.is_none() && !paused {
         return None;
     }
-    let status = if health.error.is_some() {
-        "Stale · Last sampled"
-    } else {
-        "Last sampled"
+    let status = match (paused, health.error.is_some()) {
+        (true, true) => "Paused · Stale",
+        (true, false) => "Paused",
+        (false, true) => "Stale · Last sampled",
+        (false, false) => "Last sampled",
     };
     let label = if let Some(reading) = &health.reading {
         format!(
@@ -1694,6 +2291,34 @@ fn sampling_label(
         report::history_button(health, can_export, ctx)
     });
     let record = source.map_or_else(View::empty, |source| health.recording.button(source, ctx));
+    let pause = live
+        .filter(|_| health.reading.is_some() || paused)
+        .map_or_else(View::empty, |source| -> View {
+            let (name, glyph, help) = if paused {
+                (
+                    "Resume SSH Health sampling",
+                    "\u{e768}",
+                    "Resume live readings · Refresh takes one sample while paused",
+                )
+            } else {
+                (
+                    "Pause SSH Health sampling",
+                    "\u{e769}",
+                    "Pause live readings · Recordings and process watches continue",
+                )
+            };
+            title_tools::button(name)
+                .width(32.0)
+                .height(28.0)
+                .on_click(
+                    ctx.callback(move |_| Message::Health(Action::PauseSampling(source, !paused))),
+                )
+                .content(
+                    FontIcon::new()
+                        .glyph(glyph)
+                        .tooltip_with(title_tools::below(help)),
+                )
+        });
     let stamp: View = if let Some(source) = source.filter(|_| health.reading.is_some()) {
         Button::new()
             .style(ButtonStyle::Subtle)
@@ -1701,7 +2326,7 @@ fn sampling_label(
             .horizontal_alignment(HorizontalAlignment::Left)
             .is_enabled(can_export && health.baseline_picker.is_none())
             .automation_name("Inspect recent SSH Health history")
-            .on_click(ctx.callback(move |_| Message::Health(Action::InspectRecent(source))))
+            .on_click(ctx.callback(move |_| Message::Health(Action::InspectRecent(source, None))))
             .content(
                 Grid::new()
                     .columns([GridLength::Auto, GridLength::STAR])
@@ -1730,21 +2355,38 @@ fn sampling_label(
                 StackPanel::new()
                     .grid_column(1)
                     .orientation(Orientation::Horizontal)
-                    .children((save, record)),
+                    .children((pause, save, record)),
             )),
     ))
 }
 
 fn health_resources(
-    health: &Panel,
+    app: &TerminalApp,
     reading: &Reading,
-    capture_idle: bool,
+    can_export: bool,
+    files_allowed: bool,
     ctx: &ViewContext<TerminalApp>,
 ) -> [KeyedView; 8] {
+    let health = &app.health;
     let snapshot = &reading.snapshot;
+    let sender = ctx.sender();
+    let links = health
+        .connection
+        .filter(|_| can_export && health.baseline_picker.is_none())
+        .map(|Connection { pane, generation }| {
+            resource_history::Links::new(
+                &reading.history,
+                flame_graph::Connection { pane, generation },
+                &sender,
+            )
+        });
     let expand = |resource: Resource, label: &str, caption: String, content: &dyn Fn() -> View| {
         let index = resource as usize;
         let expanded = health.expanded[index];
+        let mut header = detail(label, &caption);
+        if index == Resource::Memory as usize && !expanded {
+            header = oom::memory_header(header, reading.history.observed_oom_kills());
+        }
         KeyedView::new(
             label,
             Expander::new()
@@ -1755,7 +2397,7 @@ fn health_resources(
                     ctx.callback(move |open| Message::Health(Action::Expanded(index, open))),
                 )
                 .slots([
-                    SlotView::new(ExpanderSlot::Header, detail(label, &caption)),
+                    SlotView::new(ExpanderSlot::Header, header),
                     SlotView::new(
                         ExpanderSlot::Content,
                         if expanded { content() } else { View::empty() },
@@ -1783,8 +2425,10 @@ fn health_resources(
     [
         expand(Resource::Cpu, "CPU", percent(reading.cpu), &|| {
             StackPanel::new().children((
-                reading.history.cpu_overview(),
-                resource_history::core_rows(reading, health.core_page, ctx),
+                reading
+                    .history
+                    .cpu_overview(OverviewChecks::Cpu.button(app, ctx), links),
+                resource_history::core_rows(reading, health.core_page, ctx, links),
                 process_ranking(health, reading, true, ctx),
             ))
         }),
@@ -1812,7 +2456,9 @@ fn health_resources(
                         .content("Rank processes by major faults")
                 });
                 StackPanel::new().children((
-                    reading.history.memory_overview(),
+                    reading
+                        .history
+                        .memory_overview(OverviewChecks::Memory.button(app, ctx), links),
                     detail("Used (from available)", &bytes(memory.used())),
                     detail("Free", &bytes(memory.free)),
                     detail("Cache and reclaimable memory", &bytes(memory.cache)),
@@ -1843,7 +2489,7 @@ fn health_resources(
                         .virtual_source(reading.mounts.all.clone())
                         .into()
                 },
-                |disk| disk.view(ctx),
+                |disk| disk.view(files_allowed, ctx),
             );
             disk::with_coverage(snapshot, body)
         }),
@@ -1851,19 +2497,19 @@ fn health_resources(
             Resource::BlockIo,
             "Disk I/O",
             block_io::summary(reading.block_io.as_ref()).into(),
-            &|| block_io::view(reading, health, ctx.sender()),
+            &|| block_io::view(reading, app, links.is_some(), ctx),
         ),
         expand(
             Resource::Pressure,
             "Pressure stalls",
             pressure::summary(&snapshot.pressure),
-            &|| pressure::view(&snapshot.pressure, &reading.history),
+            &|| pressure::view(&snapshot.pressure, &reading.history, app, ctx, links),
         ),
         expand(
             Resource::Network,
             "Network",
             network::summary(reading),
-            &|| network::view(reading, health, capture_idle, ctx.sender()),
+            &|| network::view(reading, app, can_export, ctx),
         ),
         KeyedView::new(
             "load",

@@ -8,22 +8,33 @@ use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 mod archive;
+pub use archive::BundlePosition;
 mod budget_settings;
 mod budgets;
 pub use budgets::{Budget, BudgetMetric, ProcessTarget};
+mod columns;
+pub use columns::{ColumnChange, ColumnComparison};
 mod export;
 mod filter;
 pub use filter::Filter;
+mod intervals;
+pub use intervals::{
+    FindingTimeline, IntervalExtremes, IntervalPair, Intervals, MetricFormat, MetricInterval,
+    MetricIntervals, ResourcePeak, ResourceReading, ResourceTable,
+};
 mod json;
 mod named;
 mod processes;
 pub use processes::{ProcessInterval, ProcessIntervals};
 mod time;
-pub use time::{local_sample_output, local_window};
+pub use time::{
+    JournalPair, compact_local_window, journal_window, local_observation_time, local_sample_output,
+    local_window, pidstat_clock_for_cpu,
+};
 
 pub const SIDES: [&str; 2] = ["Before", "After"];
 
@@ -32,6 +43,7 @@ pub const SIDES: [&str; 2] = ["Before", "After"];
 pub enum Scope {
     #[default]
     Summary,
+    Overview,
     Disks,
     Interfaces,
     Cpus,
@@ -39,8 +51,9 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const CHOICES: [(&'static str, Self); 5] = [
+    pub const CHOICES: [(&'static str, Self); 6] = [
         ("Summary changes", Self::Summary),
+        ("All checks and findings", Self::Overview),
         ("Disk devices", Self::Disks),
         ("Network interfaces", Self::Interfaces),
         ("Logical CPUs", Self::Cpus),
@@ -50,6 +63,7 @@ impl Scope {
     pub fn list_label(self) -> &'static str {
         match self {
             Self::Summary => "Triage report changes",
+            Self::Overview => "Triage checks and findings",
             Self::Disks => "Disk measurements",
             Self::Interfaces => "Interface measurements",
             Self::Cpus => "Logical CPU measurements",
@@ -60,6 +74,7 @@ impl Scope {
     pub fn empty_message(self) -> &'static str {
         match self {
             Self::Summary => "No changes in check coverage or reported observations.",
+            Self::Overview => "No checks or findings in these reports.",
             Self::Disks => "No iostat device measurements were recognized.",
             Self::Interfaces => "No sar interface measurements were recognized.",
             Self::Cpus => "No mpstat logical CPU measurements were recognized.",
@@ -69,6 +84,10 @@ impl Scope {
 
     fn is_summary(&self) -> bool {
         *self == Self::Summary
+    }
+
+    pub fn includes_checks(self) -> bool {
+        matches!(self, Self::Summary | Self::Overview)
     }
 }
 
@@ -83,6 +102,21 @@ pub struct Change {
     pub probe: usize,
     kind: Kind,
     pub delta: Option<TriageDelta>,
+    /// Whether this row survives the Changes only filter.
+    pub changed: bool,
+}
+
+#[derive(Serialize)]
+pub struct Observation<'a> {
+    pub stdout_line: usize,
+    pub text: &'a str,
+}
+
+/// Two readings of the same counter within one side of the comparison.
+#[derive(Serialize)]
+pub struct EvidencePair<'a> {
+    pub first: Observation<'a>,
+    pub second: Observation<'a>,
 }
 
 impl Change {
@@ -103,10 +137,38 @@ impl Change {
     }
 }
 
+/// Index each immutable stdout stream on its first evidence lookup. Exports
+/// request peaks in measurement order, often far from their capture order.
+#[derive(Default)]
+struct LineIndex {
+    starts: OnceLock<Vec<usize>>,
+    intervals: OnceLock<crate::ssh::triage::IntervalIndex>,
+}
+
+impl LineIndex {
+    fn get<'a>(&self, text: &'a str, line: usize) -> Option<&'a str> {
+        let row = line.checked_sub(1)?;
+        let starts = self.starts.get_or_init(|| {
+            let mut starts = Vec::new();
+            let mut offset = 0;
+            for row in text.split_inclusive('\n') {
+                starts.push(offset);
+                offset += row.len();
+            }
+            starts
+        });
+        let start = *starts.get(row)?;
+        let end = starts.get(line).copied().unwrap_or(text.len());
+        text.get(start..end).map(str::trim)
+    }
+}
+
 pub struct Comparison {
     reports: [Arc<TriageReport>; 2],
+    stdout_lines: Vec<[LineIndex; 2]>,
     paths: [Option<PathBuf>; 2],
     archive_names: [Option<String>; 2],
+    bundle_position: Option<BundlePosition>,
     scope: Scope,
     changes: Vec<Change>,
 }
@@ -119,7 +181,10 @@ impl Comparison {
     fn build(reports: [Arc<TriageReport>; 2], paths: [Option<PathBuf>; 2], scope: Scope) -> Self {
         let [before, after] = &reports;
         let same_target = before.target.same_endpoint(&after.target);
-        if !scope.is_summary() {
+        let stdout_lines = (0..before.target.probes.len())
+            .map(|_| Default::default())
+            .collect();
+        if !scope.includes_checks() {
             let changes = if scope == Scope::Processes {
                 processes::changes([before, after], same_target)
             } else {
@@ -127,20 +192,24 @@ impl Comparison {
             };
             return Self {
                 reports,
+                stdout_lines,
                 paths,
                 archive_names: [None, None],
+                bundle_position: None,
                 scope,
                 changes,
             };
         }
         let mut changes = Vec::new();
         for probe in 0..before.target.probes.len() {
-            let recipe_changed = !same_recipe([before, after], probe);
-            if recipe_changed || check_status(before, probe) != check_status(after, probe) {
+            let changed = !same_recipe([before, after], probe)
+                || check_status(before, probe) != check_status(after, probe);
+            if changed || scope == Scope::Overview {
                 changes.push(Change {
                     probe,
                     kind: Kind::Check,
                     delta: None,
+                    changed,
                 });
             }
         }
@@ -161,11 +230,14 @@ impl Comparison {
                             .all(|report| check_complete(report, probe))
                 })
                 .and_then(|finding| finding.delta_from(first, same_target));
-            if second.is_none_or(|second| first.value != second.value) || delta.is_some() {
+            let changed =
+                second.is_none_or(|second| first.value != second.value) || delta.is_some();
+            if changed || scope == Scope::Overview {
                 changes.push(Change {
                     probe,
                     kind: Kind::Finding([Some(index), peer]),
                     delta,
+                    changed,
                 });
             }
         }
@@ -180,13 +252,25 @@ impl Comparison {
                     probe,
                     kind: Kind::Finding([None, Some(index)]),
                     delta: None,
+                    changed: true,
                 });
             }
         }
+        if scope == Scope::Overview {
+            // Keep every Summary index stable across the two views. Follow the
+            // changes with matching findings, then matching check statuses.
+            changes.sort_by_key(|row| match (row.changed, &row.kind) {
+                (true, _) => 0,
+                (false, Kind::Check) => 2,
+                _ => 1,
+            });
+        }
         Self {
             reports,
+            stdout_lines,
             paths,
             archive_names: [None, None],
+            bundle_position: None,
             scope,
             changes,
         }
@@ -211,6 +295,7 @@ impl Comparison {
     pub fn with_scope(&self, scope: Scope) -> Self {
         let mut comparison = Self::build(self.reports.clone(), self.paths.clone(), scope);
         comparison.archive_names = self.archive_names.clone();
+        comparison.bundle_position = self.position_in(&comparison);
         comparison
     }
 
@@ -348,6 +433,24 @@ impl Comparison {
             })
     }
 
+    fn stdout_line(&self, probe: usize, side: usize, line: usize) -> Option<&str> {
+        let text = &self.reports[side].collection.samples[probe].stdout.text;
+        self.stdout_lines[probe][side].get(text, line)
+    }
+
+    pub fn observation_metric(
+        &self,
+        change: &Change,
+        side: usize,
+    ) -> Option<crate::ssh::TriageMetric> {
+        match &change.kind {
+            Kind::Check => None,
+            Kind::Finding(indices) => self.reports[side].findings[indices[side]?].metric(),
+            Kind::Named(reading) => Some(reading.metric),
+            Kind::Process(_) => Some(crate::ssh::TriageMetric::ProcessCpu),
+        }
+    }
+
     pub fn observation_line(&self, change: &Change, side: usize) -> Option<(usize, &str)> {
         let report = &self.reports[side];
         let line = match &change.kind {
@@ -356,9 +459,34 @@ impl Comparison {
             Kind::Named(reading) => reading.line(side)?,
             Kind::Process(reading) => reading.peaks[side]?.line,
         };
-        let sample = &report.collection.samples[change.probe];
-        let text = sample.stdout.text.lines().nth(line.checked_sub(1)?)?;
-        Some((line, text.trim()))
+        Some((line, self.stdout_line(change.probe, side, line)?))
+    }
+
+    /// Keep the single-line API and JSON field stable. The kernel parsers
+    /// match counters by identity, even when the second table changes order.
+    pub fn observation_pairs(&self, change: &Change, side: usize) -> Vec<EvidencePair<'_>> {
+        let Kind::Finding(indices) = &change.kind else {
+            return Vec::new();
+        };
+        let Some(index) = indices[side] else {
+            return Vec::new();
+        };
+        let row = |stdout_line| {
+            Some(Observation {
+                stdout_line,
+                text: self.stdout_line(change.probe, side, stdout_line)?,
+            })
+        };
+        self.reports[side].findings[index]
+            .evidence_pairs()
+            .iter()
+            .filter_map(|&[first, second]| {
+                Some(EvidencePair {
+                    first: row(first)?,
+                    second: row(second)?,
+                })
+            })
+            .collect()
     }
 }
 
@@ -382,11 +510,25 @@ fn same_recipe(reports: [&TriageReport; 2], probe: usize) -> bool {
 }
 
 fn comparable_probe(reports: [&TriageReport; 2], probe: usize, same_endpoint: bool) -> bool {
-    same_endpoint
-        && same_recipe(reports, probe)
-        && reports.iter().all(|report| {
-            check_complete(report, probe) && report.collection.samples[probe].exit_status == Some(0)
-        })
+    probe_comparison_issue(reports, probe, same_endpoint).is_none()
+}
+
+fn probe_comparison_issue(
+    reports: [&TriageReport; 2],
+    probe: usize,
+    same_endpoint: bool,
+) -> Option<&'static str> {
+    if !same_endpoint {
+        Some("Different SSH targets")
+    } else if !same_recipe(reports, probe) {
+        Some("Different sampling settings")
+    } else if reports.iter().any(|report| {
+        !check_complete(report, probe) || report.collection.samples[probe].exit_status != Some(0)
+    }) {
+        Some("Incomplete probe")
+    } else {
+        None
+    }
 }
 
 pub fn check_complete(report: &TriageReport, probe: usize) -> bool {
@@ -406,6 +548,15 @@ pub fn coverage_summary(report: &TriageReport) -> String {
     let count = report.collection.samples.len();
     let complete = complete_checks(report);
     let mut summary = format!("{complete} of {count} checks complete");
+    let fallbacks = report
+        .collection
+        .samples
+        .iter()
+        .filter(|sample| sample.fallback_source().is_some())
+        .count();
+    if fallbacks != 0 {
+        summary.push_str(&format!(" · {fallbacks} with /proc data"));
+    }
     if report.collection.stopped_by_user {
         summary.push_str(" · Stopped by request");
     } else if report.collection.supervisor_status != 0 {
@@ -420,6 +571,9 @@ pub fn coverage_summary(report: &TriageReport) -> String {
 pub fn check_status(report: &TriageReport, probe: usize) -> String {
     let sample = &report.collection.samples[probe];
     let mut status = status_label(sample.status).to_owned();
+    if let Some(source) = sample.fallback_source() {
+        status.push_str(&format!(" · {source} fallback"));
+    }
     if let Some(exit) = sample.exit_status {
         status.push_str(&format!(" · Exit {exit}"));
     }
@@ -450,9 +604,26 @@ pub fn display_output(text: &str) -> String {
     escape_display(text, |c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
 }
 
+fn markdown_cell(text: &str) -> String {
+    crate::diagnostic_text::approval_text(&text.replace('\\', "\\\\")).replace('|', "\\|")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_evidence_matches_trimmed_physical_lines_in_any_order() {
+        for text in ["", "\n", "\r\n\n", " β\t \r\n\n\tπ\n", " σ\rδ\n\tlast "] {
+            let lines = LineIndex::default();
+            let expected: Vec<_> = text.lines().map(str::trim).collect();
+            assert_eq!(lines.get(text, 0), None);
+            for i in (0..expected.len()).rev().chain(0..expected.len()) {
+                assert_eq!(lines.get(text, i + 1), Some(expected[i]));
+            }
+            assert_eq!(lines.get(text, expected.len() + 1), None);
+        }
+    }
 
     #[test]
     fn comparison_output_keeps_physical_lines_and_tabs() {

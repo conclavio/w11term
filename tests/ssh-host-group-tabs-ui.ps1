@@ -220,6 +220,7 @@ try {
     $null = Wait-Until 'launch host list preview' { Find-Element 'SSH host list preview' }
     Click ('Save host list' + [char]0x2026)
     $dialog = Wait-Until 'launch host list save dialog' { Find-OwnedDialog 'Save SSH host list' }
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($hostFile))
     $null = Wait-Until 'save all included hosts even under an empty filter' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'only the selected hidden East address was saved' {
         [IO.File]::Exists($hostFile) -and [IO.File]::ReadAllText($hostFile, [Text.UTF8Encoding]::new($false, $true)) -ceq $hostList

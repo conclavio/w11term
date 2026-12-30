@@ -8,7 +8,9 @@ use std::pin::Pin;
 use std::task::{Context, Waker};
 use std::time::Duration;
 use tokio::time::{Instant, advance};
-use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+use windows::Win32::Storage::FileSystem::{
+    DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+};
 
 const PAYLOAD: &[u8] = b"complete download";
 
@@ -35,6 +37,62 @@ fn expect_retry(future: Pin<&mut impl Future>) {
 
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
+}
+
+#[test]
+fn parent_and_active_download_root_deny_delete_access_until_released() -> Result<()> {
+    fn delete_handle(path: &Path) -> std::io::Result<File> {
+        OpenOptions::new()
+            .access_mode(DELETE.0)
+            .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(path)
+    }
+    let parent = tempfile::tempdir()?;
+    drop(delete_handle(parent.path())?);
+    let stage = StagedDirectory::new(parent.path())?;
+    assert!(delete_handle(parent.path()).is_err());
+    let write_pin = stage.publication.pin_for_download()?;
+    assert!(delete_handle(stage.path()).is_err());
+    drop(write_pin);
+    drop(delete_handle(stage.path())?);
+    stage.close()?;
+    drop(delete_handle(parent.path())?);
+    Ok(())
+}
+
+#[test]
+fn cleanup_refuses_a_replacement_at_the_staging_name() -> Result<()> {
+    let parent = tempfile::tempdir()?;
+    let stage = StagedDirectory::new(parent.path())?;
+    let original = stage.path().to_owned();
+    let moved = parent.path().join("moved");
+    fs::write(original.join("payload"), PAYLOAD)?;
+    fs::rename(&original, &moved)?;
+    fs::create_dir(&original)?;
+    fs::write(original.join("other"), b"untouched")?;
+    assert!(stage.publication.pin_for_download().is_err());
+    assert!(stage.close().is_err());
+    assert_eq!(fs::read(original.join("other"))?, b"untouched");
+    assert_eq!(fs::read(moved.join("payload"))?, PAYLOAD);
+    Ok(())
+}
+
+#[test]
+fn cleanup_removes_nested_unicode_entries_and_preserves_siblings() -> Result<()> {
+    let parent = tempfile::tempdir()?;
+    let sibling = parent.path().join("sibling");
+    fs::write(&sibling, b"outside")?;
+    let stage = StagedDirectory::new(parent.path())?;
+    let folder = stage.path().join("報告");
+    fs::create_dir(&folder)?;
+    for name in ["sibling", "雪.txt", "partial.zip"] {
+        fs::write(folder.join(name), PAYLOAD)?;
+    }
+    stage.close()?;
+    assert_eq!(fs::read(&sibling)?, b"outside");
+    assert_eq!(fs::read_dir(parent.path())?.count(), 1);
+    Ok(())
 }
 
 #[tokio::test(start_paused = true)]

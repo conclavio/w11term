@@ -274,6 +274,8 @@ mod tests {
             executable: "pwsh.exe".into(),
             args: vec!["-nOlOgO".into()],
             cwd: None,
+            command_notifications: Default::default(),
+            long_command_seconds: Default::default(),
             scrollback_lines: Default::default(),
             color_scheme: Default::default(),
             font_size: None,

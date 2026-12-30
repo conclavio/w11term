@@ -432,12 +432,14 @@ fn unpack_into(
         "Unpacking the SSH log timeline bundle was canceled"
     );
     observe(Progress::Publishing)?;
-    publish_new_directory(stage.path(), &destination).with_context(|| {
-        format!(
-            "Publishing the SSH log timeline in {}",
-            destination.display()
-        )
-    })?;
+    publish_new_directory(stage.path(), &destination, || cancel.is_cancelled()).with_context(
+        || {
+            format!(
+                "Publishing the SSH log timeline in {}",
+                destination.display()
+            )
+        },
+    )?;
     let _ = stage.keep();
     Ok(Unpacked {
         report: destination.join(REPORT_NAME),

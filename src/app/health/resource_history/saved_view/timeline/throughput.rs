@@ -44,13 +44,38 @@ impl Sources {
     }
 }
 
+pub(super) const LINK_COLORS: [[u8; 3]; 2] = [[119, 199, 254], [255, 190, 110]];
+
 pub(super) fn network_plot(input: &Input) -> Option<Plot> {
     let id = input.links.get(input.sources.link?)?;
     Some(Plot::rates(
         &["RX", "TX"],
-        [[119, 199, 254], [255, 190, 110]],
+        LINK_COLORS,
         input.window.network_series(id),
     ))
+}
+
+pub(super) fn packet_plots(input: &Input) -> [Option<Plot>; 2] {
+    let Some(id) = input.sources.link.and_then(|i| input.links.get(i)) else {
+        return [None, None];
+    };
+    packet_bands(input.window.packet_series(id))
+}
+
+fn packet_bands(series: [Option<PacketProblems>; SLOTS]) -> [Option<Plot>; 2] {
+    let band = |read: fn(PacketProblems) -> (u64, u64)| {
+        let plot = Plot::pair(
+            &["RX", "TX"],
+            LINK_COLORS,
+            series.map(|p| p.map(read)),
+            Measure::Count,
+        );
+        (plot.peak > 0).then_some(plot)
+    };
+    [
+        band(|p| (p.receive_errors, p.transmit_errors)),
+        band(|p| (p.receive_drops, p.transmit_drops)),
+    ]
 }
 
 pub(super) fn disk_plot(input: &Input) -> Option<Plot> {
@@ -101,6 +126,24 @@ pub(super) fn picker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packet_bands_hide_quiet_pairs_and_show_exact_counts_with_gaps() {
+        let mut series = [None; SLOTS];
+        series[1] = Some(PacketProblems::default());
+        assert!(packet_bands(series).iter().all(Option::is_none));
+        series[2] = Some(PacketProblems {
+            receive_drops: 4096,
+            transmit_drops: 3,
+            ..Default::default()
+        });
+        let [errors, drops] = packet_bands(series);
+        assert!(errors.is_none());
+        let plot = drops.unwrap();
+        assert_eq!(plot.readings(0, " · "), "RX – · TX –");
+        assert_eq!(plot.readings(1, " · "), "RX 0 · TX 0");
+        assert_eq!(plot.readings(2, " · "), "RX 4096 · TX 3");
+    }
 
     #[test]
     fn picks_directional_peaks_by_identity_and_uses_newer_samples_to_break_ties() {

@@ -138,12 +138,16 @@ impl TerminalApp {
     }
 
     pub(super) fn word_selection_smoke(&mut self, state: &Path, context: &ComponentContext<Self>) {
-        let request = state.join("double-click");
-        if request.is_file() {
+        for gesture in ["double-click", "ctrl-click", "middle-click"] {
+            let middle = gesture == "middle-click";
+            let request = state.join(gesture);
+            if !request.is_file() {
+                continue;
+            }
             let needle = std::fs::read_to_string(&request).unwrap();
             let id = self.tabs.active_id().unwrap();
             let Page::Terminal(tab) = &self.tabs.get(id).unwrap().page else {
-                panic!("double-click requested outside fixture pane");
+                panic!("{gesture} requested outside fixture pane");
             };
             let frame = tab.session.frames.load();
             let (row, col) = frame
@@ -159,11 +163,27 @@ impl TerminalApp {
             let event = |pressed| PointerEventInfo {
                 x: (PADDING + (col as f32 + 0.5) * metrics.cell_width) as f64,
                 y: (PADDING + (row as f32 + 0.5) * metrics.cell_height) as f64,
-                is_left_button_pressed: pressed,
+                is_left_button_pressed: pressed && !middle,
+                is_middle_button_pressed: pressed && middle,
                 ..Default::default()
             };
             // Use the same pane-local callback as native pointer input. No
             // system cursor movement or input to another window is involved.
+            if gesture != "double-click" {
+                let modifiers = if middle {
+                    KeyModifiers::NONE
+                } else {
+                    KeyModifiers::CTRL
+                };
+                for (held, kind) in [
+                    (true, MouseEventKind::Press),
+                    (false, MouseEventKind::Release),
+                ] {
+                    self.pointer_with_modifiers(id, event(held), kind, modifiers, context);
+                }
+                std::fs::remove_file(request).unwrap();
+                continue;
+            }
             for _ in 0..2 {
                 self.update(
                     Message::Pointer(id, event(true), MouseEventKind::Press),
@@ -261,7 +281,7 @@ impl TerminalApp {
                         tab.session
                             .input
                             .send(Command::Paste(format!(
-                                "\x1b[2J\x1b[H{marker} Aאב12ג{links}\r\n{before_seam}seamless界\r\nhard-break"
+                                "\x1b[2J\x1b[H{marker} Aאב12ג{links}\r\n{before_seam}seamless界\r\nhard-break\r\nbefore\x1b[8msecret\x1b[28mafter"
                             )))
                             .unwrap();
                     }

@@ -31,6 +31,24 @@ impl Panel {
         self.requested = (1..=CONTAINER_USAGE_LIMIT).contains(&self.subjects.len());
     }
 
+    pub(super) fn prepare_for_sibling(&mut self, pending: Option<&Request>) -> bool {
+        if self.snapshot.is_none() || self.requested {
+            return false;
+        }
+        match pending {
+            None => {}
+            Some(Request::ContainerUsageSnapshot(ids))
+                if ids.iter().eq(self.subjects.iter().map(|(id, _)| id)) =>
+            {
+                // The old channel is being canceled. Allow a full interval
+                // before another live read, without starting a paused poll.
+                self.poll.finished(Instant::now());
+            }
+            _ => return false,
+        }
+        true
+    }
+
     pub fn monitor(&mut self, enabled: bool) {
         let enabled = enabled && (1..=CONTAINER_USAGE_LIMIT).contains(&self.subjects.len());
         self.poll.set_enabled(enabled, Instant::now());
@@ -255,5 +273,72 @@ impl Browser {
     ) -> Option<View> {
         self.docker_recording_sort()?;
         Some(state.docker_button(&self.visit, ctx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn comparison(id: &ContainerId) -> Panel {
+        let mut panel = Panel::new(vec![(id.clone(), "web".into())]);
+        let request = panel.next_request().unwrap();
+        assert!(!panel.prepare_for_sibling(Some(&request)));
+        panel.finish(Ok(Data::ContainerUsageSnapshot(ContainerUsageSnapshot {
+            sampled_at: Local::now().to_utc(),
+            readings: Default::default(),
+        })));
+        panel
+    }
+
+    #[test]
+    fn only_the_current_subjects_can_retire_a_live_read() {
+        let id = ContainerId::parse("a".repeat(64)).unwrap();
+        let other = ContainerId::parse("b".repeat(64)).unwrap();
+        let mut panel = comparison(&id);
+        panel.monitor(true);
+        let pending = panel.next_request().unwrap();
+        assert!(!panel.prepare_for_sibling(Some(&Request::ContainerUsageSnapshot(vec![other]))));
+        assert!(!panel.prepare_for_sibling(Some(&Request::ContainerUsage(id))));
+        assert!(panel.prepare_for_sibling(Some(&pending)));
+        assert!(panel.poll.enabled());
+        assert!(panel.next_request().is_none());
+        panel.monitor(false);
+        assert!(panel.prepare_for_sibling(None));
+        assert!(!panel.poll.enabled());
+    }
+
+    #[test]
+    fn sibling_recordings_keep_the_compose_filter_with_a_fresh_visit() {
+        let id = ContainerId::parse("a".repeat(64)).unwrap();
+        let mut browser = Browser::new(Kind::Docker);
+        browser.compose_projects.get_or_insert_default().select(
+            "edge-prod".into(),
+            "prod".into(),
+            1,
+        );
+        browser.query = "web".into();
+        browser.page = 2;
+        let mut panel = comparison(&id);
+        panel.set_sort(1);
+        browser.docker_usage_ranking = Some(panel);
+        let old = browser.visit.clone();
+        let expected = browser.docker_recording_scope(&old).unwrap();
+        let mut sibling = Browser::new(Kind::Docker);
+        sibling.restore_shared_view(browser.take_shared_view().unwrap());
+        assert!(sibling.docker_recording_scope(&old).is_none());
+        assert_eq!(
+            sibling.docker_recording_scope(&sibling.visit).unwrap(),
+            expected
+        );
+        assert_eq!(sibling.compose_project(), Some("edge-prod"));
+        assert_eq!(sibling.query, "web");
+        assert_eq!(sibling.page, 2);
+        assert!(sibling.next_request().is_none());
+        sibling.docker_usage_ranking = None;
+        assert!(matches!(
+            sibling.next_request(),
+            Some(Request::Inventory(Kind::Docker))
+        ));
     }
 }

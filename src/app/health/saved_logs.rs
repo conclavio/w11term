@@ -106,6 +106,23 @@ fn choose_connection(
     })
 }
 
+// Use actual observation times from the recording in scheduled order.
+// Include both boundary seconds. Clock jumps and imported timestamps must
+// never broaden the probe beyond the normal five-minute sample window.
+pub(super) fn range_between(
+    first: DateTime<FixedOffset>,
+    last: DateTime<FixedOffset>,
+) -> Option<LogRange> {
+    if last < first || last.timestamp() - first.timestamp() >= 300 {
+        return None;
+    }
+    LogRange::new(
+        DateTime::from_timestamp(first.timestamp(), 0)?,
+        DateTime::from_timestamp(last.timestamp().checked_add(1)?, 0)?,
+    )
+    .ok()
+}
+
 pub(super) fn range_around(time: DateTime<FixedOffset>) -> Option<LogRange> {
     LogRange::around_sample(time)
 }
@@ -120,11 +137,19 @@ pub(super) struct Peak {
 pub struct PeakRequest {
     visit: Arc<()>,
     peak: Peak,
-    scope: HostJournal,
+    scope: JournalSourceKind,
+    menu: JournalMenu,
 }
 
-pub(super) fn peak_button(
-    title: &'static str,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum JournalMenu {
+    Summary(&'static str),
+    StorageInterval(usize),
+    MemorySample(usize),
+}
+
+pub(super) fn journal_button(
+    menu: JournalMenu,
     visit: &Arc<()>,
     peaks: Vec<Peak>,
     enabled: bool,
@@ -132,7 +157,7 @@ pub(super) fn peak_button(
 ) -> Option<View> {
     (!peaks.is_empty()).then(|| {
         View::component::<PeakMenu>(PeakInput {
-            title,
+            menu,
             visit: visit.clone(),
             peaks,
             enabled,
@@ -143,7 +168,7 @@ pub(super) fn peak_button(
 
 #[derive(Clone)]
 struct PeakInput {
-    title: &'static str,
+    menu: JournalMenu,
     visit: Arc<()>,
     peaks: Vec<Peak>,
     enabled: bool,
@@ -152,7 +177,7 @@ struct PeakInput {
 
 impl PartialEq for PeakInput {
     fn eq(&self, other: &Self) -> bool {
-        self.title == other.title
+        self.menu == other.menu
             && Arc::ptr_eq(&self.visit, &other.visit)
             && self.peaks == other.peaks
             && self.enabled == other.enabled
@@ -174,7 +199,7 @@ impl Component for PeakMenu {
             .peaks
             .iter()
             .flat_map(|&peak| {
-                HostJournal::OPTIONS
+                JournalSourceKind::OPTIONS
                     .map(|scope| (format!("{} · {}", peak.label, scope.label()), peak, scope))
             })
             .collect();
@@ -183,6 +208,7 @@ impl Component for PeakMenu {
             .map(|(label, _, _)| MenuItem::item(label.clone(), label.clone()));
         let items: Vec<_> = items.collect();
         let visit = input.visit.clone();
+        let menu = input.menu;
         let select = input.sender.callback(move |label: String| {
             let Some((_, peak, scope)) = choices.iter().find(|(choice, _, _)| *choice == label)
             else {
@@ -192,14 +218,34 @@ impl Component for PeakMenu {
                 visit: visit.clone(),
                 peak: *peak,
                 scope: *scope,
+                menu,
             }))
         });
-        Button::new()
-            .automation_name(input.title)
-            .horizontal_alignment(HorizontalAlignment::Left)
-            .style(ButtonStyle::Subtle)
+        let name = match menu {
+            JournalMenu::Summary(title) => {
+                return Button::new()
+                    .automation_name(title)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .style(ButtonStyle::Subtle)
+                    .is_enabled(input.enabled)
+                    .content(title)
+                    .menu(Menu::new(items, select));
+            }
+            JournalMenu::StorageInterval(slot) => format!(
+                "Journal around storage interval · {}",
+                process_storage_history::bucket_age(slot)
+            ),
+            JournalMenu::MemorySample(_) => "Journal around selected memory sample".to_owned(),
+        };
+        title_tools::button(&name)
+            .width(32.0)
+            .height(32.0)
             .is_enabled(input.enabled)
-            .content(input.title)
+            .content(
+                FontIcon::new()
+                    .glyph("\u{e8a5}")
+                    .tooltip_with(title_tools::below(name)),
+            )
             .menu(Menu::new(items, select))
     }
 }
@@ -212,12 +258,24 @@ impl TerminalApp {
         let (Some(state), Some(session)) = (&self.health.saved, self.triage_session()) else {
             return;
         };
-        let (peaks, back) = match state {
-            saved::ViewState::ProcessMemory(state) => {
+        let (peaks, back) = match (state, request.menu) {
+            (saved::ViewState::ProcessMemory(state), JournalMenu::Summary(_)) => {
                 (state.journal_peaks(session), "Back to memory history")
             }
-            saved::ViewState::ProcessStorageHistory(state) => {
-                (state.journal_peaks(session), "Back to storage history")
+            (saved::ViewState::ProcessMemory(state), JournalMenu::MemorySample(index)) => (
+                state.sample_journal(session, index),
+                "Back to memory history",
+            ),
+            (saved::ViewState::ProcessStorageHistory(state), menu) => {
+                let slot = match menu {
+                    JournalMenu::StorageInterval(slot) => Some(slot),
+                    JournalMenu::Summary(_) => None,
+                    JournalMenu::MemorySample(_) => return,
+                };
+                (
+                    state.journal_targets(session, slot),
+                    "Back to storage history",
+                )
             }
             _ => return,
         };
@@ -234,10 +292,16 @@ impl TerminalApp {
             &diagnostics::safe_text(host),
             port,
         );
+        // Discover services from the recorded interval. A current PID lookup
+        // could identify an unrelated process on a host that reused the PID.
+        let destination = match request.scope {
+            JournalSourceKind::Host(scope) => LogDestination::Host(scope),
+            JournalSourceKind::Service => LogDestination::Service,
+        };
         self.open_saved_health_logs(
             request.peak.source,
             endpoint,
-            LogDestination::Host(request.scope).browser(request.peak.range, back, None),
+            destination.interval_browser(request.peak.range, back, None),
         );
     }
 
@@ -270,6 +334,14 @@ impl TerminalApp {
         if self.health.connection != Some(source) {
             self.health.select(Some(source), Some(endpoint));
         }
+        // A service's main process is owned by the inventory browser that
+        // the journal temporarily replaces. Keep it for the return to I/O.
+        if let Some(saved::ViewState::ProcessStorageHistory(
+            process_storage_history::State::Watch { service, .. },
+        )) = &mut self.health.saved
+        {
+            *service = self.health.inventory.take().map(Box::new);
+        }
         self.health.log_inspection = self.health.saved.take();
         self.health.pinned_saved_log = None;
         self.open_health_inventory(browser);
@@ -289,7 +361,12 @@ impl TerminalApp {
             }
             saved::ViewState::HistoryComparison(state) => state.renew_log_visit(),
             saved::ViewState::ProcessMemory(state) => state.renew_log_visit(),
-            saved::ViewState::ProcessStorageHistory(state) => state.renew_log_visit(),
+            saved::ViewState::ProcessStorageHistory(state) => {
+                if let process_storage_history::State::Watch { service, .. } = state {
+                    self.health.inventory = service.take().map(|browser| *browser);
+                }
+                state.renew_log_visit();
+            }
             saved::ViewState::DockerUsage(state) => {
                 self.health.inventory = state.return_from_sample_tool();
             }

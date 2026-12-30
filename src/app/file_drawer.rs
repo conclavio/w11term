@@ -11,6 +11,7 @@ use tokio::sync::{oneshot, watch};
 use w11term::control::SftpCancelState;
 use w11term::events::{SavedDownload, SftpTransferDetails};
 use w11term::folder_grants::Authority;
+use w11term::hints::SourcePosition;
 use w11term::profiles::{BookmarkPeer, SftpStartFolder};
 pub use w11term::sftp::TransferId;
 use w11term::sftp::{
@@ -20,6 +21,9 @@ use w11term::sftp::{
     normalize_sha256, validate_download_name,
 };
 
+pub(super) mod analysis;
+use analysis::ReviewChoice;
+mod ancestors;
 mod bookmarks;
 pub(super) mod comparison_archive;
 mod comparison_export;
@@ -157,18 +161,43 @@ impl DocumentView {
         self == Self::File && image_preview_name(path)
     }
 
-    fn parse_line(self, path: &str, text: &str) -> Result<Option<NonZeroUsize>> {
+    fn parse_position(self, path: &str, text: &str) -> Result<Option<SourcePosition>> {
         if self.is_image(path) || matches!(self, Self::Compare(_)) {
             return Ok(None);
         }
-        document_line_number(text)
+        if self == Self::File {
+            return document_position(text);
+        }
+        Ok(document_line_number(text)?.map(Into::into))
     }
 
-    pub(super) fn preview(self, path: &str, line: Option<NonZeroUsize>) -> PreviewKind {
+    fn editable_position(self, mut position: SourcePosition) -> SourcePosition {
+        if self != Self::File {
+            position.column = None;
+        }
+        position
+    }
+
+    pub(super) fn preview(self, path: &str, position: Option<SourcePosition>) -> PreviewKind {
         match self {
             Self::File if self.is_image(path) => PreviewKind::Image,
-            Self::File | Self::Compare(_) => PreviewKind::Text(line),
-            Self::Log => PreviewKind::Log(LogStart::Page(line)),
+            Self::File | Self::Compare(_) => PreviewKind::Text(position),
+            Self::Log => PreviewKind::Log(LogStart::Page(position.map(|p| p.line))),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum PathFormat {
+    Plain,
+    Shell,
+}
+
+impl PathFormat {
+    fn copy(self, path: &str) -> Result<()> {
+        match self {
+            Self::Plain => w11term::clipboard::write(path),
+            Self::Shell => w11term::clipboard::write(&w11term::ssh::posix_shell_path(path)?),
         }
     }
 }
@@ -194,7 +223,7 @@ pub enum FileAction {
     RevealPreview(u64, u64, String, String, PreviewKind),
     Close(u64),
     CancelTransfer(TransferId),
-    Browse(u64, u64, String),
+    Browse(u64, u64, u64, FolderNavigation),
     History(u64, u64, u64, HistoryDirection),
     GoToFolder(u64, u64, u64),
     ShowFolderReport(u64, u64, u64, folder_report::Kind),
@@ -221,7 +250,8 @@ pub enum FileAction {
     SelectDownloads(u64, u64, u64, bool),
     MarkDownload(u64, u64, ListedEntry, bool),
     BulkListingMarks(u64, u64, u64, u64, SelectionChange),
-    CopyPath(u64, u64, u64, Option<ListedEntry>),
+    CopyPath(u64, u64, u64, Option<ListedEntry>, PathFormat),
+    CopyMarkedArguments(u64, u64, u64, u64),
     Preview(u64, u64, FileTarget, PreviewKind),
     RefreshTail(u64, u64, u64),
     SetTailFollow(u64, u64, u64, bool),
@@ -237,7 +267,14 @@ pub enum FileAction {
     ShowFullPreview(u64, u64, u64, bool),
     MovePreviewMatch(u64, u64, u64, bool),
     FindInPreview(u64, u64, u64, String),
-    CopySourceLocation(u64, u64, u64, usize),
+    CopySourceLocation(u64, u64, u64, SourcePosition),
+    PinSourceLocation(
+        u64,
+        u64,
+        u64,
+        SourcePosition,
+        Option<w11term::profiles::SftpFilePin>,
+    ),
     CopyChecksum(u64, u64, u64),
     VerifyChecksum(u64, u64, u64),
     ComparisonReady(
@@ -253,6 +290,7 @@ pub enum FileAction {
     PreviewComparisonExport(u64, u64, u64, preview::ExportAction),
     TextReference(u64, u64, preview::ReferenceAction),
     UseDotfilePreview(u64, u64, u64),
+    ReviewPreview(u64, u64, u64, Arc<()>, ReviewChoice),
     Permissions(u64, u64, u64, preview::PermissionsAction),
     StartTextEditor(u64, u64, u64),
     RecentCopies(u64, u64, recent_copies::Action),
@@ -311,12 +349,18 @@ pub enum FilenameFilterEdit {
     ToggleHelp,
 }
 
+enum CommandVisit {
+    History(Arc<()>),
+    Running(Arc<pane_picker::RunningVisit>),
+}
+
 #[derive(Default)]
 pub(super) struct FileDrawer {
     pub(super) open: bool,
     generation: u64,
     directory: Option<String>,
     history: FolderHistory,
+    command_visit: Option<CommandVisit>,
     bookmarks: Option<bookmarks::List>,
     search: Option<find::Panel>,
     search_focus: Option<u64>,
@@ -338,12 +382,14 @@ pub(super) struct FileDrawer {
     page: usize,
     selected: Option<String>,
     marked_downloads: Option<BTreeSet<String>>,
+    marks_revision: u64,
     move_listing_refresh: Option<folder_batch::ListingRefresh>,
     reveal: Option<RevealTarget>,
     dialog: Option<EntryDialog>,
     preview: Option<preview::EntryPreview>,
     text_reference: Option<preview::TextReference>,
     folder_report: Option<folder_report::Panel>,
+    analysis_return: Option<analysis::Snapshot>,
     folder_reference: Option<Arc<FolderInventory>>,
     editor: Option<editor::Editor>,
     recent_copies: Option<recent_copies::Panel>,
@@ -535,6 +581,7 @@ enum DocumentRequest {
 #[derive(Clone, Copy)]
 pub enum PickerOpen {
     Preview(LogStart),
+    Resume(SourcePosition),
     Reveal,
 }
 
@@ -542,6 +589,7 @@ impl PickerOpen {
     fn request(self, kind: impl FnOnce(LogStart) -> PreviewKind) -> Option<DocumentRequest> {
         match self {
             Self::Preview(start) => Some(DocumentRequest::Preview(kind(start))),
+            Self::Resume(last) => Some(DocumentRequest::Preview(PreviewKind::Text(Some(last)))),
             Self::Reveal => None,
         }
     }
@@ -553,7 +601,15 @@ fn next_comparison_id() -> u64 {
     NEXT_REFERENCE.fetch_add(1, Ordering::Relaxed)
 }
 
+#[derive(Clone, Copy)]
+pub enum FolderNavigation {
+    Refresh,
+    Up,
+    Ancestor(usize),
+}
+
 enum RevealTarget {
+    Navigation(FolderNavigation),
     Existing(String),
     Preview(String, DocumentRequest),
     CompareFolder {
@@ -566,7 +622,7 @@ impl RevealTarget {
     fn name(&self) -> Option<&str> {
         Some(match self {
             Self::Existing(name) | Self::Preview(name, _) => name,
-            Self::CompareFolder { .. } => return None,
+            Self::CompareFolder { .. } | Self::Navigation(_) => return None,
             Self::Changed(change) => change.name(),
         })
     }
@@ -660,7 +716,7 @@ impl EditAction {
 impl EntryDialog {
     // Colons are valid in a remote name. Only split a location on explicit
     // request, and never reinterpret a separately entered line number.
-    fn suggested_location(&self) -> Option<(&str, NonZeroUsize)> {
+    fn suggested_location(&self) -> Option<(&str, SourcePosition)> {
         let EditAction::OpenFile {
             view, base, line, ..
         } = &self.action
@@ -671,23 +727,34 @@ impl EntryDialog {
         {
             return None;
         }
-        let (path, number) = match w11term::hints::selected_file_location(&self.name) {
-            Some((path, Some(number))) => (path, number),
+        let (path, position) = match w11term::hints::selected_file_position(&self.name) {
+            Some((path, Some(position))) => (path, position),
             // Explicit SFTP paths also include bare filenames and literal
             // characters that the terminal's automatic hints deliberately skip.
             _ => {
                 let (path, digits) = self.name.rsplit_once(':')?;
-                if !digits.bytes().all(|b| b.is_ascii_digit()) {
-                    return None;
+                let last = decimal_position(digits)?;
+                if let Some((base, preceding)) = path.rsplit_once(':')
+                    && !preceding.is_empty()
+                    && preceding.bytes().all(|b| b.is_ascii_digit())
+                {
+                    (
+                        base,
+                        SourcePosition {
+                            line: decimal_position(preceding)?,
+                            column: Some(last),
+                        },
+                    )
+                } else {
+                    (path, last.into())
                 }
-                (path, digits.parse().ok()?)
             }
         };
         if path.starts_with('~') || view.is_image(path) {
             return None;
         }
         document_path(path, base.as_deref()).ok()?;
-        Some((path, number))
+        Some((path, view.editable_position(position)))
     }
 
     fn use_source_location(&mut self, original: &str) {
@@ -752,7 +819,7 @@ impl EntryDialog {
                 view, base, line, ..
             } => {
                 let path = document_path(&self.name, base.as_deref())?;
-                view.parse_line(&path, line)?;
+                view.parse_position(&path, line)?;
                 Ok(path)
             }
             EditAction::CompareFolder { base, .. } => {
@@ -1285,14 +1352,31 @@ fn entry_path(parent: &str, name: &str) -> Result<String> {
     remote_child(parent, name)
 }
 
+fn decimal_position(number: &str) -> Option<NonZeroUsize> {
+    if !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    number.parse().ok()
+}
+
+fn document_position(text: &str) -> Result<Option<SourcePosition>> {
+    let Some((line, column)) = text.trim().split_once(':') else {
+        return Ok(document_line_number(text)?.map(Into::into));
+    };
+    const INVALID: &str = "Enter a positive line and column, such as 42:8";
+    Ok(Some(SourcePosition {
+        line: decimal_position(line).context(INVALID)?,
+        column: Some(decimal_position(column).context(INVALID)?),
+    }))
+}
+
 fn document_line_number(text: &str) -> Result<Option<NonZeroUsize>> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
     }
     const INVALID: &str = "Enter a positive line number or leave it blank";
-    ensure!(text.bytes().all(|b| b.is_ascii_digit()), INVALID);
-    text.parse().map(Some).context(INVALID)
+    decimal_position(text).map(Some).context(INVALID)
 }
 
 fn absolute_document_path(input: &str, base: Option<&str>) -> Result<String> {
@@ -1637,6 +1721,7 @@ impl FileDrawer {
 
     pub(super) fn cancel_entry_dialog(&mut self) {
         self.recent_copies = None;
+        self.analysis_return = None;
         self.cancel_folder_report();
         if let Some(editor) = self.editor.as_mut().filter(|e| e.is_open()) {
             editor.stash();
@@ -1792,6 +1877,93 @@ impl FileDrawer {
         }
     }
 
+    pub(super) fn begin_parent_visit(&mut self) {
+        self.command_visit = None;
+        self.saved_search = None;
+        self.history.begin_visit();
+    }
+
+    pub(super) fn begin_command_visit(&mut self) -> Weak<()> {
+        self.begin_parent_visit();
+        let visit = Arc::new(());
+        let weak = Arc::downgrade(&visit);
+        self.command_visit = Some(CommandVisit::History(visit));
+        weak
+    }
+
+    pub(super) fn command_visit(&self) -> Option<&Arc<()>> {
+        match &self.command_visit {
+            Some(CommandVisit::History(visit)) => Some(visit),
+            _ => None,
+        }
+    }
+
+    pub(super) fn begin_running_visit(&mut self, visit: Arc<pane_picker::RunningVisit>) {
+        self.begin_parent_visit();
+        self.command_visit = Some(CommandVisit::Running(visit));
+    }
+
+    pub(super) fn running_visit(&self) -> Option<&Arc<pane_picker::RunningVisit>> {
+        match &self.command_visit {
+            Some(CommandVisit::Running(visit)) => Some(visit),
+            _ => None,
+        }
+    }
+
+    fn save_search_for_reveal(&mut self) {
+        if let Some(search) = self.search.take() {
+            self.saved_search = Some(search);
+            self.history.begin_search_reveal();
+        }
+    }
+
+    pub(super) fn forward_message(&self, pane: u64, generation: u64) -> Option<Message> {
+        if self.entry_dialog_open()
+            || self.filter_editing()
+            || self.picking.is_some()
+            || self.search.is_some()
+        {
+            return None;
+        }
+        let revision = self.listing_revision;
+        let direction = HistoryDirection::Forward;
+        self.history_target(generation, revision, direction)?;
+        Some(Message::Files(FileAction::History(
+            pane, generation, revision, direction,
+        )))
+    }
+
+    pub(super) fn back_message(&self, pane: u64, has_parent: bool) -> Option<Message> {
+        if self.entry_dialog_open() || self.filter_editing() || self.picking.is_some() {
+            return None;
+        }
+        let generation = self.generation;
+        let revision = self.listing_revision;
+        let direction = HistoryDirection::Back;
+        Some(Message::Files(if self.bookmarks.is_some() {
+            FileAction::Bookmarks(pane, generation, bookmarks::Action::Back)
+        } else if let Some(search) = &self.search {
+            FileAction::Search(pane, generation, find::Action::Back(search.serial))
+        } else if let Some(saved) = &self.saved_search
+            && self.history.at_search_reveal()
+        {
+            if self.busy() || generation == 0 {
+                return None;
+            }
+            FileAction::Search(pane, generation, find::Action::Restore(saved.serial))
+        } else if (!has_parent || self.history.has_previous_in_visit())
+            && self
+                .history_target(generation, revision, direction)
+                .is_some()
+        {
+            FileAction::History(pane, generation, revision, direction)
+        } else if self.busy() {
+            return None;
+        } else {
+            FileAction::Close(pane)
+        }))
+    }
+
     fn history_target(
         &self,
         generation: u64,
@@ -1841,6 +2013,7 @@ impl FileDrawer {
             None
         };
         self.cancel_preview();
+        let position = self.listing_position(&path, direction);
         self.history.listed(&path, direction);
         self.opening_target = None;
         self.end_filter_edit();
@@ -1849,16 +2022,23 @@ impl FileDrawer {
             self.filter_fuzzy = false;
         }
         self.entries = entries;
-        self.update_matches();
         self.listing_revision = self.listing_revision.wrapping_add(1);
         self.directory = Some(path);
         self.selected = None;
         self.marked_downloads = marks;
-        if let Some(refresh) = move_refresh {
-            self.set_page(self.page);
-            self.status = refresh.note;
+        if let Some(position) = position
+            && self.reveal.is_none()
+            && move_refresh.is_none()
+        {
+            position.restore(self);
         } else {
-            self.page = 0;
+            self.update_matches();
+            if let Some(refresh) = move_refresh {
+                self.set_page(self.page);
+                self.status = refresh.note;
+            } else {
+                self.page = 0;
+            }
         }
         if self.status == "Reading directory…" {
             self.status.clear();
@@ -2351,7 +2531,7 @@ impl FileDrawer {
                                 .automation_name("Open at line")
                                 .placeholder_text(match view {
                                     DocumentView::Log => "Newest page",
-                                    DocumentView::File | DocumentView::Compare(_) => "Full file",
+                                    DocumentView::File | DocumentView::Compare(_) => "42 or 42:8",
                                 })
                                 .text(line)
                                 .on_text_changed(context.callback(move |text| {
@@ -2562,6 +2742,7 @@ impl FileDrawer {
 
     fn close(&mut self) {
         self.open = false;
+        self.command_visit = None;
         self.options_expanded = false;
         self.marked_downloads = None;
         self.close_search();
@@ -2593,7 +2774,7 @@ impl FileDrawer {
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.awaiting_native_result() || self.pending.is_some()
+        self.awaiting_native_result() || self.pending.is_some() || self.analysis_return.is_some()
     }
 
     pub(super) fn can_reveal_path(&self) -> bool {
@@ -3988,7 +4169,8 @@ impl TerminalApp {
         Ok(())
     }
 
-    pub(super) fn cancel_inactive_entry_dialog(&mut self) {
+    pub(super) fn sync_file_dialogs(&mut self) {
+        self.resume_file_snapshot();
         let inactive = self
             .tabs
             .entries()
@@ -4012,6 +4194,23 @@ impl TerminalApp {
         {
             tab.files.cancel_entry_dialog();
             tab.files.end_filter_edit();
+        }
+    }
+
+    fn resume_file_snapshot(&mut self) {
+        let Some(id) = self.tabs.active_id() else {
+            return;
+        };
+        let available = self.can_open_window_dialog();
+        if let Some(AppTab {
+            page: Page::Terminal(tab),
+            ..
+        }) = self.tabs.get_mut(id)
+        {
+            tab.files.resume_analysis_snapshot(
+                tab.session.frames.load().connection_generation,
+                available,
+            );
         }
     }
 
@@ -4080,7 +4279,12 @@ impl TerminalApp {
             ])
     }
 
-    fn selected_document_location(&self, id: TabId, generation: u64) -> Option<(String, String)> {
+    fn selected_document_location(
+        &self,
+        id: TabId,
+        generation: u64,
+        view: DocumentView,
+    ) -> Option<(String, String)> {
         let super::Page::Terminal(tab) = &self.tabs.get(id)?.page else {
             return None;
         };
@@ -4093,9 +4297,8 @@ impl TerminalApp {
         }
         let text = self
             .terminal_selection(tab, &frame)?
-            .text_bounded(&frame, true, 4096)
-            .ok()?;
-        let (path, line) = w11term::hints::selected_file_location(&text)?;
+            .visible_logical_line(&frame, 4096)?;
+        let (path, position) = w11term::hints::selected_file_position(&text)?;
         if path.starts_with('~') || path.contains(':') {
             return None;
         }
@@ -4103,7 +4306,9 @@ impl TerminalApp {
         let cwd = shell_directory(frame.reported_directory.as_deref(), &ssh.host);
         Some((
             document_path(path, cwd.as_deref()).ok()?,
-            line.map(|n| n.to_string()).unwrap_or_default(),
+            position
+                .map(|p| view.editable_position(p).to_string())
+                .unwrap_or_default(),
         ))
     }
 
@@ -4156,6 +4361,7 @@ impl TerminalApp {
             | MarkDownload(id, ..)
             | BulkListingMarks(id, ..)
             | CopyPath(id, ..)
+            | CopyMarkedArguments(id, ..)
             | Preview(id, ..)
             | RefreshTail(id, ..)
             | SetTailFollow(id, ..)
@@ -4172,6 +4378,7 @@ impl TerminalApp {
             | MovePreviewMatch(id, ..)
             | FindInPreview(id, ..)
             | CopySourceLocation(id, ..)
+            | PinSourceLocation(id, ..)
             | CopyChecksum(id, ..)
             | VerifyChecksum(id, ..)
             | ComparisonReady(id, ..)
@@ -4181,6 +4388,7 @@ impl TerminalApp {
             | PreviewComparisonExport(id, ..)
             | TextReference(id, ..)
             | UseDotfilePreview(id, ..)
+            | ReviewPreview(id, ..)
             | Permissions(id, ..)
             | StartTextEditor(id, ..)
             | RecentCopies(id, ..)
@@ -4219,11 +4427,27 @@ impl TerminalApp {
             return;
         };
         let visible = self.tabs.active_id() == Some(id);
+        let covered = self
+            .active_drawer()
+            .is_some_and(|drawer| drawer != super::ActiveDrawer::Files);
         let review_busy = matches!(&action, Log(_, _, _, log_document::Action::ReviewEntry(..)))
             && self.openrouter_busy();
+        let review_generation = match &action {
+            ReviewPreview(_, generation, ..)
+            | FolderReport(_, generation, _, folder_report::Action::Analyze(..)) => {
+                Some(*generation)
+            }
+            _ => None,
+        };
+        let text_available = review_generation.is_some() && self.analysis_available();
+        let file_question = review_generation
+            .filter(|_| text_available)
+            .and_then(|generation| self.file_question(Some((pane, generation))));
         let selected_document = match &action {
-            OpenFilePath(_, generation, DocumentView::File | DocumentView::Log) if visible => {
-                self.selected_document_location(id, *generation)
+            OpenFilePath(_, generation, view @ (DocumentView::File | DocumentView::Log))
+                if visible =>
+            {
+                self.selected_document_location(id, *generation, *view)
             }
             _ => None,
         };
@@ -4243,11 +4467,7 @@ impl TerminalApp {
             return;
         };
         if visible
-            && (self.command_reference.open
-                || self.health.open
-                || self.diagnostics_open
-                || self.triage.open
-                || self.packet_capture.open)
+            && covered
             && matches!(
                 action,
                 Toggle
@@ -4256,6 +4476,7 @@ impl TerminalApp {
                     | OpenSftpFolder(..)
                     | OpenFilePath(..)
                     | CompareFolderPath(..)
+                    | Reveal(..)
                     | RevealPreview(..)
                     | OpenSavedSftpCopies(..)
                     | RunSavedSftpSearch(..)
@@ -4264,8 +4485,10 @@ impl TerminalApp {
             self.command_reference.close();
             self.health.close(&mut self.diagnostic_control);
             self.diagnostics_open = false;
-            self.triage.open = false;
-            self.packet_capture.open = false;
+            self.triage.set_open(false);
+            self.packet_capture.set_open(false);
+            self.flame_graph.divider.cancel();
+            self.flame_graph.open = false;
             if matches!(action, Toggle) && tab.files.open {
                 return;
             }
@@ -4354,7 +4577,7 @@ impl TerminalApp {
             }
             return;
         }
-        if matches!(&action, Filter(_, _, r, _) | ClearFilter(_, _, r) | FocusFilter(_, _, r, _) | EditFilter(_, _, r, _) | Page(_, _, r, _) | Sort(_, _, r, _) | SelectDownloads(_, _, r, _) | BulkListingMarks(_, _, r, ..) if *r != files.listing_revision)
+        if matches!(&action, Browse(_, _, r, _) | Filter(_, _, r, _) | ClearFilter(_, _, r) | FocusFilter(_, _, r, _) | EditFilter(_, _, r, _) | Page(_, _, r, _) | Sort(_, _, r, _) | SelectDownloads(_, _, r, _) | BulkListingMarks(_, _, r, ..) if *r != files.listing_revision)
         {
             return;
         }
@@ -4419,6 +4642,7 @@ impl TerminalApp {
         }
         let mut outcome = TransferOutcome::Failed;
         let mut dotfile_excerpt = None;
+        let mut text_review = None;
         let mut log_export = None;
         let mut log_review = None;
         let mut live_check = None;
@@ -4471,11 +4695,21 @@ impl TerminalApp {
                                 pins.get(&path) == Some(&expected),
                                 "The pinned location changed. Reopen the file picker."
                             );
+                            if let PickerOpen::Resume(last) = opening {
+                                ensure!(
+                                    matches!(expected, w11term::profiles::SftpFilePin::Text { .. })
+                                        && files.history.recent_preview(&path)
+                                            == Some(PreviewKind::Text(Some(last))),
+                                    "The recent position changed. Reopen the file picker."
+                                );
+                            }
                             let request = opening.request(|start| match expected {
-                                w11term::profiles::SftpFilePin::Log => PreviewKind::Log(start),
-                                w11term::profiles::SftpFilePin::Image => PreviewKind::Image,
-                                w11term::profiles::SftpFilePin::Text { line } => {
-                                    PreviewKind::Text(line)
+                                w11term::profiles::SftpFilePin::Log {} => PreviewKind::Log(start),
+                                w11term::profiles::SftpFilePin::Image {} => PreviewKind::Image,
+                                w11term::profiles::SftpFilePin::Text { line, column } => {
+                                    PreviewKind::Text(
+                                        line.map(|line| SourcePosition { line, column }),
+                                    )
                                 }
                             });
                             return files.browse_document(pane, session, &path, request, context);
@@ -4723,6 +4957,28 @@ impl TerminalApp {
                         ));
                     }
                 }
+                Log(
+                    _,
+                    generation,
+                    serial,
+                    log_document::Action::MoveToWindow(page, timestamps),
+                ) => {
+                    if generation == files.generation
+                        && may_open_dialog
+                        && !covered
+                        && files.open
+                        && let Some(connection) = session.ssh_connection_at(generation)
+                    {
+                        let (host, user, port, _) = connection.verified_endpoint();
+                        files.move_log_to_window(
+                            serial,
+                            w11term::diagnostic_text::ssh_endpoint(user, host, port),
+                            page,
+                            timestamps,
+                            context,
+                        );
+                    }
+                }
                 Log(_, generation, serial, log_document::Action::CopyEntry)
                     if generation == files.generation && may_open_dialog =>
                 {
@@ -4748,6 +5004,23 @@ impl TerminalApp {
                     }
                 }
                 Log(_, generation, serial, action) if generation == files.generation => {
+                    if matches!(
+                        action,
+                        log_document::Action::Submit(
+                            crate::input::LogNavigation::Back
+                                | crate::input::LogNavigation::Forward
+                        )
+                    ) && (!may_open_dialog
+                        || covered
+                        || self.disconnect_review.is_some()
+                        || self.close_review.is_some()
+                        || self.saved_file_comparison.is_some()
+                        || self.saved_folder_comparison.is_some()
+                        || self.offline_copies.is_some()
+                        || session.ssh_connection_generation() != Some(generation))
+                    {
+                        return Ok(());
+                    }
                     if matches!(action, log_document::Action::Poll) {
                         if visible && may_open_dialog {
                             files.poll_log(pane, session, serial, context);
@@ -4827,6 +5100,23 @@ impl TerminalApp {
                         }
                     }
                 }
+                ReviewPreview(_, generation, serial, revision, choice) => {
+                    if may_open_dialog
+                        && !covered
+                        && generation == files.generation
+                        && session.ssh_connection_at(generation).is_some()
+                    {
+                        text_review = files
+                            .take_text_review(
+                                serial,
+                                &revision,
+                                text_available,
+                                choice,
+                                file_question,
+                            )
+                            .map(|(target, text)| (generation, target, text));
+                    }
+                }
                 UseDotfilePreview(_, generation, serial) => {
                     if may_open_dialog
                         && generation == files.generation
@@ -4842,9 +5132,24 @@ impl TerminalApp {
                 MovePreviewMatch(_, _, serial, forward) => {
                     files.move_preview_match(serial, forward)
                 }
-                CopySourceLocation(_, generation, serial, line) => {
+                CopySourceLocation(_, generation, serial, position) => {
                     if may_open_dialog && generation == files.generation {
-                        files.copy_source_location(serial, line);
+                        files.copy_source_location(serial, position);
+                    }
+                }
+                PinSourceLocation(_, generation, serial, position, expected) => {
+                    if may_open_dialog
+                        && generation == files.generation
+                        && let Some((profile, peer)) = transfer_profile(generation)
+                    {
+                        files.pin_source_location(
+                            serial,
+                            position,
+                            expected,
+                            &self.store,
+                            profile,
+                            &peer,
+                        );
                     }
                 }
                 CopyChecksum(_, _, serial) => {
@@ -4908,6 +5213,27 @@ impl TerminalApp {
                         files.folder_reference_digest_action(
                             pane, session, serial, action, context,
                         )?;
+                    }
+                }
+                FolderReport(
+                    _,
+                    generation,
+                    serial,
+                    folder_report::Action::Analyze(revision, choice),
+                ) => {
+                    if may_open_dialog
+                        && !covered
+                        && session.ssh_connection_at(generation).is_some()
+                    {
+                        text_review = files
+                            .review_folder_report(
+                                serial,
+                                &revision,
+                                choice,
+                                file_question,
+                                text_available,
+                            )
+                            .map(|(target, text)| (generation, target, text));
                     }
                 }
                 FolderReport(_, _, serial, folder_report::Action::Text(action)) => {
@@ -5173,6 +5499,7 @@ impl TerminalApp {
                     };
                     if !files.busy() {
                         files.bookmarks = None;
+                        files.command_visit = None;
                         files.open = true;
                         files.following = false;
                         self.initial_grid.set(None);
@@ -5521,7 +5848,7 @@ impl TerminalApp {
                                             DocumentRequest::Compare(Arc::downgrade(reference))
                                         }
                                         None => DocumentRequest::Preview(
-                                            view.preview(&path, view.parse_line(&path, &line)?),
+                                            view.preview(&path, view.parse_position(&path, &line)?),
                                         ),
                                     };
                                 files.open = true;
@@ -5874,11 +6201,36 @@ impl TerminalApp {
                 }
                 NewFolder(..) | Rename(..) | MoveEntry(..) | CopyEntry(..)
                 | StartFolderBatch(..) | Delete(..) => {}
-                Browse(_, _, path) => {
-                    if files.directory.as_ref() != Some(&path) {
-                        files.following = false;
+                Browse(_, _, _, navigation) => {
+                    if !files.open || files.busy() || !may_open_dialog {
+                        return Ok(());
                     }
+                    let path = match navigation {
+                        FolderNavigation::Refresh => {
+                            files.directory.clone().unwrap_or_else(|| ".".into())
+                        }
+                        FolderNavigation::Ancestor(levels) => {
+                            let Some((folder, _)) = files
+                                .directory
+                                .as_deref()
+                                .and_then(|path| ancestors::target(path, levels))
+                            else {
+                                return Ok(());
+                            };
+                            files.following = false;
+                            folder.to_owned()
+                        }
+                        FolderNavigation::Up => {
+                            let Some(folder) = files.directory.as_deref().filter(|p| *p != "/")
+                            else {
+                                return Ok(());
+                            };
+                            files.following = false;
+                            format!("{}/..", folder.trim_end_matches('/'))
+                        }
+                    };
                     files.browse(pane, session, path, None, context)?;
+                    files.reveal = Some(RevealTarget::Navigation(navigation));
                 }
                 Choose(_, _, entry) => {
                     if files.marked_downloads.is_none() && files.has_entry(&entry) {
@@ -5896,6 +6248,7 @@ impl TerminalApp {
                         files.selected = None;
                         files.end_filter_edit();
                         files.marked_downloads = enabled.then(BTreeSet::new);
+                        files.marks_revision = files.marks_revision.wrapping_add(1);
                     }
                 }
                 MarkDownload(_, _, entry, checked) => {
@@ -5906,12 +6259,32 @@ impl TerminalApp {
                 BulkListingMarks(_, _, _, filter, change) => {
                     files.bulk_listing_marks(filter, change)
                 }
-                CopyPath(_, generation, revision, entry) => {
+                CopyMarkedArguments(_, generation, revision, marks) => {
+                    if generation == files.generation
+                        && may_open_dialog
+                        && let Some(parent) = files.path_to_copy(revision, None)
+                    {
+                        files.status = match files.marked_arguments(&parent, marks).and_then(
+                            |(count, args)| {
+                                w11term::clipboard::write(&args)?;
+                                Ok(count)
+                            },
+                        ) {
+                            Ok(1) => "Copied 1 path for a POSIX shell".into(),
+                            Ok(count) => format!("Copied {count} paths for a POSIX shell"),
+                            Err(error) => format!("Could not copy paths: {error}"),
+                        };
+                    }
+                }
+                CopyPath(_, generation, revision, entry, format) => {
                     if generation == files.generation
                         && may_open_dialog
                         && let Some(path) = files.path_to_copy(revision, entry.as_ref())
                     {
-                        files.status = match w11term::clipboard::write(&path) {
+                        files.status = match format.copy(&path) {
+                            Ok(()) if matches!(format, PathFormat::Shell) => {
+                                "Copied path for a POSIX shell".into()
+                            }
                             Ok(()) if entry.is_some() => "Copied selected path".into(),
                             Ok(()) => "Copied directory path".into(),
                             Err(error) => format!("Could not copy path: {error}"),
@@ -6053,7 +6426,7 @@ impl TerminalApp {
                 self.keyboard.finish_drawer_edit();
             }
             if files_closed {
-                self.resume_compose_after_files(pane, connection_generation);
+                self.resume_health_after_files(pane, connection_generation);
             }
         }
         if let Some((profile, connection, path, text)) = dotfile_excerpt {
@@ -6064,6 +6437,22 @@ impl TerminalApp {
                 text,
                 context,
             );
+        }
+        if let Some((generation, target, text)) = text_review {
+            let visit = self.tabs.get(id).and_then(|tab| match &tab.page {
+                super::Page::Terminal(tab) => tab.files.analysis_visit(id, pane),
+                _ => None,
+            });
+            if self.review_file_text(Some((pane, generation)), target, text, context)
+                && let Some(active) = self.tabs.active_id()
+                && let Some(super::Page::OpenRouter(page)) =
+                    self.tabs.get_mut(active).map(|tab| &mut tab.page)
+            {
+                page.file_return = visit.map(analysis::Return::Live);
+            } else if self.tabs.active_id() == Some(id) {
+                self.resume_file_snapshot();
+                self.connection_ui(id);
+            }
         }
         if let Some((generation, endpoint, capture)) = log_review {
             self.review_sftp_log((pane, generation), endpoint, capture, context);
@@ -6160,7 +6549,7 @@ impl TerminalApp {
                 8
             }
             8 => {
-                self.history_smoke_verify_older();
+                self.history_smoke_verify_older(context);
                 self.update(
                     Message::History(super::command_history::Action::InPane(
                         pane,
@@ -6175,6 +6564,17 @@ impl TerminalApp {
             _ if files.busy() => step,
             1 => {
                 assert_eq!(files.directory.as_deref(), Some("/"), "{status}");
+                assert!(self.active_drawer() == Some(super::ActiveDrawer::Files));
+                for cover in [super::ActiveDrawer::Health, super::ActiveDrawer::FlameGraph] {
+                    self.health.open = cover == super::ActiveDrawer::Health;
+                    self.flame_graph.open = cover == super::ActiveDrawer::FlameGraph;
+                    assert!(self.active_drawer() == Some(cover));
+                    // A programmatic uncheck must not close the underlying drawer.
+                    self.update(Message::SetTitleFiles(pane, false), context);
+                    assert!(self.active_drawer() == Some(cover));
+                    self.update(Message::SetTitleFiles(pane, true), context);
+                    assert!(self.active_drawer() == Some(super::ActiveDrawer::Files));
+                }
                 self.update(super::tab_menu_message("Open files here".into()), context);
                 6
             }
@@ -6304,7 +6704,7 @@ impl TerminalApp {
             10 => {
                 assert!(files.entries.iter().any(|entry| entry.name == "trace.rs"));
                 self.file_action(
-                    FileAction::Browse(pane, files.generation, "/".into()),
+                    FileAction::Reveal(pane, files.generation, "/".into(), None),
                     context,
                 );
                 11
@@ -6454,6 +6854,80 @@ mod tests {
                 kind: ListedKind::Known(EntryKind::File),
             })
             .collect()
+    }
+
+    #[test]
+    fn toolbar_back_stops_at_the_health_visit_without_erasing_files_history() {
+        use HistoryDirection::Back;
+        let mut drawer = FileDrawer {
+            open: true,
+            generation: 3,
+            ..Default::default()
+        };
+        drawer.accept_listing(None, "/prior".into(), vec![]);
+        drawer.begin_parent_visit();
+        drawer.accept_listing(None, "/work".into(), vec![]);
+        drawer.accept_listing(None, "/work".into(), vec![]); // Refresh
+        assert!(matches!(
+            drawer.back_message(2, true),
+            Some(Message::Files(FileAction::Close(2)))
+        ));
+        assert!(matches!(
+            drawer.back_message(2, false),
+            Some(Message::Files(FileAction::History(2, 3, _, Back)))
+        ));
+        assert_eq!(drawer.history.target(Back), Some("/prior"));
+
+        drawer.accept_listing(None, "/work/reports".into(), vec![]);
+        assert!(matches!(
+            drawer.back_message(2, true),
+            Some(Message::Files(FileAction::History(2, 3, _, Back)))
+        ));
+        drawer.accept_listing(Some(Back), "/work".into(), vec![]);
+        assert!(matches!(
+            drawer.back_message(2, true),
+            Some(Message::Files(FileAction::Close(2)))
+        ));
+
+        // A second reveal may resolve to the same folder while forward
+        // history still exists. Neither it nor a failed listing should
+        // make toolbar Back fall through to /prior.
+        drawer.begin_parent_visit();
+        assert!(matches!(
+            drawer.back_message(2, true),
+            Some(Message::Files(FileAction::Close(2)))
+        ));
+        drawer.accept_listing(None, "/work".into(), vec![]);
+        assert!(matches!(
+            drawer.back_message(2, true),
+            Some(Message::Files(FileAction::Close(2)))
+        ));
+        assert_eq!(drawer.history.target(Back), Some("/prior"));
+    }
+
+    #[test]
+    fn mouse_forward_only_follows_an_available_listing_on_the_same_connection() {
+        let mut drawer = FileDrawer {
+            open: true,
+            generation: 3,
+            ..Default::default()
+        };
+        drawer.accept_listing(None, "/work".into(), vec![]);
+        drawer.accept_listing(None, "/srv".into(), vec![]);
+        assert!(drawer.forward_message(5, 3).is_none());
+        drawer.accept_listing(Some(HistoryDirection::Back), "/work".into(), vec![]);
+        assert!(matches!(drawer.forward_message(5, 3),
+            Some(Message::Files(FileAction::History(5, 3, revision, HistoryDirection::Forward)))
+                if revision == drawer.listing_revision));
+        assert!(drawer.forward_message(5, 4).is_none());
+        drawer.filter_input = Some(ElementRef::new());
+        assert!(drawer.forward_message(5, 3).is_none());
+        drawer.end_filter_edit();
+        drawer.parsing = true;
+        assert!(drawer.forward_message(5, 3).is_none());
+        drawer.parsing = false;
+        drawer.open = false;
+        assert!(drawer.forward_message(5, 3).is_none());
     }
 
     #[test]
@@ -6622,6 +7096,9 @@ mod tests {
             drawer.path_to_copy(revision, Some(&listed)),
             Some(format!("/{name}"))
         );
+        let path = drawer.path_to_copy(revision, Some(&listed)).unwrap();
+        let argument = w11term::ssh::posix_shell_path(&path).unwrap();
+        assert_eq!(shlex::split(&argument), Some(vec![path.clone()]));
         drawer.set_filter("other".into());
         assert!(drawer.path_to_copy(revision, Some(&listed)).is_none());
         drawer.accept_listing(None, "/new dir".into(), vec![]);
@@ -6687,6 +7164,176 @@ mod tests {
             PickerOpen::Preview(LogStart::Follow).request(PreviewKind::Log),
             Some(DocumentRequest::Preview(PreviewKind::Log(LogStart::Follow)))
         ));
+    }
+
+    #[test]
+    fn folder_history_restores_independent_views_against_current_entries() {
+        use HistoryDirection::*;
+        let mut files = FileDrawer {
+            open: true,
+            generation: 7,
+            ..Default::default()
+        };
+        files.accept_listing(None, "/logs".into(), listing());
+        files.set_filter_fuzzy(true);
+        files.set_filter("pln".into());
+        files.set_page(1);
+        files.selected = Some("75 plain".into());
+        files.accept_listing(None, "/logs/old".into(), listing());
+        assert!(files.filter.is_empty() && !files.filter_fuzzy && files.selected.is_none());
+        files.set_filter("雪".into());
+        files.set_page(1);
+        files.accept_listing(None, "/logs".into(), listing());
+        files.set_filter("01 plain".into());
+        files.accept_listing(Some(Back), "/logs/old".into(), listing());
+        assert_eq!(files.filter, "雪");
+        assert_eq!(files.page, 1);
+        assert!(!files.filter_fuzzy && files.selected.is_none());
+        let mut shifted = listing();
+        shifted.drain(..22);
+        files.accept_listing(Some(Back), "/logs".into(), shifted);
+        assert_eq!(files.filter, "pln");
+        assert!(files.filter_fuzzy);
+        assert_eq!(files.page, 0);
+        assert_eq!(files.selected.as_deref(), Some("75 plain"));
+        files.accept_listing(Some(Forward), "/logs/old".into(), Vec::new());
+        assert_eq!(files.page, 0);
+        assert_eq!(files.filter, "雪");
+        files.accept_listing(Some(Forward), "/logs".into(), listing());
+        assert_eq!(files.filter, "01 plain");
+        assert!(files.selected.is_none());
+    }
+
+    #[test]
+    fn jumping_to_a_repeated_folder_uses_its_exact_visit_and_keeps_intermediate_stops() {
+        use HistoryDirection::*;
+        let mut files = FileDrawer {
+            open: true,
+            generation: 5,
+            ..Default::default()
+        };
+        files.accept_listing(None, "/srv".into(), listing());
+        files.set_filter_fuzzy(true);
+        files.set_filter("pln".into());
+        files.set_page(1);
+        files.selected = Some("75 plain".into());
+        files.accept_listing(None, "/other".into(), listing());
+        files.accept_listing(None, "/srv".into(), listing());
+        files.set_filter("01 plain".into());
+        files.selected = Some("01 plain".into());
+        let old = files.listing_revision;
+        let destinations = files.history.destinations(false);
+        assert_eq!(destinations[1].0, "Back 2 · /srv · Fuzzy pln · Page 2");
+        let jump = destinations[1].1;
+        assert_eq!(files.history_target(5, old, jump), Some("/srv"));
+        assert_eq!(files.history_target(6, old, jump), None);
+        assert_eq!(files.history_target(5, old, Jump(2)), None);
+        assert_eq!(files.history_target(5, old, Jump(usize::MAX)), None);
+        files.accept_listing(Some(jump), "/srv".into(), listing());
+        assert_eq!(files.selected.as_deref(), Some("75 plain"));
+        assert_eq!(files.page, 1);
+        assert!(files.filter_fuzzy);
+        assert_eq!(files.history_target(5, old, jump), None);
+        assert_eq!(files.history.target(Forward), Some("/other"));
+        let destinations = files.history.destinations(true);
+        assert_eq!(destinations[1].0, "Forward 2 · /srv · Filter 01 plain");
+        files.accept_listing(Some(destinations[1].1), "/srv".into(), listing());
+        assert_eq!(files.selected.as_deref(), Some("01 plain"));
+        assert_eq!(files.filter, "01 plain");
+        assert!(!files.filter_fuzzy);
+        assert_eq!(files.history.target(Back), Some("/other"));
+    }
+
+    #[test]
+    fn history_does_not_select_changed_kinds_or_carry_state_across_redirects() {
+        use HistoryDirection::*;
+        let mut files = FileDrawer {
+            open: true,
+            generation: 7,
+            ..Default::default()
+        };
+        files.accept_listing(None, "/first".into(), listing());
+        files.set_filter("plain".into());
+        files.selected = Some("01 plain".into());
+        files.accept_listing(None, "/second".into(), listing());
+        files.set_filter("雪".into());
+        files.selected = Some("00 [Ångström] 雪".into());
+        let mut changed = listing();
+        changed[1].kind = ListedKind::Known(EntryKind::Directory);
+        files.accept_listing(Some(Back), "/first".into(), changed);
+        assert!(files.selected.is_none());
+        assert_eq!(files.filter, "plain");
+        files.accept_listing(Some(Forward), "/redirect".into(), listing());
+        assert!(files.filter.is_empty() && files.selected.is_none());
+        files.accept_listing(Some(Back), "/first".into(), listing());
+        assert_eq!(files.filter, "plain");
+        assert!(files.selected.is_none());
+        files.observe_connection(8);
+        assert!(files.filter.is_empty() && files.history.target(Forward).is_none());
+    }
+
+    #[test]
+    fn explicit_refresh_follows_a_selection_and_clamps_the_page_after_removal() {
+        let mut files = FileDrawer::default();
+        files.accept_listing(None, "/logs".into(), listing());
+        files.set_filter("pln".into());
+        files.set_filter_fuzzy(true);
+        files.set_page(1);
+        files.selected = Some("71 plain".into());
+
+        files.reveal = Some(RevealTarget::Navigation(FolderNavigation::Refresh));
+        files.accept_listing(
+            None,
+            "/logs".into(),
+            listing().into_iter().skip(30).collect(),
+        );
+        assert_eq!(files.filter, "pln");
+        assert!(files.filter_fuzzy);
+        assert_eq!(files.page, 0);
+        assert_eq!(files.selected.as_deref(), Some("71 plain"));
+        assert!(files.history.target(HistoryDirection::Back).is_none());
+
+        files.reveal = Some(RevealTarget::Navigation(FolderNavigation::Refresh));
+        files.accept_listing(None, "/logs".into(), listing());
+        assert_eq!(files.page, 1);
+        files.reveal = Some(RevealTarget::Navigation(FolderNavigation::Refresh));
+        files.accept_listing(
+            None,
+            "/logs".into(),
+            listing().into_iter().take(8).collect(),
+        );
+        assert_eq!(files.page, 0);
+        assert!(files.selected.is_none());
+
+        files.selected = Some("01 plain".into());
+        files.reveal = Some(RevealTarget::Navigation(FolderNavigation::Refresh));
+        files.accept_listing(None, "/redirect".into(), listing());
+        assert!(files.filter.is_empty() && files.selected.is_none());
+    }
+
+    #[test]
+    fn up_finds_the_actual_child_directory_only_in_its_canonical_parent() {
+        for (from, to, is_directory, expected) in [
+            ("/srv/71 plain", "/srv", true, true),
+            ("/71 plain", "/", true, true),
+            ("/srv/71 plain", "/srv", false, false),
+            ("/srv/71 plain", "/elsewhere", true, false),
+        ] {
+            let mut files = FileDrawer::default();
+            files.accept_listing(None, from.into(), listing());
+            files.set_filter("雪".into());
+            let mut parent = listing();
+            if is_directory {
+                parent[71].kind = ListedKind::Known(EntryKind::Directory);
+            }
+            files.reveal = Some(RevealTarget::Navigation(FolderNavigation::Up));
+            files.accept_listing(None, to.into(), parent);
+            assert!(files.filter.is_empty());
+            assert_eq!(files.selected.as_deref(), expected.then_some("71 plain"));
+            assert_eq!(files.page, if expected { 2 } else { 0 });
+            files.accept_listing(Some(HistoryDirection::Back), from.into(), listing());
+            assert_eq!(files.filter, "雪");
+        }
     }
 
     #[test]
@@ -6916,6 +7563,30 @@ mod tests {
     }
 
     #[test]
+    fn source_position_fields_require_positive_decimal_numbers() {
+        assert_eq!(document_position(" ").unwrap(), None);
+        for (text, expected) in [("42", "42"), (" 0042:03 ", "42:3")] {
+            assert_eq!(
+                document_position(text).unwrap().unwrap().to_string(),
+                expected
+            );
+        }
+        for invalid in [
+            "+1:2",
+            "-4:5",
+            ":3",
+            "3:",
+            "3:0",
+            "0:3",
+            "1: 2",
+            "4:2:1",
+            "1:999999999999999999999",
+        ] {
+            assert!(document_position(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn pasted_source_locations_are_explicit_and_leave_the_review_editable() {
         for view in [DocumentView::File, DocumentView::Log] {
             let mut files = FileDrawer::default();
@@ -6929,22 +7600,39 @@ mod tests {
                 },
             );
             let draft = files.dialog.as_mut().unwrap();
-            for (input, path, line) in [
-                ("/srv/night shift/雪.log:42", "/srv/night shift/雪.log", 42),
-                ("src/lib.rs:12:2", "src/lib.rs", 12),
-                ("README:8", "README", 8),
-                ("./foo=a:6", "./foo=a", 6),
-                ("src/test.cs(23,4)", "src/test.cs", 23),
+            for (input, path, line, column) in [
+                (
+                    "/srv/night shift/雪.log:42",
+                    "/srv/night shift/雪.log",
+                    42,
+                    0,
+                ),
+                ("src/lib.rs:12:2", "src/lib.rs", 12, 2),
+                ("README:8", "README", 8, 0),
+                ("README:8:12", "README", 8, 12),
+                ("./foo=a:6", "./foo=a", 6, 0),
+                ("src/test.cs(23,4)", "src/test.cs", 23, 4),
                 (
                     r#"File "src/task runner.py", line 7, in main"#,
                     "src/task runner.py",
                     7,
+                    0,
                 ),
             ] {
                 draft.name = input.to_owned();
                 assert_eq!(
                     draft.suggested_location(),
-                    Some((path, NonZeroUsize::new(line).unwrap()))
+                    Some((
+                        path,
+                        SourcePosition {
+                            line: NonZeroUsize::new(line).unwrap(),
+                            column: if view == DocumentView::File {
+                                NonZeroUsize::new(column)
+                            } else {
+                                None
+                            },
+                        }
+                    ))
                 );
             }
             for input in [
@@ -6976,19 +7664,19 @@ mod tests {
     #[test]
     fn file_preview_ignores_hidden_line_numbers_only_for_supported_images() {
         let file = DocumentView::File;
-        let line = NonZeroUsize::new(5);
+        let line = NonZeroUsize::new(5).map(SourcePosition::from);
         for name in ["chart.PNG", "/tmp/二.jpg", "a b.Jpeg", "/tmp/test.GIF"] {
             assert_eq!(file.preview(name, line), PreviewKind::Image);
-            assert_eq!(file.parse_line(name, "0").unwrap(), None);
+            assert_eq!(file.parse_position(name, "0").unwrap(), None);
             assert_eq!(
                 DocumentView::Log.preview(name, line),
-                PreviewKind::Log(LogStart::Page(line))
+                PreviewKind::Log(LogStart::Page(NonZeroUsize::new(5)))
             );
-            assert!(DocumentView::Log.parse_line(name, "0").is_err());
+            assert!(DocumentView::Log.parse_position(name, "0").is_err());
         }
         for name in ["chart.PNG.txt", "/tmp.jpg/log", "image.svg", "foo"] {
             assert_eq!(file.preview(name, line), PreviewKind::Text(line));
-            assert!(file.parse_line(name, "0").is_err());
+            assert!(file.parse_position(name, "0").is_err());
         }
     }
 

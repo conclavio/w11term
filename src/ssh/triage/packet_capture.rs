@@ -7,16 +7,17 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::{BufReader, Read, Seek},
     net::{IpAddr, SocketAddr},
-    num::NonZeroU64,
+    num::{NonZeroU32, NonZeroU64},
     ops::Range,
     path::{Path, PathBuf},
     time::Duration,
 };
 
-const SCRIPT: &str = include_str!("packet-capture.sh");
+static SCRIPT: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| super::tool_help::with_probe(include_str!("packet-capture.sh")));
 const RING_WORKER: &str = include_str!("packet-ring.py");
 const CAPTURE_FILE: &str = "capture.pcap";
 const METADATA_BYTES: usize = 4096;
@@ -72,6 +73,14 @@ impl PacketCaptureOptions {
             && name
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._-:@".contains(&b))
+    }
+
+    /// SSH Health binds a literal Linux device, never tcpdump's "any" or list number.
+    pub fn supports_named_interface(name: &str) -> bool {
+        name.len() <= 15
+            && name != "any"
+            && !name.bytes().all(|byte| byte.is_ascii_digit())
+            && Self::supports_interface(name)
     }
 
     pub fn validate(self) -> Result<Self> {
@@ -171,6 +180,8 @@ impl PacketCaptureOptions {
 pub struct CaptureInterface {
     pub name: String,
     pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recommendation: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -183,7 +194,23 @@ fn parse_interfaces(bytes: &[u8]) -> CaptureInterfaces {
     let lines = String::from_utf8_lossy(bytes);
     let mut interfaces = Vec::new();
     let mut seen = HashSet::new();
+    let mut routes = Vec::new();
+    let mut counters = HashMap::new();
+    let mut truncated = false;
     for line in lines.lines() {
+        if let Some(name) = line.strip_prefix("route ") {
+            routes.push(name);
+            continue;
+        }
+        if let Some(stat) = line.strip_prefix("traffic ") {
+            let mut fields = stat.split_ascii_whitespace();
+            if let (Some(name), Some(rx), Some(tx)) = (fields.next(), fields.next(), fields.next())
+                && let (Ok(rx), Ok(tx)) = (rx.parse::<u64>(), tx.parse::<u64>())
+            {
+                counters.insert(name, rx.saturating_add(tx));
+            }
+            continue;
+        }
         let Some((index, entry)) = line.split_once('.') else {
             continue;
         };
@@ -204,19 +231,52 @@ fn parse_interfaces(bytes: &[u8]) -> CaptureInterfaces {
             continue;
         }
         if interfaces.len() == MAX_INTERFACES {
-            return CaptureInterfaces {
-                interfaces,
-                truncated: true,
-            };
+            truncated = true;
+            continue;
         }
         interfaces.push(CaptureInterface {
             name: name.into(),
             detail: crate::events::display_field(detail),
+            recommendation: None,
         });
+    }
+    let usable = |entry: &CaptureInterface| {
+        !matches!(entry.name.as_str(), "any" | "lo")
+            && ![
+                "Loopback",
+                "Pseudo-device",
+                "Disconnected",
+                "Down",
+                "Not up",
+            ]
+            .iter()
+            .any(|flag| entry.detail.contains(flag))
+    };
+    let best = routes
+        .iter()
+        .find_map(|name| {
+            interfaces
+                .iter()
+                .position(|entry| entry.name == *name && usable(entry))
+                .map(|index| (index, "default route"))
+        })
+        .or_else(|| {
+            interfaces
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| usable(entry) && entry.detail.contains("Up"))
+                .filter_map(|(i, entry)| counters.get(entry.name.as_str()).map(|&bytes| (i, bytes)))
+                .filter(|(_, bytes)| *bytes > 0)
+                .max_by_key(|(_, bytes)| *bytes)
+                .map(|(i, _)| (i, "most traffic since startup"))
+        });
+    if let Some((index, reason)) = best {
+        interfaces[..=index].rotate_right(1);
+        interfaces[0].recommendation = Some(reason);
     }
     CaptureInterfaces {
         interfaces,
-        truncated: false,
+        truncated,
     }
 }
 
@@ -224,6 +284,13 @@ fn parse_interfaces(bytes: &[u8]) -> CaptureInterfaces {
 pub struct Rotation {
     pub files: u8,
     pub bytes_per_file: u64,
+}
+
+/// Live SSH Health selection. It is not a portable capture setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Socket(NonZeroU64),
+    Interface(NonZeroU32),
 }
 
 #[derive(Clone, Serialize)]
@@ -239,12 +306,34 @@ pub struct Plan {
     #[serde(skip)]
     scratch_id: String,
     #[serde(skip)]
-    network_namespace: Option<NonZeroU64>,
+    scope: Option<Scope>,
     pub effective_packet_limit: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rotation: Option<Rotation>,
     pub tcpdump_arguments: Vec<String>,
     pub review_id: String,
+}
+
+impl Plan {
+    fn with_review_id(mut self) -> Result<Self> {
+        self.review_id.clear();
+        let mut hash = Sha256::new();
+        hash.update(serde_json::to_vec(&self)?);
+        hash.update(self.scratch_id.as_bytes());
+        match self.scope {
+            Some(Scope::Socket(namespace)) => {
+                hash.update(b"\0netns\0");
+                hash.update(namespace.get().to_be_bytes());
+            }
+            Some(Scope::Interface(index)) => {
+                hash.update(b"\0ifindex\0");
+                hash.update(index.get().to_be_bytes());
+            }
+            None => {}
+        }
+        self.review_id = crate::sftp::digest_hex(hash);
+        Ok(self)
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -293,12 +382,13 @@ impl Target {
                 "packet capture interface listing",
                 format!(
                     "/bin/bash -c {} w11term-packet-capture interfaces",
-                    quote(SCRIPT)
+                    quote(&SCRIPT)
                 ),
                 Duration::from_secs(8),
                 INTERFACE_BYTES,
             )
             .await?;
+        super::tool_help::check_review(&stdout, super::tool_help::Tool::Tcpdump)?;
         Ok(parse_interfaces(&stdout))
     }
 
@@ -307,11 +397,19 @@ impl Target {
     }
 
     pub fn preview_scoped_packet_capture_blocking(
-        mut self,
+        self,
         options: PacketCaptureOptions,
         network_namespace: Option<NonZeroU64>,
     ) -> Result<Plan> {
-        crate::ssh::NETWORK.block_on(self.preview_packet_capture(options, network_namespace))
+        self.preview_bound_packet_capture_blocking(options, network_namespace.map(Scope::Socket))
+    }
+
+    pub fn preview_bound_packet_capture_blocking(
+        mut self,
+        options: PacketCaptureOptions,
+        scope: Option<Scope>,
+    ) -> Result<Plan> {
+        crate::ssh::NETWORK.block_on(self.preview_packet_capture(options, scope))
     }
 
     pub fn save_packet_capture_blocking(self, plan: Plan, path: PathBuf) -> Result<Capture> {
@@ -333,7 +431,7 @@ impl Target {
         crate::ssh::NETWORK.block_on(self.capture_packets(
             pane,
             plan.options,
-            (&plan.review_id, plan.network_namespace),
+            (&plan.review_id, plan.scope),
             &job,
             path,
             stop,
@@ -343,9 +441,14 @@ impl Target {
     pub(crate) async fn preview_packet_capture(
         &mut self,
         options: PacketCaptureOptions,
-        network_namespace: Option<NonZeroU64>,
+        scope: Option<Scope>,
     ) -> Result<Plan> {
         let options = options.validate()?;
+        ensure!(
+            !matches!(scope, Some(Scope::Interface(_)))
+                || PacketCaptureOptions::supports_named_interface(&options.interface),
+            "Select a named interface in SSH Health."
+        );
         let (wire, _) = self
             .run_diagnostic(
                 "packet capture review",
@@ -355,12 +458,13 @@ impl Target {
                     &options.scratch_directory,
                     "",
                     "",
-                    network_namespace,
+                    scope,
                 ),
                 Duration::from_secs(8),
                 METADATA_BYTES,
             )
             .await?;
+        super::tool_help::check_review(&wire, super::tool_help::Tool::Tcpdump)?;
         let line = std::str::from_utf8(&wire)?
             .strip_suffix('\n')
             .context("Incomplete packet capture review")?;
@@ -386,7 +490,7 @@ impl Target {
             "The reviewed scratch directory is not tmpfs"
         );
         let (host, user, port, fingerprint) = self.link.verified_endpoint();
-        let mut plan = Plan {
+        Plan {
             connection_generation: self.generation,
             host: host.into(),
             user: user.into(),
@@ -395,29 +499,21 @@ impl Target {
             scratch_directory: (*directory).into(),
             scratch_filesystem: (*filesystem).into(),
             scratch_id: (*id).into(),
-            network_namespace,
+            scope,
             effective_packet_limit: options.effective_packets(),
             rotation: options.rotation(),
             tcpdump_arguments: options.tcpdump_arguments(),
             options,
             review_id: String::new(),
-        };
-        let mut hash = Sha256::new();
-        hash.update(serde_json::to_vec(&plan)?);
-        hash.update(plan.scratch_id.as_bytes());
-        if let Some(namespace) = plan.network_namespace {
-            hash.update(b"\0netns\0");
-            hash.update(namespace.get().to_be_bytes());
         }
-        plan.review_id = crate::sftp::digest_hex(hash);
-        Ok(plan)
+        .with_review_id()
     }
 
     pub(crate) async fn capture_packets(
         mut self,
         pane: u64,
         options: PacketCaptureOptions,
-        review: (&str, Option<NonZeroU64>),
+        review: (&str, Option<Scope>),
         job: &str,
         path: PathBuf,
         stop: CaptureStop,
@@ -425,11 +521,9 @@ impl Target {
         check_before_launch(&stop)?;
         let job = validate_job(job)?;
         let parent = diagnostic_destination(&path, "packet capture")?.to_owned();
-        let (review_id, network_namespace) = review;
+        let (review_id, scope) = review;
         let review_id = crate::sftp::normalize_sha256(review_id)?;
-        let plan = self
-            .preview_packet_capture(options, network_namespace)
-            .await?;
+        let plan = self.preview_packet_capture(options, scope).await?;
         ensure!(
             plan.review_id == review_id,
             "The packet capture settings or scratch directory changed. Review again."
@@ -702,12 +796,12 @@ fn command(
     scratch: &str,
     id: &str,
     job: &str,
-    network_namespace: Option<NonZeroU64>,
+    scope: Option<Scope>,
 ) -> String {
     use std::fmt::Write;
     let mut command = format!(
         "/bin/bash -c {} w11term-packet-capture {mode} {} {} {} {} {} {} {} {} {} {}",
-        quote(SCRIPT),
+        quote(&SCRIPT),
         quote(&options.interface),
         options.snap_length,
         options.effective_packets().unwrap_or(0),
@@ -719,8 +813,10 @@ fn command(
         quote(id),
         quote(job),
     );
-    if let Some(namespace) = network_namespace {
-        write!(command, " w11term-netns-v1 {namespace}").unwrap();
+    match scope {
+        Some(Scope::Socket(namespace)) => write!(command, " w11term-netns-v1 {namespace}").unwrap(),
+        Some(Scope::Interface(index)) => write!(command, " w11term-ifindex-v1 {index}").unwrap(),
+        None => {}
     }
     if let Some(files) = options.rotate_files {
         write!(command, " w11term-ring-v1 {files} {}", quote(RING_WORKER)).unwrap();
@@ -759,7 +855,7 @@ async fn capture_and_download(
                 &plan.scratch_directory,
                 &plan.scratch_id,
                 job,
-                plan.network_namespace,
+                plan.scope,
             ),
         )
         .await?;
@@ -1099,6 +1195,109 @@ mod tests {
     }
 
     #[test]
+    fn named_health_interfaces_exclude_tcpdump_selectors_without_restricting_manual_capture() {
+        for name in ["any", "0", "42", "0007", "abcdefghijklmnop"] {
+            assert!(PacketCaptureOptions::supports_interface(name));
+            assert!(!PacketCaptureOptions::supports_named_interface(name));
+        }
+        for name in ["lo", "eth0", "12veth", "bond0.100", "abcdefghijklmno"] {
+            assert!(PacketCaptureOptions::supports_named_interface(name));
+        }
+        for name in ["", "../eth0", "-i", "eth0\n"] {
+            assert!(!PacketCaptureOptions::supports_named_interface(name));
+        }
+    }
+
+    fn capture_options() -> PacketCaptureOptions {
+        PacketCaptureOptions {
+            interface: "eth0".into(),
+            filter: String::new(),
+            snap_length: 192,
+            seconds: 5,
+            max_mib: 1,
+            packet_limit: None,
+            rotate_files: None,
+            scratch_directory: "/tmp".into(),
+            require_tmpfs: false,
+        }
+    }
+
+    #[test]
+    fn review_binds_the_interface_index_without_persisting_the_live_selection() {
+        let options = capture_options();
+        let plan = Plan {
+            connection_generation: 1,
+            host: "example.test".into(),
+            user: "user".into(),
+            port: 22,
+            host_key_fingerprint: "fixture".into(),
+            scratch_directory: options.scratch_directory.clone(),
+            scratch_filesystem: "tmpfs".into(),
+            scratch_id: "12:34".into(),
+            scope: None,
+            effective_packet_limit: options.effective_packets(),
+            rotation: options.rotation(),
+            tcpdump_arguments: options.tcpdump_arguments(),
+            options,
+            review_id: String::new(),
+        };
+        let serialized = serde_json::to_vec(&plan).unwrap();
+        let digest = |scope| {
+            let mut bound = plan.clone();
+            bound.scope = scope;
+            assert_eq!(serde_json::to_vec(&bound).unwrap(), serialized);
+            bound.with_review_id().unwrap().review_id
+        };
+        let mut legacy = Sha256::new();
+        legacy.update(&serialized);
+        legacy.update(plan.scratch_id.as_bytes());
+        let manual = digest(None);
+        assert_eq!(manual, crate::sftp::digest_hex(legacy.clone()));
+        let socket = digest(Some(Scope::Socket(NonZeroU64::new(2).unwrap())));
+        legacy.update(b"\0netns\0");
+        legacy.update(2_u64.to_be_bytes());
+        assert_eq!(socket, crate::sftp::digest_hex(legacy));
+        let interface = digest(Some(Scope::Interface(NonZeroU32::new(2).unwrap())));
+        assert_ne!(interface, manual);
+        assert_ne!(interface, socket);
+        assert_ne!(
+            interface,
+            digest(Some(Scope::Interface(NonZeroU32::new(3).unwrap())))
+        );
+    }
+
+    #[test]
+    fn inspect_and_capture_pass_the_same_scope_before_ring_arguments() {
+        for (mode, id, job) in [("inspect", "", ""), ("capture", "12:34", "example")] {
+            let mut options = capture_options();
+            // Keep the same packet limit when switching from a single file to a ring.
+            options.packet_limit = Some(3);
+            let bare = command(&options, mode, "/tmp", id, job, None);
+            for (scope, expected) in [
+                (
+                    Scope::Socket(NonZeroU64::new(42).unwrap()),
+                    " w11term-netns-v1 42",
+                ),
+                (
+                    Scope::Interface(NonZeroU32::new(2).unwrap()),
+                    " w11term-ifindex-v1 2",
+                ),
+            ] {
+                options.rotate_files = None;
+                let single = command(&options, mode, "/tmp", id, job, Some(scope));
+                assert_eq!(single.strip_prefix(bare.as_str()), Some(expected));
+                options.rotate_files = Some(2);
+                let ring = command(&options, mode, "/tmp", id, job, Some(scope));
+                assert!(
+                    ring.strip_prefix(single.as_str())
+                        .unwrap()
+                        .starts_with(" w11term-ring-v1 2 ")
+                );
+            }
+        }
+    }
+
+    #[test]
     fn interface_list_preserves_literal_names_and_skips_unselectable_entries() {
         let list = parse_interfaces(
             concat!(
@@ -1125,6 +1324,30 @@ mod tests {
         );
         assert_eq!(list.interfaces[1].detail, "(Pseudo-device) [Up, Running]");
         assert!(!list.interfaces[4].detail.contains('\x1b'));
+    }
+
+    #[test]
+    fn default_route_wins_over_traffic_but_only_for_a_usable_capture_device() {
+        let devices = "1.any (Pseudo-device) [Up]\n2.lo [Up, Loopback]\n3.veth0 [Up]\n4.eth0 [Up, Running]\n5.old [Down]\n";
+        let stats =
+            "traffic lo 90000 1\ntraffic veth0 5 160\ntraffic eth0 60 80\ntraffic old 999 999\n";
+        let listing =
+            |routes: &str| parse_interfaces(format!("{devices}{routes}{stats}").as_bytes());
+        let routed = listing("route old\nroute eth0\nroute veth0\n");
+        assert_eq!(routed.interfaces[0].name, "eth0");
+        assert_eq!(routed.interfaces[0].recommendation, Some("default route"));
+        let traffic = listing("route any\nroute nonexistent\n");
+        assert_eq!(traffic.interfaces[0].name, "veth0");
+        assert_eq!(
+            traffic.interfaces[0].recommendation,
+            Some("most traffic since startup")
+        );
+        assert!(
+            parse_interfaces(devices.as_bytes())
+                .interfaces
+                .iter()
+                .all(|item| item.recommendation.is_none())
+        );
     }
 
     #[test]

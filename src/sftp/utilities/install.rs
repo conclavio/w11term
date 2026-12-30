@@ -1,4 +1,6 @@
 use super::*;
+use crate::ssh::quote as quote_sh;
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use russh::ChannelMsg;
 use std::collections::BTreeMap;
 
@@ -674,7 +676,7 @@ impl Engine {
                 (!repaired.is_empty(), Vec::new(), repaired)
             } else {
                 ensure!(plan.repairs.is_empty(), "The release to repair disappeared. Review the bundle again.");
-                let copied = self.stage_utility_release(plan, id).await?;
+                let copied = self.stage_utility_release(opener, plan, id).await?;
                 (copied.len() < plan.selected.len(), copied, Vec::new())
             };
             let launchers = if plan.configure_launchers {
@@ -862,7 +864,12 @@ impl Engine {
         .await
     }
 
-    async fn stage_utility_release(&self, plan: &InstallPlan, id: &str) -> Result<Vec<String>> {
+    async fn stage_utility_release(
+        &self,
+        opener: &SessionOpener,
+        plan: &InstallPlan,
+        id: &str,
+    ) -> Result<Vec<String>> {
         let versions = format!("{}/versions", plan.store);
         let staging = format!("{versions}/.w11term-stage-{:032x}", rand::random::<u128>());
         let destination = format!("{versions}/{id}");
@@ -913,7 +920,6 @@ impl Engine {
                 .await??;
                 self.write_new_tool_file(&staged_path, &contents, 0o700, &mut staged)
                     .await?;
-                self.verify_tool_file(&staged_path, tool).await?;
             }
             let manifest = serde_json::to_vec(&plan.release)?;
             let manifest_path = format!("{staging}/{MANIFEST}");
@@ -925,6 +931,8 @@ impl Engine {
                     == manifest,
                 "The staged tool manifest did not match the reviewed release"
             );
+            self.verify_release_files(opener, &staging, &plan.release)
+                .await?;
             self.check_entry_parent(&staging).await?;
             self.raw.rename(&staging, &destination).await?;
             Ok(copied)
@@ -972,7 +980,6 @@ impl Engine {
         .await?;
         staged.push(destination.to_owned());
         self.raw.setstat(destination, private_mode(0o700)).await?;
-        self.verify_tool_file(destination, tool).await?;
         Ok(true)
     }
 
@@ -998,10 +1005,29 @@ impl Engine {
             .handle;
         staged.push(path.to_owned());
         let prepared = async {
-            let mut offset = 0;
-            for bytes in contents.chunks(self.write_size) {
-                self.raw.write(&handle, offset, bytes.to_vec()).await?;
-                offset += bytes.len() as u64;
+            // At most 1 MiB of explicitly offset writes. Stop submitting on
+            // error and collect every pending reply before closing the handle.
+            const WINDOW: usize = 32;
+            let mut pending = FuturesUnordered::new();
+            let mut chunks = contents.chunks(self.write_size).enumerate();
+            let mut failure = None;
+            loop {
+                while failure.is_none() && pending.len() < WINDOW {
+                    let Some((index, bytes)) = chunks.next() else {
+                        break;
+                    };
+                    let offset = (index * self.write_size) as u64;
+                    pending.push(self.raw.write(&handle, offset, bytes.to_vec()));
+                }
+                let Some(result) = pending.next().await else {
+                    break;
+                };
+                if let Err(error) = result {
+                    failure.get_or_insert(error);
+                }
+            }
+            if let Some(error) = failure {
+                return Err(error.into());
             }
             self.raw.fsetstat(&handle, private_mode(mode)).await?;
             if self.extension(extensions::FSYNC, "1").is_ok() {
@@ -1028,8 +1054,19 @@ impl Engine {
             .utility_release_manifest(store, name, Some(architecture), id)
             .await?;
         let directory = format!("{store}/versions/{id}");
+        self.verify_release_files(opener, &directory, &release)
+            .await?;
+        Ok(release)
+    }
+
+    async fn verify_release_files(
+        &self,
+        opener: &SessionOpener,
+        directory: &str,
+        release: &Release,
+    ) -> Result<()> {
         if !self
-            .verify_release_over_ssh(opener, &directory, &release)
+            .verify_release_over_ssh(opener, directory, release)
             .await?
         {
             for tool in &release.tools {
@@ -1037,7 +1074,7 @@ impl Engine {
                     .await?;
             }
         }
-        Ok(release)
+        Ok(())
     }
 
     async fn utility_release_manifest(
@@ -1240,8 +1277,56 @@ fn private_mode(mode: u32) -> FileAttributes {
     }
 }
 
-fn quote_sh(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
+#[derive(Default)]
+struct LockHandshake {
+    output: Vec<u8>,
+    stderr_bytes: usize,
+}
+
+impl LockHandshake {
+    fn ready(&mut self, message: Option<ChannelMsg>) -> Result<bool> {
+        const FAILED: &str = "Could not lock the managed tool directory.";
+        match message {
+            // OpenSSH can adjust the channel window before acknowledging exec.
+            // Only the remote process's marker confirms it holds the lock.
+            Some(ChannelMsg::Success | ChannelMsg::WindowAdjusted { .. }) => Ok(false),
+            Some(ChannelMsg::Data { data }) => {
+                ensure!(
+                    self.output.len() + data.len() <= MAX_PROBE,
+                    "Too much output from the tool bundle lock"
+                );
+                self.output.extend_from_slice(&data);
+                Ok(self.output.ends_with(LOCK_READY))
+            }
+            Some(ChannelMsg::ExtendedData { data, .. }) => {
+                self.stderr_bytes += data.len();
+                ensure!(
+                    self.stderr_bytes <= MAX_PROBE,
+                    "Too much output from the tool bundle lock"
+                );
+                Ok(false)
+            }
+            Some(ChannelMsg::Failure) => bail!("{FAILED} The SSH server refused the lock command."),
+            Some(ChannelMsg::ExitStatus { exit_status: 2 }) => {
+                bail!("{FAILED} Check that the directory exists and is readable.")
+            }
+            Some(ChannelMsg::ExitStatus { exit_status: 3 }) => {
+                bail!("{FAILED} Check that flock is available or retry after the other operation.")
+            }
+            Some(ChannelMsg::ExitStatus { exit_status }) => {
+                bail!(
+                    "{FAILED} The lock command exited with status {exit_status} before confirming the lock."
+                )
+            }
+            Some(ChannelMsg::ExitSignal { .. }) => {
+                bail!("{FAILED} A signal interrupted the lock command.")
+            }
+            Some(ChannelMsg::Eof | ChannelMsg::Close) | None => {
+                bail!("{FAILED} The SSH channel ended before the lock was confirmed.")
+            }
+            _ => bail!("{FAILED} Unexpected SSH reply while waiting for the lock."),
+        }
+    }
 }
 
 pub(in crate::sftp) async fn with_lock<T>(
@@ -1259,24 +1344,12 @@ pub(in crate::sftp) async fn with_lock<T>(
     let channel = lock.channel();
     channel.exec(true, command).await?;
     tokio::time::timeout(Duration::from_secs(8), async {
-        let mut output = Vec::new();
-        let mut stderr = 0;
-        loop {
-            match channel.wait().await {
-                Some(ChannelMsg::Data {data}) => {
-                    ensure!(output.len() + data.len() <= MAX_PROBE, "Too much output from the tool bundle lock");
-                    output.extend_from_slice(&data);
-                    if output.ends_with(LOCK_READY) { return Ok::<_, anyhow::Error>(()); }
-                }
-                Some(ChannelMsg::ExtendedData {data, ..}) => {
-                    stderr += data.len();
-                    ensure!(stderr <= MAX_PROBE, "Too much output from the tool bundle lock");
-                }
-                Some(ChannelMsg::Success) => (),
-                _ => bail!("Could not lock the managed tool directory. Check flock or retry after the other operation."),
-            }
-        }
-    }).await.context("Timed out acquiring the managed tool bundle lock")??;
+        let mut handshake = LockHandshake::default();
+        while !handshake.ready(channel.wait().await)? {}
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("Timed out acquiring the managed tool bundle lock")??;
     let lost = async {
         while matches!(
             channel.wait().await,
@@ -1291,4 +1364,82 @@ pub(in crate::sftp) async fn with_lock<T>(
     let _ = channel.eof().await;
     let _ = channel.close().await;
     result
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+
+    #[test]
+    fn window_adjustments_do_not_reject_or_grant_the_lock() {
+        for split in 1..LOCK_READY.len() {
+            let mut handshake = LockHandshake::default();
+            for message in [
+                ChannelMsg::WindowAdjusted {
+                    new_size: 2_097_152,
+                },
+                ChannelMsg::Success,
+                ChannelMsg::Data {
+                    data: (&LOCK_READY[..split]).into(),
+                },
+                ChannelMsg::WindowAdjusted {
+                    new_size: 4_194_304,
+                },
+                ChannelMsg::ExtendedData {
+                    ext: 1,
+                    data: LOCK_READY.into(),
+                },
+            ] {
+                assert!(!handshake.ready(Some(message)).unwrap());
+            }
+            assert!(
+                handshake
+                    .ready(Some(ChannelMsg::Data {
+                        data: (&LOCK_READY[split..]).into(),
+                    }))
+                    .unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn failed_or_closed_channels_cannot_confirm_a_partial_marker() {
+        for (message, reason) in [
+            (Some(ChannelMsg::Failure), "refused"),
+            (Some(ChannelMsg::ExitStatus { exit_status: 2 }), "readable"),
+            (Some(ChannelMsg::ExitStatus { exit_status: 3 }), "flock"),
+            (Some(ChannelMsg::ExitStatus { exit_status: 0 }), "status 0"),
+            (Some(ChannelMsg::Eof), "channel ended"),
+            (Some(ChannelMsg::Close), "channel ended"),
+            (None, "channel ended"),
+        ] {
+            let mut handshake = LockHandshake::default();
+            assert!(
+                !handshake
+                    .ready(Some(ChannelMsg::Data {
+                        data: "w11term-tools-locked-v1".into(),
+                    }))
+                    .unwrap()
+            );
+            let error = handshake.ready(message).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn lock_output_limits_apply_across_packets_on_each_stream() {
+        for stderr in [false, true] {
+            let message = |length| {
+                let data = vec![b'x'; length].into();
+                Some(if stderr {
+                    ChannelMsg::ExtendedData { data, ext: 1 }
+                } else {
+                    ChannelMsg::Data { data }
+                })
+            };
+            let mut handshake = LockHandshake::default();
+            assert!(!handshake.ready(message(MAX_PROBE)).unwrap());
+            assert!(handshake.ready(message(1)).is_err());
+        }
+    }
 }

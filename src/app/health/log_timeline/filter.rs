@@ -1,51 +1,102 @@
 use super::*;
 use std::sync::{OnceLock, Weak};
 
-pub struct Job {
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Criteria {
     query: String,
+    window: Option<timing::Window>,
+}
+
+impl Criteria {
+    fn inactive(&self) -> bool {
+        self.window.is_none() && self.query.trim().is_empty()
+    }
+
+    fn entries(&self, report: &Report) -> Option<Vec<usize>> {
+        let text_matches = report.matching_entries(&self.query);
+        let Some(window) = self.window else {
+            return text_matches;
+        };
+        let inside = |&i: &usize| window.contains(&report.timeline[i]);
+        Some(match text_matches {
+            Some(mut matches) => {
+                matches.retain(inside);
+                matches
+            }
+            None => (0..report.timeline.len()).filter(inside).collect(),
+        })
+    }
+}
+
+pub(super) struct Selection {
+    entries: Arc<[usize]>,
+    gaps: Arc<crate::app::log_results::Gaps>,
+}
+
+pub struct Job {
+    criteria: Criteria,
     report: Weak<Report>,
-    result: OnceLock<Result<Option<Arc<[usize]>>, ()>>,
+    result: OnceLock<Result<Option<Selection>, ()>>,
 }
 
 impl Job {
-    fn new(query: String, report: &Arc<Report>) -> Self {
+    fn new(criteria: Criteria, report: &Arc<Report>) -> Self {
         Self {
-            query,
+            criteria,
             report: Arc::downgrade(report),
             result: OnceLock::new(),
         }
     }
 
-    fn is_current(&self, query: &str, report: &Arc<Report>) -> bool {
-        self.query == query && self.report.as_ptr() == Arc::as_ptr(report)
+    fn is_current(&self, criteria: &Criteria, report: &Arc<Report>) -> bool {
+        &self.criteria == criteria && self.report.as_ptr() == Arc::as_ptr(report)
     }
 
-    fn matches(&self) -> Option<&Arc<[usize]>> {
+    fn selection(&self) -> Option<&Selection> {
         self.result.get()?.as_ref().ok()?.as_ref()
     }
 
-    pub(super) fn finish(&self, result: Result<Option<Arc<[usize]>>, ()>) {
+    fn matches(&self) -> Option<&Arc<[usize]>> {
+        Some(&self.selection()?.entries)
+    }
+
+    pub(super) fn finish(&self, result: Result<Option<Selection>, ()>) {
         let _ = self.result.set(result);
     }
 
     pub(super) fn compute(&self, report: &Report) {
-        self.finish(Ok(report.matching_entries(&self.query).map(Arc::from)));
+        self.finish(Ok(self.criteria.entries(report).map(|entries| Selection {
+            gaps: gaps::rank(report, entries.iter().copied()),
+            entries: entries.into(),
+        })));
     }
 }
 
 #[derive(Clone, Default)]
 pub(super) struct Filter {
-    query: String,
+    criteria: Criteria,
     running: Option<Arc<Job>>,
     accepted: Option<Arc<Job>>,
 }
 
 impl Filter {
+    pub(super) fn gaps(&self) -> Option<&Arc<crate::app::log_results::Gaps>> {
+        Some(&self.accepted.as_ref()?.selection()?.gaps)
+    }
+
+    pub(super) fn window(&self) -> Option<timing::Window> {
+        self.criteria.window
+    }
+
+    pub(super) fn set_window(&mut self, window: Option<timing::Window>) {
+        self.criteria.window = window;
+    }
+
     pub(super) fn set_query(&mut self, query: String) -> bool {
-        if self.query == query {
+        if self.criteria.query == query {
             return false;
         }
-        self.query = query;
+        self.criteria.query = query;
         true
     }
 
@@ -56,7 +107,7 @@ impl Filter {
     fn accepted_for(&self, report: &Arc<Report>) -> Option<&Job> {
         self.accepted
             .as_deref()
-            .filter(|job| job.is_current(&self.query, report))
+            .filter(|job| job.is_current(&self.criteria, report))
     }
 
     pub(super) fn is_running(&self, job: &Arc<Job>) -> bool {
@@ -66,7 +117,7 @@ impl Filter {
     }
 
     pub(super) fn pending(&self, report: &Arc<Report>) -> bool {
-        !self.query.trim().is_empty() && self.accepted_for(report).is_none()
+        !self.criteria.inactive() && self.accepted_for(report).is_none()
     }
 
     pub(super) fn failed(&self, report: &Arc<Report>) -> bool {
@@ -80,15 +131,15 @@ impl Filter {
         if matches.is_empty() {
             return None;
         }
-        Some((&self.query, matches))
+        Some((&self.criteria.query, matches))
     }
 
     pub(super) fn advance(&mut self, report: &Arc<Report>) -> (bool, Option<Arc<Job>>) {
         let previous = self.accepted.clone();
         let completed = self.running.take_if(|job| job.result.get().is_some());
-        if self.query.trim().is_empty() {
+        if self.criteria.inactive() {
             self.accepted = None;
-        } else if let Some(job) = completed.filter(|job| job.is_current(&self.query, report)) {
+        } else if let Some(job) = completed.filter(|job| job.is_current(&self.criteria, report)) {
             self.accepted = Some(job);
         }
         let before = previous
@@ -97,7 +148,7 @@ impl Filter {
             .map(AsRef::as_ref);
         let changed = before != self.matches();
         if self.pending(report) && self.running.is_none() {
-            let job = Arc::new(Job::new(self.query.clone(), report));
+            let job = Arc::new(Job::new(self.criteria.clone(), report));
             self.running = Some(job.clone());
             return (changed, Some(job));
         }
@@ -110,7 +161,7 @@ impl Filter {
             .automation_name("Filter timeline entries")
             .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
             .placeholder_text("Filter by label, message, or source")
-            .text(&self.query)
+            .text(&self.criteria.query)
             .on_text_changed(
                 ctx.callback(move |query| message(Action::Filter(visit.clone(), query))),
             )

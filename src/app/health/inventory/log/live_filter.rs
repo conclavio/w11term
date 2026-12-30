@@ -13,6 +13,10 @@ pub(super) struct Filter {
 }
 
 impl Filter {
+    pub(super) fn cancel_pending(&mut self) {
+        self.pending = None;
+    }
+
     fn new(query: &Query) -> anyhow::Result<Self> {
         Ok(Self {
             pattern: query.compile()?,
@@ -264,6 +268,25 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_panes_cancels_only_the_unfinished_part_of_a_live_search() {
+        let mut filter = Filter::new(&Query {
+            text: "test".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        filter.append(10, vec![Hit::at_line(8)]);
+        let cancel = TransferCancel::default();
+        filter.pending = Some(Pending {
+            ticket: Arc::new(()),
+            cancel: cancel.clone(),
+        });
+        filter.cancel_pending();
+        assert!(cancel.is_cancelled() && filter.pending.is_none());
+        assert_eq!(filter.next, 10);
+        assert_eq!(filter.export_lines(), [8]);
+    }
 
     #[test]
     fn drops_expired_and_late_results_and_never_rewinds_the_scan() {

@@ -46,19 +46,19 @@ impl Position {
 }
 
 fn quoted(text: &str) -> View {
-    ScrollViewer::new().max_height(170.0).content(
-        TextBlock::new()
-            .text(w11term::diagnostic_text::approval_multiline_text(text))
-            .text_wrapping(TextWrapping::Wrap)
-            .is_text_selection_enabled(true),
-    )
+    ScrollViewer::new()
+        .max_height(170.0)
+        .content(selectable_text(
+            &w11term::diagnostic_text::approval_multiline_text(text),
+            "",
+        ))
 }
 
 pub(super) fn fields(
     entries: &[Entry],
     position: Position,
     answer: &std::cell::OnceCell<View>,
-    attach_from: Option<&search::Search>,
+    attach_from: Option<(&search::Search, &'static str)>,
     id: TabId,
     ctx: &ViewContext<TerminalApp>,
     fields: &mut Vec<KeyedView>,
@@ -82,11 +82,12 @@ pub(super) fn fields(
                     .tooltip_with(title_tools::below(label)),
             )
     };
-    let attach = |part, label: &'static str| -> View {
-        if !can_attach {
+    let attach = |part, subject: &str| -> View {
+        let Some((_, target)) = attach_from else {
             return View::empty();
-        }
-        title_tools::button(label)
+        };
+        let label = format!("Attach saved {subject} to {target}");
+        title_tools::button(&label)
             .on_click(ctx.callback(move |_| event(id, Action::Attach(position, part))))
             .content(
                 FontIcon::new()
@@ -165,10 +166,10 @@ pub(super) fn fields(
                         transcript.turns.len()
                     )),
                 step("Next saved reply", "\u{e76c}", true),
-                attach(SavedPart::Reply, "Attach saved reply to follow-up"),
+                attach(SavedPart::Reply, "reply"),
             )),
     ));
-    if let Some((snippet, hit)) = attach_from.and_then(|search| search.passage(position)) {
+    if let Some((snippet, hit)) = attach_from.and_then(|(search, _)| search.passage(position)) {
         let ticket = hit.ticket.clone();
         fields.push(KeyedView::new(
             "quote-match",
@@ -177,49 +178,45 @@ pub(super) fn fields(
                 Button::new()
                     .automation_name("Quote matching lines")
                     .style(ButtonStyle::Subtle)
-                    .on_click(ctx.callback(move |_| {
-                        event(id, Action::QuoteMatch(position, ticket.clone()))
-                    }))
-                    .content(
-                        TextBlock::new().text("Quote matching lines").tooltip_with(
-                            title_tools::below("Attach the match and up to two lines on either side to your follow-up.")
+                    .on_click(
+                        ctx.callback(move |_| {
+                            event(id, Action::QuoteMatch(position, ticket.clone()))
+                        }),
+                    )
+                    .content(TextBlock::new().text("Quote matching lines").tooltip_with(
+                        title_tools::below(
+                            "Attach the match and up to two lines on either side to your question.",
                         ),
-                    ),
+                    )),
             ),
         ));
     }
     if position.index == 0 {
         fields.push(KeyedView::new(
             "source",
-            heading(
-                transcript.task.purpose(),
-                attach(SavedPart::Input, "Attach saved input to follow-up"),
-            ),
+            heading(transcript.task.purpose(), attach(SavedPart::Input, "input")),
         ));
         fields.push(KeyedView::new("input", quoted(&transcript.evidence)));
     }
     if let Some(output) = &turn.attachment {
         fields.push(KeyedView::new(
             "attachment-title",
-            heading(
-                output.label(),
-                attach(SavedPart::Attachment, "Attach saved evidence to follow-up"),
-            ),
+            heading(output.label(), attach(SavedPart::Attachment, "evidence")),
         ));
         fields.push(KeyedView::new("attachment", quoted(output)));
     }
     if !turn.question.is_empty() {
         fields.push(KeyedView::new(
             "question",
-            TextBlock::new()
-                .text(w11term::diagnostic_text::approval_multiline_text(
-                    &turn.question,
-                ))
-                .font_weight(FontWeight::SEMI_BOLD)
-                .text_wrapping(TextWrapping::Wrap)
-                .is_text_selection_enabled(true),
+            question_text(&w11term::diagnostic_text::approval_multiline_text(
+                &turn.question,
+            )),
         ));
     }
+    fields.push(KeyedView::new(
+        "reply-heading",
+        history_heading(&turn.reply, position.index + 1),
+    ));
     let response = answer.get_or_init(|| read_only_answer(&turn.reply.text));
     fields.push(KeyedView::new(
         format!("answer-{}", position.index),
@@ -228,10 +225,5 @@ pub(super) fn fields(
             .background(Color::rgb(35, 37, 41))
             .content(response.clone()),
     ));
-    if turn.reply.truncated {
-        fields.push(line(
-            "limit",
-            "The model reached its reply limit. This answer may be incomplete.",
-        ));
-    }
+    fields.push(KeyedView::new("usage", billing::usage_view(&turn.reply)));
 }

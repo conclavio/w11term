@@ -169,8 +169,7 @@ function Save-WatchJournalComparison([string]$File, [switch]$SourceWatches) {
     Invoke-NativeMenuAction 'Export log comparison' $action
     $dialog = Wait-OwnedDialog 'Save SSH log comparison'
     $null = Wait-Until 'name the paired journal archive' {
-        [FixtureDialog]::SetCommonDialogFilename($dialog, $File) -or
-            [FixtureDialog]::SetFilename($dialog, $File, 'ssh-log-comparison.w11log')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $File, 'ssh-log-comparison.w11log')
     }
     $null = Wait-Until 'save the paired journal archive' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the paired journal archive was written' { [IO.File]::Exists($File) }
@@ -356,12 +355,14 @@ try {
     Wait-SaveReportEnabled $true
     Click $saveReport
     $dialog = Wait-OwnedDialog $reportTitle
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($reportPath))
     $null = Wait-Until 'cancel the Health report save' { [FixtureDialog]::ClickButton($dialog, 2) }
     Wait-SaveReportEnabled $true
     if ([IO.File]::Exists($reportPath)) { throw 'Cancelling the save published a report' }
 
     Click $saveReport
     $dialog = Wait-OwnedDialog $reportTitle
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($reportPath))
     $null = Wait-Until 'accept the group Health report destination' { [FixtureDialog]::ClickButton($dialog, 1) }
     $reportText = Wait-Until 'the complete group Health report exists' {
         if ([IO.File]::Exists($reportPath)) { [IO.File]::ReadAllText($reportPath, [Text.UTF8Encoding]::new($false, $true)) }
@@ -416,6 +417,7 @@ try {
     $setupPath = Join-Path $State 'ssh-group-health-rollout-setup.json'
     Invoke-NativeMenuAction 'Rollout baseline actions' "Save rollout setup$ellipsis"
     $dialog = Wait-OwnedDialog $saveRolloutTitle
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($setupPath))
     $null = Wait-Until 'save the retained rollout readings and policy' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-HealthSave 'SSH group Health rollout setup' $setupPath
     $setupText = [IO.File]::ReadAllText($setupPath)
@@ -506,6 +508,7 @@ try {
     $checkPath = Join-Path $State 'ssh-group-health-check.json'
     Click $savePolicyCheck
     $dialog = Wait-OwnedDialog $policyCheckTitle
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($checkPath))
     $null = Wait-Until 'cancel saving the policy check' { [FixtureDialog]::ClickButton($dialog, 2) }
     $null = Wait-Until 'the policy check can be saved again after cancel' {
         $save = Find-Element $savePolicyCheck $button -Visible
@@ -519,6 +522,7 @@ try {
     [IO.File]::WriteAllText($comparisonPolicy, '{}')
     Click $savePolicyCheck
     $dialog = Wait-OwnedDialog $policyCheckTitle
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($checkPath))
     $null = Wait-Until 'accept the policy check destination' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-HealthSave 'SSH group Health check report' $checkPath
     $savedCheck = [IO.File]::ReadAllText($checkPath, [Text.UTF8Encoding]::new($false, $true))
@@ -572,12 +576,14 @@ try {
     $createdPolicy = Join-Path $State 'ssh-group-health-policy.json'
     Click $savePolicy
     $dialog = Wait-OwnedDialog $savePolicyTitle
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($createdPolicy))
     $null = Wait-Until 'cancel the policy file dialog' { [FixtureDialog]::ClickButton($dialog, 2) }
     if ((Get-PolicyField $loadLimit).Current.Value -cne '0.275' -or [IO.File]::Exists($createdPolicy)) {
         throw 'Canceling the Save dialog lost the policy draft or saved it'
     }
     Click $savePolicy
     $dialog = Wait-OwnedDialog $savePolicyTitle
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($createdPolicy))
     $null = Wait-Until 'save and apply the new policy' { [FixtureDialog]::ClickButton($dialog, 1) }
     $createdLabel = "ssh-group-health-policy.json $dot Inconclusive"
     $null = Wait-Until 'the created policy is applied' { Find-Element $createdLabel $text }
@@ -611,8 +617,7 @@ try {
     $dialog = Wait-OwnedDialog $savePolicyTitle
     $revisedPolicy = Join-Path $State 'tightened-health-policy.json'
     $null = Wait-Until 'enter a new path for the revised policy' {
-        [FixtureDialog]::SetCommonDialogFilename($dialog, $revisedPolicy) -or
-            [FixtureDialog]::SetFilename($dialog, $revisedPolicy, 'ssh-group-health-policy.json')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $revisedPolicy, 'ssh-group-health-policy.json')
     }
     $null = Wait-Until 'save and apply the revised policy' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the revised load threshold reports a breach' {
@@ -1176,7 +1181,7 @@ try {
     Click "Save round report$ellipsis"
     $dialog = Wait-OwnedDialog $policyCheckTitle
     $null = Wait-Until 'name the native watch verdict' {
-        [FixtureDialog]::SetFilename($dialog, $nativeVerdict, 'ssh-group-health-check.json')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $nativeVerdict, 'ssh-group-health-check.json')
     }
     $null = Wait-Until 'save the native watch verdict' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-HealthSave 'SSH group Health check report' $nativeVerdict
@@ -1187,6 +1192,7 @@ try {
     $watchArchive = Join-Path $State 'ssh-group-health-watch.json'
     Click "Save watch$ellipsis"
     $dialog = Wait-OwnedDialog 'Save SSH group Health watch'
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($watchArchive))
     $null = Wait-Until 'save the complete watch evidence' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-HealthSave 'SSH group Health watch' $watchArchive
     $archive = [IO.File]::ReadAllText($watchArchive) | ConvertFrom-Json
@@ -1227,7 +1233,7 @@ try {
     Click "Save watch$ellipsis"
     $dialog = Wait-OwnedDialog 'Save SSH group Health watch'
     $null = Wait-Until 'name the canceled watch evidence' {
-        [FixtureDialog]::SetFilename($dialog, $canceledArchive, 'ssh-group-health-watch.json')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $canceledArchive, 'ssh-group-health-watch.json')
     }
     $null = Wait-Until 'save the canceled watch evidence' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-HealthSave 'SSH group Health watch' $canceledArchive
@@ -1405,6 +1411,7 @@ try {
     $comparisonArchive = Join-Path $State 'ssh-group-health-watch-comparison.json'
     Invoke-NativeMenuAction 'Export watch comparison' "Save watch comparison$ellipsis"
     $dialog = Wait-OwnedDialog 'Save SSH group Health watch comparison'
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($comparisonArchive))
     $null = Wait-Until 'save the self-contained watch comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-HealthSave 'SSH group Health watch comparison archive' $comparisonArchive
     [IO.File]::Move($watchArchive, (Join-Path $State 'moved-watch.json'))
@@ -1914,6 +1921,7 @@ try {
     $shownMarkdown = Join-Path $State 'ssh-group-health-watch-shown-hosts.md'
     Invoke-NativeMenuAction 'Export watch comparison' "Export shown hosts as Markdown$ellipsis"
     $dialog = Wait-OwnedDialog 'Export shown SSH group Health watch hosts as Markdown'
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($shownMarkdown))
     $null = Wait-Until 'export the archived shortlist' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-HealthSave 'Shown SSH group Health watch hosts Markdown' $shownMarkdown
     $shownText = [IO.File]::ReadAllText($shownMarkdown)
@@ -1938,6 +1946,7 @@ try {
     $comparisonMarkdown = Join-Path $State 'ssh-group-health-watch-comparison.md'
     Invoke-NativeMenuAction 'Export watch comparison' "Export full comparison as Markdown$ellipsis"
     $dialog = Wait-OwnedDialog 'Export SSH group Health watch comparison as Markdown'
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($comparisonMarkdown))
     $null = Wait-Until 'export Markdown from the archived pair' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-HealthSave 'SSH group Health watch comparison Markdown' $comparisonMarkdown
     $markdownText = [IO.File]::ReadAllText($comparisonMarkdown)

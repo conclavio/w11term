@@ -216,6 +216,12 @@ pub enum Command {
         screen: crate::terminal::BookmarkScreen,
         reply: tokio::sync::oneshot::Sender<Option<Vec<crate::terminal::BookmarkEntry>>>,
     },
+    ReadBookmarkLine {
+        screen: crate::terminal::BookmarkScreen,
+        key: crate::terminal::BookmarkKey,
+        observed: crate::terminal::BookmarkRevision,
+        reply: tokio::sync::oneshot::Sender<Result<String, &'static str>>,
+    },
     RevealScrollbackBookmark {
         screen: crate::terminal::BookmarkScreen,
         key: crate::terminal::BookmarkKey,
@@ -232,6 +238,7 @@ pub enum Command {
         screen: crate::copy_mode::ScreenId,
         cursor: crate::interaction::Point,
         motion: crate::copy_mode::WordMotion,
+        count: u16,
         delimiters: String,
         reply: tokio::sync::oneshot::Sender<Option<crate::interaction::Point>>,
     },
@@ -269,6 +276,7 @@ pub enum Command {
     SearchReadLines {
         target: crate::search::LineTarget,
         request: crate::search::LineRequest,
+        with_context: bool,
         reply: tokio::sync::oneshot::Sender<Result<String, &'static str>>,
     },
     SearchPreview {
@@ -378,13 +386,16 @@ impl Command {
 pub struct PaneDescription {
     pub(crate) frame: Arc<Snapshot>,
     pub(crate) activity: crate::events::activity::Snapshot,
+    pub(crate) watches: crate::events::PaneWatches,
     pub(crate) connection: crate::events::SshConnectionSnapshot,
+    pub(crate) ssh_interruption: Option<crate::events::SshInterruption>,
     pub(crate) ssh_transport_id: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaneInspection {
     pub connection_generation: u64,
+    pub watches: crate::events::PaneWatches,
     pub modes: terminal::TerminalModes,
     /// Live parser hint. This can precede the displayed frame and is not a
     /// verified filesystem location or the running command's starting folder.
@@ -394,6 +405,7 @@ pub struct PaneInspection {
     pub ssh_transport: Option<Arc<ssh::SshTransport>>,
     pub ssh_connection: Option<crate::events::SshConnectionPhase>,
     pub ssh_interruption: Option<crate::events::SshInterruption>,
+    pub ssh_setup: Option<crate::events::ssh_setup::SshSetup>,
     pub ssh_progress: Option<Arc<ssh::ConnectionProgress>>,
 }
 
@@ -411,7 +423,15 @@ impl PaneInspection {
             .map_or((None, None, None), |(route, transport, watch)| {
                 (Some(route), Some(transport), Some(watch))
             });
-        let (ssh_connection, ssh_interruption) = events.ssh_inspection();
+        let crate::events::Inspection {
+            ssh_connection,
+            ssh_interruption,
+            ssh_setup,
+            watches,
+        } = events.inspection();
+        let ssh_setup = ssh_setup.filter(|setup| {
+            route.is_some() && setup.connection_generation == connection_generation
+        });
         let ssh_progress = match ssh_connection {
             Some(Connecting | Reconnecting { .. } | Failed(_)) => progress.cloned(),
             _ => None,
@@ -429,12 +449,14 @@ impl PaneInspection {
             Self {
                 connection_generation,
                 modes: terminal::TerminalModes::read(terminal),
+                watches,
                 reported_directory,
                 running_command,
                 ssh: route,
                 ssh_transport,
                 ssh_connection,
                 ssh_interruption,
+                ssh_setup,
                 ssh_progress,
             },
             transport_watch,
@@ -455,7 +477,7 @@ pub struct Session {
     ssh_connection: ssh::ShareSlot,
     direct_ssh_shell: bool,
     durable: Option<Arc<ssh::DurableControl>>,
-    shutdown_requested: std::sync::atomic::AtomicBool,
+    shutdown_requested: Arc<std::sync::atomic::AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
 }
 
@@ -486,6 +508,7 @@ struct Services {
     events: crate::events::Events,
     player: Arc<std::sync::RwLock<crate::options::PlayerOptions>>,
     notices: mpsc::Receiver<crate::sound::Notice>,
+    shutdown_requested: Arc<std::sync::atomic::AtomicBool>,
     live_frames: FrameStore,
     sharing: ssh::Sharing,
     durable: Option<Arc<ssh::DurableControl>>,
@@ -874,7 +897,11 @@ impl Session {
             Source::Ssh(ssh) if direct_ssh_shell => ssh.group_prompt.clone(),
             _ => None,
         };
-        let events = crate::events::Events::with_group_prompt_pattern(group_prompt_pattern);
+        let events = crate::events::Events::for_pane(
+            group_prompt_pattern,
+            source.command_notifications(),
+            source.long_command_seconds(),
+        );
         if matches!(source, Source::Ssh(_) | Source::Local(_)) {
             events.track_pane_process();
         }
@@ -963,6 +990,8 @@ impl Session {
             permits,
             admitted_phase: crate::events::SshConnectionPhase::Connecting,
         });
+        let shutdown_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_shutdown = shutdown_requested.clone();
         let worker = thread::Builder::new()
             .name("terminal-session".into())
             .spawn(move || {
@@ -987,6 +1016,7 @@ impl Session {
                             events: worker_events,
                             player: worker_player,
                             notices: notice_rx,
+                            shutdown_requested: worker_shutdown,
                             live_frames: worker_live_frames,
                             sharing,
                             replay_ready: initial_grid.is_some(),
@@ -1007,7 +1037,7 @@ impl Session {
             ssh_connection,
             direct_ssh_shell,
             durable,
-            shutdown_requested: std::sync::atomic::AtomicBool::new(false),
+            shutdown_requested,
             worker: Some(worker),
         }
     }
@@ -1056,6 +1086,7 @@ async fn run(
         events,
         player,
         mut notices,
+        shutdown_requested,
         live_frames,
         sharing,
         mut replay_ready,
@@ -1096,7 +1127,12 @@ async fn run(
         _ => String::new(),
     };
     let assets = crate::assets::Store::default();
-    let sounds = crate::sound::worker(player.clone(), assets.clone(), events.clone());
+    let sounds = crate::sound::worker(
+        player.clone(),
+        assets.clone(),
+        events.clone(),
+        shutdown_requested,
+    );
     let mut asset_task: Option<tokio::task::JoinHandle<()>> = None;
     let mut pending_pack = crate::assets::PendingPack::default();
     let mut status;
@@ -1380,7 +1416,7 @@ async fn run(
             },
             _=prompts.changed()=>{},
             Some(notice)=notices.recv()=>match notice {
-                crate::sound::Notice::Play(name)=>{if sounds.try_send(name).is_err(){events.push("sound-error",serde_json::json!({"reason":"audio queue full"}));}},
+                crate::sound::Notice::Play(name) => sounds.submit(name),
                 crate::sound::Notice::Pack(version)=> { pending_pack.announce(version); }
             },
             _ = async { if let Some(task)=asset_task.as_mut() { let _=task.await; } }, if asset_task.is_some() => { asset_task=None; },
@@ -1600,15 +1636,17 @@ async fn run(
                                 continue;
                             }
                         }
-                        if let ClipboardPaste::InsertHistory { connection, command, text } = &request {
+                        if let ClipboardPaste::InsertHistory { connection, .. }
+                            | ClipboardPaste::RecallHistory { connection, .. } = &request {
                             if !events.idle_shell(*connection)
                                 || prompts.current().is_some()
                                 || terminal.is_alt_screen_active()
                             {
-                                let _ = reply.send(Err("The source pane needs an idle shell before it can insert a command.".into()));
+                                let _ = reply.send(Err("The receiving pane needs an idle shell before it can insert a command.".into()));
                                 continue;
                             }
-                            if !terminal.command_history().iter().any(|entry| entry.id == *command && entry.command.as_ref() == Some(text)) {
+                            if let ClipboardPaste::InsertHistory { command, text, .. } = &request
+                                && !terminal.command_history().iter().any(|entry| entry.id == *command && entry.command.as_ref() == Some(text)) {
                                 let _ = reply.send(Err("This command has left the source pane’s history.".into()));
                                 continue;
                             }
@@ -1717,10 +1755,13 @@ async fn run(
                         let frame = live_frames.load();
                         let ssh_transport_id = published_ssh.connection_at(frame.connection_generation)
                             .map(|link| link.transport_id());
+                        let (connection, ssh_interruption) = events.connection_with_interruption();
                         let _ = reply.send(PaneDescription {
                             frame,
                             activity: events.activity_snapshot(),
-                            connection: events.connection_snapshot(),
+                            watches: events.pane_watches(),
+                            connection,
+                            ssh_interruption,
                             ssh_transport_id,
                         });
                         Ok(())
@@ -1955,9 +1996,9 @@ async fn run(
                         }
                         Ok(())
                     }
-                    Some(Command::CopyWord { screen, cursor, motion, delimiters, reply }) => {
+                    Some(Command::CopyWord { screen, cursor, motion, count, delimiters, reply }) => {
                         if !reply.is_closed() {
-                            let target = crate::copy_mode::word_target(&terminal, connection_generation, screen, cursor, motion, &delimiters);
+                            let target = crate::copy_mode::counted_word_target(&terminal, connection_generation, screen, cursor, motion, count, &delimiters);
                             let _ = reply.send(target);
                         }
                         Ok(())
@@ -2047,6 +2088,12 @@ async fn run(
                         }
                         Ok(())
                     }
+                    Some(Command::ReadBookmarkLine { screen, key, observed, reply }) => {
+                        if !reply.is_closed() {
+                            let _ = reply.send(screen.line_text(&terminal, connection_generation, key, observed));
+                        }
+                        Ok(())
+                    }
                     Some(Command::EditScrollbackBookmark { screen, key, change, reply }) => {
                         let valid = screen.offset(&terminal, connection_generation, key).is_some();
                         if reply.send(valid).is_ok() && valid {
@@ -2123,9 +2170,9 @@ async fn run(
                         scroll_offset=search.jump_to_edge(newest,&terminal,scroll_offset);Ok(())
                     }
                     Some(Command::SearchClose) => {search.open=false;Ok(())}
-                    Some(Command::SearchReadLines { target, request, reply }) => {
+                    Some(Command::SearchReadLines { target, request, with_context, reply }) => {
                         if !reply.is_closed() {
-                            let result = search.matching_lines(&terminal, target, request, || reply.is_closed());
+                            let result = search.matching_lines(&terminal, target, request, with_context, || reply.is_closed());
                             let _ = reply.send(result);
                         }
                         Ok(())
@@ -2203,9 +2250,8 @@ async fn run(
                     if let Some(task) = asset_task.take() { task.abort(); }
                     pending_pack = Default::default();
                     while let Ok(notice) = notices.try_recv() {
-                        if let crate::sound::Notice::Play(name) = notice
-                            && sounds.try_send(name).is_err() {
-                            events.push("sound-error",serde_json::json!({"reason":"audio queue full"}));
+                        if let crate::sound::Notice::Play(name) = notice {
+                            sounds.submit(name);
                         }
                     }
                     if let Some(Err(error)) = joined {
@@ -2798,6 +2844,8 @@ mod failure_tests {
                 args: Vec::new(),
                 cwd: None,
                 powershell_integration: false,
+                command_notifications: Default::default(),
+                long_command_seconds: Default::default(),
                 scrollback_lines: Default::default(),
                 color_scheme: Default::default(),
                 font_size: None,

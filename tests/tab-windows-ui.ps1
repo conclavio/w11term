@@ -276,7 +276,9 @@ function Expect-Text([int]$Pane, [string]$Value) {
     $null = Control @('wait-for-text','--pane',"$Pane",'--timeout','15',$Value)
 }
 
-function Expect-Focus([IntPtr]$Hwnd, [int]$Pane, [string]$Stage, [switch]$PrepareWindow, [switch]$RecoverExternalFocus) {
+function Expect-Focus([IntPtr]$Hwnd, [int]$Pane, [string]$Stage, [switch]$PrepareWindow,
+                      [switch]$RecoverExternalFocus, [int]$StableMilliseconds = 0) {
+    $stableFocus = [Diagnostics.Stopwatch]::new()
     try {
         $null = Wait-Until "$Stage (pane $Pane, HWND $Hwnd)" {
             # Read the fixture's selection before preparing the desktop for input.
@@ -295,7 +297,12 @@ function Expect-Focus([IntPtr]$Hwnd, [int]$Pane, [string]$Stage, [switch]$Prepar
                 Write-Host "$Stage is reclaiming fixture focus from $([TabFixtureWindows]::Describe($foreground))"
                 Use-Window $Hwnd
             }
-            $matchesPane -and [FixtureMessages]::HasForegroundInput($Hwnd)
+            if (!$matchesPane -or ![FixtureMessages]::HasForegroundInput($Hwnd)) {
+                $stableFocus.Reset()
+                return $false
+            }
+            $stableFocus.Start()
+            $stableFocus.ElapsedMilliseconds -ge $StableMilliseconds
         }
     } catch {
         $failure = $_.Exception.Message
@@ -599,17 +606,36 @@ function Test-ProfileInNewWindow {
     }
 
     $window = $origin
+    # Establish the input precondition after the CLI and shell identity probes.
+    # Never reactivate a window between the toggle and the focus assertion.
+    Use-Window $origin
     $bounds = [TabFixtureWindows]::Bounds($origin)
     Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Always on top: Off    F13' -Submenu 'Window')
     $null = Wait-Until 'the source window is topmost' { [TabFixtureWindows]::IsTopmost($origin) }
+    $localTop = [TabFixtureWindows]::IsTopmost($localWindow)
+    $remoteTop = [TabFixtureWindows]::IsTopmost($remoteWindow)
+    if ($localTop -or $remoteTop) {
+        throw "Always on top changed a sibling. PowerShell topmost=$localTop, SSH topmost=$remoteTop"
+    }
+    $actualBounds = [TabFixtureWindows]::Bounds($origin)
+    if ($actualBounds -cne $bounds) {
+        throw "Always on top changed the source bounds from $bounds to $actualBounds"
+    }
+    # A WinUI menu can briefly own the foreground HWND. Check the actual
+    # input root before starting another CLI process, as in Expect-Focus.
+    try {
+        $null = Wait-Until 'input stays in the source after Always on top' {
+            [FixtureMessages]::HasForegroundInput($origin)
+        }
+    } catch {
+        $foreground = [TabFixtureWindows]::GetForegroundWindow()
+        $focused = [FixtureMessages]::ForegroundFocus()
+        $focusRoot = [FixtureMessages]::WindowRoot($focused)
+        throw "$_ Expected $origin. Foreground $([TabFixtureWindows]::Describe($foreground)). Keyboard HWND $focused (root $focusRoot)."
+    }
     $null = Wait-Until 'only the source window publishes Always on top' {
         $topmost = @((Control @('list-windows')).windows | Where-Object always_on_top)
         $topmost.Count -eq 1 -and $topmost[0].window_id -eq $ssh.window_id
-    }
-    if ([TabFixtureWindows]::IsTopmost($localWindow) -or [TabFixtureWindows]::IsTopmost($remoteWindow) -or
-        [TabFixtureWindows]::Bounds($origin) -cne $bounds -or
-        [TabFixtureWindows]::GetForegroundWindow() -ne $origin) {
-        throw 'Setting Always on top changed a sibling, the source window bounds, or foreground focus'
     }
     Press-Key 0x7a # F11
     $null = Wait-Until 'the source enters borderless fullscreen' { ![TabFixtureWindows]::HasCaptionStyle($origin) }
@@ -874,7 +900,7 @@ function Test-ManageWorkspace {
     Invoke-WorkspaceButton $manager $export
     $dialog = Wait-OwnedDialog 'Export workspace'
     $null = Wait-Until 'enter a workspace export path' {
-        [FixtureDialog]::SetFilename($dialog, $portable, 'workspace.json') -or
+        [FixtureDialog]::SetTimestampedFilename($dialog, $portable, 'workspace.json') -or
             [FixtureDialog]::SetCommonDialogFilename($dialog, $portable)
     }
     $null = Wait-Until 'confirm the workspace export' { [FixtureDialog]::ClickButton($dialog, 1) }
@@ -1141,6 +1167,20 @@ function Test-ExplicitControlWindow {
 }
 
 function Test-ControlResizeSplit {
+    function Assert-ArrangementRejected([string]$Reason) {
+        $failed = & $Cli --pid $app.Id arrange-panes --pane "$($ssh.id)" --layout grid | ConvertFrom-Json
+        if ($LASTEXITCODE -eq 0 -or $failed.ok -or $failed.error -notlike '*Select and unzoom*') {
+            throw "Unexpected arrangement response for a $Reason tab: $($failed | ConvertTo-Json -Compress)"
+        }
+    }
+    function Invoke-Arrangement([long]$PaneId, [string]$Mode, $Owner, [bool]$Changed) {
+        $reply = Control @('arrange-panes','--pane',"$PaneId",'--layout',$Mode)
+        if ($reply.pane -ne $PaneId -or $reply.window_id -ne $Owner.window_id -or $reply.tab_id -ne $Owner.tab_id -or
+            $reply.layout -cne $Mode -or $reply.changed -isnot [bool] -or $reply.changed -ne $Changed) {
+            throw "Unexpected arrange-panes reply: $($reply | ConvertTo-Json -Compress)"
+        }
+    }
+
     Expect-Focus $origin $ssh.id 'SSH is focused before resizing its split' -PrepareWindow
     $originalRows = ((Control @('list')).sessions | Where-Object id -eq $ssh.id).rows
     $below = Control @('split-pane','--pane',"$($ssh.id)",'--profile','Destination PowerShell','--axis','rows')
@@ -1182,13 +1222,15 @@ function Test-ControlResizeSplit {
     $null = Control @('zoom-pane','--pane',"$($ssh.id)",'--on')
     $failed = & $Cli --pid $app.Id @columns | ConvertFrom-Json
     if ($LASTEXITCODE -eq 0 -or $failed.ok -or $failed.error -notlike '*unzoom*') { throw 'The command tried to resize a zoomed split' }
+    Assert-ArrangementRejected 'zoomed'
     $null = Control @('zoom-pane','--pane',"$($ssh.id)",'--off')
     $null = Control @('focus-pane','--pane',"$($anchor.id)")
     $failed = & $Cli --pid $app.Id @columns | ConvertFrom-Json
     if ($LASTEXITCODE -eq 0 -or $failed.ok -or $failed.error -notlike '*Select and unzoom*') { throw 'The command tried to resize a hidden tab' }
+    Assert-ArrangementRejected 'hidden'
     $layout = Control @('get-tab-layout','--pane',"$($ssh.id)")
-    if ($layout.layout[0].ratio -ne 0.6 -or $layout.layout[$layout.layout[0].first].ratio -ne 0.375) {
-        throw 'A rejected resize changed a divider'
+    if ($layout.selected -or $layout.zoomed -or $layout.layout[0].ratio -ne 0.6 -or $layout.layout[$layout.layout[0].first].ratio -ne 0.375) {
+        throw 'A rejected operation changed the selection or a divider'
     }
     $null = Control @('focus-pane','--pane',"$($ssh.id)")
 
@@ -1212,11 +1254,96 @@ function Test-ControlResizeSplit {
         $left.cols -gt $right.cols -and !$left.active -and !$right.active
     }
     Expect-Focus $origin $ssh.id 'Resizing both windows keeps the original keyboard focus'
+
+    # The sibling window owns its selected tab even while the original window has keyboard focus.
+    $owner = Control @('get-tab-layout','--pane',"$($child.pane)")
+    Invoke-Arrangement $sibling.pane 'balance' $owner $true
+    $null = Wait-Until 'both background PTYs are balanced without activation' {
+        $sessions = (Control @('list')).sessions
+        $left = $sessions | Where-Object id -eq $child.pane
+        $right = $sessions | Where-Object id -eq $sibling.pane
+        $left.visible -and $right.visible -and !$left.active -and !$right.active -and [Math]::Abs($left.cols - $right.cols) -le 1
+    }
+    Invoke-Arrangement $sibling.pane 'balance' $owner $false
+    $balanced = Control @('get-tab-layout','--pane',"$($sibling.pane)")
+    if (!$balanced.selected -or $balanced.focused_pane -ne $owner.focused_pane -or
+        $balanced.layout[0].axis -cne 'columns' -or [Math]::Abs($balanced.layout[0].ratio - 0.5) -gt 0.01) {
+        throw 'Balancing the sibling split changed its owner focus or layout'
+    }
+    Expect-Focus $origin $ssh.id 'Balancing an inactive window preserves keyboard focus'
+
+    # Both tabs have an undo available. A request using the other window's
+    # revision must fail without consuming either entry.
+    $primary = Control @('get-tab-layout','--pane',"$($ssh.id)")
+    if (!$primary.can_undo -or !$balanced.can_undo) { throw 'Missing divider history in one of the windows' }
+    $wrong = & $Cli --pid $app.Id undo-pane-layout --pane $sibling.pane --layout-revision $primary.layout_revision | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $wrong.ok -or $wrong.error -notlike '*revision*') { throw 'Undo accepted the wrong window revision' }
+    $undo = Control @('undo-pane-layout','--pane',"$($sibling.pane)",'--layout-revision',"$($balanced.layout_revision)")
+    $restored = Wait-Until 'the background split is measured and ready for redo' {
+        $tab = Control @('get-tab-layout','--pane',"$($sibling.pane)")
+        if ($tab.can_redo) { $tab }
+    }
+    if ($undo.window_id -ne $owner.window_id -or $restored.focused_pane -ne $owner.focused_pane -or
+        $restored.layout[0].ratio -ne $owner.layout[0].ratio -or
+        (Control @('get-tab-layout','--pane',"$($ssh.id)")).layout_revision -ne $primary.layout_revision) {
+        throw 'Undo changed the wrong layout or selection'
+    }
+    $null = Control @('redo-pane-layout','--pane',"$($child.pane)",'--layout-revision',"$($restored.layout_revision)")
+    Expect-Focus $origin $ssh.id 'Background undo and redo preserve keyboard focus'
+
     # The full PID and nonce can wrap on the now-narrower PowerShell pane.
     Send-Line $moved.id ('"same-shell=" + (("$PID/" + $global:WindowNonce) -ceq "' + $localIdentity + '")')
     Expect-Text $moved.id 'same-shell=True'
     Type-In $origin 'resized-layout/'
     Expect-Text $ssh.id 'resized-layout/'
+
+    # Address an unfocused leaf. A retry after the PTYs settle must report no change.
+    $cost = Wait-Until 'cell dimensions for the active split' { Get-PaneSplitCost $ssh.id }
+    foreach ($mode in @('grid','rows','columns')) {
+        Invoke-Arrangement $moved.id $mode $ssh $true
+        $null = Wait-Until "measured live grids after arrange-panes $mode" {
+            $sessions = (Control @('list')).sessions
+            $a = $sessions | Where-Object id -eq $ssh.id
+            $b = $sessions | Where-Object id -eq $below.pane
+            $c = $sessions | Where-Object id -eq $moved.id
+            if (!$a.active -or !$a.visible -or !$b.visible -or !$c.visible) { return $false }
+            $width = @($a.cols,$b.cols,$c.cols) | Measure-Object -Minimum -Maximum
+            $height = @($a.rows,$b.rows,$c.rows) | Measure-Object -Minimum -Maximum
+            switch ($mode) {
+                'grid' {
+                    $height.Maximum - $height.Minimum -le 1 -and [Math]::Abs($a.rows + $c.rows + $cost.Rows - $originalRows) -le 2 -and
+                        [Math]::Abs($a.cols - $b.cols) -le 1 -and
+                        [Math]::Abs($a.cols + $b.cols + $cost.Columns - $c.cols) -le 2
+                }
+                'rows' {
+                    $width.Maximum -eq $width.Minimum -and $height.Maximum - $height.Minimum -le 1 -and
+                        [Math]::Abs($a.rows + $b.rows + $c.rows + 2 * $cost.Rows - $originalRows) -le 3
+                }
+                'columns' {
+                    $height.Maximum -eq $originalRows -and $height.Minimum -eq $originalRows -and
+                        $width.Maximum - $width.Minimum -le 1
+                }
+            }
+        }
+        Invoke-Arrangement $moved.id $mode $ssh $false
+        $current = Control @('get-tab-layout','--pane',"$($moved.id)")
+        $nodes = $current.layout
+        $root = $nodes[0]
+        if ($mode -eq 'grid') {
+            $pair = $nodes[$root.first]
+            $axes = $root.axis -ceq 'rows' -and $pair.axis -ceq 'columns'
+            $order = @($nodes[$pair.first].pane, $nodes[$pair.second].pane, $nodes[$root.second].pane)
+        } else {
+            $pair = $nodes[$root.second]
+            $axes = $root.axis -ceq $mode -and $pair.axis -ceq $mode
+            $order = @($nodes[$root.first].pane, $nodes[$pair.first].pane, $nodes[$pair.second].pane)
+        }
+        if (!$current.selected -or $current.zoomed -or $current.focused_pane -ne $ssh.id -or !$axes -or
+            ($order -join ',') -ne "$($ssh.id),$($below.pane),$($moved.id)") {
+            throw "The $mode arrangement changed pane order, split axes or the focused SSH pane"
+        }
+        Expect-Focus $origin $ssh.id "Arranging in $mode preserves the foreground SSH session"
+    }
     Close-FixtureWindow $childHwnd
     Close-FixtureWindow $origin
 }
@@ -2194,9 +2321,9 @@ function Test-ControlWorkspace {
         (Control @('list')).sessions | Where-Object label -eq 'Destination PowerShell'
     }
     $targetId = $initialChild.window_id
-    # The interactive picker registers the child before handing it focus.
-    # Finish that launch before setting the baseline for focus-neutral CLI reads.
-    Expect-Focus $child $initialChild.id 'The interactive profile launch activates the destination window'
+    # ChildActivation::advance can reclaim focus from the opener for 600 ms.
+    # Let the interactive handoff settle before establishing the CLI baseline.
+    Expect-Focus $child $initialChild.id 'The interactive profile launch activates the destination window' -StableMilliseconds 600
     Expect-Focus $origin $ssh.id 'The source SSH pane is foreground before workspace restore' -PrepareWindow
 
     $catalog = @((Control @('list-workspaces')).workspaces)
@@ -2512,7 +2639,10 @@ function Test-CopySavedWorkspace {
     Expect-Text $copySsh.id 'copy-recipe/'
     Use-Window $origin
     (Find-Here $origin 'Cockpit tools').GetCurrentPattern($select).Select()
-    Expect-Focus $origin $ssh.id 'The original remains available after duplication'
+    # UI Automation selection and posted keys can leave the new window's
+    # startup activation pending. This manual return is fixture setup.
+    # The actual Switch to workspace action below must restore focus unaided.
+    Expect-Focus $origin $ssh.id 'The original remains available after duplication' -PrepareWindow
     Run-WindowCommand $copied $workspaceCommand
     Invoke-WorkspaceButton $copied 'Switch to workspace two-windows'
     Expect-Focus $origin $ssh.id 'Switching from the copy reaches the original window'
@@ -3336,6 +3466,27 @@ try {
         $null = Wait-Until 'a background title and split match in the minimized window' {
             Find-Here $origin $backgroundMatch
         }
+        $search.GetCurrentPattern($valuePattern).SetValue("Window $newOwner is:paused 17%")
+        $null = Wait-Until 'a window with no activity does not match' { Find-Here $origin 'No matching windows' }
+        $report = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$([char]27)]9;4;4;17$([char]7)"))
+        $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','--base64',$report)
+        $null = Wait-Until 'progress on a hidden SSH split updates Find window' {
+            Find-Here $origin ($backgroundMatch.Replace('Split', 'Paused 17%'))
+        }
+        Press-Key 0x73
+        $child = Wait-PickerEditor 'Search tabs' 'inspect statuses inside the minimized window'
+        $child.GetCurrentPattern($valuePattern).SetValue('has:status')
+        $null = Wait-Until 'Find tab shows only the split with reported activity' {
+            (Find-Here $origin ("${cockpitResult}${separator}Paused 17%")) -and !(Find-Here $origin $foregroundResult)
+        }
+        $clear = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$([char]27)]9;4;0$([char]7)"))
+        $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','--base64',$clear)
+        $null = Wait-Until 'Find tab drops a cleared status' { Find-Here $origin 'No matching tabs' }
+        if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Filtering activity restored the other window' }
+        Press-Key 27
+        $search = Wait-PickerEditor 'Search windows' 'return to filtered windows'
+        $search.GetCurrentPattern($valuePattern).SetValue($backgroundQuery)
+        $null = Wait-Until 'the original split still matches' { Find-Here $origin $backgroundMatch }
         Press-Key 0x73
         $null = Wait-PickerEditor 'Search tabs' 'browse a window by its hidden tab'
         $null = Wait-Until 'both tabs stay available after matching a background tab' {

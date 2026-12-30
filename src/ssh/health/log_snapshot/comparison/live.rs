@@ -31,6 +31,7 @@ pub struct CaptureRequest {
 
 pub enum CaptureSource {
     PeakJournal(Options),
+    TriageJournal(Options),
     WatchRoundJournal {
         options: Options,
         round: WatchRound,
@@ -99,6 +100,7 @@ impl CaptureSource {
     fn name(&self) -> &'static str {
         match self {
             Self::PeakJournal(_) => "peak journal",
+            Self::TriageJournal(_) => "triage journal",
             Self::WatchRoundJournal { .. } => "watch round journal",
             Self::ServiceRun { .. } => "service run journal",
             Self::DockerSample { .. } => "Docker sample logs",
@@ -211,7 +213,7 @@ fn capture_live_files(
         ensure!(!cancel.is_cancelled(), "SSH log comparison was canceled");
         let label = request.source.name();
         let mut capture = match request.source {
-            CaptureSource::PeakJournal(options) => {
+            CaptureSource::PeakJournal(options) | CaptureSource::TriageJournal(options) => {
                 Snapshot::collect(request.target, options, request.canceled)
             }
             CaptureSource::WatchRoundJournal { options, round } => {

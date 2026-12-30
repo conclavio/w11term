@@ -6514,6 +6514,53 @@ fn compares_recorded_peaks_coverage_and_exact_device_identities_offline() {
 }
 
 #[test]
+fn compares_packet_spikes_even_when_byte_rates_stay_flat_in_an_archive() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let times = ["2026-01-01T07:59:55Z", "2026-01-01T08:00:00Z"];
+    let sample = |drops: u64| {
+        let mut peaks = history_peaks(25, 100, 7);
+        peaks["network"]["interfaces"][0]["packet_problem_peaks"] = json!({
+            "receive_errors": 0, "receive_drops": drops, "transmit_errors": 0, "transmit_drops": 0
+        });
+        peaks
+    };
+    // Keep coverage identical so only a changed counter can surface the link.
+    write(
+        &dir.join("a.json"),
+        &history(22, times, [sample(0), sample(0)]),
+    );
+    write(
+        &dir.join("b.json"),
+        &history(22, times, [sample(12), sample(0)]),
+    );
+    let saved = compare_history(
+        dir,
+        &[
+            "a.json",
+            "b.json",
+            "--archive",
+            "--output-file",
+            "pair.json",
+        ],
+    );
+    assert!(saved.status.success(), "{saved:?}");
+    let diff = compare_history(dir, &["pair.json", "--changes-only"]);
+    assert!(diff.status.success(), "{diff:?}");
+    let report: Value = serde_json::from_slice(&diff.stdout).unwrap();
+    let rows = report["measurements"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let drops = &rows[0];
+    assert_eq!(drops["metric"], "network_receive_drops");
+    assert_eq!(drops["unit"], "count");
+    assert_eq!(drops["identity"]["ifindex"], 7);
+    assert_eq!(drops["before"]["measured_intervals"], 2);
+    assert_eq!(drops["after"]["measured_intervals"], 2);
+    assert_eq!(drops["after"]["seconds_before_latest_interval"], 5);
+    assert_eq!(drops["delta"], "12");
+}
+
+#[test]
 fn scopes_resource_ids_to_their_endpoint_and_keeps_existing_reports() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();

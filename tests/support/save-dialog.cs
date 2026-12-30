@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using Microsoft.Win32.SafeHandles;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 
 // The common file dialog mixes Shell UIA elements and standard HWND controls.
 // Query only the fixture's windows and the children of its verified modal dialog.
@@ -125,7 +127,7 @@ public static class FixtureDialog {
     }
 
     public static bool SetFilename(IntPtr dialog, string path) {
-        return SetFilename(dialog, path, "terminal.txt");
+        return SetTimestampedFilename(dialog, path, "terminal.txt");
     }
 
     public static bool SetEditByValue(IntPtr dialog, string current, string value) {
@@ -141,18 +143,42 @@ public static class FixtureDialog {
     }
 
     public static bool SetFilename(IntPtr dialog, string path, string suggestedFilename) {
-        bool changed = false;
+        return MatchFilename(dialog, suggestedFilename, false, path) != null;
+    }
+
+    public static bool SetTimestampedFilename(IntPtr dialog, string path, string original) {
+        return MatchFilename(dialog, original, true, path) != null;
+    }
+
+    public static string TimestampedFilename(IntPtr dialog, string original) {
+        return MatchFilename(dialog, original, true, null);
+    }
+
+    private static string MatchFilename(IntPtr dialog, string original, bool timestamped, string replacement) {
+        string stem = Path.GetFileNameWithoutExtension(original);
+        string extension = Path.GetExtension(original);
+        string matched = null;
         EnumChildWindows(dialog, (hwnd, _) => {
             if (!IsControl(hwnd, "Edit") || !IsControl(GetParent(hwnd), "ComboBox")) return true;
             // Only the File name combo contains the suggestion we supplied to
             // IFileSaveDialog. Never type into the path bar or folder search.
             string suggested = EditText(hwnd);
-            if (suggested == null ||
-                (suggested != suggestedFilename && suggested != Path.GetFileNameWithoutExtension(suggestedFilename))) return true;
-            changed = TypeFilename(dialog, hwnd, path);
-            return !changed;
+            if (suggested == null) return true;
+            if (timestamped) {
+                // Shell can hide known extensions. Check both sides of a local minute rollover.
+                var match = Regex.Match(suggested, @"\A" + Regex.Escape(stem) +
+                    @"-([0-9]{6}_[0-9]{4})(?:-(?:[2-9]|[1-9][0-9]+))?(?:" + Regex.Escape(extension) + @")?\z");
+                if (!match.Success) return true;
+                DateTime now = DateTime.UtcNow;
+                if (match.Groups[1].Value != now.ToLocalTime().ToString("yyMMdd_HHmm", CultureInfo.InvariantCulture) &&
+                    match.Groups[1].Value != now.AddMinutes(-1).ToLocalTime().ToString("yyMMdd_HHmm", CultureInfo.InvariantCulture)) return true;
+                if (!suggested.EndsWith(extension, StringComparison.Ordinal)) suggested += extension;
+            } else if (suggested != original && suggested != stem) return true;
+            if (replacement != null && !TypeFilename(dialog, hwnd, replacement)) return true;
+            matched = suggested;
+            return false;
         }, IntPtr.Zero);
-        return changed;
+        return matched;
     }
 
     public static bool SetCommonDialogFilename(IntPtr dialog, string path) {

@@ -89,6 +89,96 @@ pub(super) fn reply(
     Ok(true)
 }
 
+#[tokio::test]
+async fn descriptor_watch_releases_a_stalled_slot_without_hiding_process_reuse() {
+    let (pane, _, remote, _, server) = fixture(false).await;
+    let plan = remote.path().join("process-recording");
+    fs::create_dir(&plan).unwrap();
+    fs::write(plan.join("trace"), []).unwrap();
+    for (index, response) in [STALLED, DESCRIPTOR_COUNT, REUSED].iter().enumerate() {
+        fs::write(plan.join(format!("{index}-descriptor-count")), response).unwrap();
+    }
+    let generation = pane.health_connection_generation().unwrap();
+    let read = |seconds| {
+        let target = pane.health_target(generation).unwrap();
+        tokio::task::spawn_blocking(move || {
+            let (_keep_reading, cancel) = tokio::sync::oneshot::channel();
+            let deadline = std::time::Instant::now() + Duration::from_secs(seconds);
+            target.descriptor_watch_slot_blocking(
+                std::num::NonZeroU32::new(42).unwrap(),
+                7,
+                deadline,
+                cancel,
+            )
+        })
+    };
+    assert!(read(1).await.unwrap().unwrap().is_none());
+    let recovered = read(5).await.unwrap().unwrap().unwrap();
+    assert_eq!(recovered.usage.count, 3);
+    assert_eq!(recovered.boot_id.as_deref(), Some(BOOT));
+    let failure = read(5)
+        .await
+        .unwrap()
+        .err()
+        .expect("PID change must stop the watch");
+    assert!(
+        format!("{failure:#}").contains("different process"),
+        "{failure:#}"
+    );
+    assert_eq!(
+        fs::read_to_string(plan.join("trace"))
+            .unwrap()
+            .lines()
+            .count(),
+        3
+    );
+    assert_eq!(pane.health_connection_generation().unwrap(), generation);
+    server.abort();
+}
+
+#[tokio::test]
+async fn storage_watch_recovers_after_timeout_but_rejects_a_reused_pid() {
+    let (pane, _, remote, _, server) = fixture(false).await;
+    let plan = remote.path().join("process-recording");
+    fs::create_dir(&plan).unwrap();
+    fs::write(plan.join("trace"), []).unwrap();
+    for (index, response) in [STALLED, STORAGE_RESUMED, STORAGE_FINAL, REUSED]
+        .iter()
+        .enumerate()
+    {
+        fs::write(plan.join(format!("{index}-storage")), response).unwrap();
+    }
+    let generation = pane.health_connection_generation().unwrap();
+    let read = |seconds| {
+        let target = pane.health_target(generation).unwrap();
+        tokio::task::spawn_blocking(move || {
+            let (_keep_reading, cancel) = tokio::sync::oneshot::channel();
+            target.process_storage_watch_slot_blocking(
+                std::num::NonZeroU32::new(42).unwrap(),
+                7,
+                std::time::Instant::now() + Duration::from_secs(seconds),
+                cancel,
+            )
+        })
+    };
+    assert!(read(1).await.unwrap().unwrap().is_none());
+    let baseline = read(5).await.unwrap().unwrap().unwrap();
+    let after = read(5).await.unwrap().unwrap().unwrap();
+    let interval = after.rates_since(&baseline).unwrap();
+    assert_eq!((interval.read, interval.write), (Some(1024), Some(2048)));
+    let failure = read(5)
+        .await
+        .unwrap()
+        .err()
+        .expect("PID change must stop the watch");
+    assert!(
+        format!("{failure:#}").contains("different process"),
+        "{failure:#}"
+    );
+    assert_eq!(pane.health_connection_generation().unwrap(), generation);
+    server.abort();
+}
+
 async fn record(
     verb: &str,
     seconds: u64,

@@ -3,9 +3,7 @@ use crate::{
     diagnostic_text::{bytes, markdown_literal as literal, safe_text, ssh_endpoint},
     ssh::health::{
         ProcessRecordingEnd,
-        process_memory::{
-            CgroupMemory, MemoryValue, PROPORTIONAL, RESIDENT, comparison::CgroupPath, measured,
-        },
+        process_memory::{CgroupMemory, MemoryValue, comparison::CgroupPath},
     },
 };
 use chrono::{DateTime, FixedOffset, Local, SecondsFormat};
@@ -85,6 +83,8 @@ pub(super) struct Point {
     pub(super) sampled_at: DateTime<FixedOffset>,
     pub(super) bytes: u64,
 }
+
+mod analysis;
 
 impl History {
     pub fn summary(&self) -> Summary<'_> {
@@ -253,16 +253,12 @@ impl GroupSeries {
 impl Sample {
     fn new(report: &Report) -> Self {
         let memory = &report.memory;
-        let resident = |field| {
-            measured(&RESIDENT, &memory.resident)
-                .find_map(|((name, _), value)| (name == field).then_some(value))
-        };
+        let usage = memory.usage();
         Self {
             sampled_at: report.sampled_at,
-            rss_bytes: resident("VmRSS"),
-            pss_bytes: measured(&PROPORTIONAL, &memory.rollup)
-                .find_map(|((name, _), value)| (name == "Pss").then_some(value)),
-            private_swap_bytes: resident("VmSwap"),
+            rss_bytes: usage.rss_bytes,
+            pss_bytes: usage.pss_bytes,
+            private_swap_bytes: usage.private_swap_bytes,
             cgroup: memory.cgroup.as_deref().map(GroupSample::new),
         }
     }

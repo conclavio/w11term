@@ -46,6 +46,14 @@ pub(super) struct ViewState {
 }
 
 impl ViewState {
+    pub(super) fn back_action(&self) -> Action {
+        if self.paths.is_some() {
+            Action::Path(paths::Action::Back)
+        } else {
+            Action::Back
+        }
+    }
+
     pub(super) fn set_results(&mut self, results: Results) {
         self.revision = self.revision.wrapping_add(1);
         self.selected = results.rows.first().map(|row| row.frame);

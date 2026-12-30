@@ -86,8 +86,8 @@ try {
     Check-Scope '2026-01-01T00:05:00Z' '2026-01-01T00:10:00Z'
     if (([IO.File]::ReadAllLines($trace)).Count -ne 0) { throw 'The source list started a log query' }
     Click-Interval 'Logs for web'
-    $null = Wait-Until 'the selected container returns the historical Docker stream' {
-        (Read-DisplayedHealthLog $window) -like '*historical docker stderr*'
+    $null = Wait-Until 'the selected container opens on the closer of the two Docker entries' {
+        (Read-DisplayedHealthLog $window) -like '*historical docker stderr*' -and (Find-Element 'Showing line 2')
     }
     Click-Interval 'Back to containers'
     Click-Interval 'Back to interval'
@@ -108,16 +108,19 @@ try {
     $nearest = 'Find nearest log entry' + [char]0x2026
     $selectedTime = [DateTimeOffset]::Parse('2026-01-01T00:07:30.700Z').ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss.fff zzz', $invariant)
     $baselineTime = [DateTimeOffset]::Parse('2026-01-01T00:07:40.700Z').ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss.fff zzz', $invariant)
-    Open-LogMenu "Selected sample${dot}$selectedTime" $nearest
-    $null = Wait-Until 'the closest event precedes the selected sample in the reversed range' {
+    $null = Wait-Until 'opening the reverse range lands on the selected sample without a manual jump' {
         (Find-Element 'Showing line 3') -and (Find-Element "100 ms before sample${dot}10.1 s before baseline")
     }
     Open-LogMenu "Pinned baseline${dot}$baselineTime" $nearest
     $null = Wait-Until 'the pinned baseline uses the nearest event across the whole document' {
         (Find-Element 'Showing line 1') -and (Find-Element "9.3 s after sample${dot}700 ms before baseline")
     }
+    Open-LogMenu "Selected sample${dot}$selectedTime" $nearest
+    $null = Wait-Until 'the selected sample can still be revisited' { Find-Element 'Showing line 3' }
     Click-Interval 'Back in log'
-    $null = Wait-Until 'local history restores the first jump' { Find-Element 'Showing line 3' }
+    $null = Wait-Until 'local history restores the pinned baseline' { Find-Element 'Showing line 1' }
+    Click-Interval 'Back in log'
+    $null = Wait-Until 'local history restores the initial sample' { Find-Element 'Showing line 3' }
     Click-Interval 'Back to interval'
     $null = Wait-CheckBox 'Full range' On
     $null = Wait-Until 'returning keeps the reverse order, pin and gaps' {
@@ -179,7 +182,7 @@ try {
     $dialog = Wait-OwnedDialog 'Save SSH log snapshot'
     $null = Wait-Until 'enter the service journal export path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $snapshot) -or
-            [FixtureDialog]::SetFilename($dialog, $snapshot, 'ssh-log-snapshot.txt')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $snapshot, 'ssh-log-snapshot.txt')
     }
     $null = Wait-Until 'save the service journal' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the service log snapshot retains its captured boot' {

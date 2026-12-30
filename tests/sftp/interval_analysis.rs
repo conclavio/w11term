@@ -32,6 +32,9 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
             json!({
                 "seconds_before_latest_interval": (23 - i) * 5,
                 "last_sampled_at": sample.map(|(time, _)| time),
+                "oom_increase": (i == 20).then(|| json!({
+                    "kills":3, "from":"2026-01-01T00:07:19Z", "observed_at":"2026-01-01T00:07:25Z"
+                })),
                 "peaks": sample.map(|(_, cpu)| json!({
                     "cpu": {"total_percent":cpu, "logical_cpus":logical},
                     "memory": {"ram_used_percent":65},
@@ -57,6 +60,7 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
     let history = json!({
         "kind":"w11term-ssh-health-history","schema_version":1,
         "endpoint":{"host":"private-machine.test","user":"private-user","port":2345},
+        "boot_id":"9bad41f7-3825-4cc5-b7e9-28eba53a1615",
         "sampled_at":times[1], "stale":true,"bucket_seconds":5,"buckets":buckets,
     });
     fs::write(
@@ -98,6 +102,7 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
         assert!(evidence.contains("Latest interval [interval:0]"));
         assert!(evidence.contains("10 s before latest [interval:10]"));
         assert!(!evidence.contains("[interval:15]") && !evidence.contains("[interval:20]"));
+        assert!(!evidence.contains("3 observed OOM kills"), "{evidence}");
         assert!(evidence.contains("Change +85 pp") && evidence.contains("Changes only"));
         assert!(evidence.contains("Coverage warning") && evidence.contains("10 s before latest"));
         for hidden in ["private", "RAM used", "Interface", "2026-01", "2345"] {
@@ -147,6 +152,7 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
             "Sequence 22",
             "Before · Pinned",
             "Total CPU · 85%",
+            "3 observed OOM kills",
             "[interval:15]",
         ] {
             assert!(!extra.contains(hidden), "{extra}");
@@ -185,7 +191,7 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
             samples,
             [
                 "Range · 20 s before latest [interval:20] · CPU 15% · CPU 1 15% · PSI I/O some 0.00%",
-                "Range · 15 s before latest [interval:15] · CPU 70% · CPU 1 70% · PSI I/O some 9.75%",
+                "Range · 15 s before latest [interval:15] · CPU 70% · CPU 1 70% · PSI I/O some 9.75% · 3 observed OOM kills",
                 "Range · 10 s before latest [interval:10] · CPU 0% · CPU 1 0% · PSI I/O some 0.00%",
                 "Gap · 5 s before latest",
                 "Range · Latest interval [interval:0] · CPU 85% · CPU 1 49% · PSI I/O some 0.00%",
@@ -194,6 +200,7 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
         for hidden in [
             "private",
             "2026-01",
+            "9bad41f7",
             "2345",
             "RAM",
             "Interface",

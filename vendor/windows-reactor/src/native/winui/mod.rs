@@ -1287,12 +1287,17 @@ impl WinUiRuntime {
                     AcceleratorKey::Add => VirtualKey::Add,
                     AcceleratorKey::Decimal => VirtualKey::Decimal,
                     AcceleratorKey::Enter => VirtualKey::Enter,
+                    AcceleratorKey::F => VirtualKey::F,
+                    AcceleratorKey::G => VirtualKey::G,
+                    AcceleratorKey::F3 => VirtualKey::F3,
+                    AcceleratorKey::Escape => VirtualKey::Escape,
                 })
                 .map_err(native_error)?;
             value
                 .SetModifiers(match accelerator.modifiers {
                     AcceleratorModifiers::None => VirtualKeyModifiers::None,
                     AcceleratorModifiers::Control => VirtualKeyModifiers::Control,
+                    AcceleratorModifiers::Shift => VirtualKeyModifiers::Shift,
                 })
                 .map_err(native_error)?;
             let callback = accelerator.callback.clone();

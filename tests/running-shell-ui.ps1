@@ -1,0 +1,85 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/directory-actions.ps1')
+
+$env:W11TERM_RUNNING_WORK = Join-Path $State ('Project 100% ' + [char]0x96ea)
+$env:W11TERM_RUNNING_GATE = Join-Path $State 'finish'
+$null = [IO.Directory]::CreateDirectory($env:W11TERM_RUNNING_WORK)
+[IO.File]::WriteAllText((Join-Path $env:W11TERM_RUNNING_WORK 'running-proof'), 'original')
+$catalog = [IO.File]::ReadAllText($profiles) | ConvertFrom-Json
+$shell = $catalog.profiles.'Palette PowerShell'
+$shell | Add-Member NoteProperty cwd $State
+$shell | Add-Member NoteProperty powershell_integration $true
+[IO.File]::WriteAllText($profiles, ($catalog | ConvertTo-Json -Depth 12))
+$menu = 'Open shell in running command directory'
+function Send-Line([int]$Pane, [string]$Line) {
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Line + [char]13))
+    $null = Control @('send-text','--pane',"$Pane",'--no-paste','--base64',$encoded)
+}
+function Find-RunningShell([string]$Query) {
+    Run-Palette ('Find running commands' + [char]0x2026)
+    $field = Wait-PickerEditor 'Search running commands' 'select the source command'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
+    $null = Wait-Until 'shell menu available' { Find-Element $menu $button -Visible }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile',
+    'palette-ssh','--cols','144','--rows','36') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $remote = Wait-Until 'original SSH login' { Sessions | Where-Object ssh_transport_id -gt 0 }
+    Wait-Text $remote.id 'live-build-ready'
+    $capture = (Control @('inspect','--pane',"$($remote.id)")).running_command
+    $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
+    Wait-Text $local 'PS '
+    Wait-Focus $local
+    Find-RunningShell 'build-release'
+    # Keep the menu open across an elapsed-time refresh, then select the split.
+    $item = Get-NativeMenuAction $menu 'Split right of source pane'
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $rows = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+    function Build-Caption {
+        $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $rows) |
+            ForEach-Object { $_.Current.Name } |
+            Where-Object { $_ -match 'build-release    [0-9]+ s$' } | Select-Object -First 1
+    }
+    $before = Wait-Until 'elapsed time in live build row' { Build-Caption }
+    $null = Wait-Until 'the live counter ticks while the menu stays open' {
+        $caption = Build-Caption
+        $caption -and $caption -ne $before -and !$item.Current.IsOffscreen
+    }
+    Invoke-Button $item
+    $child = Wait-DirectoryChild $remote 3 'right'
+    Wait-Text $child.id 'workspace-command-started'
+    $null = Wait-Until 'the new shell uses the original SSH transport' {
+        (Sessions | Where-Object id -eq $child.id).ssh_transport_id -eq $remote.ssh_transport_id
+    }
+    $after = (Control @('inspect','--pane',"$($remote.id)")).running_command
+    if (!$capture.start_token -or $after.start_token -ne $capture.start_token) { throw 'Original command changed' }
+
+    Send-Line $local 'Set-Location -LiteralPath $env:W11TERM_RUNNING_WORK'
+    Wait-Text $local ('Project 100% ' + [char]0x96ea + '>')
+    $line = 'while (![IO.File]::Exists($env:W11TERM_RUNNING_GATE)) { Start-Sleep -Milliseconds 25 }; "parent-" + "complete"'
+    Send-Line $local $line
+    $null = Wait-Until 'running PowerShell command' {
+        (Control @('inspect','--pane',"$local")).running_command.command -ceq $line
+    }
+    $parent = Sessions | Where-Object id -eq $local
+    Find-RunningShell 'W11TERM_RUNNING_GATE'
+    Invoke-NativeMenuAction $menu 'New tab'
+    $tab = Wait-DirectoryChild $parent 4 'tab'
+    Wait-Text $tab.id 'PS '
+    Send-Line $tab.id 'if ([IO.File]::Exists([IO.Path]::Combine($PWD.ProviderPath,"running-proof"))) { "correct-" + "folder" }'
+    Wait-Text $tab.id 'correct-folder'
+    if ((Control @('inspect','--pane',"$local")).running_command.command -cne $line) {
+        throw 'The original local command stopped early'
+    }
+    [IO.File]::WriteAllText($env:W11TERM_RUNNING_GATE, 'finish')
+    Wait-Text $local 'parent-complete'
+    Wait-Focus $tab.id
+} finally {
+    [IO.File]::WriteAllText($env:W11TERM_RUNNING_GATE, 'finish')
+    Close-FixtureApp $app
+}

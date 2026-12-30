@@ -38,7 +38,7 @@ function Menu-Route([string[]]$Path) {
 }
 function Open-Editor([string]$Action, [string]$Label, [switch]$Palette) {
     if ($Palette) { Run-Palette $Action }
-    elseif ($Action -ceq $paneRename) { Menu-Route @('Panes',$Action) }
+    elseif ($Action -ceq $paneRename) { Invoke-Button (Get-PaneLayoutAction $Action) }
     else { Menu-Route @('Tabs',$Action) }
     (Wait-Until "$Label edit field" { Find-Element $Label $edit }).GetCurrentPattern($value)
 }
@@ -106,7 +106,7 @@ try {
     Wait-Names $right $left $alias $shared
     Caption $alias
     Document-Name $right $alias
-    Menu-Route @('Panes','Focus left    Ctrl+Alt+Left')
+    Menu-Route @('Panes','Focus and resize','Focus left    Ctrl+Alt+Left')
     Wait-Focus $left
     Caption 'palette-ssh'
     Open-PickerQuery $shared

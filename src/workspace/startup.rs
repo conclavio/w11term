@@ -80,6 +80,11 @@ impl SshStartup {
         Ok(())
     }
 
+    /// Match the SSH request exactly, including commands containing only spaces.
+    pub fn has_command(&self) -> bool {
+        !self.command.is_empty()
+    }
+
     pub fn exec_request(&self) -> String {
         if self.directory.is_empty() {
             return self.command.clone();
@@ -99,7 +104,7 @@ impl SshStartup {
         }
         const DECODER: &str = r#"d(){ h=$1;o=;while [ -n "$h" ];do r=${h#???};o="$o\0${h%"$r"}";h=$r;done;printf %bx "$o"; };"#;
         let dir = encode_octal(&self.directory);
-        if self.command.is_empty() {
+        if !self.has_command() {
             format!(
                 r#"sh -c '{DECODER}a=$(d "$1");a=${{a%x}};cd -- "$a" && exec "${{SHELL:-/bin/sh}}" -i' w11term {dir}"#
             )

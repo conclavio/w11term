@@ -33,6 +33,8 @@ pub(super) struct Draft {
     color_scheme: ColorScheme,
     font_size: String,
     tab_color: TabColor,
+    command_notifications: CommandNotifications,
+    long_command_seconds: String,
     scrollback_lines: String,
     powershell_integration: bool,
     error: String,
@@ -58,6 +60,8 @@ impl Default for Draft {
             color_scheme: ColorScheme::default(),
             font_size: String::new(),
             tab_color: TabColor::default(),
+            command_notifications: Default::default(),
+            long_command_seconds: LongCommandSeconds::default().to_string(),
             scrollback_lines: ScrollbackLines::default().to_string(),
             powershell_integration: false,
             error: String::new(),
@@ -91,6 +95,8 @@ impl Draft {
             && self.font_size == other.font_size
             && self.tab_color == other.tab_color
             && self.scrollback_lines == other.scrollback_lines
+            && self.command_notifications == other.command_notifications
+            && self.long_command_seconds == other.long_command_seconds
             && self.powershell_integration == other.powershell_integration
     }
 
@@ -110,6 +116,8 @@ impl Draft {
                 .map(|size| size.to_string())
                 .unwrap_or_default(),
             tab_color: options.tab_color,
+            command_notifications: options.command_notifications,
+            long_command_seconds: options.long_command_seconds.to_string(),
             scrollback_lines: options.scrollback_lines.to_string(),
             powershell_integration: options.powershell_integration,
             ..Self::default()
@@ -124,6 +132,12 @@ impl Draft {
             color_scheme: self.color_scheme,
             font_size: profile_font_size(&self.font_size)?,
             tab_color: self.tab_color,
+            command_notifications: self.command_notifications,
+            long_command_seconds: profile_long_command_seconds(
+                &self.long_command_seconds,
+                self.command_notifications,
+                false,
+            )?,
             scrollback_lines: self.scrollback_lines.parse()?,
             powershell_integration: self.powershell_integration && self.supports_integration(),
         })
@@ -158,6 +172,7 @@ impl Draft {
             Field::Path(PathField::Executable) => &mut self.executable,
             Field::Path(PathField::Cwd) => &mut self.cwd,
             Field::ScrollbackLines => &mut self.scrollback_lines,
+            Field::LongCommandSeconds => &mut self.long_command_seconds,
             Field::FontSize => &mut self.font_size,
             Field::Argument(index) => {
                 let Some(slot) = self.args.get_mut(index) else {
@@ -189,6 +204,13 @@ impl Draft {
     pub(super) fn set_color_scheme(&mut self, scheme: ColorScheme) {
         if self.color_scheme != scheme {
             self.color_scheme = scheme;
+            self.error.clear();
+        }
+    }
+
+    pub(super) fn set_command_notifications(&mut self, mode: CommandNotifications) {
+        if self.command_notifications != mode {
+            self.command_notifications = mode;
             self.error.clear();
         }
     }
@@ -227,6 +249,7 @@ pub enum Field {
     Name,
     Path(PathField),
     ScrollbackLines,
+    LongCommandSeconds,
     FontSize,
     Argument(usize),
 }
@@ -455,12 +478,17 @@ impl TerminalApp {
                         }
                         origin => self.store.save_local(origin.editing(), name, &shell),
                     }
-                }
-                .and_then(|_| self.store.catalog());
+                };
                 match result {
                     Ok(catalog) => {
                         let original = draft.origin.editing().map(|base| base.name.clone());
                         let name = draft.name.trim().to_owned();
+                        let Some(saved) = catalog.local.get(&name).cloned() else {
+                            draft.error =
+                                "The saved local profile is unavailable. Reopen the profile list."
+                                    .into();
+                            return;
+                        };
                         self.catalog = catalog;
                         if let Some(old) = original {
                             if self.default_profile.as_ref() == Some(&old)
@@ -468,8 +496,7 @@ impl TerminalApp {
                             {
                                 self.default_profile = Some(name.clone());
                                 self.default_label = name.clone();
-                                self.default_source =
-                                    Source::Local(self.catalog.local[&name].clone());
+                                self.default_source = Source::Local(saved);
                             }
                             let live: Vec<_> = self
                                 .tabs
@@ -621,6 +648,15 @@ impl TerminalApp {
                 }),
             ),
             tab_color_editor(id, draft.tab_color, context),
+            command_notification_editor(id, draft.command_notifications, false, context, || {
+                long_command_editor(
+                    TextBox::new(),
+                    &draft.long_command_seconds,
+                    context.callback(move |value| {
+                        Message::LocalProfile(Action::Field(id, Field::LongCommandSeconds, value))
+                    }),
+                )
+            }),
         ));
         fields.push(
             Expander::new()

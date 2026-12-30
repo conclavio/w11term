@@ -4,12 +4,18 @@ use w11term::diagnostic_text::signed_delta;
 type Pair<T> = [Option<T>; 2];
 type Rows<K, T> = Arc<[(K, Pair<T>)]>;
 
+#[derive(Clone, Copy)]
+pub(super) struct Link {
+    rates: Pair<(u64, u64)>,
+    peaks: Pair<PacketProblems>,
+}
+
 pub(super) struct Readings {
     pub(super) mode: Mode,
     pub(super) totals: Vec<(&'static str, Pair<u8>)>,
     pub(super) activity: Vec<(memory_activity::Metric, Pair<u64>)>,
     pub(super) pressure: Vec<(&'static str, Pair<u16>)>,
-    pub(super) links: Rows<network::InterfaceId, (u64, u64)>,
+    pub(super) links: Arc<[(network::InterfaceId, Link)]>,
     pub(super) devices: Rows<disk::Device, BlockIoUsage>,
     pub(super) cores: Rows<u32, u8>,
 }
@@ -47,6 +53,16 @@ impl Readings {
             .map(|(name, (before, after))| (name, [before, after]))
             .filter(|(_, pair)| pair.iter().any(Option::is_some) && visible(pair, changes_only))
             .collect();
+        // A packet counter can change while both byte rates stay flat.
+        // Match by name and kernel index before applying Changes only.
+        let links = aligned(before.map(|s| &s.network), after.map(|s| &s.network))
+            .into_iter()
+            .filter_map(|(id, rates)| {
+                let peaks = [before, after].map(|slot| slot?.packet_problem_peaks.get(id).copied());
+                (visible(&rates, changes_only) || visible(&peaks, changes_only))
+                    .then(|| (id.clone(), Link { rates, peaks }))
+            })
+            .collect();
         Self {
             mode: Mode {
                 comparing: before.is_some(),
@@ -55,11 +71,7 @@ impl Readings {
             totals,
             activity,
             pressure,
-            links: paired(
-                before.map(|slot| &slot.network),
-                after.map(|slot| &slot.network),
-                changes_only,
-            ),
+            links,
             devices: paired(
                 before.map(|slot| &slot.block),
                 after.map(|slot| &slot.block),
@@ -81,6 +93,31 @@ pub(super) struct Mode {
 }
 
 impl Mode {
+    pub(super) fn show_peaks(self, link: Link) -> bool {
+        link.peaks.iter().any(Option::is_some) && visible(&link.peaks, self.changes_only)
+    }
+
+    pub(super) fn link_priority(self, link: Link) -> (u64, u64) {
+        // Preserve the busiest links when counters are absent or quiet, but
+        // keep an isolated drop visible even on an otherwise quiet interface.
+        let peak = PACKET_COUNTERS
+            .into_iter()
+            .map(|(_, read)| link.peaks.map(|p| p.map(read)))
+            .filter(|pair| visible(pair, self.changes_only))
+            .flatten()
+            .flatten()
+            .max()
+            .unwrap_or(0);
+        let rate = link
+            .rates
+            .into_iter()
+            .flatten()
+            .map(|(rx, tx)| rx.max(tx))
+            .max()
+            .unwrap_or(0);
+        (peak, rate)
+    }
+
     pub(super) fn percent(self, pair: Pair<u8>) -> String {
         Unit::Percent.reading(pair, self.comparing)
     }
@@ -93,10 +130,31 @@ impl Mode {
         Unit::Activity(metric).reading(pair, self.comparing)
     }
 
-    pub(super) fn link(self, pair: Pair<(u64, u64)>) -> String {
-        let rx = self.rate("RX", pair.map(|rates| rates.map(|(rx, _)| rx)));
-        let tx = self.rate("TX", pair.map(|rates| rates.map(|(_, tx)| tx)));
-        join([rx, tx])
+    pub(super) fn link(self, link: Link) -> String {
+        let rx = self.rate("RX", link.rates.map(|rates| rates.map(|(rx, _)| rx)));
+        let tx = self.rate("TX", link.rates.map(|rates| rates.map(|(_, tx)| tx)));
+        let peaks = link.peaks;
+        if !self.show_peaks(link) {
+            return join([rx, tx]);
+        }
+        if peaks
+            .iter()
+            .flatten()
+            .all(|p| *p == PacketProblems::default())
+        {
+            let quiet = match peaks {
+                [None, Some(_)] if self.comparing => {
+                    "Errors and drops · Before Unavailable · After 0"
+                }
+                [Some(_), None] => "Errors and drops · Before 0 · After Unavailable",
+                [Some(_), Some(_)] => "No errors or drops in either interval",
+                _ => "No errors or drops",
+            };
+            return join([rx, tx, Some(quiet.into())]);
+        }
+        let counters = PACKET_COUNTERS
+            .map(|(name, read)| self.metric(name, peaks.map(|p| p.map(read)), Unit::Count));
+        join([rx, tx, Some(format!("Peak increases · {}", join(counters)))])
     }
 
     pub(super) fn device(self, pair: Pair<BlockIoUsage>) -> String {
@@ -153,6 +211,7 @@ fn join<const N: usize>(fields: [Option<String>; N]) -> String {
 
 #[derive(Clone, Copy)]
 enum Unit {
+    Count,
     Percent,
     Pressure,
     Throughput,
@@ -165,6 +224,7 @@ impl Unit {
     fn format(self, value: u64, delta: bool) -> String {
         let suffix = if delta { " pp" } else { "%" };
         match self {
+            Self::Count => value.to_string(),
             Self::Percent => format!("{value}{suffix}"),
             Self::Pressure => format!("{}{suffix}", pressure_decimal(value)),
             Self::Throughput => format!("{}/s", bytes(value)),
@@ -200,6 +260,17 @@ fn paired<K: Clone + Ord, V: Copy + PartialEq>(
     after: Option<&BTreeMap<K, V>>,
     changes_only: bool,
 ) -> Rows<K, V> {
+    aligned(before, after)
+        .into_iter()
+        .filter(|(_, pair)| visible(pair, changes_only))
+        .map(|(id, pair)| (id.clone(), pair))
+        .collect()
+}
+
+fn aligned<'a, K: Ord, V: Copy>(
+    before: Option<&'a BTreeMap<K, V>>,
+    after: Option<&'a BTreeMap<K, V>>,
+) -> BTreeMap<&'a K, Pair<V>> {
     let mut pairs = BTreeMap::<&K, [Option<V>; 2]>::new();
     for (side, readings) in [before, after].into_iter().enumerate() {
         for (id, &reading) in readings.into_iter().flatten() {
@@ -207,15 +278,52 @@ fn paired<K: Clone + Ord, V: Copy + PartialEq>(
         }
     }
     pairs
-        .into_iter()
-        .filter(|(_, pair)| visible(pair, changes_only))
-        .map(|(id, pair)| (id.clone(), pair))
-        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_peaks_distinguish_old_reports_from_quiet_intervals_and_filter_each_direction() {
+        let single = Mode {
+            comparing: false,
+            changes_only: false,
+        };
+        let changes = Mode {
+            comparing: true,
+            changes_only: true,
+        };
+        let mut link = Link {
+            rates: [Some((100, 200)); 2],
+            peaks: [None, None],
+        };
+        assert_eq!(single.link(link), "RX 100 B/s · TX 200 B/s");
+        link.peaks[1] = Some(PacketProblems::default());
+        assert_eq!(
+            single.link(link),
+            "RX 100 B/s · TX 200 B/s · No errors or drops"
+        );
+        assert_eq!(
+            changes.link(link),
+            "Errors and drops · Before Unavailable · After 0"
+        );
+        link.peaks = [Some(PacketProblems {
+            receive_errors: 4,
+            transmit_errors: 42,
+            ..Default::default()
+        }); 2];
+        assert!(changes.link(link).is_empty());
+        let after = link.peaks[1].as_mut().unwrap();
+        after.receive_errors = 1;
+        after.transmit_drops = 7;
+        assert_eq!(
+            changes.link(link),
+            "Peak increases · RX errors Before 4 · After 1 · Change −3 · TX drops Before 0 · After 7 · Change +7"
+        );
+        assert_eq!(changes.link_priority(link), (7, 200));
+        assert_eq!(single.link_priority(link), (42, 200));
+    }
 
     #[test]
     fn comparisons_distinguish_zero_from_missing_and_use_percentage_points() {

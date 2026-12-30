@@ -10,7 +10,7 @@ use windows::{
     Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
         FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
+        FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES,
     },
 };
 
@@ -135,7 +135,9 @@ fn new_staged_file(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 pub(super) struct StagedDirectory {
-    temporary: tempfile::TempDir,
+    // PendingReply schedules explicit cleanup. Never give a path-based
+    // destructor authority to remove a later occupant of the staging name.
+    path: PathBuf,
     publication: Publication,
 }
 
@@ -144,47 +146,27 @@ impl StagedDirectory {
         let pinned_parent = open_pinned_directory(
             parent,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
-            FILE_READ_ATTRIBUTES.0,
+            (FILE_TRAVERSE | FILE_READ_ATTRIBUTES).0,
         )?;
-        let temporary = tempfile::Builder::new()
-            .prefix(".w11term-download-")
-            .tempdir_in(parent)?;
-        match Publication::bind(pinned_parent, temporary.path()) {
-            Ok(publication) => Ok(Self {
-                temporary,
-                publication,
-            }),
-            Err(error) => Err(error).with_context(|| {
-                format!(
-                    "Could not verify the staging directory at {}",
-                    temporary.keep().display()
-                )
-            }),
-        }
+        let path = parent.join(format!(".w11term-download-{:032x}", rand::random::<u128>()));
+        let publication = Publication::create(pinned_parent, &path)
+            .with_context(|| format!("Creating the staging directory at {}", path.display()))?;
+        Ok(Self { path, publication })
     }
 
     fn path(&self) -> &Path {
-        self.temporary.path()
+        &self.path
     }
 
     fn close(self) -> Result<()> {
-        if let Err(error) = self.publication.verify() {
-            return Err(error).with_context(|| {
-                format!(
-                    "Left the unverified staging path untouched at {}",
-                    self.temporary.keep().display()
-                )
-            });
-        }
-        let path = self.path().to_owned();
-        self.temporary
-            .close()
-            .with_context(|| format!("staging directory {}", path.display()))
+        self.publication
+            .remove()
+            .with_context(|| format!("staging directory {}", self.path.display()))
     }
 
     fn recover(self, error: anyhow::Error) -> anyhow::Error {
         let verified = self.publication.verify();
-        let path = self.temporary.keep();
+        let path = self.path;
         let context = match verified {
             Ok(()) => format!("Completed download kept at {}", path.display()),
             Err(check) => format!(
@@ -566,6 +548,9 @@ impl Engine {
         };
         report(progress, 0, None);
         let stage = staging.insert(StagedDirectory::new(&parent)?);
+        // Only allow path-based child writes while the freshly created root
+        // has been checked by identity and is pinned against rename.
+        let write_pin = stage.publication.pin_for_download()?;
         download.count.directories = 1;
         match &source {
             DownloadSource::Entire(_) => download.directory(&root, stage.path(), 0).await?,
@@ -573,10 +558,11 @@ impl Engine {
                 download.selected(&root, stage.path(), selection, 0).await?
             }
         }
+        drop(write_pin);
         let count = download.count;
         match publish(stage, &destination, *deadline, cancel).await? {
             PublicationOutcome::Published => {
-                let _ = staging.take().unwrap().temporary.keep();
+                *staging = None;
             }
             PublicationOutcome::Cancelled => {
                 return Ok(cancelled_transfer(&local, remote, count.bytes, false));

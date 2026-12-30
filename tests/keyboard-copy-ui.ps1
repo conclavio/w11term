@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $verifyClipboard = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted'
 if ($verifyClipboard) { . (Join-Path $PSScriptRoot 'support/clipboard.ps1') }
+else { $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'selection-clipboard.txt' }
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
@@ -50,6 +51,12 @@ try {
     Press-Key 0x27 # Right
     Post-Key 0x102 0x71 # unrelated WM_CHAR stays local
     Wait-Selection 'his'
+    Press-Key 0x58 # x, move the active end to the first h
+    Press-Key 0x4c # l, leave the final s in place
+    Wait-Selection 'is' 'trim from the start'
+    Press-Key 0x48
+    Press-Key 0x58
+    Wait-Selection 'his' 'return to the original end'
     if ($verifyClipboard) {
         $before = [FixtureClipboard]::GetClipboardSequenceNumber()
         Press-Key 0x59 # y
@@ -60,10 +67,45 @@ try {
     $null = Wait-Until 'first copy mode closed' { !(Copy-ModeOpen) }
 
     Press-Key 0x77
+    $null = Wait-Until 'copy mode for a count' { Copy-ModeOpen }
+    foreach ($key in 0x47,0x30,0x31,0x32) { Press-Key $key } # g 0 12
+    $null = Wait-Until 'show the pending count' { (Get-NativeTextLabels) -like "Copy mode*Count 12 *" }
+    Press-Key 0x08 # 12 becomes 1
+    Press-Key 0x30 # 10
+    Press-Key 0x4a # j
+    Press-Key 0x56 # v
+    Press-Key 0x36
+    Press-Key 0x4c # 6l
+    Wait-Selection 'fixture' 'ten rows down and six columns across'
+    Press-Key 0x30 # unprefixed 0 means Home
+    Wait-Selection 'f' 'bare zero goes home'
+    foreach ($key in 0x32,0x45) { Press-Key $key } # 2e
+    Wait-Selection 'fixture line' 'counted word end'
+    Press-Key 0x1b
+    $null = Wait-Until 'counted movement closed' { !(Copy-ModeOpen) }
+
+    Press-Key 0x77
+    $null = Wait-Until 'copy mode for command jumps' { Copy-ModeOpen }
+    foreach ($key in 0x32,0xdb,0x56,0x45) { Press-Key $key } # 2[ v e
+    Wait-Selection 'marker85' 'two outputs back from the live cursor'
+    foreach ($key in 0x56,0xdd,0x56,0x45) { Press-Key $key } # v ] v e
+    Wait-Selection 'marker150' 'next output from the copy cursor'
+    Press-Key 0xdd
+    $null = Wait-Until 'last output boundary' { (Get-NativeTextLabels) -like 'Copy mode*No later command output*' }
+    Wait-Selection 'marker150' 'boundary leaves selection untouched'
+    foreach ($key in 0x32,0xdb,0x43) { Press-Key $key } # 2[ c
+    Wait-Selection "start of output`r`nend of output" 'command output without the adjacent prompts'
+    Press-Key 0x58
+    Press-Key 0x4c
+    Wait-Selection "tart of output`r`nend of output" 'trim the beginning of the output'
+    Press-Key 0x1b
+    $null = Wait-Until 'command jump mode closed' { !(Copy-ModeOpen) }
+
+    Press-Key 0x77
     $null = Wait-Until 'copy mode for word navigation' { Copy-ModeOpen }
     # Post a burst: jump to retained output, pass the path, step back and
     # select through its final cell. Only ':' is configured as punctuation.
-    foreach ($key in 0x47,0x24,0x57,0x57,0x42,0x56,0x45) { Press-Key $key } # g Home w w b v e
+    foreach ($key in 0x47,0x24,0x32,0x57,0x42,0x56,0x45) { Press-Key $key } # g Home 2w b v e
     Wait-Selection '/srv/game/zone'
     if ($verifyClipboard) {
         $before = [FixtureClipboard]::GetClipboardSequenceNumber()
@@ -88,6 +130,12 @@ try {
     Wait-Selection '7' 'r anchor'
     foreach ($key in 0x4a,0x4a,0x4c,0x4c) { Press-Key $key } # j j l l
     Wait-Selection $column 'forward r selection'
+    Press-Key 0x58
+    Press-Key 0x4a
+    Wait-Selection @('42 ','8  ') 'trim the top of a padded rectangle'
+    Press-Key 0x4b
+    Press-Key 0x58
+    Wait-Selection $column 'restore the rectangle before copying'
     if ($verifyClipboard -and $env:W11TERM_VERIFY_HOSTED_PASTE -ceq '1') {
         # Start a fresh rectangle at the lower right corner with the real chord.
         Press-Key 0x52
@@ -112,6 +160,19 @@ try {
         Press-Key 0x1b
     }
     $null = Wait-Until 'block copy mode closed' { !(Copy-ModeOpen) }
+
+    # Copy the same column as arguments, omitting padding at the row joins.
+    Press-Key 0x77
+    $null = Wait-Until 'copy mode for a single-line column' { Copy-ModeOpen }
+    foreach ($key in 0x47,0x24,0x4a,0x4c,0x4c,0x4c,0x4c,0x52,0x4a,0x4a,0x4c,0x4c) { Press-Key $key }
+    Wait-Selection $column 'column before copying as one line'
+    if ($verifyClipboard) { $before = [FixtureClipboard]::GetClipboardSequenceNumber() }
+    Press-Key 0x4f # o
+    $null = Wait-Until 'one line of arguments without padded columns' {
+        if ($verifyClipboard) { return [FixtureClipboard]::ContainsNewText($before, '731 42 8') }
+        return (Read-ClipboardFixture) -ceq '731 42 8'
+    }
+    $null = Wait-Until 'one-line copy mode closed' { !(Copy-ModeOpen) }
     Post-Key 0x102 0x21 # explicit WM_CHAR proves that normal shell input resumed
     $null = Wait-Until 'SSH peer received following input' { (Get-Item -LiteralPath $Trace).Length -gt 0 }
 } finally {

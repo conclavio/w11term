@@ -102,7 +102,13 @@ impl FileDrawer {
                 "copy-path",
                 "Copy selected path",
                 writable,
-                CopyPath(pane, generation, entry.revision, Some(entry.clone())),
+                CopyPath(
+                    pane,
+                    generation,
+                    entry.revision,
+                    Some(entry.clone()),
+                    PathFormat::Plain,
+                ),
             ),
             menu.item(
                 "verify-download",

@@ -3,6 +3,7 @@
 mod accessibility;
 mod app;
 mod cursor_blink;
+mod diagnostic_writer;
 mod input;
 mod native_drawing;
 mod renderer;
@@ -36,9 +37,12 @@ fn run() -> anyhow::Result<()> {
         return Ok(());
     }
     if let Some(launch) = workspace_window::prepare(options)? {
-        windows_reactor::App::run_component::<app::TerminalApp>(app::WindowLaunch::initial(
-            launch,
-        ))?;
+        let result = windows_reactor::App::run_component::<app::TerminalApp>(
+            app::WindowLaunch::initial(launch),
+        );
+        // WinUI has stopped. No open window waits for a slow history file.
+        diagnostic_writer::finish();
+        result?;
     }
     Ok(())
 }

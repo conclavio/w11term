@@ -104,6 +104,7 @@ impl FileDrawer {
             SelectionChange::Clear => marked.clear(),
         }
         self.marked_downloads = Some(marked);
+        self.marks_revision = self.marks_revision.wrapping_add(1);
     }
 
     pub(super) fn set_download_mark(&mut self, entry: ListedEntry, checked: bool) {
@@ -115,12 +116,37 @@ impl FileDrawer {
             return;
         }
         if let Some(marked) = &mut self.marked_downloads {
+            self.marks_revision = self.marks_revision.wrapping_add(1);
             if checked {
                 marked.insert(entry.name);
             } else {
                 marked.remove(&entry.name);
             }
         }
+    }
+
+    // Work from the same checked listing as batch transfers, without applying
+    // Windows destination filename rules to paths that never leave Linux.
+    pub(super) fn marked_arguments(&self, parent: &str, marks: u64) -> Result<(usize, String)> {
+        ensure!(
+            marks == self.marks_revision,
+            "The marks changed. Reopen the path menu."
+        );
+        let entries = self.marked_listing_entries()?;
+        let mut args = String::new();
+        for entry in &entries {
+            let path = remote_child(parent, &entry.name)?;
+            let quoted = w11term::ssh::posix_shell_path(&path)?;
+            if !args.is_empty() {
+                args.push(' ');
+            }
+            ensure!(
+                args.len() + quoted.len() <= w11term::clipboard::MAX_TEXT,
+                "The paths exceed the clipboard limit. Mark fewer entries."
+            );
+            args.push_str(&quoted);
+        }
+        Ok((entries.len(), args))
     }
 
     pub(super) fn marked_entries(&self) -> Result<Vec<&Entry>> {
@@ -238,6 +264,71 @@ mod tests {
             name: row.name.clone(),
             kind: row.kind,
         }
+    }
+
+    #[test]
+    fn marked_arguments_include_hidden_marks_in_listing_order_and_reject_stale_menus() {
+        let mut files = FileDrawer {
+            open: true,
+            ..Default::default()
+        };
+        let dir = "/remote dir";
+        files.accept_listing(
+            None,
+            dir.into(),
+            vec![
+                entry("Z's [docs]", EntryKind::Directory),
+                entry("CON", EntryKind::File),
+                entry("$literal *.txt", EntryKind::File),
+                entry("unmarked-link", EntryKind::Symlink),
+            ],
+        );
+        files.marked_downloads = Some(BTreeSet::new());
+        files.bulk_listing_marks(files.filter_revision, SelectionChange::MarkAll);
+        let original = files.marks_revision;
+        files.set_filter("CON".into());
+        let (count, text) = files.marked_arguments(dir, original).unwrap();
+        assert_eq!(count, 3);
+        let expected: Vec<_> = files
+            .entries
+            .iter()
+            .filter(|e| e.can_mark_for_download())
+            .map(|e| format!("{dir}/{}", e.name))
+            .collect();
+        assert_eq!(shlex::split(&text).unwrap(), expected);
+        let row = listed(&files, files.page_entries().next().unwrap());
+        files.set_download_mark(row.clone(), false);
+        files.set_download_mark(row, true);
+        assert!(files.marked_arguments(dir, original).is_err());
+        assert!(files.marked_arguments(dir, files.marks_revision).is_ok());
+        files.bulk_listing_marks(files.filter_revision, SelectionChange::Clear);
+        assert!(files.marked_arguments(dir, files.marks_revision).is_err());
+    }
+
+    #[test]
+    fn shell_copy_rejects_the_entire_batch_if_unsafe_or_oversized() {
+        let mut files = FileDrawer {
+            open: true,
+            ..Default::default()
+        };
+        files.accept_listing(
+            None,
+            "/".into(),
+            vec![
+                entry("good", EntryKind::File),
+                entry("name\u{202e}hidden", EntryKind::File),
+            ],
+        );
+        files.marked_downloads = Some(BTreeSet::new());
+        files.bulk_listing_marks(files.filter_revision, SelectionChange::MarkAll);
+        assert!(files.marked_arguments("/", files.marks_revision).is_err());
+        files
+            .marked_downloads
+            .as_mut()
+            .unwrap()
+            .remove("name\u{202e}hidden");
+        let long = format!("/{}", "z".repeat(w11term::clipboard::MAX_TEXT));
+        assert!(files.marked_arguments(&long, files.marks_revision).is_err());
     }
 
     #[test]

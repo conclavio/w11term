@@ -14,7 +14,8 @@ use std::{
 mod report;
 pub use report::{SyscallCaptureReport, SyscallCaptureReportReview, verify_syscall_capture_report};
 
-const SCRIPT: &str = include_str!("syscall-capture.sh");
+static SCRIPT: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| super::tool_help::with_probe(include_str!("syscall-capture.sh")));
 const REVIEW_DEADLINE: Duration = Duration::from_secs(8);
 pub(crate) const CONTROL_SECONDS: u64 = 155;
 
@@ -53,8 +54,16 @@ impl SyscallFilter {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SyscallOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_pid: Option<u32>,
+    /// An optional *single* task in target_pid. Absence means process-wide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_tid: Option<u32>,
+    #[serde(default)]
     pub program: String,
+    #[serde(default)]
     pub arguments: Vec<String>,
+    #[serde(default)]
     pub directory: String,
     pub seconds: u8,
     pub max_mib: u8,
@@ -68,18 +77,47 @@ impl SyscallOptions {
     pub const DEFAULT_STRING_SIZE: u16 = 128;
 
     pub fn load_settings(path: &Path) -> Result<Self> {
-        capture_settings::load::<Self>(path, "syscall capture", 64)?.validate()
+        capture_settings::load::<Self>(path, "syscall capture", 64)?.portable()
     }
 
     pub fn settings_json(self) -> Result<String> {
-        capture_settings::json(self.validate()?)
+        capture_settings::json(self.portable()?)
+    }
+
+    fn portable(self) -> Result<Self> {
+        ensure!(
+            self.target_pid.is_none() && self.target_tid.is_none(),
+            "A running PID cannot be saved or restored as a portable command"
+        );
+        self.validate()
     }
 
     pub fn validate(self) -> Result<Self> {
-        ensure!(
-            safe_path(&self.program),
-            "Choose a Linux executable path or name up to 4096 bytes"
-        );
+        if let Some(tid) = self.target_tid {
+            ensure!(
+                self.target_pid.is_some(),
+                "A thread requires its Linux process ID"
+            );
+            ensure!(
+                (1..=4_194_304).contains(&tid),
+                "Enter a valid Linux thread ID"
+            );
+        }
+        if let Some(pid) = self.target_pid {
+            ensure!(
+                (1..=4_194_304).contains(&pid),
+                "Enter a valid Linux process ID"
+            );
+            ensure!(
+                self.program.is_empty() && self.arguments.is_empty() && self.directory.is_empty(),
+                "Choose either a running PID or a command with launch options"
+            );
+        } else {
+            ensure!(
+                safe_path(&self.program),
+                "Choose a Linux executable path or name up to 4096 bytes"
+            );
+        }
         ensure!(
             self.directory.is_empty()
                 || self.directory.starts_with('/') && safe_path(&self.directory),
@@ -116,6 +154,35 @@ impl SyscallOptions {
     fn max_bytes(&self) -> u64 {
         u64::from(self.max_mib) * 1024 * 1024
     }
+
+    fn strace_arguments(&self, program: &str) -> Vec<String> {
+        let mut args = Vec::new();
+        if self.target_tid.is_none() {
+            args.push("-f".into());
+        }
+        args.extend(["-I".into(), "1".into()]);
+        if self.target_pid.is_none() {
+            args.push("--kill-on-exit".into());
+        }
+        args.extend([
+            "-ttt".into(),
+            "-T".into(),
+            "-yy".into(),
+            "-s".into(),
+            self.string_size.to_string(),
+            "-e".into(),
+            format!("trace={}", self.filter.strace()),
+            "-o".into(),
+            "<private trace stream>".into(),
+        ]);
+        if let Some(id) = self.target_tid.or(self.target_pid) {
+            args.extend(["-p".into(), id.to_string()]);
+        } else {
+            args.extend(["--".into(), program.into()]);
+            args.extend(self.arguments.iter().cloned());
+        }
+        args
+    }
 }
 
 fn safe_path(value: &str) -> bool {
@@ -125,7 +192,7 @@ fn safe_path(value: &str) -> bool {
 fn check_before_launch(stop: &CaptureStop) -> Result<()> {
     ensure!(
         !stop.is_requested(),
-        "Syscall capture stopped before launching the command"
+        "Syscall capture stopped before tracing started"
     );
     Ok(())
 }
@@ -141,6 +208,10 @@ pub struct Plan {
     pub directory: String,
     #[serde(skip)]
     identity: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_start_ticks: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_start_ticks: Option<u64>,
     pub options: SyscallOptions,
     pub strace_arguments: Vec<String>,
     review_id: String,
@@ -157,7 +228,45 @@ pub struct Capture {
     reviewed: Box<SyscallCaptureReportReview>,
 }
 
+impl Plan {
+    /// Compare the reviewed identity with an earlier process list selection.
+    pub fn matches_process(&self, pid: u32, started: u64) -> bool {
+        self.options.target_pid == Some(pid) && process_start(&self.identity) == Some(started)
+    }
+}
+
+// process_identity in syscall-capture.sh prefixes executable metadata with
+// /proc/<pid>/stat starttime, in the same kernel ticks used by SSH Health.
+fn process_start(identity: &str) -> Option<u64> {
+    let (ticks, metadata) = identity.split_once(':')?;
+    if metadata.is_empty() {
+        return None;
+    }
+    ticks.parse().ok()
+}
+
+// A thread review must identify the exact task and both lifetimes. A
+// process-only reply (including one from an older helper) is not sufficient.
+fn thread_identity(identity: &str, tid: u32) -> Result<(u64, u64)> {
+    const INVALID: &str = "Invalid thread identity in syscall capture review";
+    let fields = identity.splitn(5, ':').collect::<Vec<_>>();
+    let [process, "thread", task, thread, metadata] = fields.as_slice() else {
+        bail!(INVALID);
+    };
+    ensure!(*task == tid.to_string() && !metadata.is_empty(), INVALID);
+    let ticks = |s: &str| -> Result<u64> {
+        ensure!(s.bytes().all(|b| b.is_ascii_digit()), INVALID);
+        s.parse().context(INVALID)
+    };
+    Ok((ticks(process)?, ticks(thread)?))
+}
+
 impl Capture {
+    /// Digest of the bytes verified during transfer, independent of any local edits.
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
     pub fn options(&self) -> &SyscallOptions {
         &self.reviewed.options
     }
@@ -203,6 +312,7 @@ impl Target {
                 16 * 1024,
             )
             .await?;
+        super::tool_help::check_review(&reply, super::tool_help::Tool::Strace)?;
         let line = std::str::from_utf8(&reply)?
             .strip_suffix('\n')
             .context("Incomplete syscall capture review")?;
@@ -220,24 +330,12 @@ impl Target {
             "Invalid executable or directory metadata"
         );
         let (host, user, port, fingerprint) = self.link.verified_endpoint();
-        let mut arguments = vec![
-            "-f".into(),
-            "-I".into(),
-            "1".into(),
-            "--kill-on-exit".into(),
-            "-ttt".into(),
-            "-T".into(),
-            "-yy".into(),
-            "-s".into(),
-            options.string_size.to_string(),
-            "-e".into(),
-            format!("trace={}", options.filter.strace()),
-            "-o".into(),
-            "<private trace stream>".into(),
-            "--".into(),
-            (*program).into(),
-        ];
-        arguments.extend(options.arguments.iter().cloned());
+        let (process_start_ticks, thread_start_ticks) = options
+            .target_tid
+            .map(|tid| thread_identity(identity, tid))
+            .transpose()?
+            .unzip();
+        let arguments = options.strace_arguments(program);
         let mut plan = Plan {
             connection_generation: self.generation,
             host: host.into(),
@@ -247,6 +345,8 @@ impl Target {
             program: (*program).into(),
             directory: (*directory).into(),
             identity: (*identity).into(),
+            process_start_ticks,
+            thread_start_ticks,
             options,
             strace_arguments: arguments,
             review_id: String::new(),
@@ -286,7 +386,7 @@ impl Target {
         let plan = self.preview_syscall_capture(options).await?;
         ensure!(
             plan.review_id == review_id,
-            "The reviewed command or capture settings changed. Review again."
+            "The reviewed target or capture settings changed. Review again."
         );
         let _busy = self.link.try_lock_diagnostic()?;
         let deadline = Duration::from_secs(u64::from(plan.options.seconds) + 72);
@@ -327,20 +427,29 @@ fn command(options: &SyscallOptions, capture: Option<(&Plan, &str)>) -> String {
         ),
         None => ("inspect", "", "", "", ""),
     };
+    let (mode, target) = match options.target_pid {
+        Some(pid) if options.target_tid.is_some() => (format!("{mode}-thread"), pid.to_string()),
+        Some(pid) => (format!("{mode}-pid"), pid.to_string()),
+        None => (mode.into(), options.program.clone()),
+    };
     let mut command = format!(
         "/bin/bash -c {} w11term-syscall-capture {mode} {} {} {} {} {} {} {} {} {} {}",
-        quote(SCRIPT),
+        quote(&SCRIPT),
         options.seconds,
         options.max_bytes(),
         options.string_size,
         quote(options.filter.strace()),
         quote(&options.directory),
-        quote(&options.program),
+        quote(&target),
         quote(directory),
         quote(program),
         quote(identity),
         quote(job),
     );
+    if let Some(tid) = options.target_tid {
+        command.push(' ');
+        command.push_str(&quote(&tid.to_string()));
+    }
     for argument in &options.arguments {
         command.push(' ');
         command.push_str(&quote(argument));
@@ -389,7 +498,10 @@ async fn capture_and_download(
         "Remote syscall capture exceeded its reviewed byte budget"
     );
     let (stop_reason, command_exit_status) = match (*reason, *code) {
-        ("exit", code) => ("command-exited", Some(code.parse::<u8>()?)),
+        ("exit", code) if plan.options.target_pid.is_none() => {
+            ("command-exited", Some(code.parse::<u8>()?))
+        }
+        ("detached", "-") if plan.options.target_pid.is_some() => ("detached", None),
         ("bytes", "-") if bytes == plan.options.max_bytes() => ("byte-budget", None),
         ("stopped", "-") => ("stopped", None),
         ("time", "-") => ("time-limit", None),
@@ -428,6 +540,37 @@ async fn capture_and_download(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attach_identity_uses_the_process_start_not_executable_metadata() {
+        assert_eq!(
+            process_start("4294967297:123:456:2026-01-01 00:00:00"),
+            Some(4294967297)
+        );
+        for malformed in ["", "7", "7:", ":7", "pid:7", "18446744073709551616:7"] {
+            assert_eq!(process_start(malformed), None);
+        }
+    }
+
+    #[test]
+    fn thread_review_requires_both_start_times_and_the_requested_task() {
+        assert_eq!(
+            thread_identity("4294967297:thread:43:4294967298:12:34:executable", 43).unwrap(),
+            (4294967297, 4294967298)
+        );
+        for identity in [
+            "7:exe",
+            "7:thread:44:9:exe",
+            "7:thread:43:9:",
+            "7:thread:43:9",
+            "7:pid:43:9:exe",
+            "x:thread:43:9:exe",
+            "7:thread:43:+9:exe",
+            "7:thread:43:18446744073709551616:exe",
+        ] {
+            assert!(thread_identity(identity, 43).is_err(), "{identity}");
+        }
+    }
 
     #[test]
     fn stop_requested_before_launch_prevents_the_command() {

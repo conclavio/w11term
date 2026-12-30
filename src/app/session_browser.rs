@@ -1,4 +1,5 @@
 use super::*;
+use crate::input::SessionSearchKey;
 use std::cell::Ref;
 use w11term::durable::{Backend, DiscoveredSession, DurableReference};
 use w11term::ssh::{DurableAction, DurablePhase};
@@ -12,6 +13,10 @@ pub(super) struct Browser {
     show_help: bool,
     pub(super) query_revision: u64,
     page: usize,
+    // Position in the filtered, ranked result list, never in the SSH reply.
+    selected: Option<(ListVersion, usize)>,
+    target: ElementRef<Button>,
+    revealed: Cell<Option<(ListVersion, usize)>>,
     input: ElementRef<TextBox>,
     cached: RefCell<Option<Matches>>,
 }
@@ -45,8 +50,55 @@ impl Browser {
 
     fn invalidate_matches(&mut self) {
         self.query_revision = self.query_revision.wrapping_add(1);
-        self.page = 0;
+        self.set_page(0);
         self.cached.get_mut().take();
+    }
+
+    fn set_page(&mut self, page: usize) {
+        self.selected = None;
+        self.page = page;
+    }
+
+    fn selection(&self, version: ListVersion) -> Option<usize> {
+        self.selected
+            .filter(|(v, _)| *v == version)
+            .map(|(_, index)| index)
+    }
+
+    fn search_key(
+        &mut self,
+        listing: &Arc<[DiscoveredSession]>,
+        version: ListVersion,
+        key: SessionSearchKey,
+    ) -> Option<DurableReference> {
+        let selected = self.selection(version);
+        if key == SessionSearchKey::Attach {
+            return match selected {
+                Some(position) => {
+                    let index = *self.matches(listing).indices.get(position)?;
+                    Some(listing.get(index)?.reference.clone())
+                }
+                None => self.unique(listing),
+            };
+        }
+        let last = self.matches(listing).indices.len().checked_sub(1)?;
+        let first = self.page.min(last / PER_PAGE) * PER_PAGE;
+        let position = match key {
+            SessionSearchKey::Previous => {
+                selected.map_or((first + PER_PAGE - 1).min(last), |i| i.saturating_sub(1))
+            }
+            SessionSearchKey::Next => selected.map_or(first, |i| (i + 1).min(last)),
+            SessionSearchKey::PageUp => selected.unwrap_or(first).saturating_sub(PER_PAGE),
+            SessionSearchKey::PageDown => (selected.unwrap_or(first) + PER_PAGE).min(last),
+            SessionSearchKey::ClearSelection => {
+                self.selected = None;
+                return None;
+            }
+            SessionSearchKey::Attach => unreachable!(),
+        };
+        self.selected = Some((version, position));
+        self.page = position / PER_PAGE;
+        None
     }
 
     fn matches(&self, listing: &Arc<[DiscoveredSession]>) -> Ref<'_, Matches> {
@@ -139,6 +191,7 @@ pub enum Action {
     Fuzzy(TabId, bool),
     ToggleSearchHelp(TabId),
     Focus(TabId, u8),
+    Reveal(TabId, ListVersion, usize),
     Page(TabId, ListVersion, usize),
     Pick(TabId, ListVersion, DurableAction),
 }
@@ -182,7 +235,20 @@ pub(super) fn discovery_view(
     let version = browser.version(state.listing_revision);
     let matches = browser.matches(&state.candidates);
     let count = matches.indices.len();
-    let mut rows = vec![
+    let selection = browser
+        .selection(version)
+        .filter(|&i| i < count && state.phase == DurablePhase::Choosing);
+    let target = selection.filter(|_| active).map(|i| (version, i));
+    if browser.revealed.replace(target) != target
+        && let Some((version, index)) = target
+    {
+        // The selected row may be on a new page. Reveal it after it mounts,
+        // keeping keyboard focus in the search box.
+        context
+            .sender()
+            .send(Message::Discovery(Action::Reveal(id, version, index)));
+    }
+    let header = vec![
         KeyedView::new(
             "heading",
             TextBlock::new().font_size(24.0).text(format!(
@@ -196,12 +262,6 @@ pub(super) fn discovery_view(
             )),
         ),
         KeyedView::new(
-            "status",
-            TextBlock::new()
-                .text(&state.detail)
-                .text_wrapping(TextWrapping::Wrap),
-        ),
-        KeyedView::new(
             "search",
             Grid::new()
                 .columns([GridLength::STAR, GridLength::Auto])
@@ -209,6 +269,7 @@ pub(super) fn discovery_view(
                     TextBox::new()
                         .element_ref(&browser.input)
                         .automation_name("Search remote sessions")
+                        .automation_help_text("Use Up or Down to select a session, Enter to attach and Escape to clear the selection.")
                         .automation_id(keyboard.session_search_tag(id))
                         .placeholder_text("Search remote sessions")
                         .is_enabled(active)
@@ -231,6 +292,14 @@ pub(super) fn discovery_view(
                         View::empty()
                     },
                 )),
+        ),
+    ];
+    let mut rows = vec![
+        KeyedView::new(
+            "status",
+            TextBlock::new()
+                .text(&state.detail)
+                .text_wrapping(TextWrapping::Wrap),
         ),
         KeyedView::new(
             "controls",
@@ -266,7 +335,7 @@ pub(super) fn discovery_view(
                     "^tmux$ selects the tmux backend. tmux | herdr accepts either backend.",
                     "!archive excludes a term. 'build' matches a whole word.",
                     r"Use \ to escape a space or operator, as in ^night\ shift$.",
-                    "Turn off Fuzzy search to search for the exact text you type.",
+                    "Use ↑ or ↓ to select a result, Page Up or Page Down to jump, Enter to attach and Esc to clear the selection.",
                 ],
             ),
         ));
@@ -311,14 +380,19 @@ pub(super) fn discovery_view(
             ));
         }
     }
-    for &index in matches.indices.iter().skip(page * PER_PAGE).take(PER_PAGE) {
+    for (position, &index) in matches
+        .indices
+        .iter()
+        .enumerate()
+        .skip(page * PER_PAGE)
+        .take(PER_PAGE)
+    {
         let entry = &state.candidates[index];
         let reference = entry.reference.clone();
-        let count = entry.clients;
-        let clients = if count == 1 {
+        let clients = if entry.clients == 1 {
             "1 client".into()
         } else {
-            format!("{count} clients")
+            format!("{} clients", entry.clients)
         };
         let backend = backend_name(reference.backend);
         let name = if reference.backend == Backend::Tmux && entry.display_name != reference.name {
@@ -347,32 +421,47 @@ pub(super) fn discovery_view(
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" · ");
+        let mut button = Button::new()
+            .is_enabled(active && state.phase == DurablePhase::Choosing)
+            .automation_name(format!("Attach to {label}"))
+            .on_click(context.callback(move |_| {
+                Message::Discovery(Action::Pick(
+                    id,
+                    version,
+                    DurableAction::Choose(reference.clone()),
+                ))
+            }));
+        if selection == Some(position) {
+            button = button
+                .element_ref(&browser.target)
+                .style(ButtonStyle::Accent)
+                .automation_item_status(format!("Selected {} of {count}", position + 1));
+        }
         rows.push(KeyedView::new(
-            format!("{backend}-{}-{}", reference.name, reference.generation),
-            Button::new()
-                .is_enabled(active && state.phase == DurablePhase::Choosing)
-                .automation_name(format!("Attach to {label}"))
-                .on_click(context.callback(move |_| {
-                    Message::Discovery(Action::Pick(
-                        id,
-                        version,
-                        DurableAction::Choose(reference.clone()),
-                    ))
-                }))
-                .content(
-                    TextBlock::new()
-                        .text(label)
-                        .text_wrapping(TextWrapping::Wrap),
-                ),
+            format!(
+                "{backend}-{}-{}",
+                entry.reference.name, entry.reference.generation
+            ),
+            button.content(
+                TextBlock::new()
+                    .text(label)
+                    .text_wrapping(TextWrapping::Wrap),
+            ),
         ));
     }
     Some(
-        ScrollViewer::new().content(
-            StackPanel::new()
-                .margin(24.0)
-                .spacing(12.0)
-                .keyed_children(rows),
-        ),
+        Grid::new()
+            .margin(16.0)
+            .rows([GridLength::Auto, GridLength::STAR])
+            .children((
+                StackPanel::new().spacing(8.0).keyed_children(header),
+                ScrollViewer::new().grid_row(1).content(
+                    StackPanel::new()
+                        .margin(8.0)
+                        .spacing(8.0)
+                        .keyed_children(rows),
+                ),
+            )),
     )
 }
 
@@ -493,6 +582,7 @@ impl TerminalApp {
                 return;
             }
             Action::Page(id, ..)
+            | Action::Reveal(id, ..)
             | Action::Pick(id, ..)
             | Action::Query(id, _)
             | Action::Fuzzy(id, _)
@@ -543,7 +633,14 @@ impl TerminalApp {
             }
             Action::Page(_, version, page) => {
                 if version == browser.version(state.listing_revision) {
-                    browser.page = page;
+                    browser.set_page(page);
+                }
+            }
+            Action::Reveal(_, version, index) => {
+                if version == browser.version(state.listing_revision)
+                    && browser.selection(version) == Some(index)
+                {
+                    let _ = browser.target.request_bring_into_view();
                 }
             }
             Action::Pick(_, version, action) => {
@@ -567,24 +664,31 @@ impl TerminalApp {
                 if live.browsing_sessions() && live.session.frames.load().prompt.is_none() && live.session.prompts.current().is_none())
     }
 
-    pub(super) fn submit_session_search(&self, id: TabId, listing: u64, query: u64) {
+    pub(super) fn session_search_key(
+        &mut self,
+        id: TabId,
+        listing: u64,
+        query: u64,
+        key: SessionSearchKey,
+    ) {
         if !self.discovery_input_available(id) {
             return;
         }
         let Some(AppTab {
             page: Page::Terminal(live),
             ..
-        }) = self.tabs.get(id)
+        }) = self.tabs.get_mut(id)
         else {
             return;
         };
-        let Some(browser) = &live.discovery else {
+        let Some(browser) = &mut live.discovery else {
             return;
         };
+        let version = ListVersion { listing, query };
         if let Some(state) = live.session.durable_state()
             && state.phase == DurablePhase::Choosing
-            && browser.version(state.listing_revision) == (ListVersion { listing, query })
-            && let Some(reference) = browser.unique(&state.candidates)
+            && browser.version(state.listing_revision) == version
+            && let Some(reference) = browser.search_key(&state.candidates, version, key)
         {
             let _ = live
                 .session
@@ -659,6 +763,78 @@ mod tests {
         browser.set_query(".*".into());
         assert!(browser.matches(&listing).indices.is_empty());
         assert!(browser.unique(&listing).is_none());
+    }
+
+    #[test]
+    fn keyboard_selection_follows_ranked_results_and_expires_on_refresh_or_edit() {
+        use SessionSearchKey::*;
+        let listing: Arc<[_]> = vec![
+            candidate(Backend::Tmux, "$1", "server", "", ""),
+            candidate(Backend::Tmux, "$2", "Night shift", "", ""),
+            candidate(Backend::Tmux, "$3", "nghtsh", "", ""),
+        ]
+        .into();
+        let mut browser = Browser::default();
+        browser.set_query("nghtsh".into());
+        browser.set_fuzzy(true);
+        let version = browser.version(3);
+        assert_eq!(browser.search_key(&listing, version, Attach), None);
+        browser.search_key(&listing, version, Next);
+        assert_eq!(
+            browser.search_key(&listing, version, Attach),
+            Some(listing[2].reference.clone())
+        );
+        browser.search_key(&listing, version, Next);
+        assert_eq!(
+            browser.search_key(&listing, version, Attach),
+            Some(listing[1].reference.clone())
+        );
+        assert_eq!(
+            browser.search_key(&listing, browser.version(4), Attach),
+            None
+        );
+        browser.search_key(&listing, version, ClearSelection);
+        assert_eq!(browser.search_key(&listing, version, Attach), None);
+        browser.search_key(&listing, version, Next);
+        browser.set_fuzzy(false);
+        assert!(browser.selected.is_none());
+        browser.search_key(&listing, browser.version(3), Next);
+        browser.set_query("no such name".into());
+        browser.search_key(&listing, browser.version(3), Previous);
+        assert!(browser.selected.is_none());
+    }
+
+    #[test]
+    fn keyboard_selection_crosses_pages_without_wrapping_or_selecting_on_a_manual_page_change() {
+        use SessionSearchKey::*;
+        let listing: Arc<[_]> = (0..PER_PAGE + 2)
+            .map(|i| candidate(Backend::Herdr, &format!("t{i}"), "shell", "", ""))
+            .collect();
+        let mut browser = Browser::default();
+        let version = browser.version(1);
+        assert_eq!(browser.search_key(&listing, version, Attach), None);
+        for (key, index) in [
+            (Next, 0),
+            (Previous, 0),
+            (PageDown, PER_PAGE),
+            (Previous, PER_PAGE - 1),
+            (Next, PER_PAGE),
+            (PageDown, PER_PAGE + 1),
+            (Next, PER_PAGE + 1),
+            (PageUp, 1),
+        ] {
+            assert_eq!(browser.search_key(&listing, version, key), None);
+            assert_eq!(browser.selection(version), Some(index));
+            assert_eq!(browser.page, index / PER_PAGE);
+            assert_eq!(
+                browser.search_key(&listing, version, Attach),
+                Some(listing[index].reference.clone())
+            );
+        }
+        browser.set_page(1);
+        assert_eq!(browser.search_key(&listing, version, Attach), None);
+        browser.search_key(&listing, version, Previous);
+        assert_eq!(browser.selection(version), Some(PER_PAGE + 1));
     }
 
     #[test]

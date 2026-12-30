@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::text_diff::{ChangePosition, Edit, FileChanges};
 use std::fmt::Write as _;
+use w11term::sftp::{TextComparison, comparison_lines};
 
 #[derive(Clone)]
 pub enum Action {
@@ -8,56 +9,121 @@ pub enum Action {
     Step(u64, bool),
     Filter(String),
     IgnoreEndings(u64, bool),
+    IgnoreTimestamps(u64, bool),
 }
 
-pub(super) const MATCH_WITHOUT_ENDINGS: &str =
-    "The captured text matches when line endings are ignored.";
-
-/// Compute both alignments on the reader thread and retain the alternative
-/// only when it changes which lines the user can inspect.
-pub(super) struct Differences {
-    exact: FileChanges,
+// Determine all useful alignments on the reader thread. A changed timestamp
+// plus a changed separator may match only when both options are on.
+#[derive(PartialEq, Eq)]
+struct Alignments {
+    with_endings: FileChanges,
     without_endings: Option<FileChanges>,
+}
+
+impl Alignments {
+    fn new(before: &str, after: &str, ignore_timestamps: bool) -> Self {
+        let compare = |ignore_line_endings| {
+            FileChanges::with_options(
+                before,
+                after,
+                TextComparison {
+                    ignore_line_endings,
+                    ignore_timestamps,
+                },
+            )
+        };
+        let with_endings = if ignore_timestamps {
+            compare(false)
+        } else {
+            FileChanges::compare(before, after)
+        };
+        let without_endings = (!with_endings.is_empty())
+            .then(|| compare(true))
+            .filter(|changes| *changes != with_endings);
+        Self {
+            with_endings,
+            without_endings,
+        }
+    }
+}
+
+pub(super) struct Differences {
+    original: Alignments,
+    without_timestamps: Option<Alignments>,
 }
 
 impl Differences {
     pub(super) fn new(before: &str, after: &str) -> Self {
-        let exact = FileChanges::compare(before, after);
-        let without_endings = (!exact.is_empty())
-            .then(|| FileChanges::ignoring_line_endings(before, after))
-            .filter(|changes| *changes != exact);
+        let original = Alignments::new(before, after, false);
+        let without_timestamps = (!original.with_endings.is_empty()
+            && comparison_lines(before)
+                .chain(comparison_lines(after))
+                .any(crate::app::text_diff::has_timestamp))
+        .then(|| Alignments::new(before, after, true))
+        .filter(|changes| *changes != original);
         Self {
-            exact,
-            without_endings,
+            original,
+            without_timestamps,
         }
     }
 
+    fn can_ignore_endings(&self) -> bool {
+        self.original.without_endings.is_some()
+            || self
+                .without_timestamps
+                .as_ref()
+                .is_some_and(|a| a.without_endings.is_some())
+    }
+
     pub(super) fn selected(&self, state: &State) -> &FileChanges {
-        self.without_endings
+        let alignment = self
+            .without_timestamps
             .as_ref()
-            .filter(|_| state.ignore_endings)
-            .unwrap_or(&self.exact)
+            .filter(|_| state.options.ignore_timestamps)
+            .unwrap_or(&self.original);
+        alignment
+            .without_endings
+            .as_ref()
+            .filter(|_| state.options.ignore_line_endings)
+            .unwrap_or(&alignment.with_endings)
     }
 
     pub(super) fn toggle(
         &self,
         state: &State,
         enabled: bool,
-        inspect: impl Fn(Action) -> Message + 'static,
+        inspect: impl Fn(Action) -> Message + Clone + 'static,
         context: &ViewContext<TerminalApp>,
     ) -> View {
-        if self.without_endings.is_none() {
-            return View::empty();
-        }
         let id = state.id;
-        CheckBox::new()
-            .automation_name("Ignore line endings")
-            .is_enabled(enabled)
-            .is_checked(state.ignore_endings)
-            .on_is_checked_changed(
-                context.callback(move |checked| inspect(Action::IgnoreEndings(id, checked))),
+        let option = |name: &'static str, checked: bool, choice: fn(u64, bool) -> Action| {
+            let send = inspect.clone();
+            CheckBox::new()
+                .automation_name(name)
+                .is_enabled(enabled)
+                .is_checked(checked)
+                .on_is_checked_changed(context.callback(move |value| send(choice(id, value))))
+                .content(name)
+        };
+        let endings = self.can_ignore_endings().then(|| {
+            option(
+                "Ignore line endings",
+                state.options.ignore_line_endings,
+                Action::IgnoreEndings,
             )
-            .content("Ignore line endings")
+        });
+        let timestamps = self.without_timestamps.as_ref().map(|_| {
+            option(
+                "Ignore timestamps",
+                state.options.ignore_timestamps,
+                Action::IgnoreTimestamps,
+            )
+        });
+        match (endings, timestamps) {
+            (Some(a), Some(b)) => StackPanel::new().children((a, b)),
+            (Some(toggle), None) | (None, Some(toggle)) => toggle,
+            (None, None) => View::empty(),
+        }
     }
 }
 
@@ -69,7 +135,7 @@ struct Filter {
 
 pub(super) struct State {
     pub(super) position: ChangePosition,
-    pub(super) ignore_endings: bool,
+    pub(super) options: TextComparison,
     id: u64,
     revision: u64,
     filter: Option<Filter>,
@@ -79,7 +145,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             position: ChangePosition::FIRST,
-            ignore_endings: false,
+            options: TextComparison::default(),
             id: next_comparison_id(),
             revision: 0,
             filter: None,
@@ -114,10 +180,18 @@ impl State {
         match action {
             Action::IgnoreEndings(id, ignore)
                 if id == self.id
-                    && choices.without_endings.is_some()
-                    && self.ignore_endings != ignore =>
+                    && choices.can_ignore_endings()
+                    && self.options.ignore_line_endings != ignore =>
             {
-                self.ignore_endings = ignore;
+                self.options.ignore_line_endings = ignore;
+                self.refreshed(choices, before, after);
+            }
+            Action::IgnoreTimestamps(id, ignore)
+                if id == self.id
+                    && choices.without_timestamps.is_some()
+                    && self.options.ignore_timestamps != ignore =>
+            {
+                self.options.ignore_timestamps = ignore;
                 self.refreshed(choices, before, after);
             }
             Action::Step(id, forward) if id == self.id => {
@@ -152,14 +226,21 @@ impl State {
         true
     }
 
-    pub(super) fn refreshed(&mut self, choices: &Differences, before: &str, after: &str) {
-        self.ignore_endings &= choices.without_endings.is_some();
-        let old = self.filter.take();
+    // The comparison itself survives a visit to Analysis. Old keyboard events
+    // and page buttons must still belong to the dialog that issued them.
+    pub(super) fn renew_controls(&mut self) {
         self.id = next_comparison_id();
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub(super) fn refreshed(&mut self, choices: &Differences, before: &str, after: &str) {
+        self.options.ignore_line_endings &= choices.can_ignore_endings();
+        self.options.ignore_timestamps &= choices.without_timestamps.is_some();
+        let old = self.filter.take();
+        self.renew_controls();
         self.position = ChangePosition::FIRST;
         if let Some(old) = old
-            && !choices.exact.is_empty()
+            && !choices.original.with_endings.is_empty()
         {
             self.update(Action::Filter(old.query), choices, before, after);
         }
@@ -174,7 +255,103 @@ pub(super) struct Snapshots<'a> {
     pub wrap: bool,
 }
 
+/// The UI and Analysis use the same bounded page or single-side context.
+struct Displayed {
+    heading: Option<String>,
+    count: usize,
+    text: String,
+    wrap: bool,
+}
+
 impl Snapshots<'_> {
+    fn displayed(&self, diff: &FileChanges, position: ChangePosition) -> Displayed {
+        let side = |edit| match edit {
+            Edit::Removed => self.labels.0,
+            Edit::Added => self.labels.1,
+        };
+        let mut text = String::new();
+        let changes = diff.lines(self.before, self.after, position);
+        let wrap = self.wrap
+            || (position.is_context()
+                && changes
+                    .first()
+                    .is_some_and(|change| change.omitted_bytes > 0));
+        let heading = if position.is_context()
+            && let Some(change) = changes.first()
+        {
+            text = change.file_context(self.before, self.after);
+            Some(format!("{} line {}", side(change.edit), change.line))
+        } else {
+            for change in &changes {
+                let _ = writeln!(
+                    text,
+                    "{} line {} · {}",
+                    side(change.edit),
+                    change.line,
+                    change.text
+                );
+            }
+            None
+        };
+        Displayed {
+            heading,
+            text,
+            count: changes.len(),
+            wrap,
+        }
+    }
+
+    pub(super) fn can_analyze(&self, state: &State) -> bool {
+        state
+            .visible(self.difference)
+            .is_ok_and(|diff| state.position.valid(diff.len()))
+    }
+
+    pub(super) fn analysis_text(&self, state: &State) -> Option<String> {
+        self.analysis_with_heading(state, "File comparison")
+    }
+
+    pub(super) fn analysis_with_heading(
+        &self,
+        state: &State,
+        title: &'static str,
+    ) -> Option<String> {
+        let diff = state.visible(self.difference).ok()?;
+        let position = state.position;
+        if !position.valid(diff.len()) {
+            return None;
+        }
+        let page = self.displayed(diff, position);
+        let first = position.index() + 1;
+        let mut heading = if let Some(side) = page.heading {
+            format!(
+                "{title} · {side} with context · change {first} of {}",
+                diff.len()
+            )
+        } else {
+            format!(
+                "{title} · changes {first}–{} of {}",
+                position.index() + page.count,
+                diff.len()
+            )
+        };
+        if state.filter.is_some() {
+            heading.push_str(" · filtered");
+        }
+        if state.options.ignore_timestamps {
+            heading.push_str(" · timestamps ignored for alignment");
+        }
+        if state.options.ignore_line_endings {
+            heading.push_str(" · line endings ignored for alignment");
+        }
+        if diff.unaligned {
+            heading.push_str(" · sections too large to align");
+        }
+        heading.push('\n');
+        heading.push_str(&page.text);
+        Some(heading)
+    }
+
     pub(super) fn changes(
         &self,
         state: &State,
@@ -230,47 +407,22 @@ impl Snapshots<'_> {
                 )),
             ));
         }
-        let side = |edit| match edit {
-            Edit::Removed => self.labels.0,
-            Edit::Added => self.labels.1,
-        };
-        let mut text = String::new();
-        let changes = diff.lines(self.before, self.after, position);
-        let wrap = self.wrap
-            || (position.is_context()
-                && changes
-                    .first()
-                    .is_some_and(|change| change.omitted_bytes > 0));
-        if position.is_context()
-            && let Some(change) = changes.first()
-        {
+        let Displayed {
+            heading,
+            count: shown,
+            text,
+            wrap,
+        } = self.displayed(diff, position);
+        if let Some(heading) = heading {
             sections.push(KeyedView::new(
                 "context-heading",
-                change_navigation(
-                    format!("{} line {}", side(change.edit), change.line),
-                    position,
-                    diff.len(),
-                    go,
-                    context,
-                ),
+                change_navigation(heading, position, diff.len(), go, context),
             ));
-            text = change.file_context(self.before, self.after);
-        } else {
-            if position.previous().is_some() || position.next(diff.len()).is_some() {
-                sections.push(KeyedView::new(
-                    "pages",
-                    pages(position, diff.len(), changes.len(), go, context),
-                ));
-            }
-            for change in &changes {
-                let _ = writeln!(
-                    text,
-                    "{} line {} · {}",
-                    side(change.edit),
-                    change.line,
-                    change.text
-                );
-            }
+        } else if position.previous().is_some() || position.next(diff.len()).is_some() {
+            sections.push(KeyedView::new(
+                "pages",
+                pages(position, diff.len(), shown, go, context),
+            ));
         }
         let scroll = ScrollViewer::new()
             .max_height(350.0)
@@ -385,6 +537,90 @@ mod tests {
     use super::*;
 
     #[test]
+    fn analysis_uses_only_the_visible_page_or_single_side_including_clipping() {
+        let before = format!(
+            "private first\n{}{}hidden tail\nlast",
+            "old\n".repeat(255),
+            "x".repeat(2050)
+        );
+        let after = "";
+        let differences = Differences::new(&before, after);
+        let mut state = State::default();
+        let snapshots = Snapshots {
+            before: &before,
+            after,
+            labels: ("− Reference", "+ Current"),
+            difference: differences.selected(&state),
+            wrap: false,
+        };
+        let first = snapshots.analysis_text(&state).unwrap();
+        assert!(first.contains("changes 1–256 of 258") && first.contains("private first"));
+        assert!(!first.contains("hidden tail"));
+        state.position = ChangePosition::List(256);
+        let second = snapshots.analysis_text(&state).unwrap();
+        assert!(second.contains("− Reference line 257") && second.contains('…'));
+        assert!(!second.contains("private first") && !second.contains("hidden tail"));
+        state.position = ChangePosition::Context(256);
+        let context = snapshots.analysis_text(&state).unwrap();
+        assert!(context.contains("− Reference line 257 with context"));
+        assert!(context.contains("hidden tail") && context.contains("▶ 257"));
+        assert!(!context.contains("private first"));
+        state.position = ChangePosition::Context(258);
+        assert!(snapshots.analysis_text(&state).is_none());
+    }
+
+    #[test]
+    fn analysis_respects_alignment_and_does_not_export_queries_or_a_failed_filter() {
+        let before = "2026-11-01T10:42:00Z unchanged\r\nprivate\n";
+        let after = "2026-11-01T10:45:00Z unchanged\nvisible\n";
+        let differences = Differences::new(before, after);
+        let mut state = State::default();
+        assert!(state.update(
+            Action::IgnoreEndings(state.id, true),
+            &differences,
+            before,
+            after
+        ));
+        assert!(state.update(
+            Action::IgnoreTimestamps(state.id, true),
+            &differences,
+            before,
+            after
+        ));
+        let snapshots = Snapshots {
+            before,
+            after,
+            labels: ("− Remote", "+ Local"),
+            difference: differences.selected(&state),
+            wrap: false,
+        };
+        let text = snapshots.analysis_text(&state).unwrap();
+        assert!(
+            !text.contains("unchanged")
+                && text.contains("timestamps ignored")
+                && text.contains("line endings ignored")
+        );
+        assert!(state.update(
+            Action::Filter("VISIBLE".into()),
+            &differences,
+            before,
+            after
+        ));
+        let text = snapshots.analysis_text(&state).unwrap();
+        assert!(
+            text.contains("+ Local line 2")
+                && text.contains("visible")
+                && text.contains("filtered")
+        );
+        assert!(!text.contains("private") && !text.contains("VISIBLE"));
+        for query in ["absent", "\n"] {
+            assert!(state.update(Action::Filter(query.into()), &differences, before, after));
+            assert!(!snapshots.can_analyze(&state));
+            assert!(snapshots.analysis_text(&state).is_none());
+        }
+    }
+
+    #[test]
     fn ending_switch_reindexes_filtered_changes_and_rejects_stale_events() {
         let before = "first\r\nlast\r\n";
         let after = "first\nlast";
@@ -399,11 +635,89 @@ mod tests {
         assert!(state.update(Action::IgnoreEndings(state.id, false), &diff, before, after));
         assert_eq!(state.query(), "last");
         assert_eq!(state.visible(diff.selected(&state)).unwrap().len(), 2);
-        assert!(
-            Differences::new("first\n", "second\n")
-                .without_endings
-                .is_none()
+        assert!(!Differences::new("first\n", "second\n").can_ignore_endings());
+    }
+
+    #[test]
+    fn timestamp_and_line_ending_options_can_be_needed_together() {
+        let (before, after) = (
+            "[2026-11-01T01:30:00-07:00] ready\r\n",
+            "2026-11-01 01:30:00-0800 ready\n",
         );
+        let diff = Differences::new(before, after);
+        assert!(diff.can_ignore_endings() && diff.without_timestamps.is_some());
+        for timestamps_first in [true, false] {
+            let mut state = State::default();
+            let old = state.id;
+            let toggle = |id, timestamps, on| {
+                if timestamps {
+                    Action::IgnoreTimestamps(id, on)
+                } else {
+                    Action::IgnoreEndings(id, on)
+                }
+            };
+            assert!(state.update(Action::Filter("ready".into()), &diff, before, after));
+            assert!(state.update(toggle(old, timestamps_first, true), &diff, before, after));
+            assert_eq!(state.visible(diff.selected(&state)).unwrap().len(), 2);
+            assert!(!state.update(toggle(old, !timestamps_first, true), &diff, before, after));
+            assert!(state.update(
+                toggle(state.id, !timestamps_first, true),
+                &diff,
+                before,
+                after
+            ));
+            assert!(diff.selected(&state).is_empty() && state.keyboard_field(&diff).is_none());
+            assert!(state.update(
+                Action::IgnoreTimestamps(state.id, false),
+                &diff,
+                before,
+                after
+            ));
+            assert_eq!(state.query(), "ready");
+            assert_eq!(state.visible(diff.selected(&state)).unwrap().len(), 2);
+        }
+    }
+
+    #[test]
+    fn timestamps_align_only_recognized_prefixes_and_keep_original_changed_lines() {
+        let before = "2026-12-05T01:02:03Z ready\n2026-12-05T01:02:04Z old\n";
+        let after = "ready\n2026-12-05T01:02:05Z new\n";
+        let diff = Differences::new(before, after);
+        assert!(!diff.can_ignore_endings());
+        let mut state = State::default();
+        assert!(state.update(
+            Action::IgnoreTimestamps(state.id, true),
+            &diff,
+            before,
+            after
+        ));
+        let changes = diff.selected(&state);
+        assert_eq!(changes.len(), 2);
+        assert_eq!(
+            changes.matching(before, after, "01:02:04").unwrap().len(),
+            1
+        );
+        let lines = changes.lines(before, after, ChangePosition::FIRST);
+        assert_eq!(lines[0].line, 2);
+        assert_eq!(lines[0].text, "2026-12-05T01:02:04Z old [LF]");
+        assert_eq!(lines[1].text, "2026-12-05T01:02:05Z new [LF]");
+        for prefix in [
+            "2026-12-05T01:02:03",
+            "2026-02-30T01:02:03Z",
+            "at 2026-12-05T01:02:03Z",
+            "2026-12-05T01:02:03Z ",
+        ] {
+            let changed = format!("{prefix} ready");
+            let next = Differences::new(&changed, "ready");
+            state.refreshed(&next, &changed, "ready");
+            assert!(!state.options.ignore_timestamps && next.without_timestamps.is_none());
+            assert!(!state.update(
+                Action::IgnoreTimestamps(state.id, true),
+                &next,
+                &changed,
+                "ready"
+            ));
+        }
     }
 
     #[test]
@@ -426,8 +740,13 @@ mod tests {
         assert_eq!(state.position, ChangePosition::Context(2));
         assert!(step(&mut state, false));
         assert_eq!(state.position, ChangePosition::Context(1));
-        state.refreshed(&diff, before, after);
+        state.renew_controls();
         assert!(!step(&mut state, true));
+        assert_eq!(state.position, ChangePosition::Context(1));
+        let new_id = state.id;
+        assert!(state.update(Action::Step(new_id, true), &diff, before, after));
+        state.refreshed(&diff, before, after);
+        assert!(!state.update(Action::Step(new_id, true), &diff, before, after));
         assert_eq!(state.position, ChangePosition::FIRST);
     }
 

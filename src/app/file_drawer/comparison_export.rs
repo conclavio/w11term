@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::text_diff::{write_file_changes, write_snapshot_changes};
 use std::io::{BufWriter, Write};
-use w11term::sftp::ComparisonArchive;
+use w11term::sftp::{ComparisonArchive, TextComparison};
 
 #[derive(Clone, Copy)]
 pub enum Format {
@@ -14,11 +14,11 @@ pub(super) fn save_snapshots(
     format: Format,
     before: (&str, &str),
     after: (&str, &str),
-    ignore_endings: bool,
+    options: TextComparison,
 ) -> Result<Option<PathBuf>> {
     match format {
         Format::TextReport => save(owner, |output| {
-            write_preview_report(output, before, after, ignore_endings)
+            write_preview_report(output, before, after, options)
         }),
         Format::Archive => {
             let archive = ComparisonArchive::new(
@@ -61,19 +61,13 @@ fn write_preview_report(
     mut output: impl Write,
     before: (&str, &str),
     after: (&str, &str),
-    ignore_endings: bool,
+    options: TextComparison,
 ) -> Result<()> {
-    if ignore_endings {
-        write_heading(
-            &mut output,
-            "File comparison · Line endings ignored",
-            before.0,
-            after.0,
-        )?;
-        write_snapshot_changes(output, before.1, after.1, true)?;
-    } else {
-        write_heading(&mut output, "File comparison", before.0, after.0)?;
+    write_heading(&mut output, "File comparison", options, before.0, after.0)?;
+    if options == TextComparison::default() {
         write_file_changes(output, before.1, after.1)?;
+    } else {
+        write_snapshot_changes(output, before.1, after.1, options)?;
     }
     Ok(())
 }
@@ -82,7 +76,7 @@ pub(super) fn save_review(
     owner: usize,
     format: Format,
     archive: &ComparisonArchive,
-    ignore_endings: bool,
+    options: TextComparison,
 ) -> Result<Option<PathBuf>> {
     match format {
         Format::Archive => save_as(
@@ -92,44 +86,48 @@ pub(super) fn save_review(
         ),
         Format::TextReport if archive.is_pane_text() => {
             save_as(owner, file_picker::Purpose::SavePaneComparison, |output| {
-                write_pane_report(output, archive, ignore_endings)
+                write_pane_report(output, archive, options)
             })
         }
-        Format::TextReport => save_snapshots(
-            owner,
-            format,
-            archive.before(),
-            archive.after(),
-            ignore_endings,
-        ),
+        Format::TextReport => {
+            save_snapshots(owner, format, archive.before(), archive.after(), options)
+        }
     }
 }
 
 fn write_pane_report(
     mut output: impl Write,
     archive: &ComparisonArchive,
-    ignore_endings: bool,
+    options: TextComparison,
 ) -> Result<()> {
-    let title = if ignore_endings {
-        "Pane text comparison · Line endings ignored"
-    } else {
-        "Pane text comparison"
-    };
     let (before, after) = (archive.before(), archive.after());
-    write_heading(&mut output, title, before.0, after.0)?;
-    write_snapshot_changes(output, before.1, after.1, ignore_endings)?;
+    write_heading(
+        &mut output,
+        "Pane text comparison",
+        options,
+        before.0,
+        after.0,
+    )?;
+    write_snapshot_changes(output, before.1, after.1, options)?;
     Ok(())
 }
 
 fn write_heading(
     mut output: impl Write,
     title: &str,
+    options: TextComparison,
     before_label: &str,
     after_label: &str,
 ) -> Result<()> {
+    let mode = match (options.ignore_line_endings, options.ignore_timestamps) {
+        (false, false) => "",
+        (true, false) => " · Line endings ignored",
+        (false, true) => " · Timestamps ignored",
+        (true, true) => " · Timestamps and line endings ignored",
+    };
     writeln!(
         output,
-        "{title}\r\nRemoved lines: {before_label:?}\r\nAdded lines: {after_label:?}\r\n\r"
+        "{title}{mode}\r\nRemoved lines: {before_label:?}\r\nAdded lines: {after_label:?}\r\n\r"
     )?;
     Ok(())
 }
@@ -144,7 +142,16 @@ mod tests {
         let after = ("new", "header\nnew\n");
         let report = |ignore| {
             let mut output = Vec::new();
-            write_preview_report(&mut output, before, after, ignore).unwrap();
+            write_preview_report(
+                &mut output,
+                before,
+                after,
+                TextComparison {
+                    ignore_line_endings: ignore,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
             String::from_utf8(output).unwrap()
         };
         let exact = report(false);
@@ -154,6 +161,49 @@ mod tests {
         assert!(!normalized.contains("header"));
         assert!(normalized.contains("Removed line 2 · old [CRLF]"));
         assert!(normalized.contains("Added line 2 · new [LF]"));
+    }
+
+    #[test]
+    fn timestamp_reports_keep_changed_lines_verbatim_and_archives_exact() {
+        let archive = ComparisonArchive::pane_text(
+            (
+                "a".into(),
+                "2026-11-01T01:00:00Z same\r\n2026-11-01T01:01:00Z old\r\n".into(),
+            ),
+            ("b".into(), "same\nnew\n".into()),
+        )
+        .unwrap();
+        let options = TextComparison {
+            ignore_line_endings: true,
+            ignore_timestamps: true,
+        };
+        let mut report = Vec::new();
+        write_pane_report(&mut report, &archive, options).unwrap();
+        let text = String::from_utf8(report).unwrap();
+        assert!(text.contains("Timestamps and line endings ignored"));
+        assert!(!text.contains("same"));
+        assert!(text.contains("Removed line 2 · 2026-11-01T01:01:00Z old [CRLF]"));
+        assert!(text.contains("Added line 2 · new [LF]"));
+        assert!(
+            archive
+                .before()
+                .1
+                .starts_with("2026-11-01T01:00:00Z same\r\n")
+        );
+        let mut file = Vec::new();
+        write_preview_report(
+            &mut file,
+            ("before", "2026-11-01T01:00:00Z same"),
+            ("after", "same"),
+            TextComparison {
+                ignore_timestamps: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let text = String::from_utf8(file).unwrap();
+        assert!(text.contains("File comparison · Timestamps ignored"));
+        assert!(text.contains("The captured text matches when timestamps are ignored."));
     }
 
     #[test]
@@ -167,7 +217,15 @@ mod tests {
         )
         .unwrap();
         let mut output = Vec::new();
-        write_pane_report(&mut output, &archive, true).unwrap();
+        write_pane_report(
+            &mut output,
+            &archive,
+            TextComparison {
+                ignore_line_endings: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let text = String::from_utf8(output).unwrap();
         assert!(text.contains("Line endings ignored"));
         assert!(text.contains("Removed line 2 · old [LF]"));
@@ -177,7 +235,7 @@ mod tests {
         assert!(!text.contains("middle"));
         assert!(!text.contains("final"));
         let mut exact = Vec::new();
-        write_pane_report(&mut exact, &archive, false).unwrap();
+        write_pane_report(&mut exact, &archive, TextComparison::default()).unwrap();
         assert!(String::from_utf8(exact).unwrap().contains("middle [LF]"));
     }
 }

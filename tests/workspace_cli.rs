@@ -319,7 +319,13 @@ fn previews_and_imports_explicit_profile_mappings_without_changing_the_source_fi
     let preview = result(run(dir.path(), &inspect));
     assert_eq!(preview["active_tab"], 1);
     assert_eq!(preview["tabs"][0]["focused_slot"], 2);
-    assert_eq!(preview["tabs"][0]["layout"][1]["source"]["startup"], true);
+    let source = &preview["tabs"][0]["layout"][1]["source"];
+    assert_eq!(source["startup"], true);
+    assert_eq!(source["startup_command"], true);
+    assert_eq!(source["startup_directory"], true);
+    let summary = preview["tabs"].to_string();
+    assert!(!summary.contains("private-startup-command"));
+    assert!(!summary.contains("/work"));
     assert_eq!(
         preview["required_ssh_profiles"],
         json!(["Build here", "Later", "Logs here"])

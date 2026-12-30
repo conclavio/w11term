@@ -57,8 +57,7 @@ impl TerminalApp {
             Action::Back(ticket) => {
                 if let Some((visit, loaded)) = self.ready_memory_review()
                     && Arc::ptr_eq(visit, &ticket)
-                    && let Loaded::HistoryPair(pair) = loaded
-                    && let history_comparison::Source::Recording { return_to, .. } = &pair.source
+                    && let Some(return_to) = loaded.return_recording()
                 {
                     *visit = return_to.visit.clone();
                     let mut review = return_to.review.clone();

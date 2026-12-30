@@ -23,16 +23,30 @@ impl SocketDetails {
             _ => return None,
         };
         let local = unmapped(self.local);
-        let peer = unmapped(self.peer?);
-        if local.is_ipv6() != peer.is_ipv6()
-            || local.ip().is_unspecified()
-            || peer.ip().is_unspecified()
-            || local.port() == 0
-            || peer.port() == 0
-        {
+        if local.ip().is_unspecified() || local.port() == 0 {
             return None;
         }
         let family = if local.is_ipv6() { "ip6" } else { "ip" };
+        if self.state == Some("Listening") {
+            if protocol != "tcp"
+                || self.peer.is_some()
+                || local.ip().is_multicast()
+                || matches!(local.ip(), IpAddr::V4(ip) if ip.is_broadcast())
+            {
+                return None;
+            }
+            // Keep the address and port on the same side of each packet.
+            // A separate "host A and port P" would also match a peer's port P.
+            let addr = local.ip();
+            let port = local.port();
+            return Some(format!(
+                "{family} and tcp and ((src host {addr} and src port {port}) or (dst host {addr} and dst port {port}))"
+            ));
+        }
+        let peer = unmapped(self.peer?);
+        if local.is_ipv6() != peer.is_ipv6() || peer.ip().is_unspecified() || peer.port() == 0 {
+            return None;
+        }
         let direction = |source: SocketAddr, destination: SocketAddr| {
             format!(
                 "src host {} and src port {} and dst host {} and dst port {}",
@@ -227,6 +241,55 @@ mod tests {
         assert!(udp.state.is_none());
         assert!(parse_row("tcp|1|00:03|00000000:0|01", ByteOrder::Big).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn listening_filters_pair_each_direction_and_require_a_specific_tcp_address() {
+        let listener = SocketDetails {
+            protocol: "TCP",
+            local: "[::ffff:127.0.0.1]:8443".parse().unwrap(),
+            peer: None,
+            state: Some("Listening"),
+        };
+        assert_eq!(
+            listener.packet_filter().unwrap(),
+            "ip and tcp and ((src host 127.0.0.1 and src port 8443) or (dst host 127.0.0.1 and dst port 8443))"
+        );
+        let bound = |local: &str| SocketDetails {
+            local: local.parse().unwrap(),
+            ..listener
+        };
+        assert_eq!(
+            bound("[::1]:80").packet_filter().unwrap(),
+            "ip6 and tcp and ((src host ::1 and src port 80) or (dst host ::1 and dst port 80))"
+        );
+        for local in [
+            "0.0.0.0:80",
+            "[::]:80",
+            "[::ffff:0.0.0.0]:80",
+            "127.0.0.1:0",
+            "[ff02::1]:80",
+            "255.255.255.255:80",
+        ] {
+            assert!(bound(local).packet_filter().is_none(), "{local}");
+        }
+        assert!(
+            SocketDetails {
+                protocol: "UDP",
+                state: None,
+                ..listener
+            }
+            .packet_filter()
+            .is_none()
+        );
+        assert!(
+            SocketDetails {
+                peer: Some("192.0.2.1:80".parse().unwrap()),
+                ..listener
+            }
+            .packet_filter()
+            .is_none()
+        );
     }
 
     #[test]

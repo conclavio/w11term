@@ -109,7 +109,7 @@ impl Reader {
         self.browser.as_ref().is_some_and(|b| b.page.is_some())
     }
 
-    pub(super) fn branch_action(&mut self, ticket: &Arc<()>, edit: Edit) {
+    pub(super) fn branch_action(&mut self, ticket: &Arc<()>, edit: Edit, limit: InputLimit) {
         if !Arc::ptr_eq(ticket, &self.ticket) || self.review_page.is_some() {
             return;
         }
@@ -147,7 +147,8 @@ impl Reader {
                         return;
                     };
                     browser.selected = index;
-                    let mut reader = Self::new(std::mem::take(&mut self.title), chat);
+                    let mut reader =
+                        Self::new(std::mem::take(&mut self.title), chat).with_recent(limit);
                     reader.browser = self.browser.take();
                     *self = reader;
                 }

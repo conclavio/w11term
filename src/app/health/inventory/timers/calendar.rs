@@ -10,6 +10,14 @@ pub(super) struct Preview {
 }
 
 impl Preview {
+    pub(super) fn prepare_for_sibling(&mut self) -> bool {
+        if self.requested || self.error.is_some() || self.dates.is_none() {
+            return false;
+        }
+        self.visit = Arc::new(());
+        true
+    }
+
     pub(super) fn new(reading: &SystemdTimerDetails) -> Option<Self> {
         let rules: Vec<_> = reading.calendar_rules().map(str::to_owned).collect();
         if rules.is_empty() {
@@ -119,5 +127,33 @@ impl Preview {
             }));
         }
         fields
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sibling_keeps_the_selected_occurrences_and_retires_old_rule_callbacks() {
+        let old = Arc::new(());
+        let mut preview = Preview {
+            visit: old.clone(),
+            requested: false,
+            error: None,
+            rules: vec!["daily".into(), "weekly".into()],
+            selected: 1,
+            dates: Some(vec![DateTime::UNIX_EPOCH]),
+        };
+        assert!(preview.prepare_for_sibling());
+        assert!(!Arc::ptr_eq(&old, &preview.visit));
+        assert_eq!(preview.expression(), "weekly");
+        assert_eq!(preview.dates.as_deref().unwrap(), [DateTime::UNIX_EPOCH]);
+        preview.finish(Err("refresh failed".into()));
+        assert!(!preview.prepare_for_sibling());
+        preview.select(0);
+        assert!(!preview.prepare_for_sibling());
+        preview.requested = false;
+        assert!(!preview.prepare_for_sibling());
     }
 }

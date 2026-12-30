@@ -10,6 +10,7 @@ use w11term::{
     workspace::SshStartup,
 };
 
+pub(super) const OPEN_FILES_HERE: &str = "Open files here";
 pub(super) const OPEN_EXPLORER: &str = "Open current folder in File Explorer";
 pub(super) const SHARED_ACTIONS: [KeyAction; 3] = [
     KeyAction::NewTabOnSshConnection,
@@ -52,7 +53,7 @@ pub(super) enum Directory {
 
 /// Enough context to interpret a live directory hint across windows without
 /// copying credentials or storing a stale path in the window registry.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum DirectorySource {
     Ssh {
         user: String,
@@ -154,6 +155,13 @@ pub(super) struct PendingCopy {
 }
 
 impl Origin {
+    pub(super) fn open_folder_label(&self) -> &'static str {
+        match self.directory {
+            Directory::Ssh(_) => OPEN_FILES_HERE,
+            Directory::Local(_) | Directory::Wsl(_) => OPEN_EXPLORER,
+        }
+    }
+
     pub(super) fn listing(pane: u64, generation: u64, directory: &str, revision: u64) -> Self {
         Self {
             pane,
@@ -221,6 +229,8 @@ fn child_options(
     // PTYs sharing a transport keep their own terminal and presentation settings.
     SshOptions {
         terminal_type: pane.terminal_type.clone(),
+        command_notifications: pane.command_notifications,
+        long_command_seconds: pane.long_command_seconds,
         scrollback_lines: pane.scrollback_lines,
         color_scheme,
         local_forwards: pane.local_forwards.clone(),
@@ -230,6 +240,49 @@ fn child_options(
         remote_starting_directory: pane.remote_starting_directory.clone(),
         player,
         ..connection.clone()
+    }
+}
+
+// A shell opened to try reviewed startup changes must not reinstall the
+// source profile's bundles. Copy the authenticated route and presentation
+// explicitly so new profile automation stays opt-in.
+pub(super) fn fresh_shell_options(
+    connection: &SshOptions,
+    pane: &SshOptions,
+    color_scheme: ColorScheme,
+    player: &PlayerOptions,
+) -> SshOptions {
+    SshOptions {
+        host: connection.host.clone(),
+        user: connection.user.clone(),
+        port: connection.port,
+        connect_timeout_seconds: connection.connect_timeout_seconds,
+        keepalive: connection.keepalive,
+        authentication: connection.authentication.clone(),
+        agent_pipe: connection.agent_pipe.clone(),
+        host_key: connection.host_key.clone(),
+        host_key_alias: connection.host_key_alias.clone(),
+        proxy_jump: connection.proxy_jump.clone(),
+        terminal_type: pane.terminal_type.clone(),
+        command_notifications: pane.command_notifications,
+        long_command_seconds: pane.long_command_seconds,
+        scrollback_lines: pane.scrollback_lines,
+        color_scheme,
+        font_size: pane.font_size,
+        tab_color: pane.tab_color,
+        local_forwards: Vec::new(),
+        dotfiles: None,
+        tool_bundle: None,
+        group_prompt: None,
+        remote_starting_directory: String::new(),
+        durable: false,
+        player: PlayerOptions {
+            reconnect: false,
+            mute: player.mute,
+            bell: player.bell.clone(),
+            alternate_scroll: player.alternate_scroll,
+            ..Default::default()
+        },
     }
 }
 
@@ -394,23 +447,31 @@ impl LiveTab {
     fn command_shell_directory(&self, link: w11term::events::CommandLink) -> Option<Directory> {
         let frame = self.session.frames.load();
         let entry = frame.command_for_link(link)?;
-        if frame.prompt.is_some()
+        self.shell_at_report(link.generation, entry.reported_directory.as_deref())
+    }
+
+    pub(super) fn shell_at_report(
+        &self,
+        generation: u64,
+        report: Option<&str>,
+    ) -> Option<Directory> {
+        if self.session.frames.load().prompt.is_some()
             || self.prompt_id.is_some()
             || self.session.prompts.current().is_some()
         {
             return None;
         }
-        let report = entry.reported_directory.as_deref()?;
+        let report = report?;
         match &self.source {
             Source::Ssh(_) => {
                 let (origin, connection) = self.shared_ssh_login()?;
-                if origin.generation != link.generation {
+                if origin.generation != generation {
                     return None;
                 }
                 file_drawer::shell_directory(Some(report), &connection.options().host)
                     .map(Directory::Ssh)
             }
-            Source::Local(_) if self.can_report_split_directory(link.generation) => {
+            Source::Local(_) if self.can_report_split_directory(generation) => {
                 Directory::reported(&self.source, report)
             }
             _ => None,
@@ -430,12 +491,13 @@ impl TerminalApp {
         &mut self,
         destination: Destination,
         target: SharedSshOrigin,
+        directory: Option<String>,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(id) = self.move_source() else {
             return;
         };
-        match self.shared_ssh_child(id, target, None) {
+        match self.shared_ssh_child(id, target, directory.map(SshShellDirectory::Path)) {
             Ok(child) => self.insert_child(id, child, destination, ctx),
             Err(error) => self.window_error = Some(error.to_string()),
         }
@@ -526,6 +588,63 @@ impl TerminalApp {
         };
         self.ssh_child(label, tab, connection, SshLaunch::OnConnection(directory))
             .context("Could not create the SSH shell.")
+    }
+
+    pub(super) fn open_fresh_ssh_shell(
+        &mut self,
+        target: command_reference::ToolPane,
+        verify: Option<w11term::sftp::DotfileShell>,
+        ctx: &ComponentContext<Self>,
+    ) -> Result<(), String> {
+        if self.incoming.is_some()
+            || self.existing_destination_blocked()
+            || !self.can_open_window_dialog()
+        {
+            return Err("Finish the current window action before opening a fresh shell.".into());
+        }
+        // The active tab can be the profile editor. Only use the reviewed pane.
+        let changed = "The reviewed SSH connection changed. Review the startup files again.";
+        let id = self.tab_for_pane(target.pane).ok_or(changed)?;
+        let Page::Terminal(tab) = &self.tabs.get(id).ok_or(changed)?.page else {
+            return Err(changed.into());
+        };
+        let Source::Ssh(pane) = &tab.source else {
+            return Err(changed.into());
+        };
+        let (origin, connection) = tab.shared_ssh_login().ok_or(changed)?;
+        let frame = tab.session.frames.load();
+        if origin.pane != target.pane
+            || origin.generation != target.generation
+            || frame.connection_generation != target.generation
+            || frame.prompt.is_some()
+        {
+            return Err(changed.into());
+        }
+        if tab.read_only.get() || tab.device_busy || tab.files.awaiting_native_result() {
+            return Err("The reviewed SSH pane is read-only or busy.".into());
+        }
+        let options = fresh_shell_options(
+            connection.options(),
+            pane,
+            tab.color_scheme,
+            &tab.session.player.read().unwrap(),
+        );
+        let check =
+            verify.map(|shell| shell_check::Watch::new(shell, connection.forwarding_identity().1));
+        let session = Session::start_ssh_on_connection(
+            options.clone(),
+            frame.size,
+            self.appearance.read().unwrap().pane_preferences(),
+            connection,
+        );
+        // Leave the tab unbound so it cannot acquire the profile's folder grants.
+        let source = Source::Ssh(options);
+        let mut child = live_tab_for_session(source_label(&source), source, session);
+        if let Page::Terminal(live) = &mut child.page {
+            live.shell_check = check;
+        }
+        self.insert_tab(child, ctx);
+        Ok(())
     }
 
     pub(super) fn control_open_ssh_shell(
@@ -723,11 +842,59 @@ impl TerminalApp {
         }
     }
 
-    fn can_copy_directory(&self, leaf: TabId, origin: &Origin) -> bool {
+    fn listed_directory_is_current(&self, leaf: TabId, origin: &Origin) -> bool {
         let Some(Page::Terminal(live)) = self.tabs.get(leaf).map(|tab| &tab.page) else {
             return false;
         };
         !self.clipboard.is_open() && live.copyable_directory().as_ref() == Some(origin)
+    }
+
+    pub(super) fn open_listed_directory(
+        &mut self,
+        leaf: TabId,
+        origin: &Origin,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(Page::Terminal(live)) = self.tabs.get(leaf).map(|tab| &tab.page) else {
+            return;
+        };
+        if !self.can_open_window_dialog()
+            || self.selection_pending
+            || self.picker.is_some()
+            || self.switcher.is_some()
+            || self.incoming.is_some()
+            || self.outgoing.is_some()
+            || live.dialog_open()
+            || live.copyable_directory().as_ref() != Some(origin)
+        {
+            return;
+        }
+
+        // Explorer is independent of the selected pane. Files belongs to the
+        // reporting SSH pane, even if it is hidden behind a zoomed sibling.
+        let Directory::Ssh(path) = &origin.directory else {
+            if let Some(folder) = origin.directory.explorer_location(&live.source) {
+                explorer::open_location(folder, ctx);
+            }
+            return;
+        };
+        if !live.files.can_reveal_path() {
+            return;
+        }
+        if self.tabs.active_id() != Some(leaf) {
+            if self.existing_destination_blocked() || !self.tabs.select(leaf) {
+                return;
+            }
+            self.sync_selection(ctx);
+            self.activate(ctx);
+        }
+        // Never let a missing or changed OSC 7 report fall back to the SFTP home.
+        if self.tabs.active_id() == Some(leaf) && self.listed_directory_is_current(leaf, origin) {
+            self.file_action(
+                FileAction::Reveal(origin.pane, origin.generation, path.clone(), None),
+                ctx,
+            );
+        }
     }
 
     pub(super) fn copy_listed_directory(
@@ -736,7 +903,7 @@ impl TerminalApp {
         origin: Origin,
         ctx: &ComponentContext<Self>,
     ) {
-        if !self.can_copy_directory(leaf, &origin) {
+        if !self.listed_directory_is_current(leaf, &origin) {
             return;
         }
         self.cancel_directory_copy();
@@ -806,7 +973,7 @@ impl TerminalApp {
             return;
         }
         let copy = self.pending_directory_copy.take().unwrap();
-        if !self.can_copy_directory(copy.leaf, &copy.origin) {
+        if !self.listed_directory_is_current(copy.leaf, &copy.origin) {
             return;
         }
         self.directory_copy_result(result.map_err(anyhow::Error::msg).and_then(|path| {
@@ -929,16 +1096,24 @@ impl TerminalApp {
     ) -> anyhow::Result<()> {
         // Resolve the command again at click time. The source pane need
         // not be active, and its *current* directory may be unrelated.
-        let (id, directory) = self
+        let target = self
             .command_shell_target(pane, link)
             .context("The command directory or original shell is no longer available.")?;
+        self.launch_command_shell(pane, link.generation, target, destination, ctx)
+    }
+
+    pub(super) fn launch_command_shell(
+        &mut self,
+        pane: u64,
+        generation: u64,
+        (id, directory): (TabId, Directory),
+        destination: Destination,
+        ctx: &ComponentContext<Self>,
+    ) -> anyhow::Result<()> {
         let child = match directory {
             Directory::Ssh(path) => self.shared_ssh_child(
                 id,
-                SharedSshOrigin {
-                    pane,
-                    generation: link.generation,
-                },
+                SharedSshOrigin { pane, generation },
                 Some(SshShellDirectory::Path(path)),
             )?,
             directory => {
@@ -1226,6 +1401,43 @@ mod tests {
     }
 
     #[test]
+    fn fresh_shell_keeps_the_login_and_terminal_without_profile_setup() {
+        let connection: SshOptions = serde_json::from_value(serde_json::json!({
+            "host":"example.test", "user":"login", "port":2222,
+            "auth":"identity", "identity":"active-key", "host_key_alias":"alias.test",
+            "remote_starting_directory":"/srv/old", "group_prompt":"old> ",
+            "local_forwards":[{"local_port":8080, "remote_port":8000, "start_on_connect":true}],
+            "dotfiles":{
+                "bundle":"old.json", "shell":"bash", "home":"/home/login",
+                "host":"example.test", "user":"login", "port":2222, "fingerprint":"old"
+            },
+            "tool_bundle":{
+                "bundle":"tools.json", "name":"tools", "bin_directory":".local/bin",
+                "home":"/home/login", "host":"example.test", "user":"login",
+                "port":2222, "fingerprint":"old"
+            },
+            "player":{"game_mode":true, "sync_assets":true, "device_key":"device"}
+        }))
+        .unwrap();
+        let mut pane = connection.clone();
+        pane.terminal_type = String::from("xterm-sixel").try_into().unwrap();
+        pane.player.mute = true;
+        let child =
+            fresh_shell_options(&connection, &pane, ColorScheme::OneHalfLight, &pane.player);
+        assert_eq!(child.authentication, connection.authentication);
+        assert_eq!(child.host_key_alias, connection.host_key_alias);
+        assert_eq!(child.port, connection.port);
+        assert_eq!(child.terminal_type, pane.terminal_type);
+        assert_eq!(child.color_scheme, ColorScheme::OneHalfLight);
+        assert!(child.player.mute);
+        assert!(child.profile_startup().unwrap().is_none());
+        assert!(child.dotfiles.is_none() && child.tool_bundle.is_none());
+        assert!(child.local_forwards.is_empty() && child.group_prompt.is_none());
+        assert!(!child.durable && !child.player.reconnect && !child.player.rustmush);
+        assert!(!child.player.sync_assets_enabled() && child.player.device_key.is_none());
+    }
+
+    #[test]
     fn search_split_keeps_the_containing_directory_and_exact_match() {
         let hit = FilenameMatch {
             parent: "/Pilot's Work/deeper".into(),
@@ -1256,6 +1468,20 @@ mod tests {
             directory: Directory::Ssh("/srv/client v2".into()),
             drawer: None,
         };
+        assert_eq!(origin.open_folder_label(), OPEN_FILES_HERE);
+        for directory in [
+            Directory::Wsl("/srv".into()),
+            Directory::Local(r"C:\Projects".into()),
+        ] {
+            assert_eq!(
+                Origin {
+                    directory,
+                    ..origin.clone()
+                }
+                .open_folder_label(),
+                OPEN_EXPLORER
+            );
+        }
         for (label, expected) in [
             ("New tab in current directory    F9", Destination::Tab),
             (

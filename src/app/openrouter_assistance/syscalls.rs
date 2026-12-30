@@ -253,7 +253,9 @@ impl TerminalApp {
         source: TabId,
         ctx: &ViewContext<Self>,
     ) -> Option<View> {
-        let target = self.syscall_follow_up(source)?;
+        let Some(target) = self.syscall_follow_up(source) else {
+            return self.slow_calls_button(source, ctx);
+        };
         let label = format!(
             "Attach syscall change {} · Pair {} to follow-up",
             target.index + 1,

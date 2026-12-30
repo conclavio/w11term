@@ -3,6 +3,66 @@ use std::{collections::BTreeMap, time::Duration};
 
 pub const MAX_INTERFACES: usize = 512;
 
+/// A literal device selected from a live Linux sample. The name alone
+/// cannot distinguish an interface recreated after the review opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedInterface {
+    name: String,
+    index: std::num::NonZeroU32,
+}
+
+impl NamedInterface {
+    pub fn new(name: &str, index: std::num::NonZeroU32) -> Option<Self> {
+        super::triage::packet_capture::PacketCaptureOptions::supports_named_interface(name).then(
+            || Self {
+                name: name.to_owned(),
+                index,
+            },
+        )
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn scratchpad_checks(&self) -> [String; 2] {
+        let name = &self.name;
+        let index = self.index;
+        // Keep all reads relative to the opened device. Recheck the current
+        // mapping before publishing either result, including after sleep.
+        let guard = format!(
+            r#"set -ef
+path=/sys/class/net/{name}
+changed() {{ echo "Interface changed since inspection" >&2; exit 82; }}
+cd "$path" || changed
+verify() {{
+    [ "$(cat ifindex)" = "{index}" ] && [ "$(cat "$path/ifindex")" = "{index}" ] || changed
+}}
+verify"#
+        );
+        [
+            ("Link settings", r#"for key in operstate carrier mtu speed duplex tx_queue_len; do
+    IFS= read -r value 2>/dev/null < "$key" || value=unavailable
+    printf "%s=%s\n" "$key" "$value"
+done"#),
+            ("Traffic and packet counters", r#"sample() {
+    read -r uptime rest < /proc/uptime || exit 1
+    printf "uptime=%s\n" "$uptime"
+    for key in rx_bytes rx_packets rx_errors rx_dropped tx_bytes tx_packets tx_errors tx_dropped; do
+        IFS= read -r value < "statistics/$key" || exit 1
+        printf "%s=%s\n" "$key" "$value"
+    done
+}
+sample
+sleep 1
+sample"#),
+        ].map(|(title, body)| {
+            let script = format!("# Interface {name} index {index} - {title}\n{guard}\nresult=$(\n{body}\n)\nverify\nprintf \"%s\\n\" \"$result\"");
+            format!("/bin/sh -c {}", super::triage::quote(&script))
+        })
+    }
+}
+
 #[derive(Debug)]
 pub struct NetworkSample {
     uptime: Duration,
@@ -11,14 +71,15 @@ pub struct NetworkSample {
 }
 
 #[derive(Debug)]
-struct Interface {
+pub(super) struct Interface {
     index: u32,
     received: u64,
     transmitted: u64,
     problems: Option<PacketProblems>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PacketProblems {
     pub receive_errors: u64,
     pub receive_drops: u64,
@@ -44,7 +105,51 @@ pub enum PacketProblemReading {
     Counted(PacketProblems),
 }
 
+impl Interface {
+    fn rates(&self, before: &Self, elapsed: Duration) -> Option<(u64, u64)> {
+        let rate =
+            |after: u64, before| units_per_second(u128::from(after.checked_sub(before)?), elapsed);
+        Some((
+            rate(self.received, before.received)?,
+            rate(self.transmitted, before.transmitted)?,
+        ))
+    }
+
+    pub(super) fn activity(
+        &self,
+        before: &Self,
+        elapsed: Duration,
+    ) -> Option<super::InterfaceActivity> {
+        let (rx_bytes_per_second, tx_bytes_per_second) = self.rates(before, elapsed)?;
+        Some(super::InterfaceActivity {
+            elapsed,
+            rx_bytes_per_second,
+            tx_bytes_per_second,
+            problems: self
+                .problems
+                .zip(before.problems)
+                .and_then(|(now, old)| now.since(old)),
+        })
+    }
+}
+
 impl NetworkSample {
+    pub(super) fn into_activity(
+        self,
+        key: &std::hash::RandomState,
+    ) -> Option<super::interval::AnonymousSet<Interface>> {
+        if self.partial {
+            return None;
+        }
+        super::interval::AnonymousSet::new(
+            key,
+            self.uptime,
+            self.interfaces
+                .into_iter()
+                .map(|(name, link)| ((name, link.index), link)),
+        )
+    }
+
     pub fn names(&self) -> impl ExactSizeIterator<Item = &[u8]> {
         self.interfaces.keys().map(Vec::as_slice)
     }
@@ -59,14 +164,7 @@ impl NetworkSample {
     /// Receive and transmit byte rates, averaged over the comparable interval.
     pub fn rates(&self, previous: &Self, name: &[u8]) -> Option<(u64, u64)> {
         let (elapsed, current, before) = self.comparable(previous, name)?;
-        let rate = |current: u64, before| {
-            let delta = u128::from(current.checked_sub(before)?);
-            units_per_second(delta, elapsed)
-        };
-        Some((
-            rate(current.received, before.received)?,
-            rate(current.transmitted, before.transmitted)?,
-        ))
+        current.rates(before, elapsed)
     }
 
     /// Kernel interface error and drop counter increases over the comparable interval.
@@ -185,6 +283,37 @@ fn counter(value: &[u8]) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interface_checks_bind_a_literal_name_and_index_and_fit_the_review_editor() {
+        let index = std::num::NonZeroU32::new(42).unwrap();
+        for name in [
+            "any",
+            "7",
+            "../lo",
+            "eth0;id",
+            "a'b",
+            "foo\nbar",
+            "-q",
+            "x$(pwd)",
+            "abcdefghijklmnop",
+        ] {
+            assert!(NamedInterface::new(name, index).is_none());
+        }
+        let link = NamedInterface::new("eth0.25", index).unwrap();
+        let [settings, traffic] = link.scratchpad_checks();
+        for command in [&settings, &traffic] {
+            crate::ssh::ReviewedCheck::validate(command).unwrap();
+            assert!(command.contains("path=/sys/class/net/eth0.25"));
+            assert!(command.contains("index 42"));
+            assert_eq!(command.matches("\nverify\n").count(), 2);
+            assert!(command.rfind("\nverify\n").unwrap() > command.find("result=$(").unwrap());
+            assert!(!command.contains("address"));
+        }
+        assert!(settings.contains("operstate carrier mtu"));
+        assert!(traffic.contains("rx_errors rx_dropped"));
+        assert!(traffic.contains("sleep 1"));
+    }
 
     fn decode(records: &[u8]) -> Option<NetworkSample> {
         let mut decoder = Decoder::default();

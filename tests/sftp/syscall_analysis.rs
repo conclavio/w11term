@@ -115,3 +115,121 @@ fn native_syscall_analysis_links_only_reviewed_pairs_in_the_original_comparison(
     super::super::drive_gui("syscall-analysis-ui.ps1", dir);
     server.join().unwrap();
 }
+
+#[test]
+#[ignore = "navigates a reviewed timing citation after the syscall order changes"]
+fn native_timing_citations_select_only_reviewed_syscalls() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    fs::write(
+        dir.join("timing.strace"),
+        concat!(
+            "501 1740000000.000000 poll([], 0, 3) = 0 <0.003000>\n",
+            "501 1740000000.003000 poll([], 0, 3) = 0 <0.003000>\n",
+            "501 1740000000.006000 read(3</tmp/private-file>, \"private-buffer\", 14) = 14 <0.005000>\n",
+            "502 1740000000.011000 write(1, \"x\", 1) = 1 <0.020000>\n",
+        ),
+    )
+    .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    fs::write(
+        dir.join("port"),
+        listener.local_addr().unwrap().port().to_string(),
+    )
+    .unwrap();
+    let approval = dir.join("approved");
+    let follow_up = dir.join("approved-follow-up");
+    let server = std::thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        assert!(
+            approval.is_file(),
+            "request reached fixture before approval"
+        );
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (method, _, body) = receive(&mut client);
+        assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
+        let request: Value = serde_json::from_slice(&body).unwrap();
+        let messages = request["messages"].as_array().unwrap();
+        assert!(
+            messages[0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("[syscall:N]")
+        );
+        let text = messages[1]["content"].as_str().unwrap();
+        assert!(text.starts_with("Linux syscall timing summary"));
+        assert!(text.contains("One process · Total recorded time · Page 1 of 1"));
+        assert!(text.contains("[syscall:2] read · 1 calls · 1 timed"));
+        assert!(text.contains("p95 5.000 ms"));
+        let assert_private = |excerpt: &str| {
+            for hidden in [
+                "[syscall:1]",
+                "poll",
+                "write(",
+                "read(",
+                "PID 501",
+                "PID 502",
+                "1740000000",
+                "timing.strace",
+                "/tmp/",
+                "private-",
+            ] {
+                assert!(!excerpt.contains(hidden), "{excerpt}");
+            }
+        };
+        assert_private(text);
+        assert!(!text.contains("write"), "{text}");
+        let reply = json!({"choices":[{"message":{"content":
+            "See [syscall:2] and [syscall:2]. Other claims [syscall:1] [syscall:99] [syscall:02]."
+        }}]})
+        .to_string();
+        write!(
+            client,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            reply.len()
+        )
+        .unwrap();
+        drop(client);
+
+        let (mut client, _) = listener.accept().unwrap();
+        assert!(follow_up.is_file(), "slow calls sent before approval");
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (method, _, body) = receive(&mut client);
+        assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
+        let next: Value = serde_json::from_slice(&body).unwrap();
+        let turns = next["messages"].as_array().unwrap();
+        assert_eq!(&turns[..messages.len()], messages);
+        let sample = turns[turns.len() - 2]["content"].as_str().unwrap();
+        for expected in [
+            "[syscall:2] read",
+            "p95",
+            "selected",
+            "6000",
+            "Reviewed sample",
+        ] {
+            assert!(sample.contains(expected), "{sample}");
+        }
+        assert_private(sample);
+        assert_eq!(
+            turns.last().unwrap()["content"],
+            "What does the slow read tell us?"
+        );
+        let reply = json!({"choices":[{"message":{"content":
+            "Slow read reviewed\n\n[syscall:2] [syscall:1]"
+        }}]})
+        .to_string();
+        write!(
+            client,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            reply.len()
+        )
+        .unwrap();
+    });
+    super::super::drive_gui("timing-citations-ui.ps1", dir);
+    server.join().unwrap();
+}

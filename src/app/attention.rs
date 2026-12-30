@@ -11,6 +11,25 @@ mod timestamp;
 pub(super) use navigation::{FocusTarget, ReadTarget};
 
 pub(super) const LONG_COMMANDS: &str = "Notify for long commands";
+pub(super) use w11term::events::CommandNotification;
+pub(super) const COMMAND_RULES: [(CommandNotification, &str); 2] = [
+    (CommandNotification::Long, "long-command-notifications"),
+    (CommandNotification::Failed, "failed-command-notifications"),
+];
+
+pub(super) fn command_rule_label(rule: CommandNotification) -> &'static str {
+    match rule {
+        CommandNotification::Long => LONG_COMMANDS,
+        CommandNotification::Failed => "Notify for failed commands",
+    }
+}
+
+pub(super) fn command_toggle(label: &str) -> Option<(CommandNotification, bool)> {
+    COMMAND_RULES.into_iter().find_map(|(rule, _)| {
+        notification_toggle(label, command_rule_label(rule)).map(|enabled| (rule, enabled))
+    })
+}
+
 pub(super) const SSH_DISCONNECTS: &str = "Notify on SSH disconnect";
 
 fn notice_tab(
@@ -54,9 +73,13 @@ pub(super) fn notification_toggle(label: &str, name: &str) -> Option<bool> {
     }
 }
 
-pub(super) fn set_long_commands(origin: Option<clipboard_paste::Origin>, enabled: bool) -> Message {
+pub(super) fn set_command_notification(
+    origin: Option<clipboard_paste::Origin>,
+    rule: CommandNotification,
+    enabled: bool,
+) -> Message {
     origin.map_or(Message::ControlIdle, |origin| {
-        Message::Attention(Action::LongCommands(origin, enabled))
+        Message::Attention(Action::CommandNotification(origin, rule, enabled))
     })
 }
 
@@ -94,7 +117,7 @@ pub enum Action {
     Open(InboxScope),
     WatchCommand(bool),
     WatchOutput(output::Offer, output::Choice),
-    LongCommands(clipboard_paste::Origin, bool),
+    CommandNotification(clipboard_paste::Origin, CommandNotification, bool),
     SshDisconnects(u64, bool),
     Visit {
         pane: u64,
@@ -121,6 +144,7 @@ pub enum Action {
     ViewGroupOutput(NoticeTarget),
     BackFromGroupOutput(NoticeTarget),
     ViewCommand {
+        arrival: u64,
         pane: u64,
         sequence: u64,
     },
@@ -150,10 +174,35 @@ pub enum LoginReportAction {
 }
 
 pub(super) struct AttentionState {
+    visit: Arc<()>,
     scope: InboxScope,
     page: AttentionPage,
     filter: filter::Filter,
     row_menus: RefCell<BTreeMap<u64, Callback<String>>>,
+}
+
+#[derive(Clone)]
+pub(super) enum HistoryReturn {
+    Inbox {
+        tab: TabId,
+        visit: std::sync::Weak<()>,
+    },
+    Search {
+        origin: TabId,
+        arrival: u64,
+        target: NoticeTarget,
+        query: String,
+        preview: bool,
+    },
+}
+
+impl HistoryReturn {
+    pub(super) fn available(&self) -> bool {
+        match self {
+            Self::Inbox { visit, .. } => visit.strong_count() > 0,
+            Self::Search { .. } => true,
+        }
+    }
 }
 
 const MARK_READ: &str = "Mark as read";
@@ -161,6 +210,19 @@ const MARK_UNREAD: &str = "Mark as unread";
 const COPY_MESSAGE: &str = "Copy message";
 
 impl AttentionState {
+    pub(super) fn back_message(&self) -> Option<Message> {
+        Some(Message::Attention(match &self.page {
+            AttentionPage::Inbox => return None,
+            AttentionPage::GroupOutput(view) => Action::BackFromGroupOutput(view.target),
+            AttentionPage::Logins { target, .. } => Action::BackFromLoginResults(*target),
+            AttentionPage::Reconnect { target, offered } => Action::FinishLoginReconnect {
+                target: *target,
+                offered: offered.clone(),
+                reconnect: false,
+            },
+        }))
+    }
+
     fn row_menu(
         &self,
         arrival: u64,
@@ -268,7 +330,7 @@ impl TerminalApp {
                 }
                 return;
             }
-            Action::LongCommands(origin, enabled) => {
+            Action::CommandNotification(origin, rule, enabled) => {
                 if self.paste_origin() == Some(origin)
                     && let Some(AppTab {
                         page: Page::Terminal(live),
@@ -277,7 +339,7 @@ impl TerminalApp {
                 {
                     live.session
                         .events
-                        .set_long_command_notifications(origin.connection, enabled);
+                        .set_command_notification(origin.connection, rule, enabled);
                 }
                 return;
             }
@@ -302,6 +364,7 @@ impl TerminalApp {
                     return;
                 }
                 let state = AttentionState {
+                    visit: Arc::new(()),
                     scope,
                     page: AttentionPage::Inbox,
                     filter: Default::default(),
@@ -454,11 +517,27 @@ impl TerminalApp {
                 }
                 return;
             }
-            Action::ViewCommand { pane, sequence } => {
-                if let Some(link) = self.inbox.command_link(pane, sequence)
-                    && self.open_command_history(pane, Some(link), ctx)
+            Action::ViewCommand {
+                arrival,
+                pane,
+                sequence,
+            } => {
+                let target = NoticeTarget::Pane { pane, sequence };
+                if let Some(tab) = self.tabs.active_id()
+                    && let Some(Page::Attention(state)) = self.tabs.get(tab).map(|t| &t.page)
+                    && self.active_inbox_includes(target)
+                    && let Some(link) = self.inbox.arrival_command(arrival, target)
+                    && self.open_alert_history(
+                        pane,
+                        link,
+                        HistoryReturn::Inbox {
+                            tab,
+                            visit: Arc::downgrade(&state.visit),
+                        },
+                        ctx,
+                    )
                 {
-                    self.inbox.mark_read(pane, sequence);
+                    self.inbox.set_arrival_unread(arrival, target, false);
                 }
                 return;
             }
@@ -794,6 +873,7 @@ impl TerminalApp {
                                     .content(action),
                             ))
                     } else if let Some(command) = command {
+                        let saving = self.has_pending_history_save(pane);
                         Grid::new()
                             .columns([GridLength::STAR, GridLength::Auto])
                             .column_spacing(8.0)
@@ -806,10 +886,16 @@ impl TerminalApp {
                                         "View command {} for {source}, pane {pane}",
                                         command.id
                                     ))
+                                    .is_enabled(!saving)
                                     .on_click(ctx.callback(move |_| {
-                                        Message::Attention(Action::ViewCommand { pane, sequence })
+                                        Message::Attention(Action::ViewCommand { arrival, pane, sequence })
                                     }))
-                                    .content("View command"),
+                                    .content("View command")
+                                    .tooltip_with(title_tools::below(if saving {
+                                        "Finish saving the command in History first"
+                                    } else {
+                                        "Open this command and mark the alert read"
+                                    })),
                             ))
                     } else {
                         visit
@@ -951,7 +1037,43 @@ impl TerminalApp {
         if let Some(id) = self.tabs.active_id()
             && let Some(Page::Attention(page)) = self.tabs.get_mut(id).map(|tab| &mut tab.page)
         {
+            page.visit = Arc::new(());
             page.page = next;
+        }
+    }
+
+    pub(super) fn restore_command_alert(
+        &mut self,
+        saved: HistoryReturn,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.picker.is_some() {
+            return;
+        }
+        match saved {
+            HistoryReturn::Inbox { tab, visit } => {
+                if let Some(Page::Attention(state)) = self.tabs.get(tab).map(|t| &t.page)
+                    && matches!(state.page, AttentionPage::Inbox)
+                    && visit.ptr_eq(&Arc::downgrade(&state.visit))
+                    && self.tabs.select(tab)
+                {
+                    self.sync_selection(ctx);
+                    self.activate(ctx);
+                }
+            }
+            HistoryReturn::Search {
+                origin,
+                arrival,
+                target,
+                query,
+                preview,
+            } => {
+                if self.tabs.select(origin) {
+                    self.sync_selection(ctx);
+                    self.activate(ctx);
+                }
+                self.restore_alert_search(arrival, target, query, preview, ctx);
+            }
         }
     }
 
@@ -1260,6 +1382,41 @@ pub(super) fn flash_background_window(hwnd: windows::Win32::Foundation::HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toolbar_back_cancels_only_the_visible_offer_before_returning_to_alerts() {
+        let target = NoticeTarget::GroupLogins {
+            tab: 40,
+            sequence: 23,
+        };
+        let offered: Arc<[FailedLogin]> = Arc::from([]);
+        let mut state = AttentionState {
+            visit: Arc::new(()),
+            scope: InboxScope::Window,
+            page: AttentionPage::Reconnect {
+                target,
+                offered: offered.clone(),
+            },
+            filter: Default::default(),
+            row_menus: Default::default(),
+        };
+        assert!(matches!(
+            state.back_message(),
+            Some(Message::Attention(Action::FinishLoginReconnect {
+                target: seen, offered: visible, reconnect: false,
+            })) if seen == target && Arc::ptr_eq(&visible, &offered)
+        ));
+        state.page = AttentionPage::Logins {
+            target,
+            changed: true,
+        };
+        assert!(matches!(
+            state.back_message(),
+            Some(Message::Attention(Action::BackFromLoginResults(seen))) if seen == target
+        ));
+        state.page = AttentionPage::Inbox;
+        assert!(state.back_message().is_none());
+    }
 
     #[test]
     fn unread_counts_follow_live_panes_and_keep_group_notices_with_their_run() {

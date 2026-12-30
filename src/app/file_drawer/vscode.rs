@@ -313,9 +313,9 @@ impl Recovery {
         })
     }
 
-    pub(super) fn open(self, text: &str, line: Option<NonZeroUsize>) -> Result<PathBuf> {
+    pub(super) fn open(self, text: &str, position: Option<SourcePosition>) -> Result<PathBuf> {
         let (folder, path) = self.create(text, CopyFormat::Editor)?;
-        launch(&path, line)?;
+        launch(&path, position)?;
         if let Some(index) = &self.index
             && let Err(error) = index.publish(&self.record.target_sha256, folder.path())
         {
@@ -731,23 +731,23 @@ pub(super) fn reopen(path: PathBuf) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn launch_arguments(path: &Path, line: Option<NonZeroUsize>) -> Vec<OsString> {
+fn launch_arguments(path: &Path, position: Option<SourcePosition>) -> Vec<OsString> {
     let mut args = vec![OsString::from("--reuse-window")];
     let mut file = path.as_os_str().to_owned();
-    if let Some(line) = line {
+    if let Some(position) = position {
         args.push(OsString::from("--goto"));
-        file.push(format!(":{line}"));
+        file.push(format!(":{position}"));
     }
     args.push(file);
     args
 }
 
-fn launch(path: &Path, line: Option<NonZeroUsize>) -> Result<()> {
+fn launch(path: &Path, position: Option<SourcePosition>) -> Result<()> {
     ensure!(
         !is_workspace_copy(path),
         "Use Edit copy to save this older working copy as text before opening it in VS Code"
     );
-    let args = launch_arguments(path, line);
+    let args = launch_arguments(path, position);
     #[cfg(feature = "ui-smoke")]
     if let Some(trace) = std::env::var_os("W11TERM_TEST_CODE_TRACE") {
         let target = args
@@ -843,11 +843,23 @@ mod tests {
     fn source_line_is_part_of_one_native_local_file_argument() {
         let path = Path::new(r"C:\user files\work\雪 & debug.py");
         assert_eq!(
-            launch_arguments(path, NonZeroUsize::new(42)),
+            launch_arguments(path, NonZeroUsize::new(42).map(Into::into)),
             [
                 "--reuse-window",
                 "--goto",
                 r"C:\user files\work\雪 & debug.py:42"
+            ]
+        );
+        let position = SourcePosition {
+            line: NonZeroUsize::new(42).unwrap(),
+            column: NonZeroUsize::new(7),
+        };
+        assert_eq!(
+            launch_arguments(path, Some(position)),
+            [
+                "--reuse-window",
+                "--goto",
+                r"C:\user files\work\雪 & debug.py:42:7"
             ]
         );
         assert_eq!(

@@ -5,6 +5,7 @@ use std::{
 };
 use w11term::{
     diagnostic_history::Kind,
+    openrouter::Task as AnalysisTask,
     ssh::health::{
         HISTORY_SLOTS,
         process_io::{
@@ -21,6 +22,8 @@ mod peak_logs;
 const TITLE: &str = "Saved process storage I/O history";
 const COMPARISON_TITLE: &str = "Process storage I/O history comparison";
 const RECORDING_TITLE: &str = "Process storage I/O recording";
+const WATCH_TITLE: &str = "Recent process storage I/O";
+pub(super) const SAVE_WATCH: &str = "Save storage history…";
 const BASELINE: &str = "Compare with saved process storage history…";
 const SAVE_COMPARISON: &str = "Save reopenable process storage comparison…";
 const RECORDING_NAME: &str = "Timed recording";
@@ -120,6 +123,7 @@ impl OpenSource {
 }
 
 pub enum HistoryAction {
+    Review(Arc<()>),
     Choose(Arc<()>),
     Selected(Arc<()>, Result<Option<Box<SavedHistory>>, String>),
     Back(Arc<()>),
@@ -146,6 +150,13 @@ pub(super) enum State {
     Loading(Arc<()>, bool),
     Ready(Visit, Box<Loaded>),
     Failed(String, bool),
+    Watch {
+        visit: Arc<()>,
+        source: Connection,
+        report: Arc<Report>,
+        slots: usize,
+        service: Option<Box<inventory::Browser>>,
+    },
     Recording(RecordingView),
     Compared {
         visit: Visit,
@@ -154,7 +165,67 @@ pub(super) enum State {
     },
 }
 
+// Both analysis and journal navigation use the displayed reports in their
+// displayed order. Only the journal needs a matching live SSH connection.
+struct Reports<'a> {
+    visit: &'a Arc<()>,
+    before: &'a Report,
+    after: Option<&'a Report>,
+    watch_slots: Option<usize>,
+}
+
 impl State {
+    fn reports(&self) -> Option<Reports<'_>> {
+        let (visit, before, after) = match self {
+            Self::Ready(visit, loaded) => (
+                &visit.token,
+                &loaded.before.report,
+                loaded.after.as_ref().map(|after| after.report.as_ref()),
+            ),
+            Self::Watch { visit, report, .. } => (visit, report, None),
+            Self::Recording(recording) if recording.picker.is_none() => {
+                (&recording.log_visit, &recording.report, None)
+            }
+            Self::Compared {
+                visit,
+                baseline,
+                recording,
+            } => (
+                &visit.token,
+                &baseline.report,
+                Some(recording.report.as_ref()),
+            ),
+            _ => return None,
+        };
+        Some(Reports {
+            visit,
+            before,
+            after,
+            watch_slots: match self {
+                Self::Watch { slots, .. } => Some(*slots),
+                _ => None,
+            },
+        })
+    }
+
+    fn analysis(&self, expected: &Arc<()>) -> Option<(AnalysisTask, String)> {
+        let reports = self.reports()?;
+        if !Arc::ptr_eq(expected, reports.visit) {
+            return None;
+        }
+        let task = if reports.after.is_some() {
+            AnalysisTask::ProcessStorageComparison
+        } else {
+            AnalysisTask::ProcessStorage
+        };
+        let text = w11term::ssh::health::process_io::history::analysis::review(
+            reports.before,
+            reports.after,
+            reports.watch_slots,
+        );
+        Some((task, text))
+    }
+
     pub(super) fn recording(visit: Arc<()>, report: Arc<Report>) -> Self {
         Self::Recording(RecordingView {
             visit,
@@ -165,9 +236,26 @@ impl State {
         })
     }
 
-    pub(super) fn recording_visit(&self) -> Option<&Arc<()>> {
+    pub(super) fn inspection_visit(&self) -> Option<&Arc<()>> {
         match self {
+            Self::Watch { visit, .. } => Some(visit),
             Self::Recording(recording) => Some(&recording.visit),
+            _ => None,
+        }
+    }
+
+    pub(super) fn comparison_back(&self) -> Option<Message> {
+        let Self::Compared { visit, .. } = self else {
+            return None;
+        };
+        Some(history_message(HistoryAction::Back(visit.token.clone())))
+    }
+
+    pub(super) fn watch_for_save(&self, expected: &Arc<()>) -> Option<Arc<Report>> {
+        match self {
+            Self::Watch { visit, report, .. } if Arc::ptr_eq(visit, expected) => {
+                Some(report.clone())
+            }
             _ => None,
         }
     }
@@ -183,6 +271,7 @@ impl State {
     pub(super) fn renew_log_visit(&mut self) {
         match self {
             Self::Ready(visit, _) | Self::Compared { visit, .. } => visit.token = Arc::new(()),
+            Self::Watch { visit, .. } => *visit = Arc::new(()),
             Self::Recording(recording) => recording.log_visit = Arc::new(()),
             _ => {}
         }
@@ -200,12 +289,13 @@ impl State {
             Self::Loading(_, comparison) | Self::Failed(_, comparison) => *comparison,
             Self::Ready(_, loaded) => loaded.after.is_some(),
             Self::Compared { .. } => true,
-            Self::Recording(..) => false,
+            Self::Watch { .. } | Self::Recording(..) => false,
         }
     }
 
     pub(super) fn title(&self) -> &'static str {
         match self {
+            Self::Watch { .. } => WATCH_TITLE,
             Self::Recording(..) => RECORDING_TITLE,
             _ if self.is_comparison() => COMPARISON_TITLE,
             _ => TITLE,
@@ -215,10 +305,29 @@ impl State {
     pub(super) fn view(
         &self,
         export_idle: bool,
+        can_analyze: bool,
         session: Option<&Session>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let comparison = self.is_comparison();
+        let journals = session.and_then(|session| self.journals(session));
+        let heading = |index| {
+            let age = TextBlock::new()
+                .text(bucket_age(index))
+                .text_wrapping(TextWrapping::Wrap)
+                .vertical_alignment(VerticalAlignment::Center);
+            if let Some(button) = journals
+                .as_ref()
+                .and_then(|j| j.interval_button(index, export_idle, ctx))
+            {
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::STAR])
+                    .column_spacing(4.0)
+                    .children((button, Border::new().grid_column(1).content(age)))
+            } else {
+                age.into()
+            }
+        };
         let body = match self {
             Self::Loading(_, _) => caption("Opening saved process storage I/O data…").into(),
             Self::Failed(error, _) => caption(&diagnostics::safe_text(error)).into(),
@@ -229,37 +338,66 @@ impl State {
                     &after.report,
                     Some(&after.label()),
                     export_idle,
+                    &heading,
                     ctx,
                 ),
-                None => report_view(Some(&loaded.before.label()), &loaded.before.report, None),
+                None => report_view(
+                    &loaded.before.report,
+                    ReportView::File(&loaded.before.label()),
+                    &heading,
+                ),
             },
+            Self::Watch { report, slots, .. } => {
+                report_view(report, ReportView::Watch(*slots), &heading)
+            }
             Self::Recording(recording) => {
                 let notice = if recording.picker.is_some() {
                     Some("Opening baseline process storage I/O history…")
                 } else {
                     recording.error.as_deref()
                 };
-                report_view(None, &recording.report, notice)
+                report_view(&recording.report, ReportView::Recording(notice), &heading)
             }
             Self::Compared {
                 visit,
                 baseline,
                 recording,
-            } => comparison::view(visit, baseline, &recording.report, None, export_idle, ctx),
+            } => comparison::view(
+                visit,
+                baseline,
+                &recording.report,
+                None,
+                export_idle,
+                &heading,
+                ctx,
+            ),
         };
-        let body = if let Some(journal) = session
-            .and_then(|session| self.journal_peaks(session))
-            .and_then(|(visit, peaks)| {
-                saved_logs::peak_button(PEAK_LOGS, visit, peaks, export_idle, ctx)
-            }) {
+        let body = if let Some(journal) = journals
+            .as_ref()
+            .and_then(|j| j.peak_button(export_idle, ctx))
+        {
             StackPanel::new().spacing(6.0).children((journal, body))
         } else {
             body
         };
         let (action, back, close) = match self {
+            Self::Watch { visit, .. } => {
+                let save = visit.clone();
+                (
+                    Some(saved::comparison_button(
+                        SAVE_WATCH,
+                        "\u{e74e}",
+                        export_idle,
+                        ctx.callback(move |_| {
+                            recording::message(recording::Action::SaveInspection(save.clone()))
+                        }),
+                    )),
+                    Some(return_to_health(visit, ctx)),
+                    "Close recent process storage I/O",
+                )
+            }
             Self::Recording(recording) => {
                 let visit = recording.visit.clone();
-                let back = visit.clone();
                 let can_act = export_idle && recording.picker.is_none();
                 let actions = StackPanel::new()
                     .orientation(Orientation::Horizontal)
@@ -276,14 +414,7 @@ impl State {
                     ));
                 (
                     Some(actions),
-                    Some((
-                        "Return to SSH Health",
-                        ctx.callback(move |_| {
-                            recording::message(recording::Action::ReturnFromInspection(
-                                back.clone(),
-                            ))
-                        }),
-                    )),
+                    Some(return_to_health(&recording.visit, ctx)),
                     "Close process storage I/O recording",
                 )
             }
@@ -314,6 +445,27 @@ impl State {
             _ if comparison => (None, None, "Close process storage I/O history comparison"),
             _ => (None, None, "Close saved process storage I/O history"),
         };
+        let action = if let Some(reports) = self.reports() {
+            let visit = reports.visit.clone();
+            let review = saved::comparison_button(
+                if comparison {
+                    "Review storage comparison with OpenRouter…"
+                } else {
+                    "Review storage history with OpenRouter…"
+                },
+                "\u{e8f2}",
+                export_idle && can_analyze,
+                ctx.callback(move |_| history_message(HistoryAction::Review(visit.clone()))),
+            );
+            Some(match action {
+                Some(existing) => StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .children((existing, review)),
+                None => review,
+            })
+        } else {
+            action
+        };
         let mut scroll = ScrollViewer::new();
         if comparison {
             scroll = scroll.horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto);
@@ -337,6 +489,19 @@ impl State {
                     .content(scroll.content(body)),
             ))
     }
+}
+
+fn return_to_health(
+    visit: &Arc<()>,
+    ctx: &ViewContext<TerminalApp>,
+) -> (&'static str, Callback<()>) {
+    let visit = visit.clone();
+    (
+        "Return to SSH Health",
+        ctx.callback(move |_| {
+            recording::message(recording::Action::ReturnFromInspection(visit.clone()))
+        }),
+    )
 }
 
 fn recording_save(
@@ -367,12 +532,22 @@ fn history_message(action: HistoryAction) -> Message {
     Message::Health(Action::ProcessStorageHistory(action))
 }
 
-fn metadata(label: Option<&str>, report: &Report) -> Vec<KeyedView> {
+#[derive(Clone, Copy)]
+enum ReportView<'a> {
+    File(&'a str),
+    Recording(Option<&'a str>),
+    Watch(usize),
+}
+
+fn metadata(report: &Report, view: ReportView<'_>) -> Vec<KeyedView> {
+    let watch = matches!(view, ReportView::Watch(_));
     let (host, user, port) = report.endpoint();
     let (pid, start) = report.identity();
     let status = report.termination.map_or_else(
         || match (report.recording_seconds, report.status) {
             (Some(seconds), _) => format!("Completed {seconds}-second recording"),
+            (None, Status::Stopped) if watch => "Storage history stopped".into(),
+            (None, _) if watch => "Storage history paused".into(),
             (None, Status::Running) => "Watching when saved".into(),
             (None, Status::Paused) => "Paused when saved".into(),
             (None, Status::Stopped) => "Stopped when saved".into(),
@@ -380,7 +555,7 @@ fn metadata(label: Option<&str>, report: &Report) -> Vec<KeyedView> {
         |end| end.label(),
     );
     let mut rows = Vec::new();
-    if let Some(label) = label {
+    if let ReportView::File(label) = view {
         rows.push(KeyedView::new(
             "path",
             caption(&diagnostics::safe_text(label)),
@@ -400,17 +575,18 @@ fn metadata(label: Option<&str>, report: &Report) -> Vec<KeyedView> {
         KeyedView::new("state", caption(&status)),
     ]);
     if let Ok(saved) = report.saved_at() {
+        let label = if watch { "Captured" } else { "Saved" };
         rows.push(KeyedView::new(
             "saved",
-            caption(&format!("Saved · {}", local_time(saved))),
+            caption(&format!("{label} · {}", local_time(saved))),
         ));
     }
     rows
 }
 
-fn report_view(label: Option<&str>, report: &Report, notice: Option<&str>) -> View {
-    let mut rows = metadata(label, report);
-    if let Some(notice) = notice {
+fn report_view(report: &Report, view: ReportView<'_>, heading: &impl Fn(usize) -> View) -> View {
+    let mut rows = metadata(report, view);
+    if let ReportView::Recording(Some(notice)) = view {
         rows.insert(0, KeyedView::new("baseline-status", caption(notice)));
     }
     rows.extend(charts(&report.buckets));
@@ -418,16 +594,30 @@ fn report_view(label: Option<&str>, report: &Report, notice: Option<&str>) -> Vi
         "intervals",
         caption("5-second buckets · oldest first"),
     ));
-    rows.extend(report.buckets.iter().enumerate().map(|(index, point)| {
-        KeyedView::new(
-            format!("bucket-{index}"),
-            detail(&bucket_age(index), &bucket_reading(point.as_ref())),
-        )
-    }));
+    let padding = match view {
+        ReportView::Watch(slots) => HISTORY_SLOTS - slots,
+        _ => 0,
+    };
+    rows.extend(
+        report
+            .buckets
+            .iter()
+            .enumerate()
+            .skip(padding)
+            .map(|(index, point)| {
+                KeyedView::new(
+                    format!("bucket-{index}"),
+                    StackPanel::new()
+                        .spacing(2.0)
+                        .margin(Thickness::xy(0.0, 4.0))
+                        .children((heading(index), caption(&bucket_reading(point.as_ref())))),
+                )
+            }),
+    );
     StackPanel::new().spacing(5.0).keyed_children(rows)
 }
 
-fn bucket_age(index: usize) -> String {
+pub(super) fn bucket_age(index: usize) -> String {
     let seconds = (HISTORY_SLOTS - 1 - index) as u64 * POLL.as_secs();
     format!("{seconds} s before latest bucket")
 }
@@ -507,6 +697,15 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         match action {
+            HistoryAction::Review(visit) => {
+                if self.health.open
+                    && self.export.pending.is_none()
+                    && let Some(saved::ViewState::ProcessStorageHistory(state)) = &self.health.saved
+                    && let Some((task, text)) = state.analysis(&visit)
+                {
+                    self.review_detached_text(task, text, ctx);
+                }
+            }
             HistoryAction::Choose(visit) => self.choose_process_storage_baseline(&visit, ctx),
             HistoryAction::Selected(ticket, result) => {
                 let Some(saved::ViewState::ProcessStorageHistory(state)) = &mut self.health.saved
@@ -753,5 +952,103 @@ impl TerminalApp {
                 *comparison,
             ))),
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::num::NonZeroU32;
+
+    #[test]
+    fn toolbar_back_targets_only_the_current_recording_comparison() {
+        let report = Arc::new(Report::new(
+            ("host", "user", 22),
+            (NonZeroU32::new(42).unwrap(), 7),
+            chrono::Local::now().fixed_offset(),
+            Status::Paused,
+            [const { None }; HISTORY_SLOTS],
+        ));
+        let baseline = || SavedHistory {
+            location: Location::File("before.json".into()),
+            report: report.clone(),
+        };
+        let State::Recording(recording) = State::recording(Arc::new(()), report.clone()) else {
+            unreachable!()
+        };
+        let mut state = State::Compared {
+            visit: Visit::default(),
+            baseline: Box::new(baseline()),
+            recording,
+        };
+        let previous = state.comparison_visit().unwrap().clone();
+        state.renew_log_visit();
+        let current = state.comparison_visit().unwrap().clone();
+        let saved = saved::ViewState::ProcessStorageHistory(state);
+        assert!(matches!(
+            saved.back_message(None),
+            Message::Health(Action::ProcessStorageHistory(HistoryAction::Back(ticket)))
+                if Arc::ptr_eq(&ticket, &current) && !Arc::ptr_eq(&ticket, &previous)
+        ));
+
+        let standalone = saved::ViewState::ProcessStorageHistory(State::Ready(
+            Visit::default(),
+            Box::new(Loaded {
+                before: baseline(),
+                after: Some(baseline()),
+                archive: None,
+            }),
+        ));
+        assert!(matches!(
+            standalone.back_message(None),
+            Message::Diagnostics(diagnostics::Action::Open)
+        ));
+    }
+
+    #[test]
+    fn storage_watch_exports_its_own_report_and_retires_controls_after_the_journal() {
+        let report = Arc::new(Report::new(
+            ("host", "user", 22),
+            (NonZeroU32::new(42).unwrap(), 7),
+            chrono::Local::now().fixed_offset(),
+            Status::Paused,
+            [const { None }; HISTORY_SLOTS],
+        ));
+        let visit = Arc::new(());
+        let mut watch = State::Watch {
+            visit: visit.clone(),
+            source: Connection {
+                pane: 2,
+                generation: 3,
+            },
+            report: report.clone(),
+            slots: 2,
+            service: None,
+        };
+        let timed = State::recording(Arc::new(()), report.clone());
+        assert!(
+            timed
+                .watch_for_save(timed.inspection_visit().unwrap())
+                .is_none()
+        );
+        assert!(
+            watch
+                .watch_for_save(timed.inspection_visit().unwrap())
+                .is_none()
+        );
+        assert!(Arc::ptr_eq(&watch.watch_for_save(&visit).unwrap(), &report));
+        assert!(matches!(
+            watch.analysis(&visit),
+            Some((AnalysisTask::ProcessStorage, _))
+        ));
+        assert!(watch.analysis(timed.inspection_visit().unwrap()).is_none());
+        watch.renew_log_visit();
+        assert!(watch.watch_for_save(&visit).is_none());
+        assert!(watch.analysis(&visit).is_none());
+        let current = watch.inspection_visit().unwrap();
+        assert!(Arc::ptr_eq(
+            &watch.watch_for_save(current).unwrap(),
+            &report
+        ));
     }
 }

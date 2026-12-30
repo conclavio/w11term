@@ -3477,6 +3477,7 @@ dependencies = [
  "chrono",
  "env_logger",
  "flate2",
+ "futures-util",
  "goblin",
  "hmac",
  "image",

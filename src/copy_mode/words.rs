@@ -1,5 +1,5 @@
 use super::ScreenId;
-use crate::interaction::{Point, WordClass, word_class};
+use crate::interaction::{Point, WordClass, cell_word_class};
 use wezterm_term::{Line, TerminalState};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -15,22 +15,33 @@ struct Scan {
     // When looking for the far edge of a run, keep the last grapheme until
     // its neighbor tells us whether the run continues (possibly on another row).
     edge: Option<Point>,
+    remaining: u16,
+    last: Option<Point>,
 }
 
 impl Scan {
+    fn stop(&mut self, point: Point) -> Option<Point> {
+        self.last = Some(point);
+        self.remaining -= 1;
+        (self.remaining == 0).then_some(point)
+    }
+
     fn hard_break(&mut self) -> Option<Point> {
         self.previous = WordClass::Whitespace;
-        self.edge
+        let edge = self.edge.take()?;
+        self.stop(edge)
     }
 
     fn visit(&mut self, point: Point, class: WordClass) -> Option<Point> {
         if class != self.previous {
             self.previous = class;
-            if let Some(edge) = self.edge {
-                return Some(edge);
+            if let Some(edge) = self.edge.take()
+                && let Some(target) = self.stop(edge)
+            {
+                return Some(target);
             }
             if self.motion == WordMotion::NextStart && class != WordClass::Whitespace {
-                return Some(point);
+                return self.stop(point);
             }
         }
         if self.motion != WordMotion::NextStart && class != WordClass::Whitespace {
@@ -40,14 +51,27 @@ impl Scan {
     }
 }
 
-/// Walk retained graphemes in logical copy order, keeping at most one physical
-/// row of column indices and word classes, even for an arbitrarily long wrap.
 pub fn word_target(
     terminal: &TerminalState,
     generation: u64,
     id: ScreenId,
     cursor: Point,
     motion: WordMotion,
+    delimiters: &str,
+) -> Option<Point> {
+    counted_word_target(terminal, generation, id, cursor, motion, 1, delimiters)
+}
+
+/// Walk retained graphemes in logical copy order, keeping at most one physical
+/// row of column indices and word classes, even for an arbitrarily long wrap.
+/// If the count exceeds available words, keep the final reachable stop.
+pub(crate) fn counted_word_target(
+    terminal: &TerminalState,
+    generation: u64,
+    id: ScreenId,
+    cursor: Point,
+    motion: WordMotion,
+    count: u16,
     delimiters: &str,
 ) -> Option<Point> {
     let screen = terminal.screen();
@@ -63,6 +87,8 @@ pub fn word_target(
         motion,
         previous: WordClass::Whitespace,
         edge: None,
+        remaining: count.max(1),
+        last: None,
     };
     let mut origin = cursor;
     let mut visit_row = |(physical, line): (usize, &Line)| {
@@ -98,7 +124,7 @@ pub fn word_target(
                     row,
                     col: cell.cell_index(),
                 };
-                if let Some(target) = scan.visit(point, word_class(cell.str(), delimiters)) {
+                if let Some(target) = scan.visit(point, cell_word_class(&cell, delimiters)) {
                     return Some(target);
                 }
             }
@@ -109,11 +135,11 @@ pub fn word_target(
             if physical == start && col <= cursor.col {
                 if cursor.col < col + cell.width() {
                     origin.col = col;
-                    scan.previous = word_class(cell.str(), delimiters);
+                    scan.previous = cell_word_class(&cell, delimiters);
                 }
                 continue;
             }
-            if let Some(target) = scan.visit(Point { row, col }, word_class(cell.str(), delimiters))
+            if let Some(target) = scan.visit(Point { row, col }, cell_word_class(&cell, delimiters))
             {
                 return Some(target);
             }
@@ -129,5 +155,5 @@ pub fn word_target(
     } else {
         rows.skip(start).find_map(&mut visit_row)
     };
-    Some(target.or(scan.edge).unwrap_or(origin))
+    Some(target.or(scan.edge).or(scan.last).unwrap_or(origin))
 }

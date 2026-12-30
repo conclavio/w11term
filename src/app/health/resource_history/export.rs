@@ -3,8 +3,11 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::SecondsFormat;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::io::{self, BufWriter, Write};
-use w11term::ssh::health::saved::{HISTORY_KIND, history::SavedOomIncrease};
+use std::io::{self, Write};
+use w11term::ssh::health::saved::{
+    HISTORY_KIND,
+    history::{HISTORY_FILE_LIMIT, SavedOomIncrease},
+};
 
 #[derive(Serialize)]
 struct Document<'a> {
@@ -37,6 +40,26 @@ struct Bucket {
     oom_increase: Option<SavedOomIncrease>,
 }
 
+impl Document<'_> {
+    fn write(&self, mut output: impl Write, limit: u64) -> io::Result<()> {
+        // Dense histories can exceed the reader's cap from indentation alone.
+        // Validate the entire document, including its LF, before writing it.
+        let mut bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        if bytes.len() as u64 >= limit {
+            bytes.clear();
+            serde_json::to_writer(&mut bytes, self).map_err(io::Error::other)?;
+            if bytes.len() as u64 >= limit {
+                return Err(io::Error::other(format!(
+                    "SSH Health history exceeds {limit} bytes"
+                )));
+            }
+        }
+        bytes.push(b'\n');
+        output.write_all(&bytes)?;
+        output.flush()
+    }
+}
+
 impl Window {
     pub(in crate::app::health) fn write_report(
         &self,
@@ -45,11 +68,8 @@ impl Window {
         stale: bool,
         output: impl Write,
     ) -> io::Result<()> {
-        let report = self.report((host, user, port), sampled_at, stale);
-        let mut output = BufWriter::new(output);
-        serde_json::to_writer_pretty(&mut output, &report).map_err(io::Error::other)?;
-        output.write_all(b"\n")?;
-        output.flush()
+        self.report((host, user, port), sampled_at, stale)
+            .write(output, HISTORY_FILE_LIMIT)
     }
 
     pub(in crate::app::health) fn report_document(
@@ -101,13 +121,17 @@ fn measurements(slot: &Slot) -> Value {
         .network
         .iter()
         .map(|(id, (receive, transmit))| {
-            json!({
+            let mut row = json!({
                 "name": String::from_utf8_lossy(&id.name),
                 "name_bytes_base64": encoded_if_non_utf8(&id.name),
                 "ifindex": id.index,
                 "receive_bytes_per_second": receive,
                 "transmit_bytes_per_second": transmit
-            })
+            });
+            if let Some(peaks) = slot.packet_problem_peaks.get(id) {
+                row["packet_problem_peaks"] = json!(peaks);
+            }
+            row
         })
         .collect();
     let devices: Vec<_> = slot
@@ -171,7 +195,127 @@ mod tests {
     use super::super::{History, MemoryUsage, disk, network};
     use super::*;
     use std::time::Instant;
-    use w11term::ssh::health::{BlockIoUsage, OomIncrease};
+    use w11term::ssh::health::{BlockIoUsage, OomIncrease, PacketProblems};
+
+    fn network_window() -> (Window, DateTime<FixedOffset>) {
+        let sampled = DateTime::parse_from_rfc3339("2026-11-01T01:59:58-07:00").unwrap();
+        let mut history = History::default();
+        history.advance(Instant::now(), 100);
+        history.add(Some(0), [].into_iter(), MemoryUsage::default());
+        let slot = history.current_slot().unwrap();
+        slot.last_sampled_at = Some(sampled);
+        // A name may be reused with a new ifindex during the same interval.
+        let link = |index| network::InterfaceId {
+            name: (&b"eth\xff"[..]).into(),
+            index,
+        };
+        for index in 1..=3 {
+            slot.network.insert(link(index), (0, 2048));
+        }
+        slot.packet_problem_peaks.insert(
+            link(1),
+            PacketProblems {
+                receive_errors: u64::MAX,
+                receive_drops: 2,
+                transmit_errors: 3,
+                transmit_drops: 4,
+            },
+        );
+        slot.packet_problem_peaks
+            .insert(link(2), PacketProblems::default());
+        (history.window(), sampled)
+    }
+
+    #[test]
+    fn packet_peaks_round_trip_by_raw_interface_and_keep_zero_distinct_from_unknown() {
+        let (window, sampled) = network_window();
+        let endpoint = ("host", "alice", 22);
+        let doc = window.report_document(endpoint, sampled, false).unwrap();
+        let links = &doc["buckets"][23]["peaks"]["network"]["interfaces"];
+        assert_eq!(
+            links[0]["packet_problem_peaks"],
+            json!({
+                "receive_errors": u64::MAX, "receive_drops": 2,
+                "transmit_errors": 3, "transmit_drops": 4
+            })
+        );
+        assert_eq!(
+            links[1]["packet_problem_peaks"],
+            json!(PacketProblems::default())
+        );
+        assert!(links[2].get("packet_problem_peaks").is_none());
+        let bytes = serde_json::to_vec(&doc).unwrap();
+        let reopened = super::super::import::Opened::parse(&bytes).unwrap();
+        assert_eq!(
+            window.measured[0].packet_problem_peaks,
+            reopened.window.measured[0].packet_problem_peaks
+        );
+        assert_eq!(
+            reopened
+                .window
+                .report_document(endpoint, sampled, false)
+                .unwrap(),
+            doc
+        );
+
+        let mut legacy = doc;
+        for link in legacy["buckets"][23]["peaks"]["network"]["interfaces"]
+            .as_array_mut()
+            .unwrap()
+        {
+            link.as_object_mut().unwrap().remove("packet_problem_peaks");
+        }
+        let reopened =
+            super::super::import::Opened::parse(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(reopened.window.measured[0].packet_problem_peaks.is_empty());
+    }
+
+    #[test]
+    fn rejects_incomplete_or_invalid_packet_counts_and_duplicate_interface_rows() {
+        let (window, sampled) = network_window();
+        let doc = window
+            .report_document(("host", "alice", 22), sampled, false)
+            .unwrap();
+        let invalid = |doc: &Value| {
+            super::super::import::Opened::parse(&serde_json::to_vec(doc).unwrap()).is_err()
+        };
+        for bad in [
+            None,
+            Some(json!(-1)),
+            Some(json!(0.5)),
+            Some(json!("1")),
+            Some(Value::Null),
+        ] {
+            let mut changed = doc.clone();
+            let first = &mut changed["buckets"][23]["peaks"]["network"]["interfaces"][0];
+            let counters = &mut first["packet_problem_peaks"];
+            if let Some(value) = bad {
+                counters["receive_errors"] = value;
+            } else {
+                counters.as_object_mut().unwrap().remove("receive_errors");
+            }
+            assert!(invalid(&changed));
+        }
+        let mut repeated = doc;
+        repeated["buckets"][23]["peaks"]["network"]["interfaces"][2]["ifindex"] = json!(1);
+        assert!(invalid(&repeated));
+    }
+
+    #[test]
+    fn compact_history_fits_exactly_or_fails_before_writing_any_bytes() {
+        let (window, sampled) = network_window();
+        let doc = window.report(("host", "alice", 22), sampled, false);
+        let mut compact = serde_json::to_vec(&doc).unwrap();
+        compact.push(b'\n');
+        let limit = compact.len() as u64;
+        let mut bytes = Vec::new();
+        doc.write(&mut bytes, limit).unwrap();
+        assert_eq!(bytes, compact);
+        assert!(super::super::import::Opened::parse(&bytes).is_ok());
+        bytes.clear();
+        assert!(doc.write(&mut bytes, limit - 1).is_err());
+        assert!(bytes.is_empty());
+    }
 
     #[test]
     fn saved_history_round_trips_an_oom_window_and_requires_its_boot() {
@@ -188,7 +332,11 @@ mod tests {
         history.add(Some(25), [].into_iter(), MemoryUsage::default());
         let slot = history.current_slot().unwrap();
         slot.last_sampled_at = Some(later);
-        slot.oom_increase = Some(reported);
+        slot.record_oom(reported);
+        let next = OomIncrease::observe(Some(3), [observed; 2], [later; 2]).unwrap();
+        let combined = slot.record_oom(next).unwrap();
+        assert_eq!(next.kills.get(), 3);
+        assert_eq!(combined.kills.get(), 5);
         let mut report = history
             .window()
             .report_document(("host", "alice", 22), later, false)
@@ -197,10 +345,13 @@ mod tests {
             |doc: &Value| super::super::import::Opened::parse(&serde_json::to_vec(doc).unwrap());
         let reopened = parse(&report).unwrap();
         let (_, slot) = reopened.window.intervals().last().unwrap();
-        assert_eq!(slot.unwrap().oom_increase, Some(reported));
+        assert_eq!(slot.unwrap().oom_increase, Some(combined));
+        assert_eq!(reopened.window.oom_age(combined), Some(0));
+        assert_eq!(reopened.window.observed_oom_kills(), 5);
 
         let mut malformed = report.clone();
-        malformed["buckets"][23]["oom_increase"]["from"] = json!(timestamp(later));
+        malformed["buckets"][23]["oom_increase"]["from"] =
+            json!(timestamp(later + chrono::Duration::seconds(1)));
         assert!(parse(&malformed).is_err());
         report["boot_id"] = Value::Null;
         assert!(parse(&report).is_err());

@@ -6,6 +6,7 @@ use w11term::events::Events;
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) struct Here {
     pub(in crate::app) login: bool,
+    pub(in crate::app) address: bool,
     pub(in crate::app) folder: bool,
 }
 
@@ -28,7 +29,7 @@ impl Here {
     pub(in crate::app) fn command_query(text: &str, fuzzy: bool) -> (Self, &str) {
         let (scope, terms) = Self::prefix(text.trim());
         // The fuzzy parser already understands apostrophes. In literal
-        // mode only quote the two reserved words, preserving shell syntax.
+        // mode only quote reserved words, preserving shell syntax.
         if !fuzzy
             && let Some(literal) = terms.strip_prefix('\'')
             && Self::prefix(literal).0.active()
@@ -45,6 +46,8 @@ impl Here {
             let (first, rest) = start.split_once(char::is_whitespace).unwrap_or((start, ""));
             if !scope.login && first.eq_ignore_ascii_case("ssh:here") {
                 scope.login = true;
+            } else if !scope.address && first.eq_ignore_ascii_case("addr:here") {
+                scope.address = true;
             } else if !scope.folder && first.eq_ignore_ascii_case("cwd:here") {
                 scope.folder = true;
             } else {
@@ -56,7 +59,7 @@ impl Here {
     }
 
     pub(super) fn active(self) -> bool {
-        self.login || self.folder
+        self.login || self.address || self.folder
     }
 
     pub(in crate::app) fn filter(self, app: &TerminalApp) -> Option<PaneFilter> {
@@ -68,6 +71,14 @@ impl Here {
             if self.login {
                 let link = live.session.ssh_connection()?;
                 filter.login = Some(link.transport_changes().borrow().clone());
+            }
+            if self.address {
+                let address @ DirectorySource::Ssh { .. } =
+                    DirectorySource::from_source(&live.source)?
+                else {
+                    return None;
+                };
+                filter.address = Some(address);
             }
             if self.folder {
                 filter.folder = Some(Folder::from_live(live)?);
@@ -126,12 +137,13 @@ impl Folder {
 #[derive(Default)]
 pub(in crate::app) struct PaneFilter {
     login: Option<Arc<w11term::ssh::SshTransport>>,
+    address: Option<DirectorySource>,
     folder: Option<Folder>,
 }
 
 impl PaneFilter {
     pub(in crate::app) fn active(&self) -> bool {
-        self.login.is_some() || self.folder.is_some()
+        self.login.is_some() || self.address.is_some() || self.folder.is_some()
     }
 
     pub(in crate::app) fn includes_login(&self, pane: u64) -> bool {
@@ -145,9 +157,13 @@ impl PaneFilter {
         source: &DirectorySource,
         report: Option<&str>,
     ) -> bool {
-        self.folder
+        self.address
             .as_ref()
-            .is_none_or(|folder| report.is_some_and(|report| folder.matches(source, report)))
+            .is_none_or(|address| address == source)
+            && self
+                .folder
+                .as_ref()
+                .is_none_or(|folder| report.is_some_and(|report| folder.matches(source, report)))
     }
 
     // A command can change its shell's directory while it runs. Both live
@@ -159,13 +175,18 @@ impl PaneFilter {
         report: Option<&str>,
     ) -> bool {
         self.includes_login(pane)
-            && (self.folder.is_none()
+            && ((self.folder.is_none() && self.address.is_none())
                 || DirectorySource::from_source(source)
                     .is_some_and(|source| self.includes_directory(&source, report)))
     }
 
     pub(in crate::app) fn includes(&self, entry: &SearchPane) -> bool {
-        if !self.includes_login(entry.pane()) {
+        if !self.includes_login(entry.pane())
+            || self
+                .address
+                .as_ref()
+                .is_some_and(|address| Some(address) != entry.directory_source.as_ref())
+        {
             return false;
         }
         self.folder.as_ref().is_none_or(|folder| {
@@ -255,8 +276,10 @@ impl TerminalApp {
         query: &str,
         ctx: &ComponentContext<Self>,
     ) -> Option<crate::ui_timer::RetryTimer> {
-        let (scope, _) = Here::parse(mode, query);
-        if !scope.active() {
+        let (filters, _) = PaneFilters::parse(mode, query);
+        let scope = filters.here;
+        // The configured SSH address does not depend on live shell reports.
+        if !scope.login && !scope.folder {
             return None;
         }
         let Page::Terminal(tab) = &self.tabs.active()?.page else {
@@ -276,7 +299,11 @@ impl TerminalApp {
         let mut folders = Vec::new();
         if scope.folder {
             let local = self.pane_search_entries();
-            let siblings = self.sibling_pane_search_entries();
+            let siblings = if filters.recent {
+                Vec::new()
+            } else {
+                self.sibling_pane_search_entries()
+            };
             for pane in local
                 .iter()
                 .chain(siblings.iter().flat_map(|w| w.entries.iter()))
@@ -310,9 +337,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn search_watches_follow_the_same_folder_and_login_as_the_filtered_list() {
+        let both = Here {
+            login: true,
+            address: false,
+            folder: true,
+        };
+        for query in [
+            "is:recent ssh:here cwd:here",
+            "cwd:here is:unread is:recent ssh:here",
+            "ssh:here is:recent cwd:here",
+        ] {
+            let (filters, terms) = PaneFilters::parse(Mode::Focus, query);
+            assert_eq!(filters.here, both);
+            assert!(filters.recent && terms.is_empty());
+        }
+        let (tabs, rest) =
+            PaneFilters::parse(Mode::Commands(Search::Tabs), "ssh:here cwd:here is:recent");
+        assert_eq!(tabs.here, both);
+        assert!(!tabs.recent);
+        assert_eq!(rest, "is:recent");
+    }
+
+    #[test]
     fn folder_filter_combines_with_login_and_preserves_position_status_and_literal_queries() {
         let both = Here {
             login: true,
+            address: false,
             folder: true,
         };
         for mode in [
@@ -359,6 +410,7 @@ mod tests {
         assert_eq!(Here::command_query("git cwd:here", false).1, "git cwd:here");
         let source = DirectorySource::Wsl("Ubuntu".into());
         let filter = PaneFilter {
+            address: None,
             folder: Some(folder(
                 DirectorySource::Wsl("Ubuntu".into()),
                 "file:///srv/repo/",
@@ -385,6 +437,7 @@ mod tests {
             .unwrap(),
         );
         let mut filter = PaneFilter {
+            address: None,
             folder: Some(folder(
                 DirectorySource::from_source(&source).unwrap(),
                 "file:///src/a%20b",
@@ -402,6 +455,58 @@ mod tests {
         assert!(!filter.includes_command(4, &source, None));
         filter.folder = None;
         assert!(filter.includes_command(4, &source, None));
+    }
+
+    #[test]
+    fn address_search_uses_the_configured_destination_without_a_folder_report_or_shared_login() {
+        let (scope, terms) = Here::command_query("ADDR:here cargo test", false);
+        assert!(scope.address && !scope.login && !scope.folder);
+        assert_eq!(terms, "cargo test");
+        assert_eq!(
+            Here::command_query("'addr:here git", false),
+            (Here::default(), "addr:here git")
+        );
+        let (filters, terms) = PaneFilters::parse(
+            Mode::Focus,
+            "is:recent addr:here is:unread ssh:here cwd:here logs",
+        );
+        assert!(
+            filters.recent
+                && filters.unread
+                && filters.here.address
+                && filters.here.login
+                && filters.here.folder
+        );
+        assert_eq!(terms, "logs");
+        for literal in ["'addr:here", "logs addr:here", "addr:hereafter"] {
+            assert_eq!(
+                Here::parse(Mode::Focus, literal),
+                (Here::default(), literal)
+            );
+        }
+        assert!(!Here::parse(Mode::Text, "addr:here").0.active());
+        let ssh = |user: &str, host: &str, port: u16| {
+            Source::Ssh(
+                serde_json::from_value(serde_json::json!({
+                    "host": host, "port": port, "user": user, "auth": "none"
+                }))
+                .unwrap(),
+            )
+        };
+        let filter = PaneFilter {
+            address: DirectorySource::from_source(&ssh("dev", "Build.Test", 2290)),
+            ..Default::default()
+        };
+        assert!(filter.active());
+        assert!(filter.includes_command(4, &ssh("dev", "build.test", 2290), None));
+        assert!(!filter.includes_directory(&DirectorySource::Local, None));
+        for source in [
+            ssh("Dev", "build.test", 2290),
+            ssh("dev", "elsewhere", 2290),
+            ssh("dev", "build.test", 22),
+        ] {
+            assert!(!filter.includes_command(4, &source, Some("file://build.test/src")));
+        }
     }
 
     #[test]

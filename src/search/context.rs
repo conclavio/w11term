@@ -14,7 +14,7 @@ pub struct ContextLine {
 }
 
 /// Physical rows belonging to the retained part of one logical line.
-pub(super) fn logical_line(term: &Terminal, at: usize) -> Range<usize> {
+pub(crate) fn logical_line(term: &Terminal, at: usize) -> Range<usize> {
     let screen = term.screen();
     let before = screen
         .physical_lines()

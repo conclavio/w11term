@@ -3,6 +3,32 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use w11term::copy_mode::{CopyKey, CopyMode};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Format {
+    Original,
+    OneLine,
+}
+
+impl Format {
+    pub(super) fn key(self) -> CopyKey {
+        match self {
+            Self::Original => CopyKey::Copy,
+            Self::OneLine => CopyKey::CopyOneLine,
+        }
+    }
+
+    pub(super) fn write(self, selection: &str) -> anyhow::Result<()> {
+        match self {
+            Self::Original => w11term::clipboard::write(selection),
+            Self::OneLine => {
+                let line = w11term::clipboard::join_lines(selection);
+                anyhow::ensure!(!line.is_empty(), "Select some non-blank text to copy.");
+                w11term::clipboard::write(&line)
+            }
+        }
+    }
+}
+
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
 const MAX_QUEUED_KEYS: usize = 256;
 
@@ -26,8 +52,33 @@ pub(super) struct ActiveCopy {
     pub state: CopyMode,
     pending: Option<Pending>,
     queued: VecDeque<CopyKey>,
+    count: MotionCount,
     find_origin: Option<(clipboard_paste::Origin, FindTarget)>,
     error: Option<String>,
+}
+
+#[derive(Default)]
+struct MotionCount(u16);
+
+impl MotionCount {
+    // Consume digits in queue order. In particular a word lookup may still
+    // be in flight when a user starts typing the next movement.
+    fn read(&mut self, key: CopyKey) -> Option<(CopyKey, u16)> {
+        match key {
+            CopyKey::Digit(0) if self.0 == 0 => Some((CopyKey::Home, 1)),
+            CopyKey::Digit(digit) => {
+                if self.0 < 1000 && digit < 10 {
+                    self.0 = self.0 * 10 + u16::from(digit);
+                }
+                None
+            }
+            CopyKey::Backspace => {
+                self.0 /= 10;
+                None
+            }
+            _ => Some((key, std::mem::take(&mut self.0).max(1))),
+        }
+    }
 }
 
 impl ActiveCopy {
@@ -36,10 +87,17 @@ impl ActiveCopy {
         self.queued.clear();
     }
 
-    pub fn instructions(&self) -> &str {
-        self.error
-            .as_deref()
-            .unwrap_or_else(|| self.state.instructions())
+    pub fn instructions(&self) -> String {
+        if let Some(error) = &self.error {
+            return error.clone();
+        }
+        if self.count.0 != 0 {
+            return format!(
+                "Copy mode · Count {} · Arrows, hjkl, w/b/e or Page Up/Down · Backspace edit",
+                self.count.0
+            );
+        }
+        self.state.instructions().to_owned()
     }
 
     fn enqueue(&mut self, key: CopyKey) -> bool {
@@ -118,19 +176,27 @@ impl TerminalApp {
         if self.copy_mode.borrow().is_some() {
             return true;
         }
+        self.start_copy_mode(id, tab, CopyMode::new(&frame));
+        true
+    }
+
+    pub(super) fn start_copy_mode(&self, id: TabId, tab: &LiveTab, state: CopyMode) {
+        if state.top != tab.session.frames.load().first_stable_row {
+            let _ = tab.session.input.send(Command::ScrollTo(state.top));
+        }
         tab.selection.borrow_mut().take();
         self.keyboard.set_selection(false);
         *self.copy_mode.borrow_mut() = Some(ActiveCopy {
             pane: id,
-            state: CopyMode::new(&frame),
+            state,
             pending: None,
             queued: VecDeque::new(),
+            count: MotionCount::default(),
             find_origin: None,
             error: None,
         });
         self.keyboard.set_copy_mode(true);
         tab.surface.invalidator.invalidate();
-        true
     }
 
     pub(super) fn select_all(
@@ -169,6 +235,7 @@ impl TerminalApp {
         let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
         mode.pending = Some(Pending::SelectAll(request));
         mode.queued.clear();
+        mode.count = MotionCount::default();
         mode.error = None;
         let (reply, result) = tokio::sync::oneshot::channel();
         let _ = tab.session.input.send(Command::SelectAll {
@@ -368,6 +435,18 @@ impl TerminalApp {
         let previous = mode.state.top;
         let pane = mode.pane;
         while let Some(key) = mode.queued.pop_front() {
+            // Wait for the actual row to skip wide graphemes. Leave the
+            // prefix untouched until we can process the key that uses it.
+            if matches!(key, CopyKey::Left | CopyKey::Right)
+                && !(frame.first_stable_row..frame.first_stable_row + frame.rows.len() as isize)
+                    .contains(&mode.state.cursor.row)
+            {
+                mode.queued.push_front(key);
+                break;
+            }
+            let Some((key, count)) = mode.count.read(key) else {
+                continue;
+            };
             match key {
                 CopyKey::Word(motion) => {
                     let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
@@ -377,6 +456,7 @@ impl TerminalApp {
                         screen: mode.state.screen,
                         cursor: mode.state.cursor,
                         motion,
+                        count,
                         delimiters: self
                             .appearance
                             .read()
@@ -397,6 +477,48 @@ impl TerminalApp {
                         Message::CopyWordResult(pane, request, None),
                     );
                     break;
+                }
+                CopyKey::SelectOutput => {
+                    if !mode.state.select_output(&frame) {
+                        mode.error = Some(
+                            "Copy mode · No intact command output here · Requires OSC 133".into(),
+                        );
+                    }
+                }
+                CopyKey::Analyze | CopyKey::FollowUp => {
+                    if mode.state.selection().is_none() {
+                        mode.error = Some("Copy mode · Select text before opening Analysis".into());
+                        continue;
+                    }
+                    if self.tabs.active_id() != Some(pane)
+                        || self
+                            .paste_origin()
+                            .is_none_or(|o| o.connection != frame.connection_generation)
+                    {
+                        return;
+                    }
+                    if !self.can_start_analysis() {
+                        mode.error =
+                            Some("Copy mode · Finish the current review or dialog first".into());
+                        continue;
+                    }
+                    let action = if key == CopyKey::FollowUp {
+                        let Some(target) = self.terminal_text_follow_up() else {
+                            mode.error = Some(
+                                "Copy mode · No available follow-up for this pane · a new analysis"
+                                    .into(),
+                            );
+                            continue;
+                        };
+                        openrouter_assistance::Action::AttachSelected(target)
+                    } else {
+                        openrouter_assistance::Action::Show(w11term::openrouter::Task::Explain)
+                    };
+                    // Dispatch synchronously: capture from the original pane
+                    // before activating the analysis tab clears copy mode.
+                    drop(active);
+                    self.update(Message::OpenRouter(action), ctx);
+                    return;
                 }
                 CopyKey::PinText | CopyKey::CompareText | CopyKey::SaveText => {
                     if mode.state.selection().is_none() {
@@ -426,7 +548,12 @@ impl TerminalApp {
                         Err(reason) => mode.error = Some(reason.into()),
                     }
                 }
-                CopyKey::Copy => {
+                CopyKey::Copy | CopyKey::CopyOneLine => {
+                    let format = if key == CopyKey::CopyOneLine {
+                        Format::OneLine
+                    } else {
+                        Format::Original
+                    };
                     let Some(selection) = mode.state.selection() else {
                         continue;
                     };
@@ -450,9 +577,7 @@ impl TerminalApp {
                                 .blocking_recv()
                                 .unwrap_or(Err("Pane closed before copying"))
                                 .map_err(str::to_owned)
-                                .and_then(|s| {
-                                    w11term::clipboard::write(&s).map_err(|e| e.to_string())
-                                });
+                                .and_then(|s| format.write(&s).map_err(|e| e.to_string()));
                             Message::CopyResult(pane, request, result)
                         },
                         Message::CopyResult(
@@ -463,16 +588,18 @@ impl TerminalApp {
                     );
                     break;
                 }
-                // Horizontal movement needs the actual row to skip wide graphemes.
-                CopyKey::Left | CopyKey::Right
-                    if !(frame.first_stable_row
-                        ..frame.first_stable_row + frame.rows.len() as isize)
-                        .contains(&mode.state.cursor.row) =>
-                {
-                    mode.queued.push_front(key);
-                    break;
+                _ => {
+                    let before = mode.state.cursor.row;
+                    mode.state.navigate_by(key, count, &frame);
+                    if let CopyKey::Jump { mark, previous } = key
+                        && mode.state.cursor.row == before
+                    {
+                        mode.error = Some(format!(
+                            "Copy mode · {} · Esc exit",
+                            mark.unavailable(previous)
+                        ));
+                    }
                 }
-                _ => mode.state.navigate(key, &frame),
             }
         }
         if mode.find_origin.is_some() && mode.pending.is_none() && mode.queued.is_empty() {
@@ -578,6 +705,24 @@ mod tests {
     use w11term::terminal::Snapshot;
 
     #[test]
+    fn copy_mode_counts_are_editable_bounded_and_apply_to_one_key() {
+        use CopyKey::*;
+        let mut count = MotionCount::default();
+        assert_eq!(count.read(Digit(0)), Some((Home, 1)));
+        for digit in [1, 2, 3, 4, 5] {
+            assert_eq!(count.read(Digit(digit)), None);
+        }
+        assert_eq!(count.0, 1234);
+        assert_eq!(count.read(Backspace), None);
+        assert_eq!(count.read(Digit(0)), None);
+        assert_eq!(count.read(Down), Some((Down, 1230)));
+        assert_eq!(count.read(Up), Some((Up, 1)));
+        count.read(Digit(4));
+        count.read(Backspace);
+        assert_eq!(count.read(Digit(0)), Some((Home, 1)));
+    }
+
+    #[test]
     fn find_selected_text_after_a_word_and_copy_remembers_the_original_pane() {
         let (tx, _) = tokio::sync::mpsc::unbounded_channel();
         let terminal = w11term::terminal::create(TerminalSize::default(), tx);
@@ -587,6 +732,7 @@ mod tests {
             state: CopyMode::new(&frame),
             pending: Some(Pending::Word(7)),
             queued: VecDeque::new(),
+            count: MotionCount::default(),
             find_origin: None,
             error: None,
         };
@@ -616,6 +762,7 @@ mod tests {
             state: CopyMode::new(&frame),
             pending: Some(Pending::Word(17)),
             queued: VecDeque::new(),
+            count: MotionCount::default(),
             find_origin: None,
             error: None,
         };

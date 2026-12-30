@@ -1,3 +1,4 @@
+pub(super) use super::quote;
 use super::{ConnectionShare, Endpoint, ShareSlot};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -13,27 +14,43 @@ pub(super) mod capture_job;
 pub(crate) mod capture_settings;
 pub(crate) mod cpu_profile;
 mod findings;
+pub mod intervals;
 mod log_streams;
 pub(crate) mod packet_capture;
 pub(super) mod pidstat;
+pub(super) mod reviewed;
+mod snapshots;
+mod stream_limit;
+pub use stream_limit::StreamLimit;
 pub(crate) mod syscall_capture;
+pub(crate) mod tool_help;
 pub(crate) use batch::{BATCH_SUMMARY_NAME, batch_report_name};
 pub use batch::{TriageBatch, TriageBatchOutcome, TriageBatchStatus, TriageBatchTarget};
 pub use batch_comparison::{
     TriageBatchComparison, TriageBatchComparisonRow, TriageFleetBudgetIssue,
     TriageFleetBudgetLimit, TriageFleetBudgetReport, TriageFleetBudgetRow,
 };
-pub(crate) use findings::{CpuRows, DiskRows, InterfaceRows, NamedPeaks, PeakReading, Unit};
+pub(crate) use findings::{
+    CpuRows, DiskRows, InterfaceRows, IntervalIndex, NamedPeaks, PeakReading, Unit,
+};
 pub use findings::{Delta, Finding, Metric, Resource};
 
 pub(crate) const DEADLINE: Duration = Duration::from_secs(60);
+// The SSH diagnostic channel's own stderr is separate from the probe files.
 const STREAM_BYTES: usize = 16 * 1024;
-const WIRE_BYTES: usize = PROBES.len() * 2 * (STREAM_BYTES.div_ceil(3) * 4) + 4096;
 const PROGRESS_PREFIX: &[u8] = b"w11term-triage-progress\t";
-const REPORT_BYTES: u64 = 3 * 1024 * 1024;
+// Each raw octet costs at most six JSON bytes (an escaped control) plus
+// base64 for non-UTF-8 streams. Leave 8 MiB for metadata and findings,
+// including four potentially full-length escaped device/interface names.
+pub(crate) const REPORT_BYTES: u64 =
+    (PROBES.len() * 2 * StreamLimit::MAX_BYTES * 8 + 8 * 1024 * 1024) as u64;
+const REPORT_TOO_LARGE: &str = "The Linux triage report exceeds the file size limit";
 const SUPERVISOR: &str = include_str!("triage-supervisor.sh");
 const WORKER: &str = include_str!("triage-worker.sh");
-const PROBES: [(&str, &str, &str); 10] = [
+// Keep the supervisor's utility search path and output conventions in a
+// fresh exec. Pipefail preserves dmesg's status through the tail pipeline.
+const RECHECK_PREFIX: &str = "/usr/bin/env -u BASH_ENV -u ENV -u POSIXLY_CORRECT PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C TZ=UTC bash -o pipefail -c ";
+pub(crate) const PROBES: [(&str, &str, &str); 10] = [
     ("uptime", "uptime", "Load and uptime snapshot"),
     ("dmesg", "dmesg -T | tail -n 50", "Recent kernel messages"),
     (
@@ -58,6 +75,7 @@ pub struct Target {
     link: ConnectionShare,
     lease: watch::Receiver<()>,
     generation: u64,
+    stream_limit: StreamLimit,
 }
 
 impl std::fmt::Debug for Target {
@@ -81,7 +99,13 @@ impl Target {
             link,
             lease,
             generation,
+            stream_limit: StreamLimit::default(),
         })
+    }
+
+    pub fn with_stream_limit(mut self, limit: StreamLimit) -> Self {
+        self.stream_limit = limit;
+        self
     }
 
     pub fn preview(&self) -> Plan {
@@ -93,11 +117,12 @@ impl Target {
             port,
             host_key_fingerprint: fingerprint.into(),
             deadline_seconds: DEADLINE.as_secs(),
-            max_bytes_per_stream: STREAM_BYTES,
+            max_bytes_per_stream: self.stream_limit.bytes(),
             probes: PROBES.map(|(id, command, sampling)| Probe {
                 id: id.into(),
                 command: command.into(),
                 sampling: sampling.into(),
+                fallback_source: fallback_path(id).map(str::to_owned),
             }),
         }
     }
@@ -118,14 +143,14 @@ impl Target {
         };
         self.run_diagnostic_to(
             "Linux triage",
-            command(),
+            command(self.stream_limit),
             DEADLINE,
-            WIRE_BYTES,
+            self.stream_limit.wire_bytes(),
             &mut stdout,
             stop,
         )
         .await?;
-        let collection = parse(&stdout.report)?;
+        let collection = parse(&stdout.report, self.stream_limit)?;
         Ok(Report {
             version: 1,
             target: plan,
@@ -270,9 +295,17 @@ pub struct Plan {
 
 impl Plan {
     pub fn same_endpoint(&self, other: &Self) -> bool {
-        self.host_key_fingerprint == other.host_key_fingerprint
-            && Endpoint::new(&self.user, &self.host, self.port)
-                == Endpoint::new(&other.user, &other.host, other.port)
+        self.matches_endpoint(
+            &other.host,
+            &other.user,
+            other.port,
+            &other.host_key_fingerprint,
+        )
+    }
+
+    pub fn matches_endpoint(&self, host: &str, user: &str, port: u16, fingerprint: &str) -> bool {
+        self.host_key_fingerprint == fingerprint
+            && Endpoint::new(&self.user, &self.host, self.port) == Endpoint::new(user, host, port)
     }
 }
 
@@ -281,6 +314,29 @@ pub struct Probe {
     pub id: String,
     pub command: String,
     pub sampling: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fallback_source: Option<String>,
+}
+
+fn fallback_path(id: &str) -> Option<&'static str> {
+    match id {
+        "uptime" => Some("/proc/loadavg"),
+        "free" => Some("/proc/meminfo"),
+        "mpstat" => Some("/proc/stat"),
+        "pidstat" => Some("/proc/PID/stat"),
+        "vmstat" => Some("/proc/vmstat"),
+        "iostat" => Some("/proc/diskstats"),
+        "sar-dev" => Some("/proc/net/dev"),
+        "sar-tcp" => Some("/proc/net/snmp"),
+        _ => None,
+    }
+}
+
+impl Probe {
+    /// The optional measurement offered for this check in the reviewed plan.
+    pub fn fallback_source(&self) -> Option<&'static str> {
+        fallback_path(&self.id).filter(|&path| self.fallback_source.as_deref() == Some(path))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -293,14 +349,53 @@ pub struct Report {
 }
 
 impl Report {
-    pub fn pidstat_rows(&self) -> impl Iterator<Item = pidstat::PidstatRow<'_>> {
-        let output = self
-            .collection
+    /// Prepare a scratchpad draft from the local checklist only. The caller
+    /// must separately verify the live report, connection and user approval.
+    pub fn recheck_command(&self, index: usize) -> Option<String> {
+        let &(id, command, _) = PROBES.get(index)?;
+        let probe = self.target.probes.get(index)?;
+        let sample = self.collection.samples.get(index)?;
+        (sample.id == id && probe.id == id && probe.command == command)
+            .then(|| format!("{RECHECK_PREFIX}{}", quote(command)))
+    }
+
+    /// Keep result labels and missing-tool hints readable for an exact
+    /// built-in recheck. This is never used to reconstruct an exec request.
+    pub fn recheck_label(command: &str) -> Option<&'static str> {
+        let body = command.strip_prefix(RECHECK_PREFIX)?;
+        PROBES
+            .iter()
+            .find_map(|&(_, probe, _)| (body == quote(probe)).then_some(probe))
+    }
+
+    fn pidstat_sample(&self) -> Option<&Sample> {
+        self.collection
             .samples
             .iter()
-            .find(|sample| sample.id == "pidstat")
-            .map_or("", pidstat::complete_stdout);
-        pidstat::parse(output)
+            .find(|sample| sample.id == "pidstat" && sample.fallback_source().is_none())
+    }
+
+    pub fn pidstat_rows(&self) -> impl Iterator<Item = pidstat::PidstatRow<'_>> {
+        pidstat::parse(self.pidstat_sample().map_or("", Sample::complete_stdout))
+    }
+
+    /// Number all reported intervals before filtering by process, including
+    /// those without an active task. Returns the total and the numbered rows.
+    pub fn pidstat_intervals(&self) -> (usize, Vec<(usize, pidstat::PidstatRow<'_>)>) {
+        self.pidstat_sample()
+            .map_or_else(Default::default, |sample| {
+                pidstat::intervals(sample.complete_stdout(), !sample.ended_early())
+            })
+    }
+
+    /// One measured interval from kernel counters. It has no UID or series
+    /// of individual periods, so it cannot stand in for pidstat comparisons.
+    pub fn process_interval(&self) -> Option<intervals::process::Interval<'_>> {
+        self.collection
+            .samples
+            .iter()
+            .find(|sample| sample.id == "pidstat")?
+            .process_interval()
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -308,16 +403,12 @@ impl Report {
     }
 
     fn read(file: File) -> Result<Self> {
-        ensure!(
-            file.metadata()?.is_file(),
-            "Choose a regular triage report file"
-        );
+        let metadata = file.metadata()?;
+        ensure!(metadata.is_file(), "Choose a regular triage report file");
+        ensure!(metadata.len() <= REPORT_BYTES, REPORT_TOO_LARGE);
         let mut bytes = Vec::new();
         file.take(REPORT_BYTES + 1).read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() as u64 <= REPORT_BYTES,
-            "The triage report exceeds 3 MiB"
-        );
+        ensure!(bytes.len() as u64 <= REPORT_BYTES, REPORT_TOO_LARGE);
         let report: Self =
             serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
                 .context("Reading the Linux triage report")?;
@@ -325,7 +416,29 @@ impl Report {
     }
 
     pub(crate) fn validate_loaded(mut self) -> Result<Self> {
+        self.validate_storage()?;
+        self.findings = findings::summarize(&self.collection);
+        Ok(self)
+    }
+
+    pub(crate) fn validate_storage(&self) -> Result<()> {
         ensure!(self.version == 1, "Unsupported Linux triage report version");
+        let limit = StreamLimit::from_bytes(self.target.max_bytes_per_stream)
+            .context("Unsupported Linux triage stream size")?;
+        let valid_output = |output: &Output| {
+            if let Some(encoded) = &output.base64 {
+                // Check the original bytes as well as their lossy rendering.
+                Output::decode(encoded, limit).is_ok_and(|decoded| decoded.text == output.text)
+            } else {
+                // Historical v1 reports allowed 3x the 16 KiB limit for
+                // lossy text, even when the original bytes were absent.
+                let max_text = match limit {
+                    StreamLimit::Kib16 => limit.bytes() * 3,
+                    _ => limit.bytes(),
+                };
+                output.text.len() <= max_text
+            }
+        };
         ensure!(
             self.collection.samples.len() == PROBES.len()
                 && self
@@ -338,8 +451,12 @@ impl Report {
                         && probe.id == id
                         && probe.command.len() <= 256
                         && probe.sampling.len() <= 512
-                        && sample.stdout.text.len() <= STREAM_BYTES * 3
-                        && sample.stderr.text.len() <= STREAM_BYTES * 3)
+                        && probe.fallback_source.as_deref() == probe.fallback_source()
+                        && sample.valid_fallback()
+                        && (sample.fallback_source.is_none()
+                            || sample.fallback_source == probe.fallback_source)
+                        && valid_output(&sample.stdout)
+                        && valid_output(&sample.stderr))
                 && [
                     &self.target.host,
                     &self.target.user,
@@ -349,8 +466,7 @@ impl Report {
                 .all(|text| text.len() <= 4096),
             "The Linux triage report has invalid sample metadata or output"
         );
-        self.findings = findings::summarize(&self.collection);
-        Ok(self)
+        Ok(())
     }
 
     pub(crate) fn check_destination(path: &Path) -> Result<&Path> {
@@ -358,9 +474,20 @@ impl Report {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
+        use std::io::Write as _;
+
         let directory = Self::check_destination(path)?;
+        self.validate_storage()?;
         let mut staged = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer_pretty(staged.as_file_mut(), self)?;
+        {
+            let mut output = crate::transcript::BoundedWriter::new(
+                staged.as_file_mut(),
+                REPORT_BYTES,
+                REPORT_TOO_LARGE,
+            );
+            serde_json::to_writer_pretty(&mut output, self)?;
+            output.flush()?;
+        }
         staged.as_file().sync_all()?;
         staged
             .persist_noclobber(path)
@@ -386,16 +513,13 @@ pub(crate) fn diagnostic_destination<'a>(path: &'a Path, artifact: &str) -> Resu
     Ok(parent)
 }
 
-fn command() -> String {
+fn command(limit: StreamLimit) -> String {
     format!(
-        "/bin/sh -c {} w11term-triage {}",
+        "/bin/sh -c {} w11term-triage {} {}",
         quote(SUPERVISOR),
-        quote(WORKER)
+        quote(WORKER),
+        limit.kib()
     )
-}
-
-pub(super) fn quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 pub(super) async fn read_diagnostic(
@@ -532,7 +656,7 @@ pub(super) async fn read_diagnostic_streams(
 pub(super) struct RemoteDiagnosticExit {
     operation: String,
     pub(super) status: Option<u32>,
-    diagnostic: String,
+    pub(super) diagnostic: String,
 }
 
 impl std::fmt::Display for RemoteDiagnosticExit {
@@ -637,8 +761,63 @@ pub struct Sample {
     pub finished_unix_ms: Option<u64>,
     pub exit_status: Option<u32>,
     pub status: SampleStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fallback_source: Option<String>,
     pub stdout: Output,
     pub stderr: Output,
+}
+
+impl Sample {
+    // Failed or bounded collections can stop partway through a process name.
+    // A complete capture may legitimately end without a trailing newline.
+    fn complete_stdout(&self) -> &str {
+        let text = self.stdout.text.as_str();
+        if self.ended_early() && !text.ends_with('\n') {
+            text.rsplit_once('\n').map_or("", |(complete, _)| complete)
+        } else {
+            text
+        }
+    }
+
+    fn ended_early(&self) -> bool {
+        self.stdout.at_byte_limit
+            || matches!(
+                self.status,
+                SampleStatus::Incomplete
+                    | SampleStatus::TimedOut
+                    | SampleStatus::OutputLimit
+                    | SampleStatus::Failed
+            )
+    }
+
+    /// Only a missing program can have substitute output. Its original exit
+    /// status and stderr are retained alongside the kernel readings.
+    pub fn fallback_source(&self) -> Option<&'static str> {
+        fallback_path(&self.id).filter(|&path| {
+            self.fallback_source.as_deref() == Some(path)
+                && self.status == SampleStatus::Missing
+                && self.exit_status == Some(127)
+                && self.started_unix_ms.is_some()
+                && self.finished_unix_ms.is_some()
+                && !self.stdout.text.is_empty()
+        })
+    }
+
+    fn valid_fallback(&self) -> bool {
+        self.fallback_source.is_none() || self.fallback_source().is_some()
+    }
+
+    fn complete_fallback(&self) -> Option<&str> {
+        (!self.stdout.at_byte_limit && !self.stderr.at_byte_limit && self.stdout.base64.is_none())
+            .then_some(self.stdout.text.as_str())
+    }
+
+    fn process_interval(&self) -> Option<intervals::process::Interval<'_>> {
+        if self.fallback_source()? != "/proc/PID/stat" {
+            return None;
+        }
+        intervals::process::parse(self.complete_fallback()?)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -662,19 +841,19 @@ pub struct Output {
 }
 
 impl Output {
-    fn decode(encoded: &str) -> Result<Self> {
+    fn decode(encoded: &str, limit: StreamLimit) -> Result<Self> {
         ensure!(
-            encoded.len() <= STREAM_BYTES.div_ceil(3) * 4,
+            encoded.len() <= limit.encoded_bytes(),
             "Triage sample exceeds its byte limit"
         );
         let bytes = STANDARD
             .decode(encoded)
             .context("Invalid base64 in remote triage sample")?;
         ensure!(
-            bytes.len() <= STREAM_BYTES,
+            bytes.len() <= limit.bytes(),
             "Triage sample exceeds its byte limit"
         );
-        let at_byte_limit = bytes.len() == STREAM_BYTES;
+        let at_byte_limit = bytes.len() == limit.bytes();
         let (text, base64) = match String::from_utf8(bytes) {
             Ok(text) => (text, None),
             Err(error) => (
@@ -700,7 +879,7 @@ fn number<T: std::str::FromStr>(field: &str) -> Result<Option<T>> {
         .map_err(|_| anyhow::anyhow!("Invalid timestamp or status in remote triage sample"))
 }
 
-fn parse(bytes: &[u8]) -> Result<Collection> {
+fn parse(bytes: &[u8], limit: StreamLimit) -> Result<Collection> {
     let mut lines = std::str::from_utf8(bytes)
         .context("Invalid remote triage framing")?
         .lines();
@@ -725,12 +904,18 @@ fn parse(bytes: &[u8]) -> Result<Collection> {
     let mut samples = Vec::with_capacity(PROBES.len());
     for (id, _, _) in PROBES {
         let line = lines.next().context("Remote triage report is incomplete")?;
-        let [seen, start, end, code, out, err] = line.split('\t').collect::<Vec<_>>()[..] else {
+        let fields = line.splitn(8, '\t').collect::<Vec<_>>();
+        let [seen, start, end, code, out, err, ref extra @ ..] = fields[..] else {
             bail!("Invalid remote triage sample");
         };
         ensure!(seen == id, "Unexpected remote triage sample {seen}");
-        let stdout = Output::decode(out)?;
-        let stderr = Output::decode(err)?;
+        let fallback_source = match extra {
+            [] => None,
+            [source] if Some(*source) == fallback_path(id) => Some((*source).to_owned()),
+            _ => bail!("Invalid fallback source for {id}"),
+        };
+        let stdout = Output::decode(out, limit)?;
+        let stderr = Output::decode(err, limit)?;
         let exit_status = number(code)?;
         let status = match exit_status {
             Some(0) => SampleStatus::Ok,
@@ -751,15 +936,21 @@ fn parse(bytes: &[u8]) -> Result<Collection> {
                 }
             }
         };
-        samples.push(Sample {
+        let sample = Sample {
             id: id.into(),
             started_unix_ms: number(start)?,
             finished_unix_ms: number(end)?,
             exit_status,
             status,
+            fallback_source,
             stdout,
             stderr,
-        });
+        };
+        ensure!(
+            sample.valid_fallback(),
+            "Invalid fallback measurement for {id}"
+        );
+        samples.push(sample);
     }
     ensure!(
         lines.next() == Some("end") && lines.next().is_none(),
@@ -777,6 +968,814 @@ fn parse(bytes: &[u8]) -> Result<Collection> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn report_fixture(limit: StreamLimit) -> Report {
+        let mut wire = String::from("w11term-linux-triage-v1\t10\t20\t0\n");
+        for (id, _, _) in PROBES {
+            wire.push_str(&format!("{id}\t10\t20\t0\t\t\n"));
+        }
+        wire.push_str("end\n");
+        Report {
+            version: 1,
+            target: Plan {
+                connection_generation: 1,
+                host: "host".into(),
+                user: "user".into(),
+                port: 22,
+                host_key_fingerprint: "SHA256:fixture".into(),
+                deadline_seconds: 60,
+                max_bytes_per_stream: limit.bytes(),
+                probes: PROBES.map(|(id, command, _)| Probe {
+                    id: id.into(),
+                    command: command.into(),
+                    sampling: "untrusted".into(),
+                    fallback_source: None,
+                }),
+            },
+            collection: parse(wire.as_bytes(), limit).unwrap(),
+            findings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn triage_journals_require_the_same_account_server_and_host_key() {
+        let target = report_fixture(StreamLimit::Kib16).target;
+        let key = "SHA256:fixture";
+        assert!(target.matches_endpoint("HOST", "user", 22, key));
+        assert!(!target.matches_endpoint("other", "user", 22, key));
+        assert!(!target.matches_endpoint("host", "User", 22, key));
+        assert!(!target.matches_endpoint("host", "user", 2222, key));
+        assert!(!target.matches_endpoint("host", "user", 22, "SHA256:other"));
+    }
+
+    fn paired_wire() -> String {
+        let mut wire = String::from("w11term-linux-triage-v1\t1000\t3000\t0\n");
+        for (id, _, _) in PROBES {
+            if id == "mpstat" {
+                let out = STANDARD.encode(concat!(
+                    "cpu 1 0 0 1 0 0 0 0 0 0\ncpu0 1 0 0 1 0 0 0 0 0 0\n",
+                    "cpu 4 0 0 2 0 0 0 0 0 0\ncpu0 4 0 0 2 0 0 0 0 0 0\n"
+                ));
+                let err = STANDARD.encode("mpstat: command not found\n");
+                wire.push_str(&format!(
+                    "{id}\t1000\t3000\t127\t{out}\t{err}\t/proc/stat\n"
+                ));
+            } else {
+                wire.push_str(&format!("{id}\t1000\t3000\t0\t\t\n"));
+            }
+        }
+        wire.push_str("end\n");
+        wire
+    }
+
+    fn paired_report() -> Report {
+        let mut report = report_fixture(StreamLimit::Kib16);
+        report.target.probes[3].fallback_source = Some("/proc/stat".into());
+        report.collection = parse(paired_wire().as_bytes(), StreamLimit::Kib16).unwrap();
+        report.validate_loaded().unwrap()
+    }
+
+    #[test]
+    fn single_finding_timeline_tracks_the_peak_device_across_gaps() {
+        use crate::triage_comparison::{FindingTimeline, Intervals};
+        let mut report = report_fixture(StreamLimit::Kib16);
+        let disk = &mut report.collection.samples[5];
+        disk.stdout.text =
+            "Device %util\nsda 0\nsdb 75\n\nDevice %util\nsdb 60\n\nDevice %util\nsda 80\n".into();
+        disk.status = SampleStatus::OutputLimit;
+        let report = std::sync::Arc::new(report.validate_loaded().unwrap());
+        let index = report
+            .findings
+            .iter()
+            .position(|f| f.metric() == Some(Metric::DeviceBusy))
+            .unwrap();
+        assert!(FindingTimeline::new(&report, 2, index).is_none());
+        let timeline = FindingTimeline::new(&report, 5, index).unwrap();
+        let series = timeline.series().unwrap();
+        assert_eq!(series.reported(), 3);
+        assert_eq!(series.value_at(1), Some((0.0, 2)));
+        assert_eq!(series.value_at(2), None);
+        assert_eq!(series.value_at(3), Some((80.0, 9)));
+        assert!(
+            series
+                .coverage_label("iostat")
+                .contains("sda · 2 of 3 intervals · Mean 40.0% · Incomplete probe")
+        );
+        let Intervals::Metric(series) = series else {
+            panic!()
+        };
+        assert_eq!(series.observations[1].text, "sda 80");
+        assert!(series.observations[1].peak);
+        let other = timeline.series_for_line(6).unwrap();
+        assert_eq!(other.value_at(1), Some((75.0, 3)));
+        assert_eq!(other.value_at(2), Some((60.0, 6)));
+        assert_eq!(other.value_at(3), None);
+        assert_eq!(timeline.resource_peaks()[1].stdout_line, 3);
+        let rows = timeline.resources_at(1, Some(2));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            (rows[0].resource, rows[0].value, rows[0].baseline),
+            (1, 75.0, Some(60.0))
+        );
+        assert_eq!(rows[0].change.unwrap().to_string(), "+15.0 pp");
+        assert_eq!(
+            (rows[1].resource, rows[1].value, rows[1].baseline),
+            (0, 0.0, None)
+        );
+        assert!(rows[1].change.is_none());
+        let sparse = timeline.resources_at(2, Some(3));
+        let text = timeline
+            .resource_text(
+                crate::triage_comparison::ResourceTable::Interval {
+                    number: 1,
+                    pinned: Some(2),
+                    rows: &rows,
+                },
+                &[0, 1],
+            )
+            .unwrap();
+        assert!(text.starts_with("iostat · device busy time · Pinned interval 2 · Current interval 1 · 2 of 2 observed resources · Incomplete probe"));
+        assert!(text.contains("| sdb | 60.0% | 75.0% | +15.0 pp | 6 | 3 |"));
+        assert!(text.contains("| sda | — | 0.0% | — | — | 2 |"));
+        assert_eq!(sparse.len(), 1);
+        assert_eq!(sparse[0].stdout_line, 6);
+        assert!(sparse[0].baseline.is_none());
+        assert!(timeline.resources_at(0, None).is_empty());
+        assert!(timeline.resources_at(4, None).is_empty());
+    }
+
+    #[test]
+    fn triage_resource_peaks_follow_each_cpu_and_ignore_averages_and_duplicates() {
+        use crate::triage_comparison::{FindingTimeline, Intervals};
+        let mut report = report_fixture(StreamLimit::Kib16);
+        report.collection.samples[3].stdout.text = concat!(
+            "12:00:00 CPU %idle %iowait %steal\n",
+            "12:00:01 all 0 0 0\n",
+            "12:00:01 010 20 0 0\n",
+            "12:00:01 2 40 0 0\n",
+            "12:00:01 2 20 0 0\n",
+            "12:00:01 3 100 0 0\n",
+            "12:00:01 4 98 99 0\n",
+            "12:00:02 10 20 0 0\n",
+            "12:00:02 2 30 0 0\n",
+            "12:00:02 0 5 0 0\n",
+            "Average: 3 0 0 0\n"
+        )
+        .into();
+        let report = std::sync::Arc::new(report.validate_loaded().unwrap());
+        let index = report
+            .findings
+            .iter()
+            .position(|f| f.metric() == Some(Metric::LogicalCpuBusy))
+            .unwrap();
+        let timeline = FindingTimeline::new(&report, 3, index).unwrap();
+        let peaks = timeline.resource_peaks();
+        assert_eq!(
+            peaks
+                .iter()
+                .map(|r| (
+                    r.name.as_str(),
+                    r.value,
+                    r.interval,
+                    r.stdout_line,
+                    r.observed
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("0", 95.0, 2, 10, 1),
+                ("2", 80.0, 1, 5, 2),
+                ("10", 80.0, 2, 8, 2),
+                ("3", 0.0, 1, 6, 1)
+            ]
+        );
+        for rejected in [0, 1, 2, 4, 7, 11, usize::MAX] {
+            assert!(timeline.series_for_line(rejected).is_none());
+        }
+        let Intervals::Metric(series) = timeline.series_for_line(9).unwrap() else {
+            panic!()
+        };
+        assert_eq!(series.subject.as_deref(), Some("2"));
+        assert_eq!(series.observations.len(), 2);
+        assert_eq!(series.observations[0].stdout_line, 5);
+        assert!(series.observations[0].peak);
+        assert!(!series.observations[1].peak);
+        assert_eq!(timeline.series().unwrap().value_at(2), Some((95.0, 10)));
+        let readings = timeline.resources_at(2, Some(1));
+        assert_eq!(
+            readings.iter().map(|r| r.stdout_line).collect::<Vec<_>>(),
+            [10, 8, 9]
+        );
+        assert!(readings[0].baseline.is_none());
+        assert_eq!(readings[1].baseline, Some(80.0));
+        assert!(readings[1].change.is_none());
+        assert_eq!(readings[2].change.unwrap().to_string(), "-10.0 pp");
+        use crate::triage_comparison::ResourceTable;
+        let peaks = timeline
+            .resource_text(ResourceTable::Peaks, &[2, 1])
+            .unwrap();
+        assert!(peaks.starts_with("mpstat · Peak busy time · 2 of 4 resources"));
+        assert!(
+            peaks.ends_with("| 10 | 80.0% | 2 | 2 of 2 | 8 |\r\n| 2 | 80.0% | 1 | 2 of 2 | 5 |")
+        );
+        assert!(!peaks.contains("12:00:"));
+        assert!(timeline.resource_text(ResourceTable::Peaks, &[]).is_none());
+        // A Markdown table can fit on the clipboard while its citation
+        // index pushes the review over the hard input limit.
+        let many = vec![1; 20_000];
+        assert!(
+            timeline
+                .resource_text(ResourceTable::Peaks, &many)
+                .is_some()
+        );
+        assert!(
+            timeline
+                .resource_review(ResourceTable::Peaks, &many)
+                .is_none()
+        );
+        assert!(
+            timeline
+                .resource_text(ResourceTable::Peaks, &[0, 4])
+                .is_none()
+        );
+        let unchanged = timeline
+            .resource_text(
+                ResourceTable::Interval {
+                    number: 2,
+                    pinned: Some(1),
+                    rows: &readings,
+                },
+                &[1],
+            )
+            .unwrap();
+        assert!(unchanged.contains("| 10 | 80.0% | 80.0% | 0 | 3 | 8 |"));
+    }
+
+    #[test]
+    fn triage_single_interval_ranks_total_traffic_and_includes_zeroes() {
+        use crate::triage_comparison::FindingTimeline;
+        let mut report = report_fixture(StreamLimit::Kib16);
+        report.collection.samples[7].stdout.text = concat!(
+            "00:00:00 IFACE rxkB/s txkB/s\n",
+            "00:00:01 eth0 30 0\n",
+            "00:00:01 tap0 1 38\n",
+            "00:00:01 eth1 0 0\n"
+        )
+        .into();
+        let report = std::sync::Arc::new(report.validate_loaded().unwrap());
+        let index = report
+            .findings
+            .iter()
+            .position(|f| f.metric() == Some(Metric::InterfaceTraffic))
+            .unwrap();
+        let timeline = FindingTimeline::new(&report, 7, index).unwrap();
+        let peaks = timeline.resource_peaks();
+        assert_eq!(peaks.len(), 3);
+        assert_eq!((peaks[0].name.as_str(), peaks[0].value), ("tap0", 39.0));
+        assert_eq!(
+            timeline.series_for_line(4).unwrap().value_at(1),
+            Some((0.0, 4))
+        );
+        let text = timeline
+            .resource_text(
+                crate::triage_comparison::ResourceTable::Interval {
+                    number: 1,
+                    pinned: None,
+                    rows: &timeline.resources_at(1, None),
+                },
+                &[0, 2],
+            )
+            .unwrap();
+        assert!(text.contains("| Interface | Current | Peak | Peak interval | Line |"));
+        assert!(text.ends_with("| tap0 | 39.00 KiB/s | 39.00 KiB/s | 1 | 3 |\r\n| eth1 | 0.00 KiB/s | 0.00 KiB/s | 1 | 4 |"));
+    }
+
+    #[test]
+    fn a_report_chart_omits_the_boot_average_and_never_charts_a_single_sample() {
+        use crate::triage_comparison::FindingTimeline;
+        for (tail, chart) in [("", false), ("1 0 35 10 55\n", true)] {
+            let mut report = report_fixture(StreamLimit::Kib16);
+            report.collection.samples[2].stdout.text =
+                format!("r b us sy id\n1 0 90 10 0\n1 0 10 10 80\n{tail}");
+            let report = std::sync::Arc::new(report.validate_loaded().unwrap());
+            let index = report
+                .findings
+                .iter()
+                .position(|f| f.metric() == Some(Metric::CpuBusy))
+                .unwrap();
+            let timeline = FindingTimeline::new(&report, 2, index);
+            assert_eq!(timeline.is_some(), chart);
+            if let Some(timeline) = timeline {
+                let series = timeline.series().unwrap();
+                assert_eq!(series.value_at(1), Some((20.0, 3)));
+                assert_eq!(series.value_at(2), Some((45.0, 4)));
+                assert!(
+                    series
+                        .readings(false)
+                        .nth(1)
+                        .unwrap()
+                        .label
+                        .contains("Peak")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn proc_interface_evidence_survives_reload_without_becoming_a_sar_rate() {
+        use crate::triage_comparison::{Comparison, check_complete};
+        const HEADER: &str = concat!(
+            "Inter-| Receive | Transmit\n",
+            " face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n"
+        );
+        let row = |name: &str, rx: u64, tx: u64| {
+            format!(" {name}: {rx} 1 0 0 0 0 0 0 {tx} 1 0 0 0 0 0 0\n")
+        };
+        let raw = format!(
+            "{HEADER}{}{}{HEADER}{}{}",
+            row("private0", 20, 10),
+            row("lan1", 1000, 2000),
+            row("lan1", 1001, 2000),
+            row("private0", 27, 21)
+        );
+        let wire = paired_wire().replace(
+            "sar-dev\t1000\t3000\t0\t\t\n",
+            &format!(
+                "sar-dev\t1000\t3000\t127\t{}\t{}\t/proc/net/dev\n",
+                STANDARD.encode(raw),
+                STANDARD.encode("sar unavailable\n")
+            ),
+        );
+        let mut report = paired_report();
+        report.target.probes[7].fallback_source = Some("/proc/net/dev".into());
+        report.collection = parse(wire.as_bytes(), StreamLimit::Kib16).unwrap();
+        let report = std::sync::Arc::new(
+            serde_json::from_slice::<Report>(&serde_json::to_vec(&report).unwrap())
+                .unwrap()
+                .validate_loaded()
+                .unwrap(),
+        );
+        assert!(!check_complete(&report, 7));
+        let finding = report
+            .findings
+            .iter()
+            .find(|f| f.label == "/proc/net/dev fallback")
+            .unwrap();
+        assert_eq!(finding.peak_traffic_interface(), Some("private0"));
+        assert_eq!(finding.evidence_lines().collect::<Vec<_>>(), [3, 8]);
+        assert_eq!(finding.evidence_pairs(), [[3, 8]]);
+        assert_eq!(finding.evidence_anchor(), Some(8));
+        assert!(finding.measurement(Metric::InterfaceTraffic).is_none());
+        // A summary lists changes only. Compare with the earlier report
+        // which had no /proc/net/dev observation.
+        let comparison =
+            Comparison::new([report, std::sync::Arc::new(paired_report())], [None, None]);
+        let change = comparison
+            .changes()
+            .iter()
+            .find(|c| comparison.title(c) == "/proc/net/dev fallback")
+            .unwrap();
+        let anonymous = comparison.change_measurement(change);
+        assert!(anonymous.contains("RX 7 B") && anonymous.contains("TX 11 B"));
+        assert!(!anonymous.contains("private0") && !anonymous.contains("KiB/s"));
+        let (number, text) = comparison.observation_line(change, 0).unwrap();
+        assert_eq!(number, 8);
+        assert!(text.contains("private0: 27"));
+        let rows = comparison.observation_pairs(change, 0);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].first.stdout_line, 3);
+        assert_eq!(rows[0].second.text, text);
+        assert!(comparison.observation_pairs(change, 1).is_empty());
+    }
+
+    #[test]
+    fn missing_sysstat_follow_ups_keep_measurements_but_withhold_local_identities() {
+        use crate::triage_comparison::{Comparison, check_complete};
+        use std::sync::Arc;
+
+        let capture = |name: &str, pid: u32, cpu: u32, ticks: u32, sectors: u32| {
+            let mut report = paired_report();
+            let samples = &mut report.collection.samples;
+            samples[3].stdout.text = samples[3]
+                .stdout
+                .text
+                .replace("cpu0 ", &format!("cpu{cpu} "));
+            for (index, text) in [
+                (
+                    4,
+                    format!(
+                        "proc-cpu-v1\t100\t310.00\t312.00\t42\n{pid}\t2000\t0\t0\t{ticks}\t0\t{name} (PID 999)\n"
+                    ),
+                ),
+                (
+                    5,
+                    format!(
+                        "8 0 {name} 10 2 40 4 20 6 80 8 3 10 11\n8 0 {name} 12 3 {sectors} 5 21 8 88 9 0 11 12\n"
+                    ),
+                ),
+            ] {
+                let sample = &mut samples[index];
+                let source = fallback_path(&sample.id).unwrap();
+                report.target.probes[index].fallback_source = Some(source.into());
+                sample.fallback_source = Some(source.into());
+                sample.status = SampleStatus::Missing;
+                sample.exit_status = Some(127);
+                sample.stderr.text = format!("{}: command not found\n", sample.id);
+                sample.stdout.text = text;
+            }
+            let local = report.validate_loaded().unwrap();
+            let saved = serde_json::to_vec(&local).unwrap();
+            Arc::new(
+                serde_json::from_slice::<Report>(&saved)
+                    .unwrap()
+                    .validate_loaded()
+                    .unwrap(),
+            )
+        };
+        let before = capture("private-before", 98762, 71, 250, 112);
+        let after = capture("private-after", 87651, 83, 50, 52);
+        let comparison = Comparison::new([before, after], [None, None]);
+        for (label, local, expected) in [
+            (
+                "/proc/PID/stat fallback",
+                "private-before (PID 999) (PID 98762)",
+                ["125.0% CPU", "25.0% CPU"],
+            ),
+            (
+                "/proc/diskstats fallback",
+                "private-before",
+                ["Read sectors 72", "Read sectors 12"],
+            ),
+            (
+                "/proc/stat fallback",
+                "Busiest CPU 71",
+                ["CPU busy 75.0%", "Busiest CPU at 75.0%"],
+            ),
+        ] {
+            let change = comparison
+                .changes()
+                .iter()
+                .find(|c| comparison.title(c) == label)
+                .unwrap();
+            assert!(comparison.value(change, 0).contains(local));
+            assert!(change.delta.is_none());
+            assert!(
+                comparison
+                    .reports()
+                    .iter()
+                    .all(|report| !check_complete(report, change.probe))
+            );
+            let attached = comparison.change_measurement(change);
+            assert!(attached.contains("Utility missing") && attached.contains("Exit 127"));
+            for metric in expected {
+                assert!(attached.contains(metric), "{attached}");
+            }
+            for private in [
+                "private-",
+                "98762",
+                "87651",
+                "PID 999",
+                "CPU 71",
+                "CPU 83",
+                "stdout lines",
+                "command not found",
+            ] {
+                assert!(!attached.contains(private), "{attached}");
+            }
+        }
+    }
+
+    #[test]
+    fn paired_report_preserves_missing_tool_and_recomputes_the_observation() {
+        use crate::triage_comparison::{check_complete, check_status, coverage_summary};
+
+        let legacy = serde_json::to_vec(&report_fixture(StreamLimit::Kib16)).unwrap();
+        assert!(
+            !std::str::from_utf8(&legacy)
+                .unwrap()
+                .contains("fallback_source")
+        );
+        serde_json::from_slice::<Report>(&legacy)
+            .unwrap()
+            .validate_loaded()
+            .unwrap();
+
+        let encoded = serde_json::to_vec(&paired_report()).unwrap();
+        let report = serde_json::from_slice::<Report>(&encoded)
+            .unwrap()
+            .validate_loaded()
+            .unwrap();
+        let sample = &report.collection.samples[3];
+        assert_eq!(sample.fallback_source(), Some("/proc/stat"));
+        assert_eq!(sample.stderr.text, "mpstat: command not found\n");
+        assert!(!check_complete(&report, 3));
+        assert_eq!(
+            coverage_summary(&report),
+            "9 of 10 checks complete · 1 with /proc data"
+        );
+        assert_eq!(
+            check_status(&report, 3),
+            "Utility missing · /proc/stat fallback · Exit 127"
+        );
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.label == "mpstat coverage" && f.value == "Utility missing")
+        );
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.label == "/proc/stat fallback" && f.value.contains("CPU busy 75.0%"))
+        );
+        assert_eq!(
+            Report::recheck_label(&report.recheck_command(3).unwrap()),
+            Some(PROBES[3].1)
+        );
+    }
+
+    #[test]
+    fn process_counters_reopen_with_evidence_but_cannot_supply_pidstat_rows() {
+        let text =
+            "proc-cpu-v1\t100\t310.00\t312.00\t42\n77\t2000\t80\t10\t300\t40\trender worker\n";
+        let wire = paired_wire().replace(
+            "pidstat\t1000\t3000\t0\t\t\n",
+            &format!(
+                "pidstat\t1000\t3000\t127\t{}\t{}\t/proc/PID/stat\n",
+                STANDARD.encode(text),
+                STANDARD.encode("pidstat: command not found\n")
+            ),
+        );
+        let mut report = paired_report();
+        report.target.probes[4].fallback_source = Some("/proc/PID/stat".into());
+        report.collection = parse(wire.as_bytes(), StreamLimit::Kib16).unwrap();
+        let mut saved = serde_json::from_slice::<Report>(&serde_json::to_vec(&report).unwrap())
+            .unwrap()
+            .validate_loaded()
+            .unwrap();
+        let finding = saved
+            .findings
+            .iter()
+            .find(|f| f.label == "/proc/PID/stat fallback")
+            .unwrap();
+        assert_eq!(finding.stdout_line, Some(2));
+        assert!(
+            finding
+                .value
+                .contains("render worker (PID 77) · 125.0% CPU")
+        );
+        assert!(finding.value.contains("42 matched over 2.00 s"));
+        assert!(!crate::triage_comparison::check_complete(&saved, 4));
+        assert_eq!(
+            saved.process_interval().unwrap().processes[0].start_ticks,
+            2000
+        );
+        saved.collection.samples[4].stdout.at_byte_limit = true;
+        assert!(saved.process_interval().is_none());
+        saved.collection.samples[4].stdout.at_byte_limit = false;
+        saved.collection.samples[4].stdout.text =
+            "08:59:58 UID PID %CPU Command\n08:59:59 0 77 160.0 worker\n".into();
+        assert!(saved.process_interval().is_none());
+        assert_eq!(saved.pidstat_rows().count(), 0);
+        saved.collection.samples[4].stdout.text = "proc-cpu-v1\t100\t310.00\t312.00\t42\n".into();
+        let idle = saved.validate_loaded().unwrap();
+        assert!(idle.findings.iter().any(|f| f.stdout_line == Some(1)
+            && f.value == "No CPU ticks recorded · 42 matched over 2.00 s"));
+    }
+
+    #[test]
+    fn snapshots_reopen_with_evidence_but_never_count_as_successful_tools() {
+        use crate::triage_comparison::check_complete;
+        for (index, output, line, expected) in [
+            (0, "1.25 0.75 0.50 2/120 188\n", 1, "1.25, 0.75, 0.50"),
+            (
+                6,
+                "MemTotal: 65536 kB\nMemAvailable: 49152 kB\n",
+                2,
+                "48.0 MiB available",
+            ),
+        ] {
+            let id = PROBES[index].0;
+            let path = fallback_path(id).unwrap();
+            let wire = paired_wire().replace(
+                &format!("{id}\t1000\t3000\t0\t\t\n"),
+                &format!(
+                    "{id}\t1000\t3000\t127\t{}\t{}\t{path}\n",
+                    STANDARD.encode(output),
+                    STANDARD.encode("missing\n")
+                ),
+            );
+            let mut report = paired_report();
+            report.collection = parse(wire.as_bytes(), StreamLimit::Kib16).unwrap();
+            assert!(report.validate_storage().is_err());
+            report.target.probes[index].fallback_source = Some(path.into());
+            let reopened = serde_json::from_slice::<Report>(&serde_json::to_vec(&report).unwrap())
+                .unwrap()
+                .validate_loaded()
+                .unwrap();
+            let sample = &reopened.collection.samples[index];
+            assert_eq!(sample.fallback_source(), Some(path));
+            assert_eq!(sample.stderr.text, "missing\n");
+            assert!(!check_complete(&reopened, index));
+            assert!(reopened.findings.iter().any(|f| f.sample_id == id
+                && f.stdout_line == Some(line)
+                && f.value.contains(expected)));
+            assert!(
+                parse(
+                    wire.replace(path, "/proc/stat").as_bytes(),
+                    StreamLimit::Kib16
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn paired_sources_are_bound_to_the_reviewed_probe_and_exit_status() {
+        for (before, after) in [
+            ("/proc/stat", "/proc/diskstats"),
+            ("/proc/stat", "/proc/stat\textra"),
+            ("\t127\t", "\t0\t"),
+            ("\t127\t", "\t126\t"),
+            ("\t3000\t127\t", "\t-\t127\t"),
+            (
+                "free\t1000\t3000\t0\t\t\n",
+                "free\t1000\t3000\t127\tYQ==\t\t/proc/stat\n",
+            ),
+        ] {
+            let wire = paired_wire().replace(before, after);
+            assert!(
+                parse(wire.as_bytes(), StreamLimit::Kib16).is_err(),
+                "{after}"
+            );
+        }
+        let mut report = paired_report();
+        report.target.probes[3].fallback_source = None;
+        assert!(report.validate_storage().is_err());
+        report.target.probes[3].fallback_source = Some("/proc/stat".into());
+        report.collection.samples[3].status = SampleStatus::Ok;
+        assert!(report.validate_storage().is_err());
+        report.collection.samples[3].fallback_source = None;
+        report.target.probes[3].fallback_source = Some("/other/file".into());
+        assert!(report.validate_storage().is_err());
+    }
+
+    #[test]
+    fn partial_or_unrecognized_pairs_never_supply_cpu_peaks() {
+        let mut report = paired_report();
+        for limited in [true, false] {
+            let sample = &mut report.collection.samples[3];
+            sample.stdout.at_byte_limit = limited;
+            if !limited {
+                sample.stdout.text =
+                    "00:00:01 CPU %usr %iowait %steal %idle\n00:00:02 0 75 0 0 25\n".into();
+            }
+            assert!(!CpuRows::new(sample).has_cpu("0"));
+            assert!(
+                findings::summarize(&report.collection)
+                    .iter()
+                    .any(|f| f.label == "/proc/stat fallback"
+                        && f.value == "No comparable counter pair")
+            );
+        }
+    }
+
+    #[test]
+    fn report_locations_round_trip_search_hits_and_reject_missing_lines() {
+        use crate::triage_search::{Location, search};
+        use std::num::NonZeroUsize;
+
+        let mut report = report_fixture(StreamLimit::Kib16);
+        let sample = &mut report.collection.samples[4];
+        sample.stdout.text = "header\r\n\r\nworker\n".into();
+        sample.stderr.text = "worker warning".into();
+        let hits: Vec<_> = search(&report, "worker").unwrap().collect();
+        assert_eq!(hits.len(), 2);
+        for hit in hits {
+            let pos = Location::new("pidstat", Some(hit.stream()), NonZeroUsize::new(hit.line()))
+                .unwrap();
+            assert_eq!(pos.resolve(&report).unwrap(), hit.sample());
+        }
+        let stdout = |n| {
+            Location::new("pidstat", None, NonZeroUsize::new(n))
+                .unwrap()
+                .resolve(&report)
+        };
+        assert_eq!(stdout(2).unwrap(), 4);
+        assert!(stdout(4).is_err());
+        assert!(stdout(usize::MAX).is_err());
+        assert!(
+            Location::new("pidstat", Some("stderr"), NonZeroUsize::new(2))
+                .unwrap()
+                .resolve(&report)
+                .is_err()
+        );
+        assert_eq!(
+            Location::new("top", None, None)
+                .unwrap()
+                .resolve(&report)
+                .unwrap(),
+            9
+        );
+        assert!(
+            Location::new("top", None, NonZeroUsize::new(1))
+                .unwrap()
+                .resolve(&report)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn full_triage_streams_round_trip_through_reports_and_comparisons() {
+        use crate::triage_comparison::{Comparison, Filter};
+        use std::sync::Arc;
+
+        let directory = tempfile::tempdir().unwrap();
+        let limits = [StreamLimit::Kib64, StreamLimit::Kib256];
+        let reports = limits.map(|limit| {
+            let mut report = report_fixture(limit);
+            // A NUL escapes to six JSON bytes. One invalid byte also forces
+            // storage of the full original stream as base64.
+            let mut raw = vec![0; limit.bytes()];
+            raw[0] = 0xff;
+            let escaped = STANDARD.encode(&raw);
+            let invalid = STANDARD.encode(vec![0xff; limit.bytes()]);
+            for sample in &mut report.collection.samples {
+                sample.stdout = Output::decode(&escaped, limit).unwrap();
+                sample.stderr = Output::decode(&escaped, limit).unwrap();
+                sample.status = SampleStatus::OutputLimit;
+                sample.exit_status = Some(153);
+            }
+            report.collection.samples[0].stderr = Output::decode(&invalid, limit).unwrap();
+            let path = directory.path().join(format!("{}.json", limit.kib()));
+            report.save(&path).unwrap();
+            assert!(path.metadata().unwrap().len() > 3 * 1024 * 1024);
+            let loaded = Report::load(&path).unwrap();
+            assert_eq!(loaded.collection.samples.len(), PROBES.len());
+            for sample in &loaded.collection.samples {
+                assert!(sample.stdout.base64.as_ref() == Some(&escaped));
+                assert!(sample.stdout.at_byte_limit && sample.stderr.at_byte_limit);
+            }
+            assert!(loaded.collection.samples[0].stderr.base64.as_ref() == Some(&invalid));
+            Arc::new(loaded)
+        });
+        let path = directory.path().join("comparison.json");
+        Comparison::new(reports, [None, None])
+            .write_bundle(&Filter::default(), File::create(&path).unwrap())
+            .unwrap();
+        assert!(path.metadata().unwrap().len() > 16 * 1024 * 1024);
+        let (comparison, _) = Comparison::load_bundle(&path).unwrap();
+        for (report, limit) in comparison.reports().iter().zip(limits) {
+            assert_eq!(report.target.max_bytes_per_stream, limit.bytes());
+            let sample = &report.collection.samples[0];
+            assert_eq!(sample.stderr.text.len(), limit.bytes() * 3);
+            assert!(sample.stderr.base64.is_some());
+        }
+    }
+
+    #[test]
+    fn triage_storage_checks_both_streams_and_preserves_legacy_text() {
+        let mut legacy = report_fixture(StreamLimit::Kib16);
+        legacy.collection.samples[0].stdout.text = "x".repeat(3 * 16384);
+        assert!(legacy.validate_loaded().is_ok());
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("report.json");
+        let limit = StreamLimit::Kib64;
+        let mut report = report_fixture(limit);
+        report.target.max_bytes_per_stream = usize::MAX;
+        assert!(report.validate_storage().is_err());
+        report.target.max_bytes_per_stream = limit.bytes();
+        report.collection.samples[0].stderr.text = "x".repeat(limit.bytes() + 1);
+        assert!(report.save(&path).is_err());
+        assert!(!path.exists());
+        serde_json::to_writer(File::create(&path).unwrap(), &report).unwrap();
+        assert!(Report::load(&path).is_err());
+        report.collection.samples[0].stderr.text.clear();
+        report.collection.samples[0].stdout.base64 = Some(STANDARD.encode([0xff]));
+        assert!(report.validate_storage().is_err());
+        report.collection.samples[0].stdout.base64 = None;
+        report.collection.samples.pop();
+        assert!(report.validate_storage().is_err());
+    }
+
+    #[test]
+    fn triage_rechecks_are_reviewable_and_use_only_the_matching_builtin() {
+        let mut report = report_fixture(StreamLimit::default());
+        for (index, (_, probe, _)) in PROBES.iter().enumerate() {
+            let command = report.recheck_command(index).unwrap();
+            reviewed::ReviewedCheck::validate(&command).unwrap();
+            assert!(command.ends_with(&format!("bash -o pipefail -c '{probe}'")));
+            assert_eq!(Report::recheck_label(&command), Some(*probe));
+            assert!(Report::recheck_label(&format!("{command} extra")).is_none());
+        }
+        report.target.probes[0].command.push_str(" && other");
+        report.target.probes[1].id = "uptime".into();
+        report.collection.samples[2].id = "uptime".into();
+        for index in [0, 1, 2, PROBES.len()] {
+            assert!(report.recheck_command(index).is_none());
+        }
+    }
 
     #[test]
     fn process_recording_termination_uses_the_remote_status_through_context() {
@@ -844,15 +1843,16 @@ mod tests {
     #[test]
     fn triage_preserves_binary_evidence_and_rejects_oversized_streams() {
         let encoded = STANDARD.encode([0xff, b'\n']);
-        let output = Output::decode(&encoded).unwrap();
+        let limit = StreamLimit::default();
+        let output = Output::decode(&encoded, limit).unwrap();
         assert_eq!(output.base64.as_deref(), Some(encoded.as_str()));
         assert_eq!(output.text, "\u{fffd}\n");
         assert!(
-            Output::decode(&STANDARD.encode(vec![0; STREAM_BYTES]))
+            Output::decode(&STANDARD.encode(vec![0; STREAM_BYTES]), limit)
                 .unwrap()
                 .at_byte_limit
         );
-        assert!(Output::decode(&STANDARD.encode(vec![0; STREAM_BYTES + 1])).is_err());
-        assert!(parse(b"w11term-linux-triage-v1\t1000\t2000\t0\nend\n").is_err());
+        assert!(Output::decode(&STANDARD.encode(vec![0; STREAM_BYTES + 1]), limit).is_err());
+        assert!(parse(b"w11term-linux-triage-v1\t1000\t2000\t0\nend\n", limit).is_err());
     }
 }

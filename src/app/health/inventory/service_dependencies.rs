@@ -35,6 +35,14 @@ impl Picker {
         self.set_page(self.page);
     }
 
+    pub fn prepare_for_sibling(&mut self, unit: &ServiceUnit) -> bool {
+        if &self.unit != unit || self.requested || self.error.is_some() || self.rows.is_none() {
+            return false;
+        }
+        self.visit = Arc::new(());
+        true
+    }
+
     pub fn set_filter(&mut self, query: String) {
         if self.query != query {
             self.query = query;
@@ -195,5 +203,39 @@ impl Picker {
                     button("Next", self.page + 1 < pages, self.page + 1),
                 )),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_loaded_dependencies_migrate_and_old_actions_expire() {
+        let unit = ServiceUnit::parse_instance("api.service").unwrap();
+        let other = ServiceUnit::parse_instance("db.service").unwrap();
+        let mut picker = Picker::new(unit.clone());
+        let original = picker.visit.clone();
+        assert!(!picker.prepare_for_sibling(&unit));
+        picker.requested = false;
+        assert!(!picker.prepare_for_sibling(&unit));
+        picker.loaded(
+            (0..=PAGE)
+                .map(|index| ServiceDependency {
+                    name: format!("backend-{index}.target"),
+                    relationships: vec!["After"],
+                    service: None,
+                })
+                .collect(),
+        );
+        picker.set_filter("after".into());
+        picker.set_page(1);
+        assert!(!picker.prepare_for_sibling(&other));
+        assert!(picker.prepare_for_sibling(&unit));
+        assert!(!Arc::ptr_eq(&original, &picker.visit));
+        assert_eq!(picker.query, "after");
+        assert_eq!(picker.page, 1);
+        picker.error = Some("refresh failed".into());
+        assert!(!picker.prepare_for_sibling(&unit));
     }
 }

@@ -15,9 +15,10 @@ pub use audit::{
 };
 use build::{LibcVersion, Verified};
 pub use downloads::{
-    ToolBundlePreset, UtilityDownload, builtin_tool_bundle, builtin_tool_names,
+    BuiltinPreparation, ToolBundlePreset, UtilityDownload, builtin_tool_bundle, builtin_tool_names,
     export_builtin_tool_bundle, fetch_tool_bundle, fetch_tool_bundle_cancellable,
-    prepare_builtin_tool_bundle,
+    fetch_tool_bundle_with_progress, prepare_builtin_selection,
+    prepare_builtin_selection_with_progress, prepare_builtin_tool_bundle,
 };
 pub(super) use install::with_lock;
 use install::{InstallPlan, Release, StoredTool};
@@ -112,6 +113,42 @@ pub(super) fn managed_tool_store(home: &str, bundle: &str) -> Result<String> {
 
 fn valid_command_name(name: &str) -> bool {
     safe_component(name) && !name.starts_with(['.', '-'])
+}
+
+impl InstalledTool {
+    /// A user can run this in their interactive Bash, Zsh or Fish shell.
+    /// Never include the remote path, bundle name or free-form manual query.
+    pub fn shell_lookup(&self) -> Option<String> {
+        valid_command_name(&self.name).then(|| format!("type -a '{}'", self.name))
+    }
+}
+
+#[test]
+fn shell_lookup_uses_only_an_option_safe_command_name() {
+    let lookup = |name: &str| {
+        InstalledTool {
+            name: name.into(),
+            path: "/srv/a 'path'/tool".into(),
+            bundle: "ignored".into(),
+        }
+        .shell_lookup()
+    };
+    assert_eq!(lookup("rg").as_deref(), Some("type -a 'rg'"));
+    assert_eq!(lookup("g++-12").as_deref(), Some("type -a 'g++-12'"));
+    for invalid in [
+        "",
+        "-p",
+        ".hidden",
+        "../tool",
+        "a'b",
+        "a b",
+        "a\n",
+        "a;b",
+        "$x",
+        &"a".repeat(65),
+    ] {
+        assert!(lookup(invalid).is_none(), "{invalid:?}");
+    }
 }
 
 impl ToolSync {
@@ -348,6 +385,8 @@ struct BuildReport {
     release: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     download: Option<UtilityDownload>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    download_needed: bool,
     sha256: String,
     verified: Option<Verified>,
     status: &'static str,
@@ -452,6 +491,13 @@ impl Engine {
         let bin_path = under_home(&home, &bundle.bin_directory);
         let path_position = host.search_path.iter().position(|entry| *entry == bin_path);
         let earlier = &host.search_path[..path_position.unwrap_or(host.search_path.len())];
+        // Only a manual preview presents shadowing information. Login still
+        // checks each managed launcher and never replaces a user command.
+        let earlier = if mode == InstallMode::Sync {
+            &[]
+        } else {
+            earlier
+        };
         let mut reports = Vec::new();
         let mut selected = Vec::new();
         let mut blocked = bin.blocked_at.is_some() || managed.blocked_at.is_some();
@@ -539,12 +585,13 @@ impl Engine {
             }
             _ => Vec::new(),
         };
-        let keeping_active = mode == InstallMode::Replace
-            && selector.version.is_some()
-            && selector.version == bundle_sha256;
-        let manual = (mode == InstallMode::Add
-            && (selector.manual || selector.version != bundle_sha256))
-            || (keeping_active && selector.manual);
+        // A reviewed replacement changes the release, not the account's
+        // update policy. Only an explicit resume may lift a manual hold.
+        let manual = match mode {
+            InstallMode::Replace => selector.manual,
+            InstallMode::Add => selector.manual || selector.version != bundle_sha256,
+            InstallMode::Sync => false,
+        };
         blocked |= !atomic_replace
             && (repairs.iter().any(|repair| repair.replaces_file())
                 || selector.version.as_ref().is_some_and(|current| {
@@ -666,9 +713,14 @@ impl Engine {
         let mut reports = Vec::with_capacity(candidates.len());
         for Candidate { build, checked } in candidates {
             let mut path = (!empty_path(&build.path)).then_some(build.path);
+            let mut download_needed = false;
             let (status, reason, verified) = match checked {
                 None => ("other-architecture", None, None),
-                Some(Err(error)) => ("invalid", Some(format!("{error:#}")), None),
+                Some(Err(error)) => {
+                    download_needed =
+                        build.download.is_some() && build::replaceable_cache_error(&error);
+                    ("invalid", Some(format!("{error:#}")), None)
+                }
                 Some(Ok((verified, resolved))) => {
                     path = Some(resolved);
                     let reason = self.utility_runtime_conflict(&verified, host).await?;
@@ -688,6 +740,7 @@ impl Engine {
                 path,
                 release: build.release,
                 download: build.download,
+                download_needed,
                 sha256: normalize_sha256(&build.sha256)?,
                 verified,
                 status,

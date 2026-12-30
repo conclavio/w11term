@@ -7,6 +7,7 @@ const STEP: f64 = 64.0;
 const NARROW: &str = "Narrow sidebar";
 const WIDEN: &str = "Widen sidebar";
 const RESET: &str = "Reset sidebar width";
+const TRIAGE: &str = "Review Linux performance triage…";
 
 #[derive(Clone, Copy)]
 pub enum Action {
@@ -65,6 +66,7 @@ impl Resize {
         &self,
         window: f64,
         saved: Option<u16>,
+        triage: Option<flame_graph::Connection>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let (min, max) = limits(window);
@@ -74,6 +76,7 @@ impl Resize {
             can_narrow: width - min >= 1.0,
             can_widen: max - width >= 1.0,
             can_reset: saved.is_some(),
+            triage,
             sender: ctx.sender(),
         })
     }
@@ -87,6 +90,7 @@ struct WidthMenuInput {
     can_narrow: bool,
     can_widen: bool,
     can_reset: bool,
+    triage: Option<flame_graph::Connection>,
     sender: LocalSender<Message>,
 }
 
@@ -96,6 +100,7 @@ impl PartialEq for WidthMenuInput {
             && self.can_narrow == other.can_narrow
             && self.can_widen == other.can_widen
             && self.can_reset == other.can_reset
+            && self.triage == other.triage
     }
 }
 
@@ -109,7 +114,18 @@ impl Component for WidthMenu {
 
     fn view(&self, input: &WidthMenuInput, _: &mut ViewContext<Self>) -> View {
         let epoch = input.epoch;
-        let label = "SSH Health sidebar width";
+        let label = "SSH Health options";
+        let triage = input.triage;
+        let mut items = Vec::new();
+        if triage.is_some() {
+            items.push(MenuItem::item("triage", TRIAGE));
+            items.push(MenuItem::separator("width"));
+        }
+        items.extend([
+            command_menu_item("narrow", NARROW, input.can_narrow),
+            command_menu_item("widen", WIDEN, input.can_widen),
+            command_menu_item("reset", RESET, input.can_reset),
+        ]);
         title_tools::button(label)
             .grid_column(3)
             .content(
@@ -118,12 +134,11 @@ impl Component for WidthMenu {
                     .tooltip_with(title_tools::below(label)),
             )
             .menu(Menu::new(
-                [
-                    command_menu_item("narrow", NARROW, input.can_narrow),
-                    command_menu_item("widen", WIDEN, input.can_widen),
-                    command_menu_item("reset", RESET, input.can_reset),
-                ],
+                items,
                 self.0.callback(move |label: String| match label.as_str() {
+                    TRIAGE => triage.map_or(Message::ControlIdle, |source| {
+                        Message::Health(super::Action::ReviewTriage(source))
+                    }),
                     NARROW => message(epoch, Action::Narrow),
                     WIDEN => message(epoch, Action::Widen),
                     RESET => message(epoch, Action::Reset),

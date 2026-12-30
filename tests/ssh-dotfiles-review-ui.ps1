@@ -2,7 +2,9 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/profile-controls.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_DOTFILES_PICKER_TRACE = '1'
 
 $dot = ' ' + [char]0xb7 + ' '
 # An extensionless fixture keeps the dialog item name consistent across Explorer settings.
@@ -19,17 +21,8 @@ function Write-Bundle([string]$Prompt, [string]$Comment = '') {
     [IO.File]::WriteAllText($bundle, ($data | ConvertTo-Json))
 }
 function Click([string]$Name, [string]$Stage) {
-    $search = @{ scroll = $null }
-    $description = "visible and enabled '$Name'"
-    if ($Stage) { $description += " ($Stage)" }
     try {
-        Invoke-Button (Wait-Until $description {
-            $control = Find-Element $Name $button
-            if ($control -and $control.Current.IsEnabled) {
-                if (!$control.Current.IsOffscreen) { return $control }
-                Move-NativeControlIntoView $control $search
-            }
-        })
+        $null = Wait-ProfileControl $Name $button -Invoke
     } catch {
         if (!$Stage) { throw }
         $failure = $_
@@ -42,14 +35,23 @@ function Click([string]$Name, [string]$Stage) {
                     "'$label' Enabled=$($state.IsEnabled) Offscreen=$($state.IsOffscreen) Bounds=$($state.BoundingRectangle)"
                 } else { "'$label' missing" }
             }
-            if ($search.scroll) {
-                $scroll = $search.scroll.Current
-                $details += "Scroll=$($scroll.VerticalScrollPercent)% Viewport=$($scroll.VerticalViewSize)%"
-            }
         } catch {
             $details += "UI details unavailable ($_)"
         }
-        throw "$failure $($details -join ' | ')"
+        throw "$failure ($Stage) $($details -join ' | ')"
+    }
+}
+function Clear-ProfileField([string]$Name) {
+    $null = Wait-Until "clear $Name in the draft" {
+        try {
+            $field = Find-Element $Name $edit
+            if (!$field -or !$field.Current.IsEnabled) { return }
+            $provider = $field.GetCurrentPattern($value)
+            if ($provider.Current.Value -ceq '') { return $true }
+            $provider.SetValue('')
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
     }
 }
 function Save-DotfileBundleDialog([string]$Path) {
@@ -83,13 +85,9 @@ function Wait-Review {
     }
 }
 function Expand-ReviewDetail([string]$Name) {
-    $search = @{ scroll = $null }
     try {
-        $null = Wait-Until "visible '$Name' details" {
-            $element = Find-Element $Name $button
-            if ($element -and !$element.Current.IsOffscreen) { return $element }
-            Move-NativeControlIntoView $element $search
-        }
+        # Search in overlapping viewports even when a narrow, high-DPI drawer wraps the review.
+        $null = Wait-ProfileControl $Name $button
         Set-NativeExpansion $Name $true
     } catch {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
@@ -157,8 +155,10 @@ try {
     Wait-Focus $pane
     $null = Control @('wait-ssh-connected','--pane',"$pane",'--timeout','15')
     Click 'Apply SSH dotfiles'
-    Click 'Browse for dotfiles bundle'
-    $dialog = Wait-OwnedDialog 'Choose dotfiles bundle'
+    $null = Wait-ProfileControl 'Browse for dotfiles bundle' $button
+    $dialog = Open-VerifiedPicker 'Browse for dotfiles bundle' 'Choose dotfiles bundle' -Visible -Ready {
+        Find-Element $target
+    }
     Select-DialogItem $dialog ([IO.Path]::GetFileName($bundle))
     $null = Wait-Until 'select the local bundle' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the native picker returns the selected bundle' {
@@ -440,6 +440,26 @@ try {
             $keyField.GetCurrentPattern($value).Current.Value -ceq $account.host_key -and
             $chosen.Count -eq 1 -and $chosen[0].Current.Name -ceq 'Bash'
     }
+    Clear-ProfileField 'Remote SFTP home'
+    Clear-ProfileField 'Dotfiles host-key fingerprint'
+    $null = Wait-Until 'dotfiles approval waits for the connected login when the home is empty' {
+        $lookup = Find-Element 'Use connected SSH account' $button
+        $approve = Find-Element 'Approve dotfiles sync' $button
+        $lookup -and $lookup.Current.IsEnabled -and $approve -and !$approve.Current.IsEnabled
+    }
+    Click 'Use connected SSH account' 'read the home and key of the verified destination'
+    $null = Wait-Until 'the connection fills the SFTP home and host key before approval' {
+        $approve = Find-Element 'Approve dotfiles sync' $button
+        $disable = Find-Element 'Disable dotfiles sync' $button
+        $homeField = Find-Element 'Remote SFTP home' $edit
+        $keyField = Find-Element 'Dotfiles host-key fingerprint' $edit
+        $approve -and $approve.Current.IsEnabled -and $disable -and !$disable.Current.IsEnabled -and
+            $homeField -and $keyField -and $homeField.GetCurrentPattern($value).Current.Value -ceq '/' -and
+            $keyField.GetCurrentPattern($value).Current.Value -ceq $account.host_key -and
+            !(Find-Element 'Use connected SSH account' $button)
+    }
+    if ([IO.File]::ReadAllText($profiles) -cne $beforeProfile) { throw 'Account lookup changed the saved profile' }
+    if ([IO.File]::ReadAllText($selectorPath) -cne "$first`n") { throw 'Account lookup changed the active dotfiles version' }
     $pinLabel = 'Pin approved dotfile version'
     $null = Wait-CheckBox $pinLabel ([System.Windows.Automation.ToggleState]::On)
     $originalSnapshot = [IO.File]::ReadAllText($profileSnapshot)
@@ -486,14 +506,10 @@ try {
     $fishEnv = 'set -gx EDITOR vi'
     $fishStartup = 'function fish_prompt; printf "fleet> "; end'
     foreach ($fragment in @(@('Fish environment fragment', $fishEnv), @('Fish startup fragment', $fishStartup))) {
-        $search = @{ scroll = $null }
+        $null = Wait-ProfileControl $fragment[0] $edit
         $null = Wait-Until "the bundle editor shows the input for '$($fragment[0])'" {
             $entry = Find-Element $fragment[0] $edit
             if (!$entry -or !$entry.Current.IsEnabled) { return }
-            if ($entry.Current.IsOffscreen) {
-                Move-NativeControlIntoView $entry $search
-                return
-            }
             $field = $entry.GetCurrentPattern($value)
             if ($field.Current.Value -ceq $fragment[1]) { return $true }
             $field.SetValue($fragment[1])
@@ -520,6 +536,7 @@ try {
         (Find-Element 'Compared with the approved bundle file on disk.') -and
             (Find-Element 'No dotfile fragment lines changed.')
     }
+    $null = Wait-ProfileControl 'Dotfiles shell' $combo
     Select-NativeComboItem 'Dotfiles shell' 'Fish'
     $fishDirectory = Wait-Until 'the profile shows the Fish configuration directory field' {
         Find-Element 'Fish configuration directory (optional)' $edit
@@ -561,6 +578,26 @@ try {
         $approved.shell -ceq 'fish' -and $approved.fish_config_dir -ceq 'xdg settings/fish' -and
             [FixtureDialog]::SameFile($fishBundle, $approved.bundle)
     }
+    $savedProfile = [IO.File]::ReadAllText($profiles)
+    Click 'Disable dotfiles sync'
+    foreach ($name in @('Remote SFTP home', 'Dotfiles host-key fingerprint', 'Dotfiles bundle')) {
+        Clear-ProfileField $name
+    }
+    Click 'Set up Fish integration' 'prepare a local bundle from the verified account'
+    $starter = Wait-Until 'shell setup stages a local file and the current SSH destination' {
+        $path = (Find-Element 'Dotfiles bundle' $edit).GetCurrentPattern($value).Current.Value
+        if ([IO.File]::Exists($path) -and
+            (Find-Element 'Remote SFTP home' $edit).GetCurrentPattern($value).Current.Value -ceq '/' -and
+            (Find-Element 'Dotfiles host-key fingerprint' $edit).GetCurrentPattern($value).Current.Value -ceq $account.host_key) {
+            $path
+        }
+    }
+    $null = Wait-CheckBox $pinLabel ([System.Windows.Automation.ToggleState]::On)
+    if (!([IO.File]::ReadAllText($starter) | ConvertFrom-Json).fish.Contains(']133;C')) {
+        throw 'The prepared Fish setup did not include command markers'
+    }
+    if (Find-Element "Approved for ${target}${dot}/") { throw 'Shell setup approved itself' }
+    if ([IO.File]::ReadAllText($profiles) -cne $savedProfile) { throw 'Shell setup saved the profile' }
     if ([IO.File]::ReadAllText($selectorPath) -cne "$first`n") { throw 'Profile review changed the active remote version' }
 } finally {
     if ($app) { Close-FixtureApp $app }

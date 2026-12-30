@@ -217,8 +217,75 @@ fn ensure_pinned_elevated_component(
         path.display()
     );
 
+    // CreateDirectoryW leaves an existing DACL unchanged. Verify the same
+    // pinned directory before upgrading labels or creating any descendants.
+    verify_elevated_dacl(&dir, allow_user_owner.then_some(user_sid)).with_context(|| {
+        format!(
+            "checking elevated storage permissions on {}",
+            path.display()
+        )
+    })?;
     ensure_directory_label(&dir, path, user_sid, allow_user_owner, HIGH_INTEGRITY_RID)?;
     Ok((dir, actual_final))
+}
+
+fn verify_elevated_dacl(directory: &std::fs::File, user: Option<&str>) -> Result<()> {
+    use windows::Win32::{
+        Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
+        Storage::FileSystem::FILE_ALL_ACCESS,
+        System::SystemServices::ACCESS_ALLOWED_ACE_TYPE,
+    };
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    let mut acl = std::ptr::null_mut();
+    unsafe {
+        GetSecurityInfo(
+            HANDLE(directory.as_raw_handle()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(&mut acl),
+            None,
+            Some(&mut descriptor),
+        )
+        .ok()?;
+    }
+    let _owned = LocalMemory(descriptor.0);
+    let mut control = 0;
+    let mut revision = 0;
+    unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision)? };
+    ensure!(
+        control & SE_DACL_PROTECTED.0 != 0
+            && !acl.is_null()
+            && unsafe { IsValidAcl(acl).as_bool() },
+        "Elevated storage requires a protected DACL"
+    );
+    let mut expected = vec!["S-1-5-18", "S-1-5-32-544"];
+    expected.extend(user);
+    let mut granted = std::collections::BTreeSet::new();
+    // The descriptor owns the validated ACL and every SID until _owned drops.
+    for i in 0..u32::from(unsafe { (*acl).AceCount }) {
+        let rule = unsafe { crate::windows_acl::sid_ace(acl, i, ACCESS_ALLOWED_ACE_TYPE) }?;
+        ensure!(
+            u32::from(rule.flags) == (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE).0
+                && rule.mask == FILE_ALL_ACCESS.0,
+            "Unexpected elevated storage access rule"
+        );
+        let mut sid = PWSTR::null();
+        unsafe { ConvertSidToStringSidW(rule.sid, &mut sid)? };
+        let _sid = LocalMemory(sid.0.cast());
+        let sid = unsafe { sid.to_string()? };
+        ensure!(
+            expected.contains(&sid.as_str()),
+            "Untrusted elevated storage principal"
+        );
+        granted.insert(sid);
+    }
+    ensure!(
+        expected.iter().all(|sid| granted.contains(*sid)),
+        "Missing elevated storage permissions"
+    );
+    Ok(())
 }
 
 fn open_pinned_directory_for_label(
@@ -582,6 +649,45 @@ pub(super) fn current_scope() -> Result<(String, u32, u32)> {
     Ok((user.sid, user.integrity, session))
 }
 
+/// Create the empty staging file with its final protected DACL. Never
+/// reopen a pathname to grant access after writing private data.
+pub(crate) fn private_tempfile(directory: &std::path::Path) -> Result<tempfile::NamedTempFile> {
+    use std::os::windows::{ffi::OsStrExt, io::FromRawHandle};
+    use windows::Win32::{
+        Foundation::{GENERIC_READ, GENERIC_WRITE},
+        Storage::FileSystem::{
+            CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_SHARE_DELETE,
+        },
+    };
+    let sid = current_user_sid()?;
+    let descriptor = parse_security_descriptor(&format!("O:{sid}D:P(A;;FA;;;SY)(A;;FA;;;{sid})"))?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: false.into(),
+    };
+    Ok(tempfile::Builder::new().make_in(directory, |path| {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        if wide[..wide.len() - 1].contains(&0) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let handle = unsafe {
+            CreateFileW(
+                PCWSTR(wide.as_ptr()),
+                GENERIC_READ.0 | GENERIC_WRITE.0,
+                FILE_SHARE_DELETE,
+                Some(&attributes),
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                None,
+            )
+        }
+        .map_err(|_| std::io::Error::last_os_error())?;
+        Ok(unsafe { std::fs::File::from_raw_handle(handle.0) })
+    })?)
+}
+
 pub(crate) fn current_user_sid() -> Result<String> {
     Ok(Identity::current()?.sid)
 }
@@ -604,12 +710,15 @@ impl Identity {
         Self::token(&Handle(token))
     }
     fn token(token: &Handle) -> Result<Self> {
-        fn information(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Result<Vec<usize>> {
+        fn information<T>(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Result<Vec<usize>> {
             let mut length = 0;
             unsafe {
                 let _ = GetTokenInformation(token, class, None, 0, &mut length);
             }
-            ensure!(length > 0, "unable to size token information");
+            ensure!(
+                length as usize >= size_of::<T>(),
+                "unable to size token information"
+            );
             let mut storage =
                 vec![0usize; (length as usize).div_ceil(std::mem::size_of::<usize>())];
             unsafe {
@@ -621,10 +730,14 @@ impl Identity {
                     &mut length,
                 )?;
             }
+            ensure!(
+                length as usize >= size_of::<T>(),
+                "truncated token information"
+            );
             Ok(storage)
         }
-        let user = information(token.0, TokenUser)?;
-        let label = information(token.0, TokenIntegrityLevel)?;
+        let user = information::<TOKEN_USER>(token.0, TokenUser)?;
+        let label = information::<TOKEN_MANDATORY_LABEL>(token.0, TokenIntegrityLevel)?;
         // SAFETY: the OS populated aligned buffers for the requested token classes;
         // each embedded SID remains alive until conversion/extraction completes.
         unsafe {
@@ -938,6 +1051,47 @@ mod tests {
         .join()
         .unwrap();
     }
+    #[test]
+    fn elevated_dacl_checks_existing_directories_before_reuse() -> Result<()> {
+        use windows::Win32::Storage::FileSystem::FILE_ACCESS_RIGHTS;
+        let root = tempfile::tempdir()?;
+        let sid = current_user_sid()?;
+        let grants = format!("(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})");
+        for (name, dacl, accepted) in [
+            ("valid", format!("D:P{grants}"), true),
+            ("inheriting", String::new(), false),
+            ("broad", format!("D:P{grants}(A;OICI;FA;;;WD)"), false),
+            (
+                "wrong-flags",
+                format!("D:P{}", grants.replace("OICI", "OI")),
+                false,
+            ),
+            (
+                "partial",
+                format!("D:P{}", grants.replacen("FA", "FR", 1)),
+                false,
+            ),
+        ] {
+            let path = root.path().join(name);
+            if dacl.is_empty() {
+                std::fs::create_dir(&path)?;
+            } else {
+                create_labeled_directory(&path, &dacl)?;
+            }
+            create_labeled_directory(&path, &format!("D:P{grants}"))?;
+            let dir = open_pinned_directory_for_label(&path, FILE_ACCESS_RIGHTS(0))?;
+            assert_eq!(
+                verify_elevated_dacl(&dir, Some(&sid)).is_ok(),
+                accepted,
+                "{name}"
+            );
+            if sid != "S-1-5-18" {
+                assert!(verify_elevated_dacl(&dir, None).is_err());
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn mandatory_directory_label_covers_read_write_and_execute_on_descendants() {
         for label in [

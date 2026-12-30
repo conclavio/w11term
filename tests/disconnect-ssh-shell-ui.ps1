@@ -166,6 +166,21 @@ try {
     $null = Wait-Until 'narrow the offline search by profile' {
         $query.Current.Value -ceq 'ssh:offline palette-ssh' -and @(Get-PickerRows).Count -eq 1
     }
+    $recover = "Reconnect SSH pane $remote"
+    Invoke-Button (Wait-Until 'the disconnected split offers a fresh login' {
+        Find-Element $recover $buttonType -Visible
+    })
+    $fourth = Wait-Ready $third
+    $null = Wait-Until 'the search stays focused and the recovered pane leaves the offline results' {
+        $editor.Current.HasKeyboardFocus -and $query.Current.Value -ceq 'ssh:offline palette-ssh' -and
+            @(Get-PickerRows).Count -eq 0 -and !(Find-Element $recover $buttonType)
+    }
+    Wait-Focus $local
+    Request-Disconnect $fourth
+    Wait-Disconnected $fourth
+    $null = Wait-Until 'a later disconnect offers a new login on the same pane' {
+        Find-Element $recover $buttonType -Visible
+    }
     Press-Key 27
     $null = Wait-Until 'escape closes SSH search' { !(Find-Element 'Find pane' ([System.Windows.Automation.ControlType]::Edit)) }
     Wait-Focus $local

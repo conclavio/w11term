@@ -55,6 +55,14 @@ impl RecentActions {
         self.0.truncate(LIMIT);
     }
 
+    pub(super) fn resolved(&self, rows: &[Row]) -> Vec<CommandId> {
+        self.0
+            .iter()
+            .filter_map(|action| action.enabled_index(rows))
+            .map(|index| rows[index].id.clone())
+            .collect()
+    }
+
     pub(super) fn promote(&self, rows: &mut [Row]) -> usize {
         let mut start = 0;
         for action in &self.0 {

@@ -2,7 +2,7 @@ use std::ops::{Range, RangeInclusive};
 use std::sync::{Arc, OnceLock};
 use w11term::{
     interaction::{Point, WordClass, word_class},
-    terminal::{RetainedRows, Snapshot},
+    terminal::{RetainedRows, Snapshot, visible_cell_text},
     text_layout::CellMap,
 };
 use windows::Win32::UI::Accessibility::*;
@@ -90,7 +90,7 @@ impl Document {
                     }
                     col += 1;
                 }
-                if !d.push(cell.cell_index(), cell.width(), cell.str()) {
+                if !d.push(cell.cell_index(), cell.width(), visible_cell_text(&cell)) {
                     return d.finish(frame);
                 }
                 col = cell.cell_index().saturating_add(cell.width());

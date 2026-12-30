@@ -18,7 +18,7 @@ $multiline = "echo first`n  echo second"
 $button = [System.Windows.Automation.ControlType]::Button
 $edit = [System.Windows.Automation.ControlType]::Edit
 $dot = ' ' + [char]0xb7 + ' '
-$saveOutput = 'Save output as text' + [char]0x2026
+$saveOutput = 'Save output' + [char]0x2026
 function Click([string]$Label) {
     $invoke = Wait-Until "invoke provider for '$Label'" {
         $b = Find-Element $Label $button
@@ -52,7 +52,7 @@ function Find-OutputDialog {
     foreach ($handle in [FixtureDialog]::Windows($app.Id)) {
         if ([FixtureDialog]::GetWindow($handle, 4) -ne $window) { continue }
         $dialog = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
-        if ($dialog.Current.ClassName -eq '#32770' -and $dialog.Current.Name -eq 'Save command output as text') {
+        if ($dialog.Current.ClassName -eq '#32770' -and $dialog.Current.Name -eq 'Save command output') {
             return $handle
         }
     }
@@ -64,7 +64,7 @@ function Pick-Output([string]$Path, [int]$ButtonId, [string]$Suggestion, [switch
         Click $saveOutput
     }
     $dialog = Wait-Until 'save dialog for the selected command' { Find-OutputDialog }
-    $null = Wait-Until 'set the output filename' { [FixtureDialog]::SetFilename($dialog, $Path, $Suggestion) }
+    $null = Wait-Until 'set the output filename' { [FixtureDialog]::SetTimestampedFilename($dialog, $Path, $Suggestion) }
     $null = Wait-Until 'close the output save dialog' { [FixtureDialog]::ClickButton($dialog, $ButtonId) }
     $null = Wait-Until 'the output dialog has closed' { !(Find-OutputDialog) }
 }
@@ -160,6 +160,27 @@ try {
     $null = Wait-Until 'previous restores the first page' { Find-Element 'Output page 1 of 2' }
     Click 'Last output page'
     $null = Wait-Until 'last jumps to the end again' { Find-Element 'Output page 2 of 2' }
+    Click 'Collect output in SSH scratchpad'
+    Click 'Add to scratchpad'
+    Click 'Edit scratchpad result 1'
+    Click 'View original output for scratchpad result 1'
+    $null = Wait-Until 'the local preview starts on its own first page' {
+        (Find-Element 'Output page 1 of 2') -and (Find-Element 'Next output page' $button).Current.IsEnabled
+    }
+    Click 'Next output page'
+    $null = Wait-Until 'the original retains its final Unicode line' {
+        (Find-Element 'Output page 2 of 2') -and
+            ((Get-NativeTextLabels) | Where-Object { $_.Contains("$word appears only in this output") })
+    }
+    Click 'First output page'
+    $null = Wait-Until 'the preview can return to the first page' { Find-Element 'Output page 1 of 2' }
+    Click 'Hide original output for scratchpad result 1'
+    Click 'Remove scratchpad result 1'
+    $null = Wait-Until 'the temporary result is gone' { !(Find-Element 'Edit scratchpad result 1' $button) }
+    Click 'Go back in active view'
+    $null = Wait-Until 'the history selection still has its original page' {
+        (Find-Element 'Output page 2 of 2') -and (Find-Element "Selected, $recent" $button)
+    }
     Change-Status 'All commands' 'Failed'
     $null = Wait-Until 'both failures visible and newest failure selected' {
         (Find-Element "Selected, $retry" $button) -and (Find-Element $old $button) -and

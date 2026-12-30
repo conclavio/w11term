@@ -182,6 +182,7 @@ try {
     $changed = Catalog
     $changed.profiles.West.port = 1
     [IO.File]::WriteAllText($profiles, ($changed | ConvertTo-Json -Depth 30))
+    Set-ExportFixtureName $dialog 'ssh-hosts.txt'
     $null = Wait-Until 'save the reviewed addresses' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'export keeps the reviewed saved order through a catalog edit' {
         [IO.File]::Exists($hostFile) -and [IO.File]::ReadAllText($hostFile, [Text.UTF8Encoding]::new($false, $true)) -ceq $hostList
@@ -353,6 +354,7 @@ try {
     $definitionFile = Join-Path $env:W11TERM_EXPORT_SMOKE_DIR 'ssh-group.json'
     Invoke-NativeMenuAction 'Saved group actions' ('Export group definition' + [char]0x2026)
     $dialog = Wait-Until 'group definition save dialog' { Find-OwnedDialog 'Save SSH group definition' }
+    Set-ExportFixtureName $dialog 'ssh-group.json'
     $null = Wait-Until 'save the group definition' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the versioned group definition is exported' { Test-Path -LiteralPath $definitionFile }
     $exported = [IO.File]::ReadAllText($definitionFile) | ConvertFrom-Json

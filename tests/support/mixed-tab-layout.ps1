@@ -15,18 +15,23 @@ function Assert-ProcessToolRow {
     if ($dpi -eq 0) { throw 'Could not read the process toolbar window DPI' }
     $scale = $dpi / 96.0
     $tools = @('Open files and handles', 'Inspect process memory', 'Inspect process threads',
-               'Inspect process I/O', 'Open working directory in Files')
+               'Inspect process I/O', 'Open working directory in Files', 'Open shell in working directory')
     $null = Wait-Until 'process icons share one row at the window DPI' {
         $profile = Find-Element 'Profile this process' $button -Visible
         if (!$profile -or !$profile.Current.IsEnabled) { return }
         $capture = $profile.Current.BoundingRectangle
         if ([Math]::Abs($capture.Width - 36 * $scale) -gt 2 -or
             [Math]::Abs($capture.Height - 36 * $scale) -gt 2) { return }
+        $traceButton = Find-Element 'Trace this process' $button -Visible
+        if (!$traceButton -or !$traceButton.Current.IsEnabled) { return }
+        $syscalls = $traceButton.Current.BoundingRectangle
+        if ($syscalls.Left -lt $capture.Right -or [Math]::Abs($syscalls.Top - $capture.Top) -gt 2 -or
+            [Math]::Abs($syscalls.Width - 36 * $scale) -gt 2 -or [Math]::Abs($syscalls.Height - 36 * $scale) -gt 2) { return }
         if (Find-Element 'Back to processes' $button) {
             $journal = Find-Element 'Open process service journal' $button -Visible
             if (!$journal) { return }
             $log = $journal.Current.BoundingRectangle
-            if ($log.Left -lt $capture.Right -or [Math]::Abs($log.Top - $capture.Top) -gt 2 -or
+            if ($log.Left -lt $syscalls.Right -or [Math]::Abs($log.Top - $capture.Top) -gt 2 -or
                 [Math]::Abs($log.Width - 36 * $scale) -gt 2 -or [Math]::Abs($log.Height - 36 * $scale) -gt 2) { return }
         }
         $first = $null
@@ -43,7 +48,7 @@ function Assert-ProcessToolRow {
             if (!$first) { $first = $box }
             $previous = $box
         }
-        ($previous.Right - $first.Left) -le 215 * $scale -and $capture.Bottom -le ($first.Top + 2)
+        ($previous.Right - $first.Left) -le 228 * $scale -and $capture.Bottom -le ($first.Top + 2)
     }
     return $dpi
 }
@@ -65,7 +70,7 @@ function Choose-DiagnosticFileAction([string]$Filename, [string]$Action) {
             $trigger = Find-Element $triggerName $button
             if (!$trigger -or !$trigger.Current.IsEnabled) { return }
             if ($trigger.Current.IsOffscreen) {
-                Move-NativeControlIntoView $trigger $search
+                Move-NativeControlIntoView $trigger $search -HalfPage
                 return
             }
             Invoke-Button $trigger
@@ -74,6 +79,13 @@ function Choose-DiagnosticFileAction([string]$Filename, [string]$Action) {
             $search.retryAt = [DateTime]::UtcNow.AddMilliseconds(750)
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+    if ($Action -eq 'Use as baseline') {
+        # Invoke returns before the selection updates the other files' menus.
+        # Opening the next flyout too early leaves Compare disabled.
+        $null = Wait-Until "baseline selected for $Filename" {
+            (Find-Element "Baseline $([char]0xb7) $Filename") -and !(Find-Element 'Forget' $menu -Visible)
         }
     }
 }

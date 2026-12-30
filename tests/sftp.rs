@@ -22,13 +22,37 @@ use w11term::{
 struct Peer {
     channels: HashMap<ChannelId, Channel<server::Msg>>,
     wire: Option<tokio::sync::mpsc::UnboundedSender<in_band_resize::Wire>>,
-    forwarded: HashSet<ChannelId>,
+    keep_after_eof: HashSet<ChannelId>,
+    #[cfg(feature = "ui-smoke")]
+    scratchpad_checks: [Option<ChannelId>; 3],
+    #[cfg(feature = "ui-smoke")]
+    process_step: u64,
     #[cfg(feature = "ui-smoke")]
     withheld_session_open: Option<server::ChannelOpenHandle>,
     root: PathBuf,
     opens: Arc<AtomicUsize>,
     posix_entries: text_save::PosixEntries,
     reject: bool,
+}
+
+fn capture_probe_response(root: &Path, tool: &str, normal: impl Into<Vec<u8>>) -> Vec<u8> {
+    if fs::read_to_string(root.join("missing-diagnostic-tool")).is_ok_and(|missing| missing == tool)
+    {
+        return format!("w11term-{tool}-unavailable-v1\tubuntu\tapt-get\t0\n").into_bytes();
+    }
+    normal.into()
+}
+
+fn syscall_thread_identity(root: &Path) -> String {
+    let ticks = |name, default| {
+        fs::read_to_string(root.join(name))
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .unwrap_or(default)
+    };
+    let process = ticks("profile-start-ticks", 7);
+    let thread = ticks("thread-start-ticks", 8);
+    format!("{process}:thread:43:{thread}:fixture-identity")
 }
 
 fn trace_session_channel(root: &Path, event: &str, channel: ChannelId) -> anyhow::Result<()> {
@@ -120,6 +144,12 @@ const PERF_DATA_FIXTURE: &[u8] = b"PERFILE2\0\xff\r\nraw perf fixture\0";
 static CONTROL_PIPE_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const SYSCALL_FIXTURE: &[u8] =
     b"720 1700000000.000001 openat(AT_FDCWD, \"missing\", O_RDONLY) = -1 ENOENT (No such file or directory) <0.000002>\n";
+
+// Without -f, strace writes a bare timestamp rather than a PID prefix.
+fn thread_syscall_fixture() -> &'static [u8] {
+    SYSCALL_FIXTURE.strip_prefix(b"720 ").unwrap()
+}
+
 // Classic little-endian pcap, one captured packet with a four-byte payload.
 const PCAP_FIXTURE: &[u8] = b"\xd4\xc3\xb2\xa1\x02\0\x04\0\0\0\0\0\0\0\0\0\xc0\0\0\0\x01\0\0\0\
     \x01\0\0\0\0\0\0\0\x04\0\0\0\x04\0\0\0\xab\xcd\xef\x01";
@@ -143,8 +173,9 @@ fn packet_capture_ready(
     channel: ChannelId,
     reason: &str,
     bad_digest: bool,
-    rolling: bool,
+    remote: &Path,
 ) -> anyhow::Result<()> {
+    let rolling = remote.join("segment-0.pcap").is_file();
     let line = if rolling {
         let segments = [(1, 1), (2, 0)].map(|(sequence, slot)| {
             let bytes = packet_ring_segment(slot);
@@ -153,14 +184,15 @@ fn packet_capture_ready(
         let manifest = json!({"packets": 3, "segments": segments});
         format!("w11term-packet-ring-v1\t{reason}\t{manifest}\n")
     } else {
+        let capture = fs::read(remote.join("capture.pcap"))?;
         let sha256 = if bad_digest {
             "0".repeat(64)
         } else {
-            packet_digest(PCAP_FIXTURE)
+            packet_digest(&capture)
         };
         format!(
             "w11term-packet-ready-v1\t{reason}\t{}\t{sha256}\n",
-            PCAP_FIXTURE.len()
+            capture.len()
         )
     };
     session.extended_data(
@@ -361,7 +393,7 @@ impl server::Handler for Peer {
             reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
             return Ok(());
         };
-        self.forwarded.insert(channel.id());
+        self.keep_after_eof.insert(channel.id());
         reply.accept().await;
         tokio::spawn(async move {
             let _ = tokio::io::copy_bidirectional(&mut channel.into_stream(), &mut socket).await;
@@ -769,7 +801,10 @@ impl server::Handler for Peer {
                 } else {
                     root.join(format!("live-log{suffix}-output"))
                 };
-                let _ = tokio::time::timeout(Duration::from_secs(20), async {
+                // A reader can pause and resume several times before the
+                // sidebar stops following. Keep feeding it until channel
+                // close, with a backstop for an abandoned UI test.
+                let _ = tokio::time::timeout(Duration::from_secs(120), async {
                     let mut sent = 0;
                     if docker {
                         handle
@@ -820,16 +855,29 @@ impl server::Handler for Peer {
                 directory.push(u8::from_str_radix(std::str::from_utf8(&chunk[2..])?, 8)?);
             }
             let directory = String::from_utf8(directory)?;
+            let files = device.is_some_and(|args| args.ends_with(" files"));
+            let device = device
+                .map(|args| args.strip_suffix(" files").unwrap_or(args))
+                .filter(|arg| *arg != "''");
             let device = device.map_or_else(String::new, |device| format!(" device={device}"));
+            let operation = if files { "files" } else { "scan" };
             writeln!(
                 fs::OpenOptions::new()
                     .append(true)
                     .open(self.root.join("disk-trace"))?,
-                "scan {c} {mount} {directory}{device}"
+                "{operation} {c} {mount} {directory}{device}"
             )?;
             let header = b"w11term-health-disk-v1\0".as_slice();
-            let payload = match (mount, directory.as_str()) {
-                ("22", "/data archive") => [
+            let payload = match (mount, directory.as_str(), files) {
+                ("22", "/data archive/logs", true) => [
+                    b"w11term-health-files-v1\0device=93\0".as_slice(),
+                    b"93\t0\t1073741824\t/data archive/logs/sparse.data\0",
+                    b"93\t8192\t4194304\t/data archive/logs/access.log\0",
+                    b"94\t16384\t8388608\t/data archive/logs/foreign\0",
+                    b"\0disk-end=partial\0",
+                ]
+                .concat(),
+                ("22", "/data archive", false) => [
                     header,
                     b"2147483648\t/data archive/media\0",
                     b"3221225472\t/data archive/logs\0",
@@ -837,7 +885,7 @@ impl server::Handler for Peer {
                     b"\0disk-end=complete\0",
                 ]
                 .concat(),
-                ("22", "/data archive/logs") => [
+                ("22", "/data archive/logs", false) => [
                     header,
                     b"4096\t/data archive/logs/old\0",
                     b"\0disk-end=partial\0",
@@ -999,6 +1047,7 @@ impl server::Handler for Peer {
             let mut windows = command_windows.as_deref().unwrap_or_default().lines();
             let journal_window = windows.next();
             let docker_window = windows.next();
+            let docker_entry = windows.next().map(str::to_owned);
             let docker = fs::read_to_string(self.root.join("docker-id")).is_ok_and(|id| {
                 command == format!(
                     "LC_ALL=C docker container logs --timestamps --since=2026-01-01T00:05:00Z --until=2026-01-01T00:09:59.999999999Z -- {id}"
@@ -1109,8 +1158,10 @@ impl server::Handler for Peer {
                         )
                         .await;
                 } else if docker && mode == "command-window" {
+                    let entry =
+                        docker_entry.unwrap_or_else(|| "command window docker stderr".into());
                     let _ = handle
-                        .extended_data(c, 1, b"command window docker stderr\n".to_vec())
+                        .extended_data(c, 1, format!("{entry}\n").into_bytes())
                         .await;
                 } else if docker {
                     let _ = handle
@@ -2571,7 +2622,22 @@ impl server::Handler for Peer {
                 {
                     return;
                 }
-                let status = if list {
+                let status = if list && mode == "list-missing" {
+                    let _ = handle
+                        .extended_data(c, 1, b"docker: command not found".to_vec())
+                        .await;
+                    127
+                } else if list && mode == "list-denied" {
+                    let _ = handle.extended_data(c, 1, b"permission denied while trying to connect to the Docker daemon socket".to_vec()).await;
+                    1
+                } else if list && mode == "list-unreachable" {
+                    let _ = handle
+                        .extended_data(c, 1, b"Cannot connect to the Docker daemon".to_vec())
+                        .await;
+                    1
+                } else if list && mode == "list-empty" {
+                    0
+                } else if list {
                     let _ = handle.data(c, response).await;
                     0
                 } else if mode == "daemon-denied" {
@@ -2704,6 +2770,11 @@ impl server::Handler for Peer {
                 "{c}"
             )?;
             s.channel_success(c)?;
+            let missed = self.root.join("skip-storage-watch");
+            if missed.is_file() {
+                fs::rename(missed, self.root.join("skipped-storage-watch"))?;
+                return Ok(());
+            }
             if response == b"changed" {
                 s.extended_data(c, 1, b"This PID now belongs to a different process. Select a current process in SSH Health.\n".to_vec())?;
                 s.exit_status_request(c, 1)?;
@@ -2741,20 +2812,51 @@ impl server::Handler for Peer {
             s.close(c)?;
             return Ok(());
         }
-        #[cfg(feature = "ui-smoke")]
-        if command.starts_with(b"/bin/sh -c '# w11term-health-process-threads-v1")
-            && command.ends_with(b" w11term-health-process-threads 42 7 256")
-            && fs::read_to_string(self.root.join("process-threads-mode")).is_ok()
+        if let Some(started) = std::str::from_utf8(command)
+            .ok()
+            .filter(|cmd| cmd.starts_with("/bin/sh -c '# w11term-health-process-threads-v1"))
+            .and_then(|cmd| cmd.rsplit_once(" w11term-health-process-threads 42 "))
+            .and_then(|(_, args)| args.strip_suffix(" 256"))
+            && let Ok(mode) = fs::read_to_string(self.root.join("process-threads-mode"))
         {
+            writeln!(
+                fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(self.root.join("health-trace"))?,
+                "thread-probe {c}"
+            )?;
             s.channel_success(c)?;
-            s.data(c, concat!(
+            if started != "7" {
+                s.extended_data(
+                    c,
+                    1,
+                    b"This PID now belongs to a different process. Select a current process in SSH Health.\n".to_vec(),
+                )?;
+                s.exit_status_request(c, 82)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
+            // TID 44 has increasing counters, but its new start time invalidates the delta.
+            let body = concat!(
                 "w11term-health-process-threads-v1\t100\nsample\tbefore\t17.50\n",
                 "thread\t42\t7\t50\t4\tS\t3\tworker\nthread\t43\t8\t8\t12\tR\t2\thot worker\n",
                 "thread\t44\t8\t4\t8\tS\t1\treused before\ncoverage\tcomplete\n",
                 "sample\tafter\t18.50\nthread\t42\t7\t50\t4\tS\t3\tworker\n",
-                "thread\t43\t8\t62\t18\tR\t2\thot worker\nthread\t44\t18\t10\t1\tS\t1\treused after\n",
+                "thread\t43\t8\t62\t18\tR\t2\thot worker\nthread\t44\t18\t30\t1\tS\t1\treused after\n",
                 "coverage\tpartial\nend\n"
-            ).as_bytes().to_vec())?;
+            );
+            let body = if mode == "reused" {
+                body.replace("thread\t43\t8\t", "thread\t43\t99\t")
+                    .replace("43\t99\t62\t18", "43\t99\t18\t12")
+            } else if mode == "cooled" {
+                body.replace("18.50\nthread\t42\t7\t50", "18.50\nthread\t42\t7\t85")
+                    .replace("43\t8\t62\t18", "43\t8\t13\t12")
+            } else {
+                body.to_owned()
+            };
+            s.data(c, body.into_bytes())?;
             s.exit_status_request(c, 0)?;
             s.eof(c)?;
             s.close(c)?;
@@ -2815,6 +2917,13 @@ impl server::Handler for Peer {
                 "{c}"
             )?;
             s.channel_success(c)?;
+            // Leave exactly one approved count channel idle. The next slot
+            // must recover on the same connection without a user restart.
+            let missed = self.root.join("skip-descriptor-count");
+            if count.trim() == "7" && missed.is_file() {
+                fs::rename(missed, self.root.join("skipped-descriptor-count"))?;
+                return Ok(());
+            }
             s.data(c, format!(
                 "w11term-health-process-handles-v5\x0090a364b8-a5d7-405f-8d04-920a94650d99\x00{}\x00complete\x0064\x00unlimited\x00end\x00limited\x00none\x00\x00end\x00complete\x00",
                 count.trim()
@@ -2873,14 +2982,38 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-health-process-executable-v1")
+            && command.ends_with(b" w11term-health-process-executable 42 7")
+            && let Ok(path) = fs::read(self.root.join("process-executable-target"))
+        {
+            s.channel_success(c)?;
+            s.data(c, path)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("/bin/sh -c '# w11term-health-process-details-v2")
             && let Ok(mode) = fs::read_to_string(self.root.join("process-details-mode"))
         {
-            if !command.ends_with(" w11term-health-process-details 42 7 16385") {
-                s.channel_failure(c)?;
-                return Ok(());
-            }
+            let (parent, started) = match mode.as_str() {
+                "parents" if command.ends_with(" w11term-health-process-details 124 15 16385") => {
+                    ("222", "15")
+                }
+                "parents" if command.ends_with(" w11term-health-process-details 222 12 16385") => {
+                    ("42", "12")
+                }
+                "parents" if command.ends_with(" w11term-health-process-details 42 7 16385") => {
+                    ("0", "7")
+                }
+                _ if command.ends_with(" w11term-health-process-details 42 7 16385") => ("10", "7"),
+                _ => {
+                    s.channel_failure(c)?;
+                    return Ok(());
+                }
+            };
             writeln!(
                 fs::OpenOptions::new()
                     .append(true)
@@ -2890,12 +3023,12 @@ impl server::Handler for Peer {
             s.channel_success(c)?;
             let fields = [
                 "w11term-health-process-details-v2",
-                "10",
+                parent,
                 "1000",
                 "/usr/bin/worker",
                 "/work area",
                 if mode == "same-directory" { "1" } else { "0" },
-                "7",
+                started,
                 "1",
                 "worker",
                 "--label",
@@ -2903,7 +3036,13 @@ impl server::Handler for Peer {
                 "",
                 "",
             ];
-            s.data(c, fields.join("\0").into_bytes())?;
+            let mut data = fields.join("\0").into_bytes();
+            if matches!(mode.as_str(), "many-arguments" | "parents") {
+                data.extend_from_slice(
+                    b"four\0five\0six\0seven\0it's $literal\0line\nbreak\0\xff\0--config=/usr/bin/worker\0--log=/var/log/my worker.log\0",
+                );
+            }
+            s.data(c, data)?;
             s.exit_status_request(c, 0)?;
             s.eof(c)?;
             s.close(c)?;
@@ -3351,12 +3490,16 @@ impl server::Handler for Peer {
                 if include_processes {
                     anyhow::ensure!(response.ends_with(b"end\n"));
                     response.truncate(response.len() - b"end\n".len());
-                    let file = if include_storage {
-                        "health-io-sample"
+                    if include_storage {
+                        response.extend(fs::read(self.root.join("health-io-sample"))?);
+                    } else if self.root.join("advance-process-samples").is_file() {
+                        self.process_step += 1;
+                        response.extend(
+                            native_gui::process_browser_sample(self.process_step).as_bytes(),
+                        );
                     } else {
-                        "health-process-sample"
-                    };
-                    response.extend(fs::read(self.root.join(file))?);
+                        response.extend(fs::read(self.root.join("health-process-sample"))?);
+                    }
                     response.extend_from_slice(b"end\n");
                 }
                 response
@@ -3386,6 +3529,26 @@ impl server::Handler for Peer {
             });
             return Ok(());
         }
+        if let Some((_, tools)) = std::str::from_utf8(command)
+            .ok()
+            .filter(|command| command.starts_with("/bin/bash -c '# w11term-diagnostic-tools-v1"))
+            .and_then(|command| command.rsplit_once("' w11term-diagnostic-tools "))
+        {
+            let missing =
+                fs::read_to_string(self.root.join("missing-diagnostic-tool")).unwrap_or_default();
+            let mut response = String::from("w11term-diagnostic-tools-v1\tubuntu\tapt-get\t0\n");
+            for name in tools.split_whitespace() {
+                let present = u8::from(!missing.split_whitespace().any(|tool| name == tool));
+                response.push_str(&format!("{name}\t{present}\n"));
+            }
+            fs::write(self.root.join("diagnostic-tool-inspection"), tools)?;
+            s.channel_success(c)?;
+            s.data(c, response.into_bytes())?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
         if let Some((_, args)) = std::str::from_utf8(command)
             .ok()
             .filter(|command| command.starts_with("/bin/bash -c '# w11term-packet-capture-v1"))
@@ -3393,7 +3556,7 @@ impl server::Handler for Peer {
         {
             s.channel_success(c)?;
             if args == "interfaces" {
-                s.data(c, b"1.eth0 [Up, Running, Connected]\n2.any (Pseudo-device) [Up, Running]\n3.lo [Up, Running, Loopback]\n".as_slice())?;
+                s.data(c, capture_probe_response(&self.root, "tcpdump", "1.any (Pseudo-device) [Up, Running]\n2.eth0 [Up, Running, Connected]\n3.lo [Up, Running, Loopback]\nroute eth0\n"))?;
                 s.exit_status_request(c, 0)?;
                 s.eof(c)?;
                 s.close(c)?;
@@ -3404,22 +3567,25 @@ impl server::Handler for Peer {
                 }
                 s.data(
                     c,
-                    b"w11term-packet-plan-v1\ttmpfs\t12:34\t/dev/shm\n".to_vec(),
+                    capture_probe_response(
+                        &self.root,
+                        "tcpdump",
+                        "w11term-packet-plan-v1\ttmpfs\t12:34\t/dev/shm\n",
+                    ),
                 )?;
                 s.exit_status_request(c, 0)?;
                 s.eof(c)?;
                 s.close(c)?;
             } else {
                 let ring = args.rsplit_once(" w11term-ring-v1 ");
+                // The quoted job precedes optional unquoted namespace and
+                // interface-index tags. The ring worker is itself quoted.
                 let job = ring
                     .map_or(args, |(prefix, _)| prefix)
-                    .split(" w11term-netns-v1 ")
-                    .next()
-                    .unwrap()
-                    .rsplit_once(' ')
-                    .unwrap()
-                    .1
-                    .trim_matches('\'');
+                    .split_ascii_whitespace()
+                    .rev()
+                    .find_map(|word| word.strip_prefix('\'')?.strip_suffix('\''))
+                    .unwrap();
                 anyhow::ensure!(
                     job.len() == 32 && job.bytes().all(|byte| byte.is_ascii_hexdigit())
                 );
@@ -3437,6 +3603,8 @@ impl server::Handler for Peer {
                             packet_ring_segment(slot),
                         )?;
                     }
+                } else if self.root.join("pcap-source").is_file() {
+                    fs::copy(self.root.join("pcap-source"), remote.join("capture.pcap"))?;
                 } else {
                     fs::write(remote.join("capture.pcap"), PCAP_FIXTURE)?;
                 }
@@ -3450,7 +3618,7 @@ impl server::Handler for Peer {
                         c,
                         "packets",
                         self.root.join("pcap-bad-digest").is_file(),
-                        ring.is_some(),
+                        &remote,
                     )?;
                 }
             }
@@ -3462,10 +3630,38 @@ impl server::Handler for Peer {
             .and_then(|command| command.rsplit_once("' w11term-syscall-capture "))
         {
             s.channel_success(c)?;
-            if args.starts_with("inspect ") {
+            let inspect_thread = args.starts_with("inspect-thread ");
+            if inspect_thread || args.starts_with("capture-thread ") {
+                let fields = args.split_ascii_whitespace().collect::<Vec<_>>();
+                anyhow::ensure!(fields.len() == 12 && fields[6] == "'42'" && fields[11] == "'43'");
+                if inspect_thread {
+                    anyhow::ensure!(fields[7..11] == ["''"; 4]);
+                } else {
+                    anyhow::ensure!(
+                        fields[9] == format!("'{}'", syscall_thread_identity(&self.root))
+                    );
+                }
+            }
+            if inspect_thread || args.starts_with("inspect ") || args.starts_with("inspect-pid ") {
+                let identity = if inspect_thread {
+                    fs::read_to_string(self.root.join("syscall-thread-identity"))
+                        .unwrap_or_else(|_| syscall_thread_identity(&self.root))
+                } else if args.starts_with("inspect-pid ") {
+                    let ticks = fs::read_to_string(self.root.join("profile-start-ticks"))
+                        .ok()
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .unwrap_or(800);
+                    format!("{ticks}:fixture-identity")
+                } else {
+                    "fixture-identity".to_string()
+                };
                 s.data(
                     c,
-                    b"w11term-syscall-plan-v1\t/home/test\t/bin/sh\tfixture-identity\n".to_vec(),
+                    capture_probe_response(
+                        &self.root,
+                        "strace",
+                        format!("w11term-syscall-plan-v1\t/home/test\t/bin/sh\t{identity}\n"),
+                    ),
                 )?;
                 s.exit_status_request(c, 0)?;
                 s.eof(c)?;
@@ -3481,7 +3677,12 @@ impl server::Handler for Peer {
                 );
                 let remote = self.root.join("tmp").join(format!("w11term-strace-{job}"));
                 fs::create_dir_all(&remote)?;
-                fs::write(remote.join("trace.strace"), SYSCALL_FIXTURE)?;
+                let trace = if args.starts_with("capture-thread ") {
+                    thread_syscall_fixture()
+                } else {
+                    SYSCALL_FIXTURE
+                };
+                fs::write(remote.join("trace.strace"), trace)?;
                 fs::write(
                     self.root.join(format!("syscall-ack-{c}")),
                     remote.to_str().unwrap(),
@@ -3588,14 +3789,28 @@ impl server::Handler for Peer {
             let args: Vec<_> = args.split_ascii_whitespace().collect();
             s.channel_success(c)?;
             match args.as_slice() {
-                ["4", "inspect", "42", "0", "2", "99", "fp", "32768", "4096"] => {
+                ["12", "inspect", "42", "0", "2", "99", "fp", "32768", "4096"]
+                    if self.root.join("profile-denied").exists() =>
+                {
+                    s.extended_data(
+                        c,
+                        1,
+                        b"The host denied perf recording for this SSH account. Ask the host administrator about CPU sampling access, then review again.\n".to_vec(),
+                    )?;
+                    s.exit_status_request(c, 2)?;
+                }
+                ["12", "inspect", "42", "0", "2", "99", "fp", "32768", "4096"] => {
                     let ticks = fs::read_to_string(self.root.join("profile-start-ticks"))
                         .ok()
                         .and_then(|value| value.parse::<u64>().ok())
                         .unwrap_or(800);
                     s.data(
                         c,
-                        format!("w11term-cpu-profile-v1\t{ticks}\td29ya2Vy\n").into_bytes(),
+                        capture_probe_response(
+                            &self.root,
+                            "perf",
+                            format!("w11term-cpu-profile-v1\t{ticks}\td29ya2Vy\n"),
+                        ),
                     )?;
                     s.exit_status_request(c, 0)?;
                 }
@@ -3650,6 +3865,33 @@ impl server::Handler for Peer {
             s.close(c)?;
             return Ok(());
         }
+        #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c ': w11term-login-shell-v1; ")
+            && command.ends_with(b"' w11term-login-shell")
+            && let Ok(response) = fs::read(self.root.join("login-shell-response"))
+        {
+            s.channel_success(c)?;
+            let gate = self.root.join("hold-login-shell");
+            let held = gate.is_file();
+            if held {
+                fs::write(self.root.join("login-shell-held"), [])?;
+                // Keep this below the shell check's four-second deadline.
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    while gate.is_file() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await?;
+            }
+            s.data(c, response)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            if held {
+                fs::write(self.root.join("login-shell-replied"), [])?;
+            }
+            return Ok(());
+        }
         if command.starts_with(b"/bin/sh -c 'exec 9<")
             && self.root.join("utility-probe-response").is_file()
         {
@@ -3667,9 +3909,193 @@ impl server::Handler for Peer {
             && let Ok(report) = fs::read(self.root.join("utility-probe-response"))
         {
             fs::write(self.root.join("utility-probe-command"), command)?;
+            #[cfg(feature = "ui-smoke")]
+            {
+                let gate = self.root.join("hold-utility-probe");
+                if gate.is_file() {
+                    fs::write(self.root.join("utility-probe-held"), [])?;
+                    // Bound the hold below the tool probe's eight-second deadline.
+                    tokio::time::timeout(Duration::from_secs(7), async {
+                        while gate.is_file() {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    })
+                    .await?;
+                }
+            }
             s.channel_success(c)?;
             s.data(c, report)?;
             s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# PID ")
+            || command.starts_with(b"/bin/sh -c '# Interface ")
+            || command.starts_with(b"/bin/sh -c '# Block device ")
+            || command.starts_with(b"/bin/sh -c '# Docker container ")
+            || command.starts_with(b"systemctl --system --no-pager show ")
+            || command.starts_with(b"journalctl --system --no-pager -n 60 ")
+        {
+            return self.inspected_scratchpad_exec(c, command, s);
+        }
+        #[cfg(feature = "ui-smoke")]
+        if self.root.join("scratchpad-exec").is_file() {
+            if self.root.join("scratchpad-recheck").is_file() {
+                anyhow::ensure!(self.root.join("approve-recheck").is_file());
+                anyhow::ensure!(command.ends_with(b"-c 'top -b -n 1 -w 120'"));
+                writeln!(
+                    fs::OpenOptions::new()
+                        .append(true)
+                        .open(self.root.join("scratchpad-exec"))?,
+                    "{}",
+                    std::str::from_utf8(command)?
+                )?;
+                let fresh = "reading from top\n".repeat(16_000)
+                    + "omitted sample line\n"
+                    + &"later sample\n".repeat(200)
+                    + "end of fresh reading";
+                s.channel_success(c)?;
+                s.data(c, fresh.into_bytes())?;
+                s.exit_status_request(c, 0)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
+            if self.root.join("scratchpad-parallel").is_file() {
+                return self.parallel_scratchpad_exec(c, command, s);
+            }
+            let (approval, output, status) = match command {
+                b"grep '^cpu' /proc/stat && sleep 2 && grep '^cpu' /proc/stat" => (
+                    "approve-counters",
+                    concat!(
+                        "cpu  13322 0 300 5000 0 0 0 0 0 0\n",
+                        "cpu0 9001 0 100 2000 0 0 0 0 0 0\n",
+                        "cpu1 4321 0 200 3000 0 0 0 0 0 0\n",
+                        "cpu  13522 0 300 5200 0 0 0 0 0 0\n",
+                        "cpu0 9001 0 100 2200 0 0 0 0 0 0\n",
+                        "cpu1 4521 0 200 3000 0 0 0 0 0 0\n",
+                    ),
+                    0,
+                ),
+                cmd if cmd == w11term::ssh::triage_intervals::MEMORY.as_bytes() => (
+                    "approve-paging",
+                    concat!(
+                        "pgpgin 10\npgpgout 20\npswpin 30\npswpout 40\npgmajfault 50\n",
+                        "pgpgin 15\npgpgout 28\npswpin 37\npswpout 46\npgmajfault 59\n",
+                    ),
+                    0,
+                ),
+                b"cat /proc/meminfo" => (
+                    "approve-meminfo",
+                    "MemTotal: 8192 kB\nMemFree: 1024 kB\nMemAvailable: 6144 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n",
+                    0,
+                ),
+                b"cat /proc/loadavg" => ("approve-loadavg", "1.25 0.50 0.20 2/50 123\n", 0),
+                cmd if cmd.starts_with(b"/bin/sh -c '# Pressure interval\n") => (
+                    "approve-pressure",
+                    concat!(
+                        "uptime=100.25\n",
+                        "resource=cpu\n",
+                        "some avg10=1.25 avg60=0.75 avg300=0.50 total=810151\n",
+                        "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+                        "resource=memory\n",
+                        "some avg10=0.09 avg60=0.10 avg300=0.11 total=230412\n",
+                        "full avg10=0.04 avg60=0.03 avg300=0.00 total=100124\n",
+                        "resource=io\n",
+                        "some avg10=1.21 avg60=1.00 avg300=0.99 total=2109876\n",
+                        "full avg10=0.21 avg60=0.30 avg300=0.40 total=500123\n",
+                        "uptime=102.50\n",
+                        "resource=cpu\n",
+                        "some avg10=1.25 avg60=0.75 avg300=0.50 total=822496\n",
+                        "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+                        "resource=memory\n",
+                        "some avg10=0.09 avg60=0.10 avg300=0.11 total=234512\n",
+                        "full avg10=0.04 avg60=0.03 avg300=0.00 total=100124\n",
+                        "resource=io\n",
+                        "some avg10=1.21 avg60=1.00 avg300=0.99 total=2114876\n",
+                        "full avg10=0.21 avg60=0.30 avg300=0.40 total=501110\n",
+                    ),
+                    0,
+                ),
+                b"cat /proc/pressure/cpu\ncat /proc/pressure/memory\ncat /proc/pressure/io" => (
+                    "approve-pressure",
+                    concat!(
+                        "some avg10=1.25 avg60=0.75 avg300=0.50 total=810151\n",
+                        "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+                        "some avg10=0.09 avg60=0.10 avg300=0.11 total=230412\n",
+                        "full avg10=0.04 avg60=0.03 avg300=0.00 total=100124\n",
+                        "some avg10=1.21 avg60=1.00 avg300=0.99 total=2109876\n",
+                        "full avg10=0.21 avg60=0.30 avg300=0.40 total=500123\n",
+                    ),
+                    0,
+                ),
+                b"vmstat 1 5" => ("sample-run", "vmstat-private\x1b[0m", 0),
+                b"mpstat 1 5" => ("partial-run", "mpstat-private\x1b[0m", 0),
+                b"uptime -p" => ("first-run", "uptime-result\n", 0),
+                b"df -h" => ("second-run", "disk-result\n", 7),
+                _ => {
+                    s.channel_failure(c)?;
+                    return Ok(());
+                }
+            };
+            if !self.root.join(approval).is_file() {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("scratchpad-exec"))?,
+                "{}",
+                std::str::from_utf8(command)?
+            )?;
+            s.channel_success(c)?;
+            s.data(c, output.as_bytes().to_vec())?;
+            if matches!(command, b"vmstat 1 5" | b"mpstat 1 5") {
+                // The client closes stdin immediately. Hold stdout open and
+                // let the UI witness each stage before the next one arrives.
+                self.keep_after_eof.insert(c);
+                let peer = s.handle();
+                let root = self.root.clone();
+                let warning = if command == b"mpstat 1 5" {
+                    "partial-private\u{202e}x"
+                } else {
+                    "warning-private\u{202e}x"
+                };
+                tokio::spawn(async move {
+                    let mut poll = tokio::time::interval(Duration::from_millis(20));
+                    let gate = |step: &str| root.join(format!("{approval}-{step}"));
+                    let stages = async {
+                        while !gate("release-stderr").is_file() {
+                            poll.tick().await;
+                        }
+                        if peer
+                            .extended_data(c, 1, warning.as_bytes().to_vec())
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        while !gate("release-late").is_file() {
+                            poll.tick().await;
+                        }
+                        // Neither a stopped nor a partially kept check can
+                        // accept more bytes or a late success status.
+                        let _ = peer.data(c, b"late-private".to_vec()).await;
+                        let _ = peer.exit_status_request(c, 0).await;
+                        let _ = peer.close(c).await;
+                        let _ = fs::write(gate("late-attempted"), []);
+                    };
+                    let _ = tokio::time::timeout(Duration::from_secs(60), stages).await;
+                });
+                return Ok(());
+            }
+            if status != 0 {
+                s.extended_data(c, 1, b"disk-warning\n".to_vec())?;
+            }
+            s.exit_status_request(c, status)?;
             s.eof(c)?;
             s.close(c)?;
             return Ok(());
@@ -3780,9 +4206,14 @@ impl server::Handler for Peer {
             s.data(c, fs::read(self.root.join("copy-history.vt"))?)?;
         }
         #[cfg(feature = "ui-smoke")]
-        if self.root.join("hold-shell-output").is_file() {
-            let gate = self.root.join("hold-shell-output");
-            let output = self.root.join("deferred-output.vt");
+        // The setup fixture can step through prompt, command start and
+        // completion independently. Other fixtures only arm the first gate.
+        for suffix in ["", "-start", "-finish"] {
+            let gate = self.root.join(format!("hold-shell-output{suffix}"));
+            if !gate.is_file() {
+                break;
+            }
+            let output = self.root.join(format!("deferred-output{suffix}.vt"));
             // Reserve prewritten output for this shell. A fixture that needs
             // the measured PTY can instead write the data before releasing it.
             let prepared = match fs::read(&output) {
@@ -3833,6 +4264,14 @@ impl server::Handler for Peer {
                 c,
                 b"\x1b[35mfixture status\x1b[0m\r\n\x1b]133;D;7\x07".as_slice(),
             )?;
+            if self.root.join("shell directory/src/chart.PNG").is_file() {
+                // The first actionable hint must remain src/trace.rs. Neither
+                // a hidden label nor a path with a hidden suffix owns a key.
+                s.data(
+                    c,
+                    b"\x1b[8msecret.log\x1b[28m src/other.rs\x1b[8m.bak\x1b[28m\r\n".as_slice(),
+                )?;
+            }
             s.data(
                 c,
                 b"src/trace.rs:11:1\r\n\x1b]7;file://127.0.0.1/shell%20directory\x1b\\".as_slice(),
@@ -3960,13 +4399,7 @@ impl server::Handler for Peer {
             && let Ok(remote) = fs::read_to_string(&capture_marker)
         {
             fs::write(self.root.join("pcap-stopped"), [])?;
-            packet_capture_ready(
-                s,
-                c,
-                "stopped",
-                false,
-                Path::new(&remote).join("segment-0.pcap").is_file(),
-            )?;
+            packet_capture_ready(s, c, "stopped", false, Path::new(&remote))?;
             return Ok(());
         }
         if data == b"verified\n"
@@ -3992,7 +4425,8 @@ impl server::Handler for Peer {
         if let Ok(remote) = fs::read_to_string(&syscall_marker) {
             if data == b"stop\n" {
                 use sha2::{Digest, Sha256};
-                let hash: String = Sha256::digest(SYSCALL_FIXTURE)
+                let trace = fs::read(Path::new(&remote).join("trace.strace"))?;
+                let hash: String = Sha256::digest(&trace)
                     .iter()
                     .map(|byte| format!("{byte:02x}"))
                     .collect();
@@ -4000,7 +4434,7 @@ impl server::Handler for Peer {
                     c,
                     format!(
                         "w11term-syscall-ready-v1\tstopped\t-\t{}\t{hash}\n",
-                        SYSCALL_FIXTURE.len()
+                        trace.len()
                     )
                     .into_bytes(),
                 )?;
@@ -4097,8 +4531,8 @@ impl server::Handler for Peer {
         Ok(())
     }
     async fn channel_eof(&mut self, c: ChannelId, s: &mut server::Session) -> anyhow::Result<()> {
-        // A forwarded TCP client may still read a reply after shutting down its write half.
-        if !self.forwarded.contains(&c) {
+        // TCP forwards and streaming execs can produce output after input EOF.
+        if !self.keep_after_eof.contains(&c) {
             s.close(c)?;
         }
         Ok(())
@@ -4118,7 +4552,7 @@ impl server::Handler for Peer {
                 "close {c}"
             )?;
         }
-        self.forwarded.remove(&c);
+        self.keep_after_eof.remove(&c);
         Ok(())
     }
     #[cfg(feature = "ui-smoke")]
@@ -4410,6 +4844,7 @@ impl russh_sftp::server::Handler for Files {
         Ok(handle)
     }
     async fn close(&mut self, id: u32, h: String) -> Result<Status, StatusCode> {
+        #[cfg(feature = "ui-smoke")]
         if self.root.join("trace-directory-close").exists()
             && matches!(self.handles.get(&h), Some(Opened::Dir(_)))
         {
@@ -4666,7 +5101,18 @@ impl russh_sftp::server::Handler for Files {
             let times = fs::FileTimes::new()
                 .set_accessed(std::time::UNIX_EPOCH + Duration::from_secs(u64::from(atime)))
                 .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(u64::from(mtime)));
-            self.file(&h)?.set_times(times).map_err(io)?;
+            let file = self.file(&h)?;
+            file.set_times(times).map_err(io)?;
+            // Observe the applied attributes on the open SFTP handle. A local
+            // reader can advance the last-access time as soon as it closes.
+            if self.root.join("transfer-trace").is_file() {
+                let attrs = self.file(&h)?.metadata().map_err(io)?;
+                let applied = attrs.accessed().map_err(io)?
+                    == std::time::UNIX_EPOCH + Duration::from_secs(u64::from(atime))
+                    && attrs.modified().map_err(io)?
+                        == std::time::UNIX_EPOCH + Duration::from_secs(u64::from(mtime));
+                self.trace_transfer(format_args!("FSETSTAT {atime} {mtime} applied={applied}"))?;
+            }
         }
         Ok(status(id))
     }
@@ -4828,6 +5274,22 @@ impl russh_sftp::server::Handler for Files {
         Ok(status(id))
     }
     async fn realpath(&mut self, id: u32, path: String) -> Result<Name, StatusCode> {
+        // The Files Up action asks the server to resolve a canonical folder
+        // followed by one parent component. Keep ".." out of local paths.
+        if let Some(directory) = path.strip_suffix("/..")
+            && directory.starts_with('/')
+            && directory
+                .split('/')
+                .skip(1)
+                .all(|part| !matches!(part, "" | "." | ".."))
+            && let Some((parent, _)) = directory.rsplit_once('/')
+        {
+            let parent = if parent.is_empty() { "/" } else { parent };
+            return Ok(Name {
+                id,
+                files: vec![russh_sftp::protocol::File::dummy(parent)],
+            });
+        }
         if let Some((_, resolved)) = self.fixture_link(&path) {
             return Ok(Name {
                 id,
@@ -4904,7 +5366,11 @@ async fn fixture_with_wire(
             let peer = Peer {
                 wire: wire.clone(),
                 channels: HashMap::new(),
-                forwarded: HashSet::new(),
+                keep_after_eof: HashSet::new(),
+                #[cfg(feature = "ui-smoke")]
+                scratchpad_checks: [None; 3],
+                #[cfg(feature = "ui-smoke")]
+                process_step: 0,
                 #[cfg(feature = "ui-smoke")]
                 withheld_session_open: None,
                 root: root_path.clone(),
@@ -4925,6 +5391,8 @@ async fn fixture_with_wire(
         }
     });
     let source = Source::Ssh(SshOptions {
+        command_notifications: Default::default(),
+        long_command_seconds: Default::default(),
         scrollback_lines: Default::default(),
         color_scheme: Default::default(),
         connect_timeout_seconds: None,
@@ -5777,12 +6245,147 @@ async fn packet_capture_verifies_review_and_sftp_bytes_before_acknowledging_clea
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ssh_process_threads_checks_the_connection_and_both_task_lifetimes() {
+    let (pane, _, remote, opens, server) = fixture(false).await;
+    fs::write(remote.path().join("process-threads-mode"), "sample").unwrap();
+    let generation = pane.health_connection_generation().unwrap();
+    let registry = registry(&pane);
+    let callback: control::CapturePng = Arc::new(|_, _, _| unreachable!("no screenshot"));
+    let list = |generation: u64, process_start_ticks| {
+        Box::pin(registry.execute(
+            Request::SshProcessThreads {
+                pane: 1,
+                process_pid: 42.try_into().unwrap(),
+                process_start_ticks,
+                connection_generation: generation.try_into().unwrap(),
+            },
+            callback.clone(),
+        ))
+    };
+    let baseline = opens.load(Ordering::Relaxed);
+    let stale = list(generation + 1, 7).await.unwrap_err();
+    assert!(format!("{stale:#}").contains("authenticated SSH connection"));
+    assert_eq!(opens.load(Ordering::Relaxed), baseline);
+
+    let report = list(generation, 7).await.unwrap();
+    assert_eq!(report["pane"], 1);
+    assert_eq!(report["connection_generation"], generation);
+    assert_eq!(report["process_pid"], 42);
+    assert_eq!(report["process_start_ticks"], 7);
+    assert_eq!(report["interval_ms"], 1000);
+    assert_eq!(report["partial"], true);
+    assert_eq!(
+        report["threads"],
+        json!([
+            {"tid": 43, "thread_start_ticks": 8, "name": "hot worker", "state": "R",
+             "cpu_tenths_percent": 600, "last_cpu": 2},
+            {"tid": 42, "thread_start_ticks": 7, "name": "worker", "state": "S",
+             "cpu_tenths_percent": 0, "last_cpu": 3},
+            {"tid": 44, "thread_start_ticks": 18, "name": "reused after", "state": "S",
+             "cpu_tenths_percent": null, "last_cpu": 1}
+        ])
+    );
+    let reused = list(generation, 99).await.unwrap_err();
+    assert!(format!("{reused:#}").contains("PID now belongs to a different process"));
+    assert_eq!(opens.load(Ordering::Relaxed), baseline + 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn syscall_preview_verifies_the_sampled_connection_process_and_thread() {
+    let (pane, _, remote, opens, server) = fixture(false).await;
+    let generation = pane.health_connection_generation().unwrap();
+    let process_ticks = remote.path().join("profile-start-ticks");
+    let thread_ticks = remote.path().join("thread-start-ticks");
+    fs::write(&process_ticks, "7").unwrap();
+    fs::write(&thread_ticks, "8").unwrap();
+    let registry = registry(&pane);
+    let callback: control::CapturePng = Arc::new(|_, _, _| unreachable!("no screenshot"));
+    let review = |target_tid, selection| {
+        Box::pin(registry.execute(
+            Request::PreviewSyscallCapture {
+                pane: 1,
+                options: control::SyscallOptions {
+                    target_pid: Some(42),
+                    target_tid,
+                    program: String::new(),
+                    arguments: Vec::new(),
+                    directory: String::new(),
+                    seconds: 7,
+                    max_mib: 1,
+                    string_size: 128,
+                    filter: control::SyscallFilter::Files,
+                },
+                selection,
+            },
+            callback.clone(),
+        ))
+    };
+    let process = control::SyscallSelection {
+        connection_generation: generation.try_into().unwrap(),
+        process_start_ticks: 7,
+        thread_start_ticks: None,
+    };
+    let thread = control::SyscallSelection {
+        thread_start_ticks: Some(8),
+        ..process
+    };
+    let stale = control::SyscallSelection {
+        connection_generation: (generation + 1).try_into().unwrap(),
+        ..thread
+    };
+    let baseline = opens.load(Ordering::Relaxed);
+    let error = review(Some(43), Some(stale)).await.unwrap_err();
+    assert!(format!("{error:#}").contains("no matching authenticated connection"));
+    for (tid, selection) in [(Some(43), process), (None, thread)] {
+        let error = review(tid, Some(selection)).await.unwrap_err();
+        assert!(format!("{error:#}").contains("both --attach-tid and --thread-start-ticks"));
+    }
+    assert_eq!(opens.load(Ordering::Relaxed), baseline);
+
+    // A matching sample guards selection without changing the capture approval.
+    let targets = [(None, process), (Some(43), thread)];
+    for (tid, selection) in targets {
+        let plain = review(tid, None).await.unwrap();
+        let guarded = review(tid, Some(selection)).await.unwrap();
+        let id = plain["plan"]["review_id"].as_str().unwrap();
+        assert_eq!(guarded["plan"]["review_id"], id);
+        assert_eq!(guarded["plan"]["connection_generation"], generation);
+        assert_eq!(guarded["plan"]["options"]["target_pid"], 42);
+        assert_eq!(guarded["plan"]["options"]["target_tid"], json!(tid));
+    }
+    fs::write(&thread_ticks, "99").unwrap();
+    let error = review(Some(43), Some(thread)).await.unwrap_err();
+    assert!(format!("{error:#}").contains("The sampled thread has changed"));
+    fs::write(thread_ticks, "8").unwrap();
+    fs::write(process_ticks, "8").unwrap();
+    for (tid, selection) in targets {
+        let error = review(tid, Some(selection)).await.unwrap_err();
+        assert!(format!("{error:#}").contains("The sampled process has changed"));
+    }
+    assert!(!remote.path().join("syscall-started").exists());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn syscall_capture_requires_review_and_stops_only_the_matching_job() {
+    Box::pin(exercise_syscall_capture(None, None)).await;
+    Box::pin(exercise_syscall_capture(Some(42), None)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn syscall_capture_attaches_only_to_the_reviewed_thread() {
+    Box::pin(exercise_syscall_capture(Some(42), Some(43))).await;
+}
+
+async fn exercise_syscall_capture(target_pid: Option<u32>, target_tid: Option<u32>) {
     let (pane, _, remote, _, server) = fixture(false).await;
     let local = tempfile::tempdir().unwrap();
     let registry = registry(&pane);
     let callback: control::CapturePng = Arc::new(|_, _, _| unreachable!("no screenshot"));
-    let options = control::SyscallOptions {
+    let mut options = control::SyscallOptions {
+        target_pid,
+        target_tid,
         program: "/bin/sh".into(),
         arguments: vec!["-c".into(), "printf '%s' '$literal'".into()],
         directory: "/home/test".into(),
@@ -5791,24 +6394,64 @@ async fn syscall_capture_requires_review_and_stops_only_the_matching_job() {
         string_size: 128,
         filter: control::SyscallFilter::Files,
     };
-    let settings = local.path().join("syscall settings.json");
-    fs::write(&settings, options.settings_json().unwrap()).unwrap();
-    let options = control::SyscallOptions::load_settings(&settings).unwrap();
-    let preview = registry
-        .execute(
+    if target_pid.is_some() {
+        options.program.clear();
+        options.arguments.clear();
+        options.directory.clear();
+        options.seconds = 7;
+    } else {
+        let settings = local.path().join("syscall settings.json");
+        fs::write(&settings, options.settings_json().unwrap()).unwrap();
+        options = control::SyscallOptions::load_settings(&settings).unwrap();
+    }
+    let review = |options| {
+        registry.execute(
             Request::PreviewSyscallCapture {
                 pane: 1,
-                options: options.clone(),
+                options,
+                selection: None,
             },
             callback.clone(),
         )
-        .await
-        .unwrap();
+    };
+    if target_tid.is_some() {
+        let mut orphan = options.clone();
+        orphan.target_pid = None;
+        assert!(review(orphan).await.is_err());
+        let path = remote.path().join("syscall-thread-identity");
+        for identity in [
+            "",
+            "7:fixture-identity",
+            "7:thread:44:8:fixture-identity",
+            "7:thread:43::fixture-identity",
+        ] {
+            fs::write(&path, identity).unwrap();
+            assert!(review(options.clone()).await.is_err(), "{identity}");
+        }
+        fs::remove_file(path).unwrap();
+        // Keep the parent identity identical for the wrong-scope check below.
+        fs::write(remote.path().join("profile-start-ticks"), "7").unwrap();
+    }
+    let preview = review(options.clone()).await.unwrap();
     let plan = &preview["plan"];
-    assert_eq!(
-        plan["strace_arguments"].as_array().unwrap().last().unwrap(),
-        "printf '%s' '$literal'"
-    );
+    if let Some(pid) = target_pid {
+        let argv = plan["strace_arguments"].as_array().unwrap();
+        let target = target_tid.unwrap_or(pid).to_string();
+        assert_eq!(&argv[argv.len() - 2..], &[json!("-p"), json!(target)]);
+        assert_eq!(argv.contains(&json!("-f")), target_tid.is_none());
+        assert!(!argv.contains(&json!("--kill-on-exit")));
+        if let Some(tid) = target_tid {
+            assert_eq!(plan["options"]["target_pid"], pid);
+            assert_eq!(plan["options"]["target_tid"], tid);
+            assert_eq!(plan["process_start_ticks"], 7);
+            assert_eq!(plan["thread_start_ticks"], 8);
+        }
+    } else {
+        assert_eq!(
+            plan["strace_arguments"].as_array().unwrap().last().unwrap(),
+            "printf '%s' '$literal'"
+        );
+    }
     let generation = plan["connection_generation"]
         .as_u64()
         .unwrap()
@@ -5840,22 +6483,48 @@ async fn syscall_capture_requires_review_and_stops_only_the_matching_job() {
     assert_eq!(fs::read(&report_file).unwrap(), b"previous report");
     fs::remove_file(&report_file).unwrap();
     let mut edited = options.clone();
-    edited.arguments.push("changed".into());
-    fs::write(&settings, edited.settings_json().unwrap()).unwrap();
-    let changed = control::SyscallOptions::load_settings(&settings).unwrap();
+    let changed = if target_tid.is_some() {
+        // A review of a single thread cannot authorize a process-wide attach.
+        edited.target_tid = None;
+        edited
+    } else if target_pid.is_some() {
+        edited.target_pid = Some(43);
+        edited
+    } else {
+        let settings = local.path().join("syscall settings.json");
+        edited.arguments.push("changed".into());
+        fs::write(&settings, edited.settings_json().unwrap()).unwrap();
+        control::SyscallOptions::load_settings(&settings).unwrap()
+    };
     let error = registry
         .execute(request(changed, &report_file), callback.clone())
         .await
         .unwrap_err();
     assert!(format!("{error:#}").contains("Review again"));
     let started = remote.path().join("syscall-started");
+    if target_tid.is_some() {
+        for (file, original) in [("thread-start-ticks", "8"), ("profile-start-ticks", "7")] {
+            let path = remote.path().join(file);
+            fs::write(&path, "99").unwrap();
+            let error = registry
+                .execute(request(options.clone(), &report_file), callback.clone())
+                .await
+                .unwrap_err();
+            assert!(
+                format!("{error:#}").contains("Review again"),
+                "{file}: {error:#}"
+            );
+            fs::write(path, original).unwrap();
+        }
+        assert!(!output_file.exists() && !report_file.exists());
+    }
     assert!(!started.exists());
     let stop = |job_id: &str| Request::StopSyscallCapture {
         pane: 1,
         connection_generation: generation,
         job_id: job_id.into(),
     };
-    let capture = registry.execute(request(options, &report_file), callback.clone());
+    let capture = Box::pin(registry.execute(request(options, &report_file), callback.clone()));
     let stop = async {
         while !started.exists() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -5875,11 +6544,17 @@ async fn syscall_capture_requires_review_and_stops_only_the_matching_job() {
     assert_eq!(stopped["stop_requested"], true);
     let capture = capture.unwrap();
     assert_eq!(capture["capture"]["stop_reason"], "stopped");
-    assert_eq!(fs::read(&output_file).unwrap(), SYSCALL_FIXTURE);
+    let expected = if target_tid.is_some() {
+        thread_syscall_fixture()
+    } else {
+        SYSCALL_FIXTURE
+    };
+    assert_eq!(fs::read(&output_file).unwrap(), expected);
+    assert_eq!(capture["capture"]["bytes"], expected.len());
     assert_eq!(capture["report_path"], json!(report_file));
     assert!(capture.get("report_error").is_none());
     let report = w11term::ssh::verify_syscall_capture_report(&output_file, &report_file).unwrap();
-    assert_eq!(report.bytes, SYSCALL_FIXTURE.len() as u64);
+    assert_eq!(report.bytes, expected.len() as u64);
     assert_eq!(
         report.sha256,
         capture["capture"]["sha256"].as_str().unwrap()
@@ -5905,6 +6580,21 @@ async fn syscall_capture_requires_review_and_stops_only_the_matching_job() {
         assert!(saved["reviewed"].get(field).is_none(), "{saved}");
     }
     assert!(remote.path().join("syscall-verified").exists());
+    if let Some(tid) = target_tid {
+        let args = fs::read_to_string(started).unwrap();
+        assert!(args.starts_with("capture-thread 7 "), "{args}");
+        assert!(args.ends_with(&format!("'{job}' '{tid}'")), "{args}");
+        assert_eq!(saved["reviewed"]["process_start_ticks"], 7);
+        assert_eq!(saved["reviewed"]["thread_start_ticks"], 8);
+        assert_eq!(saved["reviewed"]["options"]["target_tid"], tid);
+    } else if target_pid.is_some() {
+        assert!(
+            fs::read_to_string(started)
+                .unwrap()
+                .starts_with("capture-pid 7 ")
+        );
+        assert_eq!(report.reviewed.options.target_pid, Some(42));
+    }
     server.abort();
 }
 
@@ -6618,6 +7308,7 @@ async fn linux_triage_saves_a_generation_bound_report_without_touching_the_shell
         .execute(
             Request::LinuxTriage {
                 pane: 1,
+                stream_kib: Some(64),
                 connection_generation: None,
                 output_file: None,
             },
@@ -6626,14 +7317,22 @@ async fn linux_triage_saves_a_generation_bound_report_without_touching_the_shell
         .await
         .unwrap();
     assert_eq!(preview["plan"]["probes"].as_array().unwrap().len(), 10);
+    assert_eq!(preview["plan"]["max_bytes_per_stream"], 65536);
     assert_eq!(preview["plan"]["host"], "127.0.0.1");
     let generation = preview["plan"]["connection_generation"].as_u64().unwrap();
     assert!(!remote.path().join("triage-command").exists());
     let request = |generation| Request::LinuxTriage {
         pane: 1,
+        stream_kib: Some(64),
         connection_generation: std::num::NonZeroU64::new(generation),
         output_file: Some(destination.clone()),
     };
+    let mut invalid = request(generation);
+    if let Request::LinuxTriage { stream_kib, .. } = &mut invalid {
+        *stream_kib = Some(257);
+    }
+    assert!(registry.execute(invalid, capture.clone()).await.is_err());
+    assert!(!remote.path().join("triage-command").exists());
     assert!(
         registry
             .execute(request(generation + 1), capture.clone())
@@ -6649,6 +7348,12 @@ async fn linux_triage_saves_a_generation_bound_report_without_touching_the_shell
     assert_eq!(result["report_path"], json!(destination));
     let bytes = fs::read(&destination).unwrap();
     let reopened = w11term::ssh::TriageReport::load(&destination).unwrap();
+    assert!(
+        fs::read_to_string(remote.path().join("triage-command"))
+            .unwrap()
+            .ends_with(" 64")
+    );
+    assert_eq!(reopened.target.max_bytes_per_stream, 65536);
     let cpu = reopened
         .findings
         .iter()

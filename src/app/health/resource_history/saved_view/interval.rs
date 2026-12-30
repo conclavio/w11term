@@ -1,7 +1,9 @@
 use super::*;
+use w11term::ssh::health::PacketProblems;
 
 mod compare;
 mod markdown;
+mod quick;
 mod range;
 pub use range::RangeNavigation;
 mod review;
@@ -10,6 +12,7 @@ pub(super) use markdown::Report;
 pub(super) use review::review_evidence;
 
 const SELECTOR: &str = "SSH Health history interval";
+const PACKET_NOTE: &str = "Error and drop peaks are the largest increases between consecutive samples, measured separately for each counter.";
 
 pub(super) fn view(
     loaded: &Loaded,
@@ -43,8 +46,12 @@ pub(super) fn view(
     } else {
         caption("No readings were recorded in this interval.").into()
     };
+    let summary = range::Summary::new(&loaded.doc.window, inspection, &loaded.charted());
     let oom = current.and_then(|slot| slot.oom_increase).map_or_else(
         || {
+            if summary.is_some() {
+                return View::empty();
+            }
             intervals
                 .iter()
                 .rposition(|(_, slot)| slot.is_some_and(|slot| slot.oom_increase.is_some()))
@@ -110,7 +117,18 @@ pub(super) fn view(
             .children((
                 selector,
                 peaks::button(&loaded.peaks, visit, ctx),
-                baseline_button(baseline.is_some(), current.is_some(), visit, ctx),
+                StackPanel::new()
+                    .grid_column(2)
+                    .orientation(Orientation::Horizontal)
+                    .children((
+                        baseline_button(baseline.is_some(), current.is_some(), visit, ctx),
+                        quick::menu(
+                            inspection,
+                            std::array::from_fn(|i| slot(i).is_some()),
+                            visit,
+                            ctx,
+                        ),
+                    )),
                 title_tools::button(review_label)
                     .grid_column(3)
                     .width(32.0)
@@ -138,8 +156,7 @@ pub(super) fn view(
             || range::back(loaded.return_range, visit, ctx),
             |_| comparison_tools(inspection, export_idle, visit, ctx),
         ),
-        range::Summary::new(&loaded.doc.window, inspection, &loaded.charted())
-            .map_or_else(View::empty, |range| range.view(review, visit, ctx)),
+        summary.map_or_else(View::empty, |range| range.view(review, visit, ctx)),
         source.map_or_else(View::empty, |source| {
             logs::button(source, &loaded.doc.window, inspection, visit, ctx)
         }),
@@ -209,7 +226,6 @@ fn baseline_button(
     };
     let visit = visit.clone();
     title_tools::button(label)
-        .grid_column(2)
         .width(32.0)
         .height(32.0)
         .is_enabled(pinned || sampled)

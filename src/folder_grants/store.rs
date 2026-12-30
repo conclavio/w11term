@@ -125,9 +125,13 @@ impl Store {
         if self.gate.revoked()? {
             return Ok(Vec::new());
         }
+        self.decode(self.permission_bytes()?.as_deref())
+    }
+
+    fn permission_bytes(&self) -> Result<Option<Vec<u8>>> {
         let file = match std::fs::File::open(&self.path) {
             Ok(file) => file,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e).context("Opening saved folder permissions"),
         };
         let mut buf = Vec::new();
@@ -136,8 +140,15 @@ impl Store {
             buf.len() <= 256 * 1024,
             "Folder permission file is too large"
         );
+        Ok(Some(buf))
+    }
+
+    fn decode(&self, bytes: Option<&[u8]>) -> Result<Vec<Grant>> {
+        let Some(bytes) = bytes else {
+            return Ok(Vec::new());
+        };
         let grants: Vec<Grant> =
-            serde_json::from_slice(&buf).context("Reading saved folder permissions")?;
+            serde_json::from_slice(bytes).context("Reading saved folder permissions")?;
         let mut names = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         ensure!(
@@ -160,15 +171,29 @@ impl Store {
     }
 
     fn edit(&self, change: impl FnOnce(&mut Vec<Grant>) -> Result<()>) -> Result<()> {
+        self.edit_with_wait(change, crate::stored_json::wait_before_retry)
+    }
+
+    fn edit_with_wait(
+        &self,
+        change: impl FnOnce(&mut Vec<Grant>) -> Result<()>,
+        wait: impl FnMut(std::time::Duration),
+    ) -> Result<()> {
         // Serialize grant writes with offline revocation and token issuance.
         // Retain the existing peer-specific lock for older profile writers.
         let catalog = Self::catalog(&self.scope, &self.auth)?;
         let _catalog_lock = catalog.folder_lock()?;
-        let (epoch, token) = catalog.folder_binding(&self.auth, &self.scope.store_dir)?;
-        ensure!(
-            epoch == self.epoch && token.as_ref() == Some(&self.token),
-            "Folder permissions changed; reopen Shared folders"
-        );
+        let check_binding = || -> Result<()> {
+            let (epoch, token) = catalog.folder_binding(&self.auth, &self.scope.store_dir)?;
+            ensure!(
+                epoch == self.epoch
+                    && token.as_ref() == Some(&self.token)
+                    && !self.gate.revoked()?,
+                "Folder permissions changed. Reopen Shared folders."
+            );
+            Ok(())
+        };
+        check_binding()?;
         let parent = self.path.parent().context("Missing permission directory")?;
         std::fs::create_dir_all(parent)?;
         let lock = std::fs::OpenOptions::new()
@@ -179,15 +204,29 @@ impl Store {
             .open(self.path.with_extension("lock"))?;
         lock.try_lock()
             .context("Another window is changing shared folders. Try again")?;
-        let mut grants = self.read()?;
+        let before = self.permission_bytes()?;
+        let mut grants = self.decode(before.as_deref())?;
         change(&mut grants)?;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
         serde_json::to_writer_pretty(&mut file, &grants)?;
         file.write_all(b"\n")?;
         file.as_file().sync_all()?;
-        file.persist(&self.path)
-            .context("Saving folder permission")?;
-        Ok(())
+        // A Windows reader may temporarily deny replacement. Keep both locks
+        // and retry only the prepared file, never the consent change itself.
+        crate::stored_json::persist_with_retry(
+            file,
+            &self.path,
+            "folder permission",
+            || {
+                check_binding()?;
+                ensure!(
+                    self.permission_bytes()? == before,
+                    "Folder permissions changed. Reopen Shared folders."
+                );
+                Ok(())
+            },
+            wait,
+        )
     }
 
     pub fn add(&self, grant: Grant) -> Result<()> {
@@ -373,6 +412,94 @@ mod tests {
         store.add(replacement.clone())?;
         assert!(store.remove(&target).is_err());
         assert_eq!(store.read()?, [sibling, replacement]);
+        Ok(())
+    }
+
+    fn hold_reader(store: &Store) -> Result<std::fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        Ok(std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .open(&store.path)?)
+    }
+
+    #[test]
+    fn permission_save_retries_the_prepared_edit_under_the_writer_lock() -> Result<()> {
+        for release in [true, false] {
+            let dir = tempfile::tempdir()?;
+            let (scope, auth) = fixture(dir.path());
+            let store = Store::for_profile(&scope, &auth, true)?.unwrap();
+            let mut first = grant(dir.path().join("first"), 1);
+            store.add(first.clone())?;
+            let original = std::fs::read(&store.path)?;
+            let mut reader = Some(hold_reader(&store)?);
+            let mut attempts = 0;
+            let result = store.edit_with_wait(
+                |grants| {
+                    grants[0].auto_mount = false;
+                    Ok(())
+                },
+                |_| {
+                    attempts += 1;
+                    assert_eq!(std::fs::read(&store.path).unwrap(), original);
+                    let lock = std::fs::File::open(store.path.with_extension("lock")).unwrap();
+                    assert!(matches!(
+                        lock.try_lock(),
+                        Err(std::fs::TryLockError::WouldBlock)
+                    ));
+                    if release {
+                        drop(reader.take());
+                    }
+                },
+            );
+            if release {
+                result?;
+                assert!(attempts > 0);
+                first.auto_mount = false;
+            } else {
+                assert_eq!(result.unwrap_err().to_string(), "Saving folder permission");
+                assert_eq!(attempts, 3);
+                assert_eq!(std::fs::read(&store.path)?, original);
+            }
+            drop(reader);
+            assert_eq!(store.read()?, [first]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn permission_retry_rejects_a_changed_grant_file_or_profile() -> Result<()> {
+        for catalog_changed in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let (scope, auth) = fixture(dir.path());
+            let store = Store::for_profile(&scope, &auth, true)?.unwrap();
+            store.add(grant(dir.path().join("first"), 1))?;
+            let original = std::fs::read(&store.path)?;
+            let mut reader = Some(hold_reader(&store)?);
+            let result = store.edit_with_wait(
+                |grants| {
+                    grants[0].auto_mount = false;
+                    Ok(())
+                },
+                |_| {
+                    drop(reader.take().unwrap());
+                    // Simulate a local editor that ignores w11term's locks.
+                    if catalog_changed {
+                        std::fs::write(&scope.catalog, br#"{"profiles":{}}"#).unwrap();
+                    } else {
+                        std::fs::write(&store.path, b"[]").unwrap();
+                    }
+                },
+            );
+            assert!(result.is_err());
+            assert!(reader.is_none());
+            if catalog_changed {
+                assert_eq!(std::fs::read(&store.path)?, original);
+            } else {
+                assert_eq!(std::fs::read(&store.path)?, b"[]");
+            }
+        }
         Ok(())
     }
 

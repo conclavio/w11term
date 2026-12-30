@@ -118,6 +118,39 @@ impl Target {
         cancel: oneshot::Receiver<()>,
     ) -> Result<DescriptorSample> {
         let result = self.read_process_handles(pid, started, 0, COUNT_MAX_RESPONSE, cancel)?;
+        Self::descriptor_sample(result)
+    }
+
+    /// A late watch sample cannot stand in for the next scheduled reading.
+    /// Include time waiting for the shared Health channel in this slot.
+    pub fn descriptor_watch_slot_blocking(
+        self,
+        pid: NonZeroU32,
+        started: u64,
+        deadline: std::time::Instant,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<Option<DescriptorSample>> {
+        let command = handle_command(pid, started, 0);
+        super::super::NETWORK.block_on(async {
+            let read = self.read_on_connection(
+                "SSH descriptor count",
+                command,
+                DEADLINE,
+                COUNT_MAX_RESPONSE,
+                false,
+            );
+            let response = tokio::select! {
+                biased;
+                _ = &mut cancel => anyhow::bail!("SSH descriptor watch was canceled"),
+                result = super::record::sample_recording_slot(deadline.into(), read) => result?,
+            };
+            response
+                .map(|bytes| Self::descriptor_sample(parse(&bytes)?))
+                .transpose()
+        })
+    }
+
+    fn descriptor_sample(result: ProcessHandles) -> Result<DescriptorSample> {
         ensure!(
             result.entries.is_empty(),
             "Unexpected process handle details in count response"

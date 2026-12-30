@@ -6,7 +6,7 @@ const CONTEXT: usize = 384;
 
 // Page boundaries are a function of the capture and selected occurrence.
 // Only the two boundaries around the requested page are needed at render time.
-pub(super) struct Preview<'a> {
+pub(in crate::app) struct Preview<'a> {
     text: &'a str,
     hit: Option<usize>,
     anchor: usize,
@@ -45,7 +45,7 @@ fn align(text: &str, offset: usize) -> usize {
 }
 
 impl<'a> Preview<'a> {
-    pub(super) fn new(text: &'a str, hit: Option<usize>, page: Option<usize>) -> Self {
+    pub(in crate::app) fn new(text: &'a str, hit: Option<usize>, page: Option<usize>) -> Self {
         let offset = hit.unwrap_or(0).min(text.len()).saturating_sub(CONTEXT);
         let anchor = if offset < CONTEXT {
             0
@@ -84,7 +84,7 @@ impl<'a> Preview<'a> {
         align(self.text, offset)
     }
 
-    pub(super) fn contents(&self) -> &'a str {
+    pub(in crate::app) fn contents(&self) -> &'a str {
         &self.text[self.boundary(self.current)..self.boundary(self.current + 1)]
     }
 
@@ -94,21 +94,32 @@ impl<'a> Preview<'a> {
         link: CommandLink,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        let hit = self.hit;
+        let from = self.current;
+        self.controls_for(ctx, move |to| {
+            let change = Change {
+                link,
+                hit,
+                from,
+                to,
+            };
+            Message::History(Action::InPane(pane, HistoryAction::OutputPage(change)))
+        })
+    }
+
+    pub(in crate::app) fn controls_for(
+        &self,
+        ctx: &ViewContext<TerminalApp>,
+        change: impl Fn(usize) -> Message + Clone + 'static,
+    ) -> View {
         if self.count == 1 {
             return View::empty();
         }
         let button = |name: &'static str, glyph: &'static str, to: usize| {
-            let change = Change {
-                link,
-                hit: self.hit,
-                from: self.current,
-                to,
-            };
+            let change = change.clone();
             title_tools::button(name)
                 .is_enabled(to != self.current)
-                .on_click(ctx.callback(move |_| {
-                    Message::History(Action::InPane(pane, HistoryAction::OutputPage(change)))
-                }))
+                .on_click(ctx.callback(move |_| change(to)))
                 .content(FontIcon::new().glyph(glyph))
                 .tooltip_with(title_tools::below(name))
         };

@@ -179,7 +179,11 @@ public static class WslFixture {
         @{ Action = 'Copy Zsh shell integration'; Files = @('zsh-directory.zsh','zsh-integration.zsh') }
         @{ Action = 'Copy Fish shell integration'; Files = @('fish-directory.fish','fish-integration.fish') }
     )) {
-        Run-Palette $setup.Action
+        if ($setup.Action -eq 'Copy Bash shell integration') {
+            Invoke-Button (Get-NativePaneAction 'Shell integration' $setup.Action)
+        } else {
+            Run-Palette $setup.Action
+        }
         $parts = foreach ($file in $setup.Files) {
             [IO.File]::ReadAllText((Join-Path $PSScriptRoot "../src/app/$file"))
         }
@@ -187,6 +191,14 @@ public static class WslFixture {
         $null = Wait-Until "$($setup.Action) copied the complete script from a WSL pane" {
             (Read-ClipboardFixture) -ceq $setupText
         }
+        $notice = Wait-Until 'copy feedback includes the next step' {
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+            $condition = [System.Windows.Automation.PropertyCondition]::new(
+                [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'text-export-status')
+            $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition)
+            if ($item -and $item.Current.Name.Contains('press Enter')) { $item }
+        }
+        Invoke-Button $notice
     }
     Publish-Report $left.id 'linux'
     Press-Key 0x70 # F1 copies the reported directory.

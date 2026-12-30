@@ -1,4 +1,4 @@
-use super::{Selection, TextVisibility};
+use super::Selection;
 use crate::{
     copy_mode::{ScreenId, selected_rows},
     sftp::TEXT_PREVIEW_MAX_BYTES,
@@ -73,13 +73,7 @@ impl ComparisonSelection {
                     .is_some_and(|seen| seen.current_seqno() != seqno);
             !changed
         });
-        let text = selection.format_rows(
-            rows,
-            self.trim_block,
-            TextVisibility::Visible,
-            self.limit.0,
-            self.limit.1,
-        )?;
+        let text = selection.format_rows(rows, self.trim_block, self.limit.0, self.limit.1)?;
         if changed {
             return Err("Selected text changed. Select the text again.");
         }

@@ -214,34 +214,47 @@ fn host_key_target(options: &SshOptions) -> (&str, u16) {
 }
 
 impl Handler {
-    fn known(&self, key: &PublicKeyOrCertificate) -> Result<bool> {
+    async fn known(&self, presented: &PublicKeyOrCertificate) -> Result<bool> {
         let (name, port) = host_key_target(&self.options);
-        super::known_hosts::verify(
-            &self.known_hosts,
-            name,
-            port,
-            key,
-            self.options.host_key.as_deref(),
-        )
+        let name = name.to_owned();
+        let path = self.known_hosts.clone();
+        let pin = self.options.host_key.clone();
+        let key = match presented {
+            PublicKeyOrCertificate::PublicKey { key, hash_alg } => {
+                PublicKeyOrCertificate::PublicKey {
+                    key: key.clone(),
+                    hash_alg: *hash_alg,
+                }
+            }
+            PublicKeyOrCertificate::Certificate(cert) => PublicKeyOrCertificate::from(cert.clone()),
+        };
+        credential_io::trust_store(move |_| {
+            super::known_hosts::verify(&path, &name, port, &key, pin.as_deref())
+        })
+        .await
     }
 
-    fn learn(&self, key: &russh::keys::PublicKey) -> Result<()> {
+    async fn learn(&self, key: PublicKey) -> Result<()> {
         let (name, port) = host_key_target(&self.options);
-        crate::options::validate_host_key_alias(name)?;
-        if let Some(parent) = self
-            .known_hosts
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        russh::keys::known_hosts::learn_known_hosts_path(
-            &name.to_ascii_lowercase(),
-            port,
-            key,
-            &self.known_hosts,
-        )?;
-        Ok(())
+        let name = name.to_owned();
+        let path = self.known_hosts.clone();
+        let clock = self.handshake_clock.clone();
+        credential_io::trust_store(move |check| {
+            super::known_hosts::learn(&path, &name, port, key, &|| {
+                check()?;
+                // russh owns this callback on another task. Canceling the
+                // original handshake drops its receiver even if I/O is stuck.
+                ensure!(
+                    !clock.is_closed()
+                        && clock
+                            .borrow()
+                            .is_some_and(|deadline| Instant::now() < deadline),
+                    "SSH handshake ended before the host key could be saved"
+                );
+                Ok(())
+            })
+        })
+        .await
     }
 }
 impl client::Handler for Handler {
@@ -277,7 +290,7 @@ impl client::Handler for Handler {
                 == fingerprint,
             Permanent("SSH peer changed its host key during this connection".into())
         );
-        match self.known(presented) {
+        match self.known(presented).await {
             Ok(true) => return Ok(true),
             Ok(false) => {}
             Err(e) => {
@@ -325,17 +338,9 @@ impl client::Handler for Handler {
             matches!(answer, Answer::Trust(true)),
             Permanent("host key was not accepted".into())
         );
-        match self.known(presented) {
-            Ok(true) => {}
-            Ok(false) => self
-                .learn(&key)
-                .map_err(|e| stop(format!("saving accepted host key: {e}")))?,
-            Err(e) => {
-                return Err(stop(format!(
-                    "host key changed while awaiting confirmation: {e}"
-                )));
-            }
-        }
+        self.learn(key)
+            .await
+            .map_err(|error| stop(format!("saving accepted host key: {error:#}")))?;
         Ok(true)
     }
 }
@@ -424,7 +429,7 @@ enum PasswordSource<'a> {
     Memory(&'a mut Option<Zeroizing<String>>),
     Factor,
     Vault {
-        credential: &'a credential_vault::Credential,
+        credential: Arc<credential_vault::Credential>,
         output: Option<&'a mpsc::Sender<Event>>,
     },
 }
@@ -447,10 +452,13 @@ async fn password_authentication(
     let additional = matches!(source, PasswordSource::Factor);
     let (mut first, initial_instruction, no_prompt) = match &mut source {
         PasswordSource::Vault { credential, output } => {
-            let stored = credential.read().unwrap_or_else(|error| {
-                report_vault_error(error, *output);
-                None
-            });
+            let credential = Arc::clone(credential);
+            let stored = credential_io::vault(move || credential.read())
+                .await
+                .unwrap_or_else(|error| {
+                    report_vault_error(error, *output);
+                    None
+                });
             (
                 stored,
                 "After successful sign-in, this password will be stored in Windows Credential Manager for this SSH account and host key.",
@@ -519,7 +527,9 @@ async fn password_authentication(
             PasswordSource::Vault { credential, output }
                 if from_prompt && reply.as_ref().is_ok_and(client::AuthResult::success) =>
             {
-                if let Err(error) = credential.write(&candidate) {
+                let credential = Arc::clone(credential);
+                if let Err(error) = credential_io::vault(move || credential.write(&candidate)).await
+                {
                     report_vault_error(error, *output);
                 }
             }
@@ -1041,7 +1051,7 @@ pub(super) async fn authenticate(
                     options,
                     prompts,
                     PasswordSource::Vault {
-                        credential: &credential,
+                        credential: Arc::new(credential),
                         output,
                     },
                     budget,
@@ -1088,10 +1098,39 @@ pub async fn test_connection_with_progress(
 /// Snapshot the verified peers of a successful login test. The snapshot owns
 /// no SSH channels, credential material or connection handles.
 pub async fn test_connection_route(
-    mut options: SshOptions,
+    options: SshOptions,
     prompts: Prompts,
     output: Option<&mpsc::Sender<Event>>,
 ) -> Result<Arc<super::VerifiedSshRoute>> {
+    let link = connect_for_test(options, prompts, output).await?;
+    Ok(link.verified_route())
+}
+
+/// Authenticate once and resolve the destination's SFTP home for profile setup.
+/// A failed home lookup leaves the verified SSH route available. No shell or
+/// profile automation runs, and the returned snapshot owns no live connection.
+pub async fn test_connection_home(
+    options: SshOptions,
+    prompts: Prompts,
+    output: Option<&mpsc::Sender<Event>>,
+) -> Result<(Arc<super::VerifiedSshRoute>, Result<String>)> {
+    let link = connect_for_test(options, prompts, output).await?;
+    report_connection_step(
+        output,
+        link.options(),
+        None,
+        ConnectionStep::OpeningSessionChannel,
+    )
+    .await?;
+    let home = crate::sftp::probe_account_home(link.session_opener()).await;
+    Ok((link.verified_route(), home))
+}
+
+async fn connect_for_test(
+    mut options: SshOptions,
+    prompts: Prompts,
+    output: Option<&mpsc::Sender<Event>>,
+) -> Result<ConnectionShare> {
     options.validate_route()?;
     // A draft vault reference may never be saved. Ask for the password as
     // usual, but don't create an orphaned Windows credential on a test run.
@@ -1103,8 +1142,7 @@ pub async fn test_connection_route(
     let mut credentials: Vec<_> = (0..=options.proxy_jump.len())
         .map(|_| EndpointCredentials::default())
         .collect();
-    let link = connect(&options, Some(&prompts), &mut credentials, None, output).await?;
-    Ok(link.verified_route())
+    connect(&options, Some(&prompts), &mut credentials, None, output).await
 }
 
 async fn connect(
@@ -1227,6 +1265,23 @@ async fn report_connection_step(
     Ok(())
 }
 
+fn default_known_hosts() -> Result<PathBuf> {
+    let elevated = crate::control::security::is_elevated()
+        .map_err(|error| stop(format!("checking process integrity: {error:#}")))?;
+    if elevated {
+        // Do not trust Medium-integrity %USERPROFILE%\.ssh\known_hosts when elevated.
+        // `keys::data_dir()` routes to the verified elevated directory in production
+        // while still respecting explicit `W11TERM_DATA_DIR` isolation in tests.
+        Ok(crate::keys::data_dir()
+            .map_err(|error| stop(format!("cannot locate elevated known_hosts: {error:#}")))?
+            .join("known_hosts"))
+    } else {
+        std::env::home_dir()
+            .map(|home| home.join(".ssh/known_hosts"))
+            .ok_or_else(|| stop("cannot locate known_hosts"))
+    }
+}
+
 pub(super) async fn key_exchange(
     options: &SshOptions,
     prompts: Option<&Prompts>,
@@ -1234,29 +1289,18 @@ pub(super) async fn key_exchange(
     stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
     deadline: Option<Instant>,
 ) -> Result<(client::Handle<Handler>, VerifiedHandshake)> {
-    let known_hosts = match prompts.and_then(Prompts::known_hosts) {
-        Some(path) => std::path::PathBuf::from(path),
-        None => {
-            let elevated = crate::control::security::is_elevated()
-                .map_err(|error| stop(format!("checking process integrity: {error:#}")))?;
-            if elevated {
-                // Do not trust Medium-integrity %USERPROFILE%\.ssh\known_hosts when elevated.
-                // `keys::data_dir()` routes to the verified elevated directory in production
-                // while still respecting explicit `W11TERM_DATA_DIR` isolation in tests.
-                crate::keys::data_dir()
-                    .map_err(|error| {
-                        stop(format!("cannot locate elevated known_hosts: {error:#}"))
-                    })?
-                    .join("known_hosts")
-            } else {
-                std::env::home_dir()
-                    .map(|home| home.join(".ssh/known_hosts"))
-                    .ok_or_else(|| stop("cannot locate known_hosts"))?
-            }
-        }
-    };
+    let until = deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(300));
+    let path = prompts.and_then(Prompts::known_hosts).map(Path::to_owned);
     let (name, port) = host_key_target(options);
-    let (trust_host_ca, recorded) = super::known_hosts::preferences(&known_hosts, name, port)
+    let name = name.to_owned();
+    let preferences = credential_io::trust_store(move |_| {
+        let path = path.map_or_else(default_known_hosts, Ok)?;
+        let preferences = super::known_hosts::preferences(&path, &name, port)?;
+        Ok((path, preferences))
+    });
+    let (known_hosts, (trust_host_ca, recorded)) = tokio::time::timeout_at(until, preferences)
+        .await
+        .context("SSH handshake timed out")?
         .map_err(|error| stop(format!("reading known_hosts: {error:#}")))?;
     let config = Arc::new(client::Config {
         preferred: super::negotiation::preferred(trust_host_ca, &recorded),
@@ -1267,9 +1311,7 @@ pub(super) async fn key_exchange(
     });
     let presented_host = Arc::new(OnceLock::new());
     let initial_algorithms = Arc::new(OnceLock::new());
-    let (handshake_clock, mut clock) = watch::channel(Some(
-        deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(300)),
-    ));
+    let (handshake_clock, mut clock) = watch::channel(Some(until));
     let (stream, complete) = handshake_deadline::HandshakeStream::new(stream);
     let connecting = client::connect_stream(
         config,

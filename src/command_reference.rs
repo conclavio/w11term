@@ -13,6 +13,40 @@ pub const MAX_PAGE: usize = 64 * 1024;
 const MAX_CONTENT: usize = 32 * 1024 * 1024;
 const MAX_PAGES: usize = 20_000;
 const MAX_RELATED: usize = 12;
+const POWERSHELL_PAGES: &[(&str, &str)] = &[
+    (
+        "foreach-object",
+        include_str!("../assets/command-reference/windows/foreach-object.md"),
+    ),
+    (
+        "format-table",
+        include_str!("../assets/command-reference/windows/format-table.md"),
+    ),
+    (
+        "get-process",
+        include_str!("../assets/command-reference/windows/get-process.md"),
+    ),
+    (
+        "get-service",
+        include_str!("../assets/command-reference/windows/get-service.md"),
+    ),
+    (
+        "get-winevent",
+        include_str!("../assets/command-reference/windows/get-winevent.md"),
+    ),
+    (
+        "group-object",
+        include_str!("../assets/command-reference/windows/group-object.md"),
+    ),
+    (
+        "select-object",
+        include_str!("../assets/command-reference/windows/select-object.md"),
+    ),
+    (
+        "write-output",
+        include_str!("../assets/command-reference/windows/write-output.md"),
+    ),
+];
 const TOOL_PAGES: &[(&str, &str)] = &[
     (
         "diskwatch",
@@ -343,18 +377,20 @@ impl Catalog {
         Ok(())
     }
 
-    fn add_tool_pages(&mut self) {
-        for &(name, text) in TOOL_PAGES {
-            if self.exact(name, LINUX).is_none() {
-                let page =
-                    Page::parse(text, PageSource::BuiltIn).expect("valid embedded command page");
-                self.pages.insert(
-                    Key {
-                        platform: LINUX,
-                        name: name.to_owned(),
-                    },
-                    page,
-                );
+    fn add_supplements(&mut self) {
+        for (platform, pages) in [(LINUX, TOOL_PAGES), (WINDOWS, POWERSHELL_PAGES)] {
+            for &(name, text) in pages {
+                if self.exact(name, platform).is_none() {
+                    let page = Page::parse(text, PageSource::BuiltIn)
+                        .expect("valid embedded command page");
+                    self.pages.insert(
+                        Key {
+                            platform,
+                            name: name.to_owned(),
+                        },
+                        page,
+                    );
+                }
             }
         }
     }
@@ -497,7 +533,7 @@ fn with_local_pages(mut catalog: Catalog, mut status: String, directory: &Path) 
     if let Err(err) = catalog.custom_pages(&directory.join("pages")) {
         status = format!("{status}. Reading custom pages: {err:#}");
     }
-    catalog.add_tool_pages();
+    catalog.add_supplements();
     Loaded { catalog, status }
 }
 
@@ -659,11 +695,43 @@ mod tests {
     }
 
     #[test]
+    fn powershell_supplements_have_examples_and_resolvable_related_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = with_local_pages(
+            Catalog::archive(BUNDLED).unwrap(),
+            String::new(),
+            dir.path(),
+        )
+        .catalog;
+        for &(name, text) in POWERSHELL_PAGES {
+            let page = Page::parse(text, PageSource::BuiltIn).unwrap();
+            assert_eq!(query(&page.title), name);
+            assert!(page.examples.len() >= 3, "{name}");
+            assert!(
+                page.link
+                    .as_deref()
+                    .is_some_and(|link| link.starts_with("https://learn.microsoft.com/")),
+                "{name}"
+            );
+            assert_eq!(page.related.len(), 3, "{name}");
+            for related in page.related {
+                assert!(
+                    catalog.exact(&related, WINDOWS).is_some(),
+                    "{name} links to {related}"
+                );
+            }
+            assert!(catalog.exact(name, WINDOWS).is_some(), "{name}");
+            assert!(catalog.exact(name, LINUX).is_none(), "{name}");
+        }
+    }
+
+    #[test]
     fn refreshed_and_private_pages_take_precedence_over_supplements() {
         let directory = tempfile::tempdir().unwrap();
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (path, title) in [
             ("common/netwatch.md", "Upstream NetWatch"),
+            ("windows/get-process.md", "Upstream process reference"),
             ("linux/ip.md", "ip"),
             ("windows/dir.md", "dir"),
         ] {
@@ -686,6 +754,11 @@ mod tests {
         assert_eq!(lookup("netwatch").title, "Upstream NetWatch");
         assert!(matches!(lookup("diskwatch").source, PageSource::Custom));
         assert_eq!(lookup("diskwatch").title, "Team disk notes");
+        let key = updated.catalog.exact("Get-Process", WINDOWS).unwrap();
+        assert_eq!(
+            updated.catalog.page(&key).unwrap().title,
+            "Upstream process reference"
+        );
         assert!(matches!(lookup("mdd").source, PageSource::BuiltIn));
     }
 

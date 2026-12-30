@@ -66,9 +66,10 @@ pub(in super::super) fn review_evidence(
             mode.pressure(pair)
         ));
     }
+    let range = range::Summary::new(window, inspection, &charted);
     let kills =
         [before, Some(selected)].map(|slot| slot.and_then(|s| s.oom_increase).map(|v| v.kills));
-    if kills.iter().any(Option::is_some) && (!changes || kills[0] != kills[1]) {
+    if range.is_none() && kills.iter().any(Option::is_some) && (!changes || kills[0] != kills[1]) {
         lines.push("Observed OOM kill increases can span a gap in sampling.".into());
         for (side, count) in ["Before", target].into_iter().zip(kills) {
             if let Some(count) = count {
@@ -97,16 +98,24 @@ pub(in super::super) fn review_evidence(
         |pair| pair.iter().flatten().map(|d| d.busy_percent).max(),
         |alias, _, pair| format!("Disk {alias} · {}", mode.device(*pair)),
     );
+    let has_peaks = data.links.iter().any(|(_, link)| mode.show_peaks(*link));
+    if has_peaks {
+        lines.push(PACKET_NOTE.into());
+    }
     ranked(
         &mut lines,
-        "Interfaces by highest RX or TX rate",
+        if has_peaks {
+            "Interfaces by highest error or drop increase, then traffic"
+        } else {
+            "Interfaces by highest RX or TX rate"
+        },
         &data.links,
         charted.link,
         4,
-        |pair| pair.iter().flatten().map(|&(rx, tx)| rx.max(tx)).max(),
+        |link| mode.link_priority(*link),
         |alias, _, pair| format!("Interface {alias} · {}", mode.link(*pair)),
     );
-    if lines.len() == start {
+    if lines.len() == start && (range.is_none() || kills[0] == kills[1]) {
         lines.push(
             if inspection.full_range {
                 "No differences between endpoints."
@@ -116,7 +125,7 @@ pub(in super::super) fn review_evidence(
             .into(),
         );
     }
-    if let Some(range) = range::Summary::new(window, inspection, &charted) {
+    if let Some(range) = range {
         range.append_review(&mut lines);
     }
     Some(lines.join("\n"))
@@ -212,6 +221,44 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_packet_peak_survives_flat_traffic_filter_and_keeps_the_interface_private() {
+        let mut history = History::default();
+        let start = Instant::now();
+        let id = network::InterfaceId {
+            name: (&b"private0"[..]).into(),
+            index: 2,
+        };
+        for i in 0..2 {
+            history.advance(start + POLL * i, 120 + u64::from(i) * POLL.as_secs());
+            history.add(Some(0), std::iter::empty(), MemoryUsage::default());
+            let slot = history.current_slot().unwrap();
+            slot.network.insert(id.clone(), (0, 0));
+            slot.packet_problem_peaks.insert(
+                id.clone(),
+                PacketProblems {
+                    receive_drops: u64::from(i) * 12,
+                    ..Default::default()
+                },
+            );
+        }
+        let selection = Inspection {
+            selected: SLOTS - 1,
+            baseline: Some(SLOTS - 2),
+            changes_only: true,
+            full_range: false,
+        };
+        let text =
+            review_evidence(&history.window(), selection, false, Charted::default()).unwrap();
+        assert!(text.contains(PACKET_NOTE));
+        assert!(
+            text.contains(
+                "Interface 1 · Peak increases · RX drops Before 0 · After 12 · Change +12"
+            )
+        );
+        assert!(!text.contains("private") && !text.contains(" B/s") && !text.contains("TX drops"));
+    }
+
+    #[test]
     fn plotted_range_is_opt_in_and_uses_only_the_visible_device_instance() {
         let (window, mut inspection) = sample();
         inspection.baseline = Some(SLOTS - 1);
@@ -254,6 +301,7 @@ mod tests {
     fn dense_full_range_and_endpoint_comparison_fit_the_request_budget() {
         let mut history = History::default();
         let start = Instant::now();
+        let time = DateTime::parse_from_rfc3339("2026-01-01T00:07:00Z").unwrap();
         for i in 0..SLOTS as u32 {
             history.advance(start + POLL * i, 120 + u64::from(i) * POLL.as_secs());
             history.add(
@@ -266,6 +314,9 @@ mod tests {
             );
             let slot = history.current_slot().unwrap();
             slot.pressure.fill(Some(10_000));
+            let at = time + chrono::Duration::seconds(i64::from(i) * 5);
+            let before = at - chrono::Duration::seconds(5);
+            slot.oom_increase = OomIncrease::observe(Some(u64::MAX), [before; 2], [at; 2]);
             let value = if i == 0 { 0 } else { u64::MAX };
             slot.memory_activity = memory_activity::Rates {
                 swap_in_millipages_per_second: Some(value),
@@ -273,12 +324,19 @@ mod tests {
                 major_millifaults_per_second: Some(value),
             };
             for n in 0..4u32 {
-                slot.network.insert(
-                    network::InterfaceId {
-                        name: format!("secret{n}").into_bytes().into(),
-                        index: n + 1,
+                let id = network::InterfaceId {
+                    name: format!("secret{n}").into_bytes().into(),
+                    index: n + 1,
+                };
+                slot.network.insert(id.clone(), (value, value));
+                slot.packet_problem_peaks.insert(
+                    id,
+                    PacketProblems {
+                        receive_errors: value,
+                        receive_drops: value,
+                        transmit_errors: value,
+                        transmit_drops: value,
                     },
-                    (value, value),
                 );
                 slot.block.insert(
                     disk::Device {
@@ -320,6 +378,11 @@ mod tests {
             text.len()
         );
         assert_eq!(text.matches("Range · ").count(), SLOTS);
+        assert_eq!(
+            text.matches("18446744073709551615 observed OOM kills")
+                .count(),
+            SLOTS
+        );
         assert_eq!(text.matches("PSI Memory full 100.00%").count(), SLOTS);
         assert!(!text.contains("secret"));
         assert!(text.contains("Write 18446744073709551615 B/s"));

@@ -29,10 +29,7 @@ function Dialog-Control($Dialog, $Type, [string]$AutomationId) {
 }
 function Open-Export([switch]$Menu, [string]$ActionLabel = $label, [string]$Title = 'Save scrollback as text') {
     if ($Menu) {
-        Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' })
-        $sub = Wait-Until 'Panes submenu' { Find-Element 'Panes' ([System.Windows.Automation.ControlType]::MenuItem) }
-        $sub.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-        Invoke-Button (Wait-Until 'export action in Panes' { Find-Element $ActionLabel })
+        Invoke-Button (Get-PaneLayoutAction $ActionLabel)
     } else {
         Run-Palette $ActionLabel -Enter
     }
@@ -56,7 +53,7 @@ function Open-Export([switch]$Menu, [string]$ActionLabel = $label, [string]$Titl
 function Set-Filename($Dialog, [string]$Path, [string]$Suggestion = 'terminal.txt') {
     $handle = [IntPtr]::new($Dialog.Current.NativeWindowHandle)
     $null = Wait-Until 'editable suggested filename' {
-        [FixtureDialog]::SetFilename($handle, $Path, $Suggestion)
+        [FixtureDialog]::SetTimestampedFilename($handle, $Path, $Suggestion)
     }
 }
 function Click-DialogButton($Dialog, [string]$Id) {
@@ -83,12 +80,25 @@ function Wait-Saved([string]$Path, [string]$Subject = 'scrollback for pane') {
     $prefix = "Saved $Subject $remote to "
     $buttons = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
-    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-    $exportEvidence = @{ Status = '(no export status)' }
+    $title = if ($Subject -eq 'image of pane') { 'Save pane image' } else { 'Save scrollback as text' }
+    $exportEvidence = @{ Status = '(no export status)'; Provider = '(no provider error)' }
     try {
         $null = Wait-Until "export to $Path" {
-            foreach ($button in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons)) {
-                $name = $button.Current.Name
+            # The Shell provider can retire between accepting Save and
+            # publishing the status. Check its HWND before touching UIA.
+            if (Find-OwnedDialog $title) { return }
+            try {
+                $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+                $names = foreach ($button in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons)) {
+                    $button.Current.Name
+                }
+            } catch {
+                $cause = $_.Exception.GetBaseException()
+                if (!(Test-RetiredNativeProvider $_) -and $cause.Message -ne 'Could not open the process token') { throw }
+                $exportEvidence.Provider = $cause.Message
+                return
+            }
+            foreach ($name in $names) {
                 if ($name.StartsWith($prefix)) {
                     $exportEvidence.Status = $name
                     # Match the file actually reported. Shell display names can differ
@@ -99,13 +109,8 @@ function Wait-Saved([string]$Path, [string]$Subject = 'scrollback for pane') {
             }
         }
     } catch {
-        $open = foreach ($handle in [FixtureDialog]::Windows($app.Id)) {
-            $candidate = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
-            if ($candidate.Current.ClassName -eq '#32770') {
-                "$($candidate.Current.Name) (HWND $handle, owner $([FixtureDialog]::GetWindow($handle,4)))"
-            }
-        }
-        throw "$_ Destination exists: $([IO.File]::Exists($Path)). Status: $($exportEvidence.Status). Open fixture dialogs: [$($open -join ', ')]."
+        $windows = [FixtureDialog]::DescribeWindows($app.Id)
+        throw "$_ Destination exists: $([IO.File]::Exists($Path)). Status: $($exportEvidence.Status). Last UIA error: $($exportEvidence.Provider). Fixture windows: $windows"
     }
     Wait-Focus $remote
 }
@@ -147,6 +152,24 @@ try {
     Click-DialogButton $dialog '1'
     Wait-Saved $new
 
+    # Preoccupy the current minute on either side of a minute rollover. Save
+    # without typing anything and verify the suggested sibling is actually used.
+    $now = [DateTime]::Now
+    foreach ($minute in 0, 1) {
+        $stamp = $now.AddMinutes($minute).ToString('yyMMdd_HHmm', [cultureinfo]::InvariantCulture)
+        [IO.File]::WriteAllText((Join-Path $State "terminal-$stamp.txt"), 'keep this export')
+    }
+    $dialog = Open-Export
+    $handle = [IntPtr]::new($dialog.Current.NativeWindowHandle)
+    $automatic = Wait-Until 'the first unused timestamped scrollback filename' {
+        $leaf = [FixtureDialog]::TimestampedFilename($handle, 'terminal.txt')
+        if ($leaf -cmatch '-2\.txt$') { $leaf }
+    }
+    Click-DialogButton $dialog '1'
+    Wait-Saved (Join-Path $State $automatic)
+    $original = Join-Path $State ($automatic -replace '-2\.txt$', '.txt')
+    if ([IO.File]::ReadAllText($original) -cne 'keep this export') { throw 'Earlier export was replaced' }
+
     $dialog = Open-Export
     Set-Filename $dialog (Join-Path $State 'cancel.txt')
     Click-DialogButton $dialog '2'
@@ -173,7 +196,7 @@ try {
     $reference = Join-Path $State 'reference.png'
     $savedImage = Join-Path $State 'captured.png'
     $null = Control @('screenshot','--pane',"$remote",$reference)
-    $dialog = Open-Export -ActionLabel ('Save pane image' + [char]0x2026) -Title 'Save pane image'
+    $dialog = Open-Export -Menu -ActionLabel ('Save pane image' + [char]0x2026) -Title 'Save pane image'
     $late = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("`r`nimage-arrived-after-picker`r`n"))
     $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$late)
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','10','image-arrived-after-picker')

@@ -6,6 +6,7 @@ use std::{fmt::Write as _, io, io::Write as _};
 #[derive(Serialize)]
 struct Report {
     schema_version: u32,
+    ignore_timestamps: bool,
     earlier: Run,
     current: Run,
     counts: Counts,
@@ -39,12 +40,18 @@ struct Recipient {
 }
 
 impl Report {
-    fn capture(earlier: &Submission, current: &Submission, rows: &[Row]) -> Self {
+    fn capture(
+        earlier: &Submission,
+        current: &Submission,
+        rows: &[Row],
+        ignore_timestamps: bool,
+    ) -> Self {
         Self {
             schema_version: 1,
+            ignore_timestamps,
             earlier: earlier.into(),
             current: current.into(),
-            counts: Counts::capture(rows),
+            counts: Counts::capture(rows, ignore_timestamps),
             hosts: rows
                 .iter()
                 .map(|row| {
@@ -58,7 +65,7 @@ impl Report {
                         pane_id: row.pane,
                         name: row.names.label.clone(),
                         address: row.names.address().to_owned(),
-                        change: row.change,
+                        change: row.classification(ignore_timestamps),
                         earlier_exit_code,
                         current_exit_code,
                         detail: row.detail.clone(),
@@ -77,6 +84,9 @@ impl Report {
             approval_multiline_text(&self.current.label),
             self.counts.caption(),
         );
+        if self.ignore_timestamps {
+            text.push_str("Leading timestamps ignored for comparison.\r\n");
+        }
         for host in &self.hosts {
             writeln!(
                 text,
@@ -127,7 +137,12 @@ impl TerminalApp {
         let baseline = open.baseline?;
         let earlier = page.submissions.iter().find(|item| item.id == baseline)?;
         let current = page.viewed_submission(run)?;
-        Some(Report::capture(earlier, current, rows))
+        Some(Report::capture(
+            earlier,
+            current,
+            rows,
+            open.ignore_timestamps,
+        ))
     }
 
     pub(super) fn copy_run_comparison_report(&mut self, tab: TabId, run: u64, revision: u64) {
@@ -190,6 +205,7 @@ mod tests {
                 pane: 6,
                 names: filter::Names::new("雪", "test.example", "ops", 22),
                 change: Change::Unchanged,
+                without_timestamps: None,
                 sides: None,
                 detail: None,
             },
@@ -197,11 +213,12 @@ mod tests {
                 pane: 9,
                 names: filter::Names::new("Other", "test.example", "ops", 2222),
                 change: Change::CurrentOnly,
+                without_timestamps: None,
                 sides: None,
                 detail: None,
             },
         ];
-        let report = Report::capture(&group.submissions[0], &group.submissions[1], &rows);
+        let report = Report::capture(&group.submissions[0], &group.submissions[1], &rows, false);
         let text = report.text(4096).unwrap();
         assert!(text.contains("Earlier · Run 1 · before\r\nCurrent · Run 2 · after\r\n"));
         assert!(text.contains("雪 · ops@test.example:22 · Pane 6 · Unchanged"));
@@ -214,5 +231,21 @@ mod tests {
         assert_eq!(json["hosts"][0]["change"], "unchanged");
         assert_eq!(json["hosts"][1]["pane_id"], 9);
         assert_eq!(json["hosts"][1]["change"], "current_only");
+        assert_eq!(json["ignore_timestamps"], false);
+        let mut rows = rows;
+        rows[0].change = Change::Output;
+        rows[0].without_timestamps = Some(Change::Unchanged);
+        let adjusted = Report::capture(&group.submissions[0], &group.submissions[1], &rows, true);
+        let json = serde_json::to_value(&adjusted).unwrap();
+        assert_eq!(json["ignore_timestamps"], true);
+        assert_eq!(json["counts"]["changed"], 0);
+        assert_eq!(json["counts"]["unchanged"], 1);
+        assert_eq!(json["hosts"][0]["change"], "unchanged");
+        assert!(
+            adjusted
+                .text(4096)
+                .unwrap()
+                .contains("Leading timestamps ignored")
+        );
     }
 }

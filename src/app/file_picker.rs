@@ -1,6 +1,7 @@
 use crate::workspace_window::shortcut::WindowOptions;
 use anyhow::{Context, Result, anyhow};
 mod shortcut;
+mod suggestion;
 use std::{
     cell::RefCell,
     ffi::OsString,
@@ -9,6 +10,8 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
 };
+use suggestion::Suggestion;
+pub(super) use suggestion::save_companion;
 use w11term::diagnostic_history::Kind;
 use w11term::profiles::SftpStartFolder;
 use windows::{
@@ -26,6 +29,9 @@ const LOG_BOOKMARK_GROUP: u32 = 0x4b11;
 const LOG_BOOKMARK_NAME: u32 = 0x4b12;
 
 pub(super) enum Purpose {
+    KeyboardShortcuts {
+        save: bool,
+    },
     UploadFiles,
     UploadFolder,
     CompareLocalFile,
@@ -63,6 +69,7 @@ pub(super) enum Purpose {
     DotfilesBundle(PathBuf),
     DotfileFragment(PathBuf),
     PrivatePageMarkdown,
+    DiagnosticText,
     SavePrivatePageMarkdown(String),
     WorkspaceFile {
         save: bool,
@@ -112,13 +119,26 @@ pub(super) enum Purpose {
     SaveSearchResults,
     Scrollback,
     MatchingLines(String),
+    ScrollbackBookmarks,
     PaneText,
     PaneSelection,
     PaneReference,
     PaneImage,
-    CommandOutput(String),
+    CommandOutput {
+        suggestion: String,
+        offer_markdown: bool,
+    },
     CommandOutputDiff(String),
     CommandOutputArchive,
+    ScratchpadResults,
+    ScratchpadDifferences,
+    ScratchpadExcerpt,
+    OpenTerminalOutputs,
+    OpenTerminalDifferences,
+    DiagnosticTextDifferences,
+    OpenTerminalOutput,
+    OpenTerminalExcerpt,
+    OpenTerminalExcerpts,
     WindowCommandHistory,
     GroupReport(String),
     SshLoginReport(String),
@@ -135,6 +155,9 @@ pub(super) enum Purpose {
     SshLogComparisonArchive,
     SshLogTimeline,
     SshLogTimelineMarkdown,
+    ReplyMarkdown {
+        incomplete: bool,
+    },
     SshLogSourceComparisonMarkdown,
     SshLogTimelineBundle,
     SshOomEvidence,
@@ -308,6 +331,7 @@ pub(super) struct Selection {
     pub shortcut: WindowOptions,
     pub overwrite: bool,
     pub comparison_format: Option<ComparisonFormat>,
+    pub command_markdown: bool,
     pub include_log_bookmarks: bool,
     pub log_bookmark_name: Option<String>,
 }
@@ -346,7 +370,8 @@ fn fixture_picker_folder(dialog: &IFileDialog, variable: &str) -> wincore::Resul
 // The callback and its Rc state belong to the file picker's STA.
 #[implement(IFileDialogEvents, Agile = false)]
 struct SaveEvents {
-    path: Rc<RefCell<Option<PathBuf>>>,
+    path: Option<Rc<RefCell<Option<PathBuf>>>>,
+    suggestion: Option<Suggestion>,
     bookmark_name: Option<Rc<RefCell<Option<String>>>>,
 }
 
@@ -356,7 +381,9 @@ impl IFileDialogEvents_Impl for SaveEvents_Impl {
         _: Ref<IFileDialog>,
         item: Ref<IShellItem>,
     ) -> wincore::Result<FDE_OVERWRITE_RESPONSE> {
-        *self.path.borrow_mut() = Some(shell_path(item.ok()?)?);
+        if let Some(path) = &self.path {
+            *path.borrow_mut() = Some(shell_path(item.ok()?)?);
+        }
         Ok(FDEOR_DEFAULT)
     }
     fn OnFileOk(&self, dialog: Ref<IFileDialog>) -> wincore::Result<()> {
@@ -375,7 +402,12 @@ impl IFileDialogEvents_Impl for SaveEvents_Impl {
     fn OnFolderChanging(&self, _: Ref<IFileDialog>, _: Ref<IShellItem>) -> wincore::Result<()> {
         Ok(())
     }
-    fn OnFolderChange(&self, _: Ref<IFileDialog>) -> wincore::Result<()> {
+    fn OnFolderChange(&self, dialog: Ref<IFileDialog>) -> wincore::Result<()> {
+        if let (Some(name), Ok(dialog)) = (&self.suggestion, dialog.ok()) {
+            // Virtual folders and a dialog still initializing may have no filesystem path.
+            // A failed suggestion must never prevent navigation.
+            let _ = name.folder_changed(dialog);
+        }
         Ok(())
     }
     fn OnSelectionChange(&self, _: Ref<IFileDialog>) -> wincore::Result<()> {
@@ -429,13 +461,29 @@ fn pick_items(
 }
 
 fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Result<Vec<Selection>> {
-    let trace_enabled = cfg!(feature = "ui-smoke")
-        && matches!(&purpose, Purpose::SshLogMatches)
-        && std::env::var_os("W11TERM_SFTP_LOG_PICKER_TRACE").is_some_and(|flag| flag == "1");
+    let trace_label = if cfg!(feature = "ui-smoke") {
+        match &purpose {
+            Purpose::SshLogMatches
+                if std::env::var_os("W11TERM_SFTP_LOG_PICKER_TRACE")
+                    .is_some_and(|flag| flag == "1") =>
+            {
+                Some("SFTP log match")
+            }
+            Purpose::DotfilesBundle(_)
+                if std::env::var_os("W11TERM_DOTFILES_PICKER_TRACE")
+                    .is_some_and(|flag| flag == "1") =>
+            {
+                Some("dotfiles bundle")
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
     let trace = |stage| {
-        if trace_enabled {
+        if let Some(label) = trace_label {
             use std::io::Write as _;
-            let _ = writeln!(std::io::stderr(), "w11term SFTP log match picker: {stage}");
+            let _ = writeln!(std::io::stderr(), "w11term {label} picker: {stage}");
         }
     };
     trace("starting STA setup");
@@ -500,6 +548,8 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::RolloutReceipt { save: false, .. }
                 | Purpose::DotfileFragment(_)
                 | Purpose::PrivatePageMarkdown
+                | Purpose::DiagnosticText
+                | Purpose::KeyboardShortcuts { save: false }
                 | Purpose::WorkspaceFile { save: false }
                 | Purpose::ToolBundle(_)
                 | Purpose::ToolExecutable(_)
@@ -542,6 +592,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         );
         let choosing_group_triage_parent = matches!(purpose, Purpose::GroupTriageParent(_));
         let log_comparison = matches!(purpose, Purpose::SshLogComparison);
+        let command_formats = matches!(
+            purpose,
+            Purpose::CommandOutput {
+                offer_markdown: true,
+                ..
+            }
+        );
         let log_timeline_bundle = matches!(purpose, Purpose::SshLogTimelineBundle);
         let bookmark_line = match &purpose {
             Purpose::SshBookmarkedLogSnapshot(line) => Some(*line),
@@ -571,7 +628,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             _ => None,
         };
         let mut shortcut_choices = None;
-        let cookie = match purpose {
+        let mut generated: Option<OsString> = None;
+        let mut companion = None;
+        let overwrite_path = match purpose {
             Purpose::OpenSyscallComparisonSettings(trace_path) => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                 dialog.SetTitle(w!("Load syscall comparison settings"))?;
@@ -593,7 +652,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     pszSpec: w!("*.strace"),
                 }])?;
                 dialog.SetDefaultExtension(w!("strace"))?;
-                dialog.SetFileName(w!("syscall-trace.strace"))?;
+                generated = Some("syscall-trace.strace".into());
                 options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT | FOS_NOTESTFILECREATE;
                 options &= !FOS_OVERWRITEPROMPT;
                 if let Some(folder) = path.parent() {
@@ -973,11 +1032,14 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 })?;
                 if save {
                     dialog.SetDefaultExtension(w!("json"))?;
-                    dialog.SetFileName(match kind {
-                        CaptureFileKind::Packet => w!("packet-capture-settings.json"),
-                        CaptureFileKind::Syscall => w!("syscall-capture-settings.json"),
-                        CaptureFileKind::Cpu => w!("cpu-capture-settings.json"),
-                    })?;
+                    generated = Some(
+                        match kind {
+                            CaptureFileKind::Packet => "packet-capture-settings.json",
+                            CaptureFileKind::Syscall => "syscall-capture-settings.json",
+                            CaptureFileKind::Cpu => "cpu-capture-settings.json",
+                        }
+                        .into(),
+                    );
                     options &= !FOS_OVERWRITEPROMPT;
                     options |= FOS_NOTESTFILECREATE;
                 } else {
@@ -998,7 +1060,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         pszSpec: w!("*.pcap"),
                     }])?;
                     dialog.SetDefaultExtension(w!("pcap"))?;
-                    dialog.SetFileName(w!("packet-capture.pcap"))?;
+                    generated = Some("packet-capture.pcap".into());
                     options |= FOS_NOTESTFILECREATE;
                     options &= !FOS_OVERWRITEPROMPT;
                 } else {
@@ -1044,10 +1106,12 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     },
                     pszSpec: w!("*.json"),
                 }])?;
-                let mut suggestion = capture.file_name().unwrap_or_default().to_os_string();
-                suggestion.push(".json");
-                let wide: Vec<_> = suggestion.encode_wide().chain(Some(0)).collect();
-                dialog.SetFileName(PCWSTR(wide.as_ptr()))?;
+                let report = Suggestion::companion(&capture);
+                if save {
+                    companion = Some(report);
+                } else {
+                    report.set_initial(&dialog)?;
+                }
                 if let Some(folder) = capture.parent() {
                     local_folder(&dialog, folder);
                 }
@@ -1082,8 +1146,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     .unwrap_or(std::ffi::OsStr::new("packet-excerpts"))
                     .to_os_string();
                 name.push(".zip");
-                let wide: Vec<_> = name.encode_wide().chain(Some(0)).collect();
-                dialog.SetFileName(PCWSTR(wide.as_ptr()))?;
+                generated = Some(name);
                 options &= !FOS_OVERWRITEPROMPT;
                 options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
                 if let Some(parent) = folder.parent() {
@@ -1098,14 +1161,14 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("PCAPNG capture"),
                         w!("*.pcapng"),
                         w!("pcapng"),
-                        w!("capture-excerpt.pcapng"),
+                        "capture-excerpt.pcapng",
                     )
                 } else {
                     (
                         w!("PCAP capture"),
                         w!("*.pcap"),
                         w!("pcap"),
-                        w!("capture-excerpt.pcap"),
+                        "capture-excerpt.pcap",
                     )
                 };
                 dialog.SetTitle(w!("Save capture excerpt"))?;
@@ -1114,7 +1177,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     pszSpec: pattern,
                 }])?;
                 dialog.SetDefaultExtension(suffix)?;
-                dialog.SetFileName(filename)?;
+                generated = Some(filename.into());
                 options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT | FOS_NOTESTFILECREATE;
                 options &= !FOS_OVERWRITEPROMPT;
                 if let Some(folder) = path.parent() {
@@ -1130,7 +1193,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     pszSpec: w!("*.folded"),
                 }])?;
                 dialog.SetDefaultExtension(w!("folded"))?;
-                dialog.SetFileName(w!("cpu-profile.folded"))?;
+                generated = Some("cpu-profile.folded".into());
                 options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT | FOS_NOTESTFILECREATE;
                 options &= !FOS_OVERWRITEPROMPT;
                 if let Some(folder) = path.parent() {
@@ -1167,7 +1230,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         pszSpec: w!("*.svg"),
                     }])?;
                     dialog.SetDefaultExtension(w!("svg"))?;
-                    dialog.SetFileName(w!("cpu-flame-graph.svg"))?;
+                    generated = Some("cpu-flame-graph.svg".into());
                     options |= FOS_NOTESTFILECREATE;
                     options &= !FOS_OVERWRITEPROMPT;
                 } else {
@@ -1211,7 +1274,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     options |= FOS_FILEMUSTEXIST;
                 } else {
                     dialog.SetTitle(w!("Save Linux triage report"))?;
-                    dialog.SetFileName(w!("linux-triage.json"))?;
+                    generated = Some("linux-triage.json".into());
                     options &= !FOS_OVERWRITEPROMPT;
                     options |= FOS_NOTESTFILECREATE;
                 }
@@ -1240,7 +1303,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 let description = if matches!(&purpose, Purpose::SaveTriageBatchBudget(_)) {
                     dialog.SetTitle(w!("Save fleet budget verdict"))?;
-                    dialog.SetFileName(w!("fleet-budget-verdict.json"))?;
+                    generated = Some("fleet-budget-verdict.json".into());
                     options &= !FOS_OVERWRITEPROMPT;
                     options |= FOS_NOTESTFILECREATE;
                     w!("Fleet budget verdicts")
@@ -1275,7 +1338,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 options |= FOS_PATHMUSTEXIST;
                 if matches!(purpose, Purpose::StartRecording) {
                     dialog.SetTitle(w!("Start timed recording"))?;
-                    dialog.SetFileName(w!("session.vt"))?;
+                    generated = Some("session.vt".into());
                     // The recorder creates the capture and its sidecars exclusively.
                     options &= !FOS_OVERWRITEPROMPT;
                     options |= FOS_NOTESTFILECREATE;
@@ -1346,6 +1409,28 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 None
             }
+            Purpose::KeyboardShortcuts { save } => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(if save {
+                    w!("Export keyboard shortcuts")
+                } else {
+                    w!("Import keyboard shortcuts")
+                })?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Keyboard shortcuts (*.json)"),
+                    pszSpec: w!("*.json"),
+                }])?;
+                dialog.SetDefaultExtension(w!("json"))?;
+                options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                if save {
+                    options |= FOS_NOTESTFILECREATE;
+                    options &= !FOS_OVERWRITEPROMPT;
+                    generated = Some("w11term-shortcuts.json".into());
+                } else {
+                    options |= FOS_FILEMUSTEXIST;
+                }
+                None
+            }
             Purpose::WorkspaceFile { save } => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                 dialog.SetTitle(if save {
@@ -1360,7 +1445,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 dialog.SetDefaultExtension(w!("json"))?;
                 options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 if save {
-                    dialog.SetFileName(w!("workspace.json"))?;
+                    generated = Some("workspace.json".into());
                     options &= !FOS_OVERWRITEPROMPT;
                     options |= FOS_NOTESTFILECREATE;
                 } else {
@@ -1391,6 +1476,22 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     | FOS_NOTESTFILECREATE
                     | FOS_NODEREFERENCELINKS;
                 options &= !FOS_OVERWRITEPROMPT;
+                None
+            }
+            Purpose::DiagnosticText => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(w!("Open diagnostic text"))?;
+                options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                dialog.SetFileTypes(&[
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("Diagnostic text"),
+                        pszSpec: w!("*.txt;*.log;*.json;*.md;*.strace;*.csv;*.out"),
+                    },
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("All files"),
+                        pszSpec: w!("*.*"),
+                    },
+                ])?;
                 None
             }
             Purpose::PrivatePageMarkdown => {
@@ -1468,10 +1569,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }])?;
                 options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 if save {
-                    dialog.SetFileName(match kind {
-                        RolloutReceiptKind::Dotfiles => w!("dotfile-rollout.json"),
-                        RolloutReceiptKind::Tools => w!("ssh-tool-rollout.json"),
-                    })?;
+                    generated = Some(
+                        match kind {
+                            RolloutReceiptKind::Dotfiles => "dotfile-rollout.json",
+                            RolloutReceiptKind::Tools => "ssh-tool-rollout.json",
+                        }
+                        .into(),
+                    );
                     dialog.SetDefaultExtension(w!("json"))?;
                     options &= !FOS_OVERWRITEPROMPT;
                     options |= FOS_NOTESTFILECREATE;
@@ -1586,11 +1690,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     dialog.SetFileName(PCWSTR(suggested.as_ptr()))?;
                 } else if matches!(purpose, Purpose::SavePaneComparison) {
                     dialog.SetTitle(w!("Save pane comparison as text"))?;
-                    dialog.SetFileName(w!("pane-comparison.txt"))?;
+                    generated = Some("pane-comparison.txt".into());
                     dialog.SetDefaultExtension(w!("txt"))?;
                 } else {
                     dialog.SetTitle(w!("Save file comparison as text"))?;
-                    dialog.SetFileName(w!("file-comparison.txt"))?;
+                    generated = Some("file-comparison.txt".into());
                     dialog.SetDefaultExtension(w!("txt"))?;
                 }
                 options &= !FOS_OVERWRITEPROMPT;
@@ -1619,7 +1723,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 if save {
                     dialog.SetDefaultExtension(w!("zip"))?;
-                    dialog.SetFileName(w!("deployment-evidence.zip"))?;
+                    generated = Some("deployment-evidence.zip".into());
                     options &= !FOS_OVERWRITEPROMPT;
                     options |= FOS_NOTESTFILECREATE;
                 } else {
@@ -1641,7 +1745,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             w!("Deployment settings packages (*.w11rollout)"),
                             w!("*.w11rollout"),
                             w!("w11rollout"),
-                            w!("deployment.w11rollout"),
+                            "deployment.w11rollout",
                         )
                     } else {
                         (
@@ -1653,7 +1757,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             w!("Deployment comparison bundles (*.w11deployment)"),
                             w!("*.w11deployment"),
                             w!("w11deployment"),
-                            w!("deployment-comparison.w11deployment"),
+                            "deployment-comparison.w11deployment",
                         )
                     };
                 dialog.SetTitle(title)?;
@@ -1664,7 +1768,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 if save {
                     dialog.SetDefaultExtension(extension)?;
-                    dialog.SetFileName(suggestion)?;
+                    generated = Some(suggestion.into());
                     options &= !FOS_OVERWRITEPROMPT;
                     options |= FOS_NOTESTFILECREATE;
                 } else {
@@ -1682,7 +1786,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     pszSpec: w!("*.md"),
                 }])?;
                 dialog.SetDefaultExtension(w!("md"))?;
-                dialog.SetFileName(w!("deployment-settings-comparison.md"))?;
+                generated = Some("deployment-settings-comparison.md".into());
                 options &= !FOS_OVERWRITEPROMPT;
                 options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
                 None
@@ -1701,7 +1805,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SaveFolderCheckPolicy => (
                         w!("Save folder check policy"),
                         w!("Folder check policies (*.json)"),
-                        Some(w!("folder-policy.json")),
+                        Some("folder-policy.json"),
                     ),
                     Purpose::DeploymentSettings { save: false } => (
                         w!("Open deployment check settings"),
@@ -1711,7 +1815,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::DeploymentSettings { save: true } => (
                         w!("Save deployment check settings"),
                         w!("Deployment check settings (*.json)"),
-                        Some(w!("deployment-check-settings.json")),
+                        Some("deployment-check-settings.json"),
                     ),
                     _ => (
                         w!("Open saved folder comparison"),
@@ -1726,7 +1830,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }])?;
                 options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 if let Some(suggested) = suggested {
-                    dialog.SetFileName(suggested)?;
+                    generated = Some(suggested.into());
                     dialog.SetDefaultExtension(w!("json"))?;
                     options &= !FOS_OVERWRITEPROMPT;
                     options |= FOS_NOTESTFILECREATE;
@@ -1749,7 +1853,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             } else {
                                 w!("Open saved folder reference")
                             },
-                            w!("folder-reference.w11folder"),
+                            "folder-reference.w11folder",
                         )
                     } else {
                         (
@@ -1761,7 +1865,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             } else {
                                 w!("Open saved file comparison")
                             },
-                            w!("file-comparison.w11diff"),
+                            "file-comparison.w11diff",
                         )
                     };
                 dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
@@ -1772,7 +1876,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 dialog.SetTitle(title)?;
                 options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 if save {
-                    dialog.SetFileName(filename)?;
+                    generated = Some(filename.into());
                     options &= !FOS_OVERWRITEPROMPT;
                     options |= FOS_NOTESTFILECREATE;
                 } else {
@@ -1806,8 +1910,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     options |= FOS_DONTADDTORECENT;
                 }
                 dialog.SetTitle(w!("Record SSH group output"))?;
-                let wide: Vec<u16> = suggestion.encode_utf16().chain(Some(0)).collect();
-                dialog.SetFileName(PCWSTR(wide.as_ptr()))?;
+                generated = Some(suggestion.into());
                 dialog.SetDefaultExtension(w!("txt"))?;
                 options &= !FOS_OVERWRITEPROMPT;
                 options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE;
@@ -1828,7 +1931,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }])?;
                 options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 if save {
-                    dialog.SetFileName(w!("ssh-log-bookmarks.w11bookmarks"))?;
+                    generated = Some("ssh-log-bookmarks.w11bookmarks".into());
                     dialog.SetDefaultExtension(w!("w11bookmarks"))?;
                     options &= !FOS_OVERWRITEPROMPT;
                     options |= FOS_NOTESTFILECREATE;
@@ -1846,7 +1949,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     pszName: w!("Markdown report (*.md)"),
                     pszSpec: w!("*.md"),
                 }])?;
-                dialog.SetFileName(w!("ssh-log-bookmarks.md"))?;
+                generated = Some("ssh-log-bookmarks.md".into());
                 dialog.SetDefaultExtension(w!("md"))?;
                 options &= !FOS_OVERWRITEPROMPT;
                 options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
@@ -1855,13 +1958,23 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             Purpose::SavePrivatePageMarkdown(_)
             | Purpose::Scrollback
             | Purpose::MatchingLines(_)
+            | Purpose::ScrollbackBookmarks
             | Purpose::PaneText
             | Purpose::PaneSelection
             | Purpose::PaneReference
             | Purpose::PaneImage
-            | Purpose::CommandOutput(_)
+            | Purpose::CommandOutput { .. }
             | Purpose::CommandOutputDiff(_)
             | Purpose::CommandOutputArchive
+            | Purpose::ScratchpadResults
+            | Purpose::ScratchpadDifferences
+            | Purpose::ScratchpadExcerpt
+            | Purpose::OpenTerminalOutputs
+            | Purpose::OpenTerminalDifferences
+            | Purpose::DiagnosticTextDifferences
+            | Purpose::OpenTerminalOutput
+            | Purpose::OpenTerminalExcerpt
+            | Purpose::OpenTerminalExcerpts
             | Purpose::WindowCommandHistory
             | Purpose::GroupReport(_)
             | Purpose::SshLoginReport(_)
@@ -1874,6 +1987,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLogComparisonArchive
             | Purpose::SshLogTimeline
             | Purpose::SshLogTimelineMarkdown
+            | Purpose::ReplyMarkdown { .. }
             | Purpose::SshLogSourceComparisonMarkdown
             | Purpose::SshLogTimelineBundle
             | Purpose::SshOomEvidence
@@ -1945,15 +2059,63 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::MatchingLines(suggestion) => {
                         (w!("Save matching lines"), suggestion.as_str(), w!("txt"))
                     }
+                    Purpose::ScrollbackBookmarks => (
+                        w!("Save scrollback bookmarks"),
+                        "scrollback-bookmarks.md",
+                        w!("md"),
+                    ),
                     Purpose::PaneSelection => {
                         (w!("Save selection as text"), "selection.txt", w!("txt"))
                     }
                     Purpose::PaneReference => {
                         (w!("Save pane text reference"), "reference.txt", w!("txt"))
                     }
-                    Purpose::CommandOutput(suggestion) => (
-                        w!("Save command output as text"),
-                        suggestion.as_str(),
+                    Purpose::CommandOutput { suggestion, .. } => {
+                        (w!("Save command output"), suggestion.as_str(), w!("txt"))
+                    }
+                    Purpose::ScratchpadResults => (
+                        w!("Save selected scratchpad results"),
+                        "scratchpad-results.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::ScratchpadExcerpt => (
+                        w!("Save scratchpad excerpt"),
+                        "scratchpad-excerpt.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::ScratchpadDifferences => (
+                        w!("Save scratchpad differences"),
+                        "scratchpad-differences.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::OpenTerminalOutputs => (
+                        w!("Save selected Open Terminal outputs"),
+                        "open-terminal-outputs.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::OpenTerminalDifferences => (
+                        w!("Save Open Terminal differences"),
+                        "open-terminal-differences.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::DiagnosticTextDifferences => (
+                        w!("Save diagnostic text differences"),
+                        "diagnostic-differences.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::OpenTerminalOutput => (
+                        w!("Save Open Terminal output"),
+                        "open-terminal-output.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::OpenTerminalExcerpt => (
+                        w!("Save Open Terminal excerpt"),
+                        "open-terminal-excerpt.txt",
+                        w!("txt"),
+                    ),
+                    Purpose::OpenTerminalExcerpts => (
+                        w!("Save kept Open Terminal excerpts"),
+                        "open-terminal-excerpts.txt",
                         w!("txt"),
                     ),
                     Purpose::CommandOutputDiff(suggestion) => (
@@ -2027,6 +2189,14 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         "ssh-log-timeline.md",
                         w!("md"),
                     ),
+                    Purpose::ReplyMarkdown { incomplete: true } => (
+                        w!("Save incomplete reply as Markdown"),
+                        "analysis-reply-incomplete.md",
+                        w!("md"),
+                    ),
+                    Purpose::ReplyMarkdown { incomplete: false } => {
+                        (w!("Save reply as Markdown"), "analysis-reply.md", w!("md"))
+                    }
                     Purpose::SshLogSourceComparisonMarkdown => (
                         w!("Export SSH log source comparison as Markdown"),
                         "ssh-log-source-comparison.md",
@@ -2304,6 +2474,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 if matches!(
                     purpose,
                     Purpose::SavePrivatePageMarkdown(_)
+                        | Purpose::ScrollbackBookmarks
                         | Purpose::DockerUsageComparisonMarkdown
                         | Purpose::SshHealthComparison
                         | Purpose::SshHealthIntervalComparison
@@ -2312,6 +2483,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         | Purpose::SshGroupHealthWatchShownHostsMarkdown
                         | Purpose::SshProcessMemoryHistoryComparisonMarkdown
                         | Purpose::SshLogTimelineMarkdown
+                        | Purpose::ReplyMarkdown { .. }
                         | Purpose::SshLogSourceComparisonMarkdown
                 ) {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
@@ -2369,6 +2541,21 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         pszSpec: w!("*.w11triage"),
                     }])?;
                 }
+                if command_formats {
+                    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                    dialog.SetFileTypes(&[
+                        COMDLG_FILTERSPEC {
+                            pszName: w!("Output only (*.txt)"),
+                            pszSpec: w!("*.txt"),
+                        },
+                        COMDLG_FILTERSPEC {
+                            pszName: w!("Command and output (*.md)"),
+                            pszSpec: w!("*.md"),
+                        },
+                    ])?;
+                    // Never inherit a previous choice to include command arguments.
+                    dialog.SetFileTypeIndex(1)?;
+                }
                 if comparison_formats {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                     let text = if log_comparison {
@@ -2391,8 +2578,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     ])?;
                     dialog.SetFileTypeIndex(1)?;
                 }
-                let wide: Vec<u16> = suggestion.encode_utf16().chain(Some(0)).collect();
-                dialog.SetFileName(PCWSTR(wide.as_ptr()))?;
+                if matches!(purpose, Purpose::SavePrivatePageMarkdown(_)) {
+                    // The page name identifies a command when the Markdown is imported.
+                    let wide: Vec<u16> = suggestion.encode_utf16().chain(Some(0)).collect();
+                    dialog.SetFileName(PCWSTR(wide.as_ptr()))?;
+                } else {
+                    generated = Some(suggestion.into());
+                }
                 dialog.SetDefaultExtension(extension)?;
                 // The atomic writer creates its own sibling file and reports any write errors.
                 options |= FOS_NOTESTFILECREATE;
@@ -2404,6 +2596,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             | Purpose::TriageComparisonBundle
                             | Purpose::SshLogTimeline
                             | Purpose::SshLogTimelineMarkdown
+                            | Purpose::ReplyMarkdown { .. }
                             | Purpose::SshLogSourceComparisonMarkdown
                             | Purpose::SshLogTimelineBundle
                             | Purpose::SshOomEvidence
@@ -2414,12 +2607,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     None
                 } else {
                     options |= FOS_OVERWRITEPROMPT;
-                    let sink: IFileDialogEvents = SaveEvents {
-                        path: confirmed.clone(),
-                        bookmark_name: bookmark_name.clone(),
-                    }
-                    .into();
-                    Some(dialog.Advise(&sink)?)
+                    Some(confirmed.clone())
                 }
             }
         };
@@ -2445,6 +2633,21 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         if let Some(variable) = fixture_start_folder {
             fixture_picker_folder(&dialog, variable)?;
         }
+        let suggestion = companion.or_else(|| generated.map(Suggestion::now));
+        if let Some(name) = &suggestion {
+            name.set_initial(&dialog)?;
+        }
+        let cookie = if overwrite_path.is_some() || suggestion.is_some() {
+            let sink: IFileDialogEvents = SaveEvents {
+                path: overwrite_path,
+                bookmark_name: bookmark_name.clone(),
+                suggestion,
+            }
+            .into();
+            Some(dialog.Advise(&sink)?)
+        } else {
+            None
+        };
         trace("calling Show");
         let shown = dialog.Show(Some(HWND(owner as *mut _)));
         trace("Show returned");
@@ -2466,6 +2669,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         shortcut: WindowOptions::default(),
                         overwrite: false,
                         comparison_format: None,
+                        command_markdown: false,
                         include_log_bookmarks: false,
                         log_bookmark_name: None,
                     })
@@ -2495,6 +2699,12 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         } else {
             None
         };
+        let command_markdown = command_formats
+            && match dialog.GetFileTypeIndex()? {
+                1 => false,
+                2 => true,
+                index => anyhow::bail!("Unexpected command file type {index}"),
+            };
         let include_log_bookmarks = match bookmark_option {
             Some(controls) => controls
                 .GetCheckButtonState(INCLUDE_LOG_BOOKMARKS)?
@@ -2509,6 +2719,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 .unwrap_or_default(),
             overwrite,
             comparison_format,
+            command_markdown,
             include_log_bookmarks,
             log_bookmark_name: bookmark_name.and_then(|name| name.take()),
         }])
@@ -2523,7 +2734,8 @@ mod tests {
     #[test]
     fn save_events_are_apartment_bound() {
         let events: IFileDialogEvents = SaveEvents {
-            path: Rc::new(RefCell::new(None)),
+            path: Some(Rc::new(RefCell::new(None))),
+            suggestion: None,
             bookmark_name: None,
         }
         .into();

@@ -69,6 +69,7 @@ try {
     $address = "$($peer.user)@$($peer.host):$($peer.port)"
     $copyAddress = Open-Context 'palette-ssh' 'Copy SSH address'
     if (Find-Element 'Copy current directory' $menu -Visible) { throw 'Missing folder was offered' }
+    if (Find-Element 'Open files here' $menu -Visible) { throw 'Files was offered without a folder' }
     Invoke-Button $copyAddress
     $null = Wait-Until 'background SSH tab copied its own address' { (Read-ClipboardFixture) -ceq $address }
     Wait-Focus $shell
@@ -76,7 +77,9 @@ try {
     $null = Wait-Until 'SSH tab shows the decoded path' {
         (Find-Element 'palette-ssh' $tab -Visible).Current.HelpText -like '*/srv/Build Logs*'
     }
-    Invoke-Button (Open-Context 'palette-ssh' 'Copy current directory')
+    $copyFolder = Open-Context 'palette-ssh' 'Copy current directory'
+    $null = Wait-Until 'the SSH menu offers Files' { Find-Element 'Open files here' $menu -Visible }
+    Invoke-Button $copyFolder
     $null = Wait-Until 'background SSH tab copied its own folder' { (Read-ClipboardFixture) -ceq '/srv/Build Logs' }
     Wait-Focus $shell
     Report-TabFolder $ssh 'file://foreign.invalid/srv/no' 'foreign-ready'
@@ -85,6 +88,7 @@ try {
     }
     $copyAddress = Open-Context 'palette-ssh' 'Copy SSH address'
     if (Find-Element 'Copy current directory' $menu -Visible) { throw 'Foreign folder was offered' }
+    if (Find-Element 'Open files here' $menu -Visible) { throw 'Files was offered for a foreign folder' }
     Invoke-Button $copyAddress
     $null = Wait-Until 'address still works after a foreign report' { (Read-ClipboardFixture) -ceq $address }
     $null = Control @('focus-pane','--pane',"$ssh")
@@ -96,7 +100,10 @@ try {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($command))
     $null = Control @('send-text','--pane',"$shell",'--no-paste','--base64',$encoded)
     $null = Control @('wait-for-text','--pane',"$shell",'--timeout','15','local-ready')
-    Invoke-Button (Open-Context $colored 'Copy current directory')
+    $copyFolder = Open-Context $colored 'Copy current directory'
+    $null = Wait-Until 'the local menu offers Explorer' { Find-Element 'Open current folder in File Explorer' $menu -Visible }
+    if (Find-Element 'Open files here' $menu -Visible) { throw 'Local folder offered SSH browsing' }
+    Invoke-Button $copyFolder
     $null = Wait-Until 'renamed PowerShell tab copied a native Windows path' {
         (Read-ClipboardFixture) -ceq 'C:\Project Root'
     }

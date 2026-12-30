@@ -21,6 +21,9 @@ pub struct ServiceDetails {
     pub active: Option<String>,
     pub sub: Option<String>,
     pub result: Option<String>,
+    pub status_text: Option<String>,
+    pub status_errno: Option<NonZeroU32>,
+    pub needs_daemon_reload: Option<bool>,
     pub main_pid: Option<NonZeroU32>,
     pub invocation_id: Option<InvocationId>,
     pub main_exit: Option<MainExit>,
@@ -28,17 +31,47 @@ pub struct ServiceDetails {
     pub started: Option<DateTime<Utc>>,
     pub finished: Option<DateTime<Utc>>,
     pub service_type: Option<String>,
+    pub user: Option<String>,
+    pub group: Option<String>,
+    pub dynamic_user: Option<bool>,
     pub restart_policy: Option<String>,
     pub unit_state: Option<String>,
     pub unit_file: Option<String>,
+    pub working_directory: Option<String>,
+    system_root: bool,
     pub drop_in_paths: Option<Vec<String>>,
     pub control_group: Option<String>,
     pub memory: Option<u64>,
+    pub memory_peak: Option<u64>,
+    pub memory_high: Option<u64>,
+    pub effective_memory_high: Option<u64>,
+    pub memory_max: Option<u64>,
+    pub effective_memory_max: Option<u64>,
+    pub swap: Option<u64>,
+    pub swap_peak: Option<u64>,
+    pub swap_max: Option<u64>,
     pub cpu_nanos: Option<u64>,
     pub tasks: Option<u64>,
+    pub tasks_max: Option<u64>,
+    pub effective_tasks_max: Option<u64>,
 }
 
 impl ServiceDetails {
+    /// This is the unit setting, independent of the live PID and its cwd.
+    /// Never expand ~ as the SSH account or interpret a guest root as the host.
+    pub fn configured_directory(&self) -> Option<&str> {
+        if !self.system_root || self.load.as_deref() != Some("loaded") {
+            return None;
+        }
+        let raw = self.working_directory.as_deref()?;
+        let path = raw.strip_prefix('-').unwrap_or(raw);
+        (path.len() <= 4096
+            && !path.contains('\\')
+            && crate::diagnostic_text::approval_text(path) == path
+            && crate::profiles::bookmark_directory(path) == Some(path))
+        .then_some(path)
+    }
+
     pub fn enablement(&self, requested: &ServiceUnit) -> Option<ServiceEnablement> {
         let action = UnitFileAction::for_state(self.load.as_deref(), self.unit_state.as_deref())?;
         let file = self.unit_file.as_deref()?;
@@ -140,6 +173,11 @@ fn parse(requested: &ServiceUnit, output: &[u8]) -> Result<ServiceDetails> {
         "Systemd no longer reports the selected service"
     );
     let string = |name| property(name).map(str::to_owned);
+    let boolean = |name| match property(name) {
+        Some("yes") => Some(true),
+        Some("no") => Some(false),
+        _ => None,
+    };
     let number = |name| {
         property(name)
             .and_then(|value| value.parse::<u64>().ok())
@@ -167,6 +205,11 @@ fn parse(requested: &ServiceUnit, output: &[u8]) -> Result<ServiceDetails> {
         active: string("ActiveState"),
         sub: string("SubState"),
         result: string("Result"),
+        status_text: string("StatusText").filter(|s| !s.trim().is_empty()),
+        status_errno: property("StatusErrno")
+            .and_then(|value| value.parse::<NonZeroU32>().ok())
+            .filter(|v| v.get() <= i32::MAX as u32),
+        needs_daemon_reload: boolean("NeedDaemonReload"),
         main_pid: property("MainPID").and_then(|value| value.parse().ok()),
         invocation_id: property("InvocationID").and_then(InvocationId::parse),
         main_exit: main_exit(),
@@ -174,14 +217,34 @@ fn parse(requested: &ServiceUnit, output: &[u8]) -> Result<ServiceDetails> {
         started: time("ExecMainStartTimestamp"),
         finished: time("ExecMainExitTimestamp"),
         service_type: string("Type"),
+        user: string("User"),
+        group: string("Group"),
+        dynamic_user: boolean("DynamicUser"),
         restart_policy: string("Restart"),
         unit_state: string("UnitFileState"),
         unit_file: string("FragmentPath"),
+        working_directory: string("WorkingDirectory"),
+        // Require the two standard root properties to be present. Older
+        // managers can omit properties they do not implement.
+        system_root: matches!(properties.get("RootDirectory").copied(), Some("" | "/"))
+            && properties.get("RootImage").copied() == Some("")
+            && property("RootDirectoryFileDescriptor").is_none()
+            && property("RootMStack").is_none(),
         drop_in_paths: parse_drop_ins(property("DropInPaths").unwrap_or_default()),
         control_group: string("ControlGroup"),
         memory: number("MemoryCurrent"),
+        memory_peak: number("MemoryPeak"),
+        memory_high: number("MemoryHigh"),
+        effective_memory_high: number("EffectiveMemoryHigh"),
+        memory_max: number("MemoryMax"),
+        effective_memory_max: number("EffectiveMemoryMax"),
+        swap: number("MemorySwapCurrent"),
+        swap_peak: number("MemorySwapPeak"),
+        swap_max: number("MemorySwapMax"),
         cpu_nanos: number("CPUUsageNSec"),
         tasks: number("TasksCurrent"),
+        tasks_max: number("TasksMax"),
+        effective_tasks_max: number("EffectiveTasksMax"),
     })
 }
 
@@ -207,10 +270,159 @@ mod tests {
             command.ends_with(r" w11term-health-service-details 'worker@host\x2dgroup.service'")
         );
         assert!(PROBE.contains("TZ=UTC0"));
+        assert!(PROBE.contains("User,Group,DynamicUser,"));
+        assert!(PROBE.contains("WorkingDirectory,RootDirectory,RootImage"));
         assert!(PROBE.contains(r#"show -- "$1""#));
         assert!(!PROBE.contains("Environment"));
         assert!(!PROBE.contains("ExecStart"));
         assert!(super::command(&ServiceUnit::parse("worker@.service")?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn resource_limits_distinguish_unit_and_effective_values() -> Result<()> {
+        let unit = ServiceUnit::parse_instance("worker.service")?;
+        let details = parse(
+            &unit,
+            b"Id=worker.service\nMemoryCurrent=100\nMemoryPeak=128\n\
+            MemoryHigh=160\nEffectiveMemoryHigh=120\nMemoryMax=infinity\nEffectiveMemoryMax=256\n\
+            MemorySwapCurrent=0\nMemorySwapMax=0\nMemorySwapPeak=[not set]\n\
+            TasksCurrent=2\nTasksMax=40\nEffectiveTasksMax=10\n",
+        )?;
+        assert_eq!(details.memory, Some(100));
+        assert_eq!(details.memory_peak, Some(128));
+        assert_eq!(details.memory_high, Some(160));
+        assert_eq!(details.effective_memory_high, Some(120));
+        assert_eq!(details.memory_max, None);
+        assert_eq!(details.effective_memory_max, Some(256));
+        assert_eq!(details.swap, Some(0));
+        assert_eq!(details.swap_max, Some(0));
+        assert_eq!(details.swap_peak, None);
+        assert_eq!(details.tasks_max, Some(40));
+        assert_eq!(details.effective_tasks_max, Some(10));
+        let old = parse(&unit, b"Id=worker.service\nMemoryMax=18446744073709551615\nMemoryPeak=-1\nTasksMax=infinity\n")?;
+        assert_eq!(old.memory_max, None);
+        assert_eq!(old.memory_peak, None);
+        assert_eq!(old.effective_memory_max, None);
+        assert_eq!(old.tasks_max, None);
+        assert_eq!(old.effective_tasks_max, None);
+        for key in [
+            "MemoryPeak",
+            "EffectiveMemoryHigh",
+            "EffectiveMemoryMax",
+            "MemorySwapPeak",
+            "EffectiveTasksMax",
+        ] {
+            assert!(PROBE.contains(key), "{key}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn service_report_is_distinct_from_main_exit_and_manager_reload_state() -> Result<()> {
+        let unit = ServiceUnit::parse_instance("worker.service")?;
+        let details = parse(&unit, b"Id=worker.service\nStatusText=Loading = 75%\nStatusErrno=5\nNeedDaemonReload=yes\nExecMainCode=1\nExecMainStatus=17\n")?;
+        assert_eq!(details.status_text.as_deref(), Some("Loading = 75%"));
+        assert_eq!(details.status_errno, NonZeroU32::new(5));
+        assert_eq!(details.needs_daemon_reload, Some(true));
+        assert!(matches!(details.main_exit, Some(MainExit::Exited(17))));
+        for field in ["StatusText", "StatusErrno", "NeedDaemonReload"] {
+            assert!(PROBE.contains(field));
+        }
+        for (properties, expected) in [
+            ("", None),
+            (
+                "StatusText=\nStatusErrno=0\nNeedDaemonReload=no",
+                Some(false),
+            ),
+            (
+                "StatusText=  \nStatusErrno=-5\nNeedDaemonReload=unknown",
+                None,
+            ),
+            ("StatusErrno=2147483648", None),
+        ] {
+            let details = parse(
+                &unit,
+                format!("Id=worker.service\n{properties}\n").as_bytes(),
+            )?;
+            assert!(details.status_text.is_none());
+            assert!(details.status_errno.is_none());
+            assert_eq!(details.needs_daemon_reload, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn service_account_does_not_assume_a_user_or_group_when_omitted() -> Result<()> {
+        let unit = ServiceUnit::parse_instance("worker.service")?;
+        let read = |properties: &str| {
+            parse(
+                &unit,
+                format!("Id=worker.service\nMainPID=0\n{properties}").as_bytes(),
+            )
+        };
+        let details = read("User=worker\nGroup=1002\nDynamicUser=no\n")?;
+        assert_eq!(details.user.as_deref(), Some("worker"));
+        assert_eq!(details.group.as_deref(), Some("1002"));
+        assert_eq!(details.dynamic_user, Some(false));
+        let dynamic = read("User=\nGroup=\nDynamicUser=yes\n")?;
+        assert_eq!(dynamic.user, None);
+        assert_eq!(dynamic.group, None);
+        assert_eq!(dynamic.dynamic_user, Some(true));
+        for properties in ["", "DynamicUser=maybe\n"] {
+            let omitted = read(properties)?;
+            assert_eq!(omitted.user, None);
+            assert_eq!(omitted.group, None);
+            assert_eq!(omitted.dynamic_user, None);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn configured_directory_is_independent_of_pid_and_must_be_a_literal_host_path() -> Result<()> {
+        let unit = ServiceUnit::parse_instance("worker.service")?;
+        let probe = |value: &str, root: &str| {
+            parse(&unit, format!("Id=worker.service\nLoadState=loaded\nActiveState=inactive\nMainPID=0\nWorkingDirectory={value}\n{root}").as_bytes())
+        };
+        let host = "RootDirectory=\nRootImage=\n";
+        for (setting, expected) in [
+            ("/srv/demo app", "/srv/demo app"),
+            ("-/opt/work", "/opt/work"),
+            ("/", "/"),
+        ] {
+            let details = probe(setting, host)?;
+            assert!(details.main_pid.is_none());
+            assert_eq!(details.configured_directory(), Some(expected));
+        }
+        for value in [
+            "~",
+            "-~",
+            "",
+            "srv/app",
+            "/a/../b",
+            "/dir//file",
+            "/dir\tname",
+            r"/dir\x20name",
+        ] {
+            assert!(
+                probe(value, host)?.configured_directory().is_none(),
+                "{value}"
+            );
+        }
+        for root in [
+            "",
+            "RootDirectory=/image\nRootImage=\n",
+            "RootDirectory=\nRootImage=/image.raw\n",
+            "RootDirectory=\nRootImage=\nRootDirectoryFileDescriptor=3\n",
+            "RootDirectory=\nRootImage=\nRootMStack=test\n",
+        ] {
+            let details = probe("/srv/app", root)?;
+            assert_eq!(details.working_directory.as_deref(), Some("/srv/app"));
+            assert!(details.configured_directory().is_none());
+        }
+        let mut masked = probe("/srv/app", host)?;
+        masked.load = Some("masked".into());
+        assert!(masked.configured_directory().is_none());
         Ok(())
     }
 

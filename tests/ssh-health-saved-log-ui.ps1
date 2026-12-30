@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/profile-controls.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $verifyClipboard = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted'
@@ -20,13 +21,9 @@ $dash = [char]0x2013
 $invariant = [Globalization.CultureInfo]::InvariantCulture
 
 function Click-Snapshot([string]$Name) {
-    $search = @{ scroll = $null }
-    Invoke-Button (Wait-Until "enabled '$Name'" {
-        $target = Find-Element $Name $button
-        if (!$target -or !$target.Current.IsEnabled) { return }
-        if ($target.Current.IsOffscreen) { Move-NativeControlIntoView $target $search }
-        else { $target }
-    })
+    # Back can replace the short last page with 32 lines above the toolbar.
+    # Scroll by viewport like the other Health tests and invoke only when visible.
+    $null = Wait-ProfileControl $Name $button -Invoke
 }
 
 function Open-SnapshotInPicker {
@@ -111,7 +108,7 @@ try {
     $bookmarkReport = Join-Path $State $bookmarkReportName
     $null = Wait-Until 'choose the bookmarked excerpts report name' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $bookmarkReportName) -or
-            [FixtureDialog]::SetFilename($dialog, $bookmarkReportName, 'ssh-log-bookmarks.md')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $bookmarkReportName, 'ssh-log-bookmarks.md')
     }
     $null = Wait-Until 'save the bookmarked excerpts report' { [FixtureDialog]::ClickButton($dialog, 1) }
     try {
@@ -146,7 +143,7 @@ try {
     $sharePath = Join-Path $State $shareName
     $null = Wait-Until 'choose the portable bookmark file name' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $shareName) -or
-            [FixtureDialog]::SetFilename($dialog, $shareName, 'ssh-log-bookmarks.w11bookmarks')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $shareName, 'ssh-log-bookmarks.w11bookmarks')
     }
     $null = Wait-Until 'save the portable bookmark file' { [FixtureDialog]::ClickButton($dialog, 1) }
     $sharedText = Wait-Until 'the bookmark file is published' {
@@ -190,11 +187,11 @@ try {
     }
     Click-Snapshot 'Next match'
     $null = Wait-Until 'the match button shares the keyboard selection' { Find-Element "Match 2 of 2${dot}line 20001" }
-    Click-Snapshot 'Back in log'
+    Send-NavigationButton Back
     $null = Wait-Until 'back restores the first match and its disk page' {
         (Find-Element "Match 1 of 2${dot}line 1") -and (Read-DisplayedHealthLog $window) -like '*first archived event*'
     }
-    Click-Snapshot 'Forward in log'
+    Send-NavigationButton Forward
     $null = Wait-Until 'forward restores the last match and its disk page' {
         (Find-Element "Match 2 of 2${dot}line 20001") -and (Read-DisplayedHealthLog $window) -like '*last archived event*'
     }
@@ -226,7 +223,7 @@ try {
     $excerpt = Join-Path $State 'archived-matches.txt'
     $null = Wait-Until 'choose the match report path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $excerpt) -or
-            [FixtureDialog]::SetFilename($dialog, $excerpt, 'ssh-log-matches.txt')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $excerpt, 'ssh-log-matches.txt')
     }
     $null = Wait-Until 'save the match report' { [FixtureDialog]::ClickButton($dialog, 1) }
     $report = Wait-Until 'the match report is written' {
@@ -248,7 +245,7 @@ try {
     $contextPath = Join-Path $State 'archived-context.txt'
     $null = Wait-Until 'choose the context report path' {
         [FixtureDialog]::SetCommonDialogFilename($dialog, $contextPath) -or
-            [FixtureDialog]::SetFilename($dialog, $contextPath, 'ssh-log-context.txt')
+            [FixtureDialog]::SetTimestampedFilename($dialog, $contextPath, 'ssh-log-context.txt')
     }
     $null = Wait-Until 'save the context report' { [FixtureDialog]::ClickButton($dialog, 1) }
     $report = Wait-Until 'the context report is written' {

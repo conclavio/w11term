@@ -72,14 +72,16 @@ function Test-ComparisonExport {
     $null = Wait-Until 'the comparison export button is visible' { Find-Element $save $button -Visible }
     Click $save
     $dialog = Wait-Until 'owned comparison Save dialog' { Find-OwnedDialog 'Save folder comparison as JSON' }
+    $suggested = Get-ExportSuggestion $dialog 'sftp-folder-comparison.json'
     $null = Wait-Until 'cancel the comparison save' { [FixtureDialog]::ClickButton($dialog, 2) }
     $null = Wait-Until 'the comparison is ready to export again' {
         $item = Find-Element $save $button
         $item -and $item.Current.IsEnabled
     }
-    if ([IO.File]::Exists($output)) { throw 'Cancel created a comparison export' }
+    if ([IO.File]::Exists((Join-Path $env:W11TERM_EXPORT_SMOKE_DIR $suggested))) { throw 'Cancel created a comparison export' }
     Click $save
     $dialog = Wait-Until 'owned comparison Save dialog reopened' { Find-OwnedDialog 'Save folder comparison as JSON' }
+    Set-ExportFixtureName $dialog 'sftp-folder-comparison.json'
     $null = Wait-Until 'save the comparison JSON' { [FixtureDialog]::ClickButton($dialog, 1) }
     $prefix = 'Saved folder comparison to '
     $published = Wait-Until 'an export status inside the comparison dialog confirms publication' {

@@ -660,15 +660,18 @@ try {
     }
     Click 'Choose destination'
     Set-DownloadDestination $destination
-    $null = Wait-Until 'verified file downloaded with search results still shown' {
-        [IO.File]::Exists($destination) -and
-            [IO.File]::ReadAllText($destination) -ceq $contents -and
-            (Button "Reveal $parent/nested/nested-content.txt") -and (Button $fileResult).Current.IsEnabled
-    }
+    # Save As can briefly create and remove the destination while checking
+    # writability. Wait for this transfer to finish before opening the file.
     $null = Wait-Until 'verified search transfer recorded' {
         $events = (Control @('events','--pane',"$remote",'--since','0','--timeout','0')).journal.events
         $events | Where-Object { $_.kind -ceq 'sftp-transfer' -and
             $_.data.outcome -ceq 'completed' -and $_.data.message -clike '*SHA-256 verified*' }
+    }
+    if ([IO.File]::ReadAllText($destination) -cne $contents) {
+        throw 'Verified search download did not publish the expected contents'
+    }
+    $null = Wait-Until 'search results still shown after the verified download' {
+        (Button "Reveal $parent/nested/nested-content.txt") -and (Button $fileResult).Current.IsEnabled
     }
     Click "Download $parent/nested"
     $dialog = Wait-Until 'owned folder picker from the result' {
@@ -689,7 +692,7 @@ try {
     $null = Wait-Until 'search result shown and selected in its containing folder' {
         (Find-Element "$parent/nested") -and (Button 'nested-content.txt') -and (Button $download).Current.IsEnabled
     }
-    Click 'Back to search results'
+    Click 'Go back in active view'
     $null = Wait-SftpSearchFocus
     $field = Wait-Until 'original search restored with both matches' {
         $edit = Find-Element 'Filename contains' ([System.Windows.Automation.ControlType]::Edit)

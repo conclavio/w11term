@@ -1,10 +1,17 @@
 use super::*;
+use command_history::filters::Filters;
+pub(super) mod directory;
 use command_palette::{CommandId, Row, Search, query::Query};
 use tokio::sync::oneshot::{self, error::TryRecvError};
 use w11term::{
     events::RunningCommandTarget,
     session::{RunningCommandOutput, RunningCommandSample},
 };
+
+pub(super) struct CopyNotice {
+    selection: (u64, RunningCommandTarget),
+    text: &'static str,
+}
 
 #[derive(Default)]
 pub(super) struct OutputPreview {
@@ -105,13 +112,49 @@ impl Picker {
         }
     }
 
+    pub(in crate::app) fn running_copy_notice(&self) -> Option<&'static str> {
+        let notice = self.running_copy.as_ref()?;
+        (self.selected_running_command()? == notice.selection
+            && !self.reviewing_running_interrupt())
+        .then_some(notice.text)
+    }
+
+    pub(in crate::app) fn running_copy_button(
+        &self,
+        app: &TerminalApp,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        if self.reviewing_running_interrupt() {
+            return View::empty();
+        }
+        let launch = self.launch.clone();
+        let offered = self
+            .selected_running_command()
+            .filter(|&(pane, target)| app.running_command_text(&launch, pane, target).is_some());
+        command_palette::copy_selection_button(
+            "Copy selected running command",
+            if offered.is_some() {
+                "Copy original command · Ctrl+Shift+C"
+            } else {
+                "Choose a running command with a recorded command line"
+            }
+            .into(),
+            offered.is_some(),
+            ctx.callback(move |_| {
+                offered.map_or(Message::ControlIdle, |(pane, target)| {
+                    Message::CopyRunningCommand(launch.clone(), pane, target)
+                })
+            }),
+        )
+    }
+
     fn running_command_watch_action(
         &self,
         app: &TerminalApp,
     ) -> Option<(u64, RunningCommandTarget, bool)> {
         let (pane, target) = self.selected_running_command()?;
         let (_, session) = app.running_command_session(pane, target)?;
-        let watching = session.events.running_command_watch(target.generation)?;
+        let watching = session.events.running_capture_watch(target)?;
         Some((pane, target, !watching))
     }
 
@@ -202,6 +245,11 @@ impl TerminalApp {
     }
 
     pub(in crate::app) fn refresh_running_command_output(&mut self, tick: bool) {
+        if let Some(picker) = &mut self.picker
+            && (!tick || picker.running_copy_notice().is_none())
+        {
+            picker.running_copy = None;
+        }
         let Some(picker) = self.picker.as_ref().filter(|p| p.running_output_open()) else {
             return;
         };
@@ -226,6 +274,7 @@ impl TerminalApp {
 
     pub(super) fn running_command_rows(&self, query: &str, fuzzy: bool) -> Vec<Row> {
         let (scope, query) = Here::command_query(query, fuzzy);
+        let (filters, query) = Filters::running(query, fuzzy);
         let Some(filter) = scope.filter(self) else {
             return Vec::new();
         };
@@ -240,7 +289,16 @@ impl TerminalApp {
                 continue;
             };
             let pane = live.session.pane_id;
-            if !filter.includes_command(pane, &live.source, running.reported_directory.as_deref()) {
+            let elapsed = running.elapsed_ms();
+            let target = RunningCommandTarget::new(generation, &running);
+            let watched = live.session.events.running_capture_watch(target);
+            if !filters.matches_running(elapsed, || watched)
+                || !filter.includes_command(
+                    pane,
+                    &live.source,
+                    running.reported_directory.as_deref(),
+                )
+            {
                 continue;
             }
             let name = tab
@@ -298,12 +356,13 @@ impl TerminalApp {
             rows.push((
                 (rank, started, pane),
                 Row {
-                    id: CommandId::FocusRunningCommand(
-                        pane,
-                        RunningCommandTarget::new(generation, &running),
-                    ),
+                    id: CommandId::FocusRunningCommand(pane, target),
                     label: format!("{origin} · {command}"),
-                    chord: format!("{} s", running.elapsed_ms() / 1000),
+                    chord: if watched == Some(true) {
+                        format!("Watched · {} s", elapsed / 1000)
+                    } else {
+                        format!("{} s", elapsed / 1000)
+                    },
                     enabled: true,
                 },
             ));
@@ -317,20 +376,35 @@ impl TerminalApp {
         pane: u64,
         target: RunningCommandTarget,
     ) -> Option<(TabId, &Session)> {
+        self.running_command_details(pane, target)
+            .map(|(id, session, _)| (id, session))
+    }
+
+    fn running_command_details(
+        &self,
+        pane: u64,
+        target: RunningCommandTarget,
+    ) -> Option<(TabId, &Session, wezterm_term::RunningCommand)> {
         let id = self.tab_for_pane(pane)?;
         let Page::Terminal(live) = &self.tabs.get(id)?.page else {
             return None;
         };
         let (generation, running) = live.session.running_command_snapshot()?;
-        // A new folder report can invalidate a selection between timer ticks,
-        // including while a preview or interrupt confirmation is open.
+        if RunningCommandTarget::new(generation, &running) != target {
+            return None;
+        }
+        // A watch change, duration ceiling or folder report can invalidate a selection
+        // between ticks, even with an interrupt confirmation open.
         if let Some(picker) = self
             .picker
             .as_ref()
             .filter(|picker| picker.mode == Mode::Commands(Search::RunningCommands))
         {
-            let (scope, _) = Here::command_query(&picker.query, picker.fuzzy_search);
-            if !scope.filter(self)?.includes_command(
+            let (scope, query) = Here::command_query(&picker.query, picker.fuzzy_search);
+            let (filters, _) = Filters::running(query, picker.fuzzy_search);
+            if !filters.matches_running(running.elapsed_ms(), || {
+                live.session.events.running_capture_watch(target)
+            }) || !scope.filter(self)?.includes_command(
                 pane,
                 &live.source,
                 running.reported_directory.as_deref(),
@@ -338,7 +412,62 @@ impl TerminalApp {
                 return None;
             }
         }
-        (RunningCommandTarget::new(generation, &running) == target).then_some((id, &live.session))
+        Some((id, &live.session, running))
+    }
+
+    fn selected_running_snapshot(
+        &self,
+        launch: &Arc<()>,
+        pane: u64,
+        target: RunningCommandTarget,
+    ) -> Option<wezterm_term::RunningCommand> {
+        let picker = self.picker.as_ref()?;
+        if !Arc::ptr_eq(&picker.launch, launch)
+            || picker.reviewing_running_interrupt()
+            || picker.selected_running_command()? != (pane, target)
+            || self.clipboard.is_open()
+        {
+            return None;
+        }
+        let (_, session, running) = self.running_command_details(pane, target)?;
+        session.prompts.current().is_none().then_some(running)
+    }
+
+    fn running_command_text(
+        &self,
+        launch: &Arc<()>,
+        pane: u64,
+        target: RunningCommandTarget,
+    ) -> Option<Arc<str>> {
+        // Use the same snapshot that passed the generation and capture checks.
+        // The row label escapes controls and shortens long commands.
+        self.selected_running_snapshot(launch, pane, target)?
+            .command
+            .filter(|text| !text.is_empty() && !text.contains('\0'))
+    }
+
+    pub(in crate::app) fn copy_running_command(
+        &mut self,
+        launch: &Arc<()>,
+        pane: u64,
+        target: RunningCommandTarget,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(command) = self.running_command_text(launch, pane, target) else {
+            return;
+        };
+        let text = if w11term::clipboard::write(&command).is_ok() {
+            "Copied command"
+        } else {
+            "Could not copy command"
+        };
+        if let Some(picker) = &mut self.picker {
+            picker.running_copy = Some(CopyNotice {
+                selection: (pane, target),
+                text,
+            });
+        }
+        self.focus_picker_input(0, ctx);
     }
 
     pub(in crate::app) fn watch_selected_running_command(
@@ -373,9 +502,13 @@ impl TerminalApp {
         target: RunningCommandTarget,
         ctx: &ComponentContext<Self>,
     ) {
-        if let Some((id, _)) = self.running_command_session(pane, target)
-            && self.tabs.select(id)
-        {
+        let Some((id, _)) = self.running_command_session(pane, target) else {
+            self.refresh_open_commands();
+            self.refresh_running_command_output(false);
+            return;
+        };
+        self.close_picker(ctx);
+        if self.tabs.select(id) {
             self.sync_selection(ctx);
             self.activate(ctx);
         }

@@ -1,22 +1,29 @@
 use super::*;
 use std::io::{self, Write};
 
-pub(super) use crate::app::text_diff::{Difference, output_view as result_view, write_changes};
-
 pub(super) struct Panel {
     reference: Side,
     selected: Side,
-    pub(super) result: Option<Result<Difference, &'static str>>,
+    pub(super) result: Option<Result<text_diff::OutputComparison, &'static str>>,
 }
 
 #[derive(Clone)]
 struct Side {
     pane: u64,
     heading: String,
+    exit_code: i32,
     output: report::Output,
 }
 
 impl Panel {
+    fn identical(&self, ignore_timestamps: bool) -> &'static str {
+        runs::identical(
+            self.reference.exit_code,
+            self.selected.exit_code,
+            ignore_timestamps,
+        )
+    }
+
     pub(super) fn view(
         &self,
         command: &str,
@@ -30,9 +37,10 @@ impl Panel {
                 .text(value)
                 .text_wrapping(TextWrapping::Wrap)
         };
-        let content = result_view(
+        let result = self.result.as_ref().and_then(|r| r.as_ref().ok());
+        let content = text_diff::command_output_view(
             self.result.as_ref(),
-            "Output is identical. The exit codes differ.",
+            self.identical(result.is_some_and(|r| r.shown.ignore_timestamps)),
         );
         Grid::new()
             .margin(16.0)
@@ -48,6 +56,19 @@ impl Panel {
                         .text_trimming(TextTrimming::CharacterEllipsis),
                     text(&self.reference.heading),
                     text(&self.selected.heading),
+                    if let Some(ignore) =
+                        result.and_then(text_diff::OutputComparison::timestamp_option)
+                    {
+                        CheckBox::new()
+                            .automation_name("Ignore timestamps")
+                            .is_checked(ignore)
+                            .on_is_checked_changed(ctx.callback(move |ignore| {
+                                action(Action::IgnoreDiffTimestamps { revision, ignore })
+                            }))
+                            .content("Ignore timestamps")
+                    } else {
+                        View::empty()
+                    },
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
                         .spacing(8.0)
@@ -56,7 +77,7 @@ impl Panel {
                                 .on_click(ctx.callback(move |_| action(Action::CloseDiff)))
                                 .content("Back to comparison"),
                             Button::new()
-                                .is_enabled(can_save)
+                                .is_enabled(can_save && result.is_some())
                                 .on_click(
                                     ctx.callback(move |_| action(Action::SaveDiff { revision })),
                                 )
@@ -97,6 +118,11 @@ impl TerminalApp {
         else {
             return;
         };
+        let Some(Ok(result)) = &panel.result else {
+            return;
+        };
+        let ignore = result.shown.ignore_timestamps;
+        let identical = panel.identical(ignore);
         let (reference, selected) = (panel.reference.clone(), panel.selected.clone());
         let command = submission.content.display_label();
         self.begin_text_export(
@@ -109,11 +135,12 @@ impl TerminalApp {
                 let mut file = io::BufWriter::new(file);
                 writeln!(file, "Submitted · {command}\r")?;
                 writeln!(file, "{}\r\n{}\r", reference.heading, selected.heading)?;
-                write_changes(
+                text_diff::write_command_changes(
                     &mut file,
                     reference.output.text(),
                     selected.output.text(),
-                    "Output is identical. The exit codes differ.",
+                    ignore,
+                    identical,
                 )?;
                 file.flush()
             },
@@ -136,9 +163,11 @@ impl TerminalApp {
         if state.revision != revision {
             return;
         }
-        let Some(open) = state.open.as_mut().filter(|open| {
-            open.submission == submission && open.diff.is_none() && !open.updating_reference
-        }) else {
+        let Some(open) = state
+            .open
+            .as_mut()
+            .filter(|open| open.submission == submission && open.diff.is_none() && !open.updating)
+        else {
             return;
         };
         let Some(Ok(comparison)) = &open.comparison else {
@@ -162,6 +191,7 @@ impl TerminalApp {
                     "Reference · {} · Exit {}",
                     reference_member.name, before.exit_code
                 ),
+                exit_code: before.exit_code,
                 output: before.output.clone(),
             },
             selected: Side {
@@ -170,10 +200,12 @@ impl TerminalApp {
                     "Selected · {} · Exit {}",
                     after.members[0].name, after.exit_code
                 ),
+                exit_code: after.exit_code,
                 output: after.output.clone(),
             },
             result: None,
         });
+        let ignore = comparison.ignore_timestamps;
         let before = before.output.clone();
         let after = after.output.clone();
         state.revision += 1;
@@ -190,7 +222,9 @@ impl TerminalApp {
                 let result = if cancel.is_cancelled() {
                     Err("Output comparison cancelled.")
                 } else {
-                    Ok(Difference::build(before.text(), after.text()))
+                    let mut result = text_diff::OutputComparison::new(before.text(), after.text());
+                    result.set_ignore_timestamps(ignore);
+                    Ok(result)
                 };
                 ready(result)
             },

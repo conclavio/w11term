@@ -94,12 +94,12 @@ function Preview-SecondSshMatch {
     }
     Wait-Focus $local
 }
-function Wait-ContextLines([string]$Pattern, [string]$Absent = '') {
+function Wait-ContextLines([string]$Pattern, [string]$Absent = '', [int]$Pane = $local) {
     $null = Wait-Until "selection context contains $Pattern" {
         $text = Read-NativeDocumentText (Find-Element 'Surrounding lines')
         $text -and $text -clike $Pattern -and (!$Absent -or !$text.Contains($Absent))
     }
-    Wait-Focus $local
+    Wait-Focus $Pane
     $null = Find-Edit 'Find in all panes'
 }
 function Open-MatchList {
@@ -230,12 +230,30 @@ try {
     if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'ssh-second FLEET.TARGET south') {
         throw 'Expected only the selected matching line'
     }
+    # Pin just this one line. Expanding the preview must leave the reference intact.
+    Invoke-NativeMenuAction 'Compare surrounding lines' 'Use as pane text reference'
+    Wait-CopyNotice 'Surrounding lines pinned'
+    Wait-ContextLines '*ssh-second FLEET.TARGET south*' 'SSH history row'
     Invoke-NativeMenuAction 'Surrounding line count' '5 lines on each side'
     Wait-ContextLines '*SSH history row 100*ssh-second FLEET.TARGET south*SSH history row 110*'
     Invoke-NativeMenuAction 'Surrounding line count' '2 lines on each side'
     Wait-ContextLines '*SSH history row 103*ssh-second FLEET.TARGET south*SSH history row 107*' 'SSH history row 102'
     Press-Key 40
     Wait-ContextLines '*local-only Fleet.Target east*local old 1*'
+    Invoke-NativeMenuAction 'Compare surrounding lines' 'Compare with pane text reference'
+    $null = Wait-Until 'the pinned SSH match alone and PowerShell with two neighbors on each side' {
+        $text = Read-NativeDocumentText (Find-Element 'Text differences')
+        $text -and $text.Contains('ssh-second FLEET.TARGET south') -and
+            $text.Contains('local-only Fleet.Target east') -and $text.Contains('local old 2') -and
+            !$text.Contains('local old 3') -and !$text.Contains('SSH history row') -and
+            !$text.Contains('ssh-first') -and !(Find-Element 'Refresh current pane' $buttonType)
+    }
+    Invoke-FindButton 'Close comparison'
+    Wait-ContextLines '*local-only Fleet.Target east*local old 2*' 'local old 3'
+    Assert-Query (Find-Edit 'Find in all panes') $query
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'ssh-second FLEET.TARGET south') {
+        throw 'Comparing context changed the clipboard'
+    }
     Press-Key 38
     Press-Key 0x72
     Wait-ContextLines '*SSH history row 10*ssh-first Fleet.Target north*SSH history row 14*'
@@ -249,6 +267,15 @@ try {
     $null = Wait-SshMatches 1 2
     Press-Key 38
     Invoke-FindButton 'Show surrounding lines'
+    Wait-ContextLines '*SSH history row 10*ssh-first Fleet.Target north*SSH history row 14*'
+    Invoke-NativeMenuAction 'Compare surrounding lines' 'Compare with pane text reference'
+    $null = Wait-Until 'the expanded match list can compare two occurrences in the same SSH pane' {
+        $text = Read-NativeDocumentText (Find-Element 'Text differences')
+        $text -and $text.Contains('ssh-second FLEET.TARGET south') -and
+            $text.Contains('ssh-first Fleet.Target north') -and $text.Contains('SSH history row 10') -and
+            !$text.Contains('SSH history row 103') -and !$text.Contains('local-only')
+    }
+    Invoke-FindButton 'Close comparison'
     Wait-ContextLines '*SSH history row 10*ssh-first Fleet.Target north*SSH history row 14*'
     Press-Key 27
     $null = Wait-SshMatches 1 2
@@ -351,6 +378,14 @@ try {
     Wait-Focus $remote
     Assert-Query (Find-Edit 'Find in scrollback') $regex
     Wait-LocalStatus '2 / 2'
+    # Direct F4 starts on the selected occurrence, even in newest-first order.
+    Press-Key 0x73
+    Wait-ContextLines '*SSH history row 103*ssh-second FLEET.TARGET south*SSH history row 107*' -Pane $remote
+    Press-Key 0x72
+    Wait-ContextLines '*SSH history row 10*ssh-first Fleet.Target north*SSH history row 14*' -Pane $remote
+    Press-Key 27
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Wait-LocalStatus '2 / 2'
     Invoke-FindButton '2 / 2'
     Assert-Query (Find-Edit 'Find in all panes') $regex
     $null = Wait-SshMatches 1 2
@@ -376,13 +411,27 @@ try {
     if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'FLEET.TARGET south') {
         throw 'Focused Find did not copy the original spelling of the second match'
     }
-    Invoke-NativeMenuAction 'Find copy options' 'Copy current line'
+    # WinUI can still be closing a previous popup when the next status appears.
+    # Wait for each flyout to close and retry only opening the menu.
+    $copyAnchor = 'Copy current line'
+    Invoke-NativeFlyoutAction 'Find copy options' 'Copy current line' -Anchor $copyAnchor
     Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Line copied')
     if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'ssh-second FLEET.TARGET south') {
         throw 'The full current SSH line was not copied'
     }
+    $contextMenu = 'With context (2 lines each side)'
+    $crlf = [string][char]13 + [char]10
+    $north = 'SSH history row 10','SSH history row 11','ssh-first Fleet.Target north','SSH history row 13','SSH history row 14' -join $crlf
+    $south = 'SSH history row 103','SSH history row 104','ssh-second FLEET.TARGET south','SSH history row 106','SSH history row 107' -join $crlf
+    $both = $north + $crlf + '--' + $crlf + $south
+    Invoke-NativeFlyoutAction 'Find copy options' 'Copy current line with context' -Anchor $copyAnchor -Submenu $contextMenu -VisibleItem
+    Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Line and context copied')
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $south) { throw 'Wrong current context' }
+    Invoke-NativeFlyoutAction 'Find copy options' 'Copy all matches with context' -Anchor $copyAnchor -Submenu $contextMenu -VisibleItem
+    Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Matches and context copied')
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $both) { throw 'Wrong combined search context' }
     Assert-Query (Find-Edit 'Find in scrollback') $regex
-    Invoke-NativeMenuAction 'Find copy options' 'Copy all matching lines'
+    Invoke-NativeFlyoutAction 'Find copy options' 'Copy all matching lines' -Anchor $copyAnchor
     Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Matching lines copied')
     $expectedLines = 'ssh-first Fleet.Target north' + [char]13 + [char]10 + 'ssh-second FLEET.TARGET south'
     if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $expectedLines) {
@@ -390,19 +439,35 @@ try {
     }
     [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'clipboard is independent')
     $saveAction = 'Save all matching lines' + [char]0x2026
-    Invoke-NativeMenuAction 'Find copy options' $saveAction
+    Invoke-NativeFlyoutAction 'Find copy options' $saveAction -Anchor $copyAnchor
     $dialog = Wait-OwnedDialog 'Save matching lines'
+    $suggested = Get-ExportSuggestion $dialog "pane-$remote-matches.txt"
     $null = Wait-Until 'cancel matching lines export' { [FixtureDialog]::ClickButton($dialog, 2) }
     Assert-Query (Find-Edit 'Find in scrollback') $regex
     $saved = Join-Path $State "pane-$remote-matches.txt"
-    if (Test-Path -LiteralPath $saved) { throw 'Cancelling the export wrote a file' }
-    Invoke-NativeMenuAction 'Find copy options' $saveAction
+    if (Test-Path -LiteralPath (Join-Path $State $suggested)) { throw 'Cancelling the export wrote a file' }
+    Invoke-NativeFlyoutAction 'Find copy options' $saveAction -Anchor $copyAnchor
     $dialog = Wait-OwnedDialog 'Save matching lines'
+    Set-ExportFixtureName $dialog ([IO.Path]::GetFileName($saved))
     $null = Wait-Until 'save the SSH matching lines' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'matching lines file is published' { [IO.File]::Exists($saved) }
     if ([IO.File]::ReadAllText($saved) -cne $expectedLines -or
         [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'clipboard is independent') {
         throw 'Saving a filtered log changed the clipboard or included unrelated lines'
+    }
+    Wait-Focus $remote
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    $contextPath = Join-Path $State 'search-context.txt'
+    Invoke-NativeFlyoutAction 'Find copy options' ('Save all matches with context' + [char]0x2026) -Anchor $copyAnchor -Submenu $contextMenu -VisibleItem
+    $dialog = Wait-OwnedDialog 'Save matching lines'
+    $null = Wait-Until 'set a different filename for matching lines and context' {
+        [FixtureDialog]::SetTimestampedFilename($dialog, $contextPath, "pane-$remote-matches.txt")
+    }
+    $null = Wait-Until 'save nearby SSH lines' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'matching lines and their neighbors saved' { [IO.File]::Exists($contextPath) }
+    if ([IO.File]::ReadAllText($contextPath) -cne $both -or
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'clipboard is independent') {
+        throw 'Saving context changed the clipboard or captured different rows'
     }
     Wait-Focus $remote
     Assert-Query (Find-Edit 'Find in scrollback') $regex
@@ -444,6 +509,16 @@ try {
     $null = Wait-CheckBox 'Regular expression' ([System.Windows.Automation.ToggleState]::On)
     $null = Wait-CheckBox 'Whole word' ([System.Windows.Automation.ToggleState]::On)
     $null = Wait-CheckBox 'Match case' ([System.Windows.Automation.ToggleState]::On)
+    Wait-LocalStatus '1 / 1'
+    Press-Key 0x73
+    Wait-ContextLines '*SSH history row 10*ssh-first Fleet.Target north*SSH history row 14*' -Pane $remote
+    Press-Key 0x73
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Wait-LocalStatus '1 / 1'
+    Invoke-FindButton '1 / 1'
+    Wait-ContextLines '*SSH history row 10*ssh-first Fleet.Target north*SSH history row 14*' -Pane $remote
+    Press-Key 27
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
     Wait-LocalStatus '1 / 1'
 
     Invoke-Button (Wait-Until 'expand this search from the Find bar' {

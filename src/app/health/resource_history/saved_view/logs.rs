@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::health::saved_logs::range_between as between;
 use crate::app::health::{LogDestination, oom::Evidence};
 use w11term::ssh::health::{HostJournal, JournalBootId, LogRange};
 
@@ -44,20 +45,6 @@ impl Scope {
             Self::Around(range) | Self::Between { range, .. } => range,
         }
     }
-}
-
-// History records each bucket's last observation, not the time of each peak.
-// Include both boundary seconds. Clock jumps and imported timestamps must
-// never broaden the probe beyond the normal five-minute sample window.
-fn between(first: DateTime<FixedOffset>, last: DateTime<FixedOffset>) -> Option<LogRange> {
-    if last < first || last.timestamp() - first.timestamp() >= 300 {
-        return None;
-    }
-    LogRange::new(
-        DateTime::from_timestamp(first.timestamp(), 0)?,
-        DateTime::from_timestamp(last.timestamp().checked_add(1)?, 0)?,
-    )
-    .ok()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -226,16 +213,21 @@ impl TerminalApp {
             .boot_id
             .as_deref()
             .and_then(JournalBootId::from_kernel_id);
-        let (destination, range) = match request.destination {
+        let (destination, range, sample) = match request.destination {
             Destination::History(destination, scope) => {
                 if Scope::from_view(&loaded.doc.window, *inspection) != Some(scope) {
                     return;
                 }
-                (destination, Some(scope.range()))
+                (
+                    destination,
+                    Some(scope.range()),
+                    slot.last_sampled_at.map(|at| at.to_utc()),
+                )
             }
             Destination::OomIncrease if boot.is_some() => (
                 LogDestination::Host(HostJournal::Kernel),
                 slot.oom_increase.and_then(OomIncrease::range),
+                None,
             ),
             Destination::OomIncrease => return,
         };
@@ -259,6 +251,7 @@ impl TerminalApp {
             loaded.doc.endpoint.label(),
             destination
                 .interval_browser(range, "Back to interval", boot)
+                .with_event(sample)
                 .with_oom_evidence(evidence),
         );
         if request.source.analysis.is_some() {

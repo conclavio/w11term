@@ -157,7 +157,7 @@ impl Window {
                     .draft
                     .as_ref()
                     .and_then(|draft| draft.borrow_mut().load(None));
-                if let Some(range) = range {
+                if let Some((range, _)) = range {
                     self.range = Some(range);
                     self.draft = None;
                 }

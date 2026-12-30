@@ -217,6 +217,7 @@ impl<'a> Limit<'a> {
 
     pub(crate) fn unit_label(&self) -> &'static str {
         match self.unit {
+            Unit::LoadAverage => "load",
             Unit::Percent => "pp",
             Unit::Tasks => "tasks",
             Unit::Mebibytes => "MiB",

@@ -2,6 +2,9 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
+# The CLI writes UTF-8 JSON. Windows PowerShell otherwise decodes the tab
+# label using the console code page before comparing it with the WinUI name.
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
@@ -14,13 +17,25 @@ $launch = @('--profiles',('"' + $profiles + '"'),'--demo','--cols','95','--rows'
 $app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru `
     -RedirectStandardError (Join-Path $State 'gui.log')
 function Choose-DeploymentFile([string]$ButtonName, [string]$DialogTitle, [string]$Path) {
-    Invoke-Button (Wait-Until $ButtonName {
-        $choose = Find-Element $ButtonName ([System.Windows.Automation.ControlType]::Button) -Visible
-        if ($choose -and $choose.Current.IsEnabled) { $choose }
-    })
-    $dialog = Wait-OwnedDialog $DialogTitle
-    Enter-OpenDialogPath $dialog $Path
-    $null = Wait-Until "accept '$Path'" { [FixtureDialog]::ClickButton($dialog, 1) }
+    $dialog = Open-VerifiedPicker $ButtonName $DialogTitle -Visible -Ready {
+        $root = Find-Element 'Deployment remote folder' ([System.Windows.Automation.ControlType]::Edit) -Visible
+        $root -and $root.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq '/deployment'
+    }
+    # Let Shell finish applying filename suggestions before posting one click.
+    # The picker can expand a short TEMP path such as RUNNER~1 on hosted Windows.
+    try {
+        $null = Wait-Until "accept '$Path'" {
+            (Find-OwnedDialog $DialogTitle) -eq $dialog -and
+                [FixtureDialog]::ConfirmDialogFilename($dialog, $Path) -and
+                [FixtureDialog]::ClickButton($dialog, 1)
+        }
+        $null = Wait-Until "the roster shows the selected file '$Path'" {
+            !(Find-OwnedDialog $DialogTitle) -and (Test-DeploymentFileLabel '' $Path)
+        }
+    } catch {
+        $windows = [FixtureDialog]::DescribeWindows($app.Id)
+        throw "$_ Windows $windows. Review labels $((Get-NativeTextLabels) -join ' | ')"
+    }
 }
 function Open-DeploymentComparison([string]$Before, [string]$After) {
     Run-PaletteAfterDialog "Compare deployment evidence$ellipsis"
@@ -139,6 +154,9 @@ try {
         Remove-Item -LiteralPath $gate
     }
     $ready = (Control (@('wait-ssh-group-ready') + $argsForGroup + @('--timeout','15'))).roster
+    if ($ready.label -cne "SSH group $([char]0xb7) Fleet Ops") {
+        throw 'Expected the UTF-8 group label from the CLI before selecting the tab'
+    }
     if ($ready.counts.ready_checked_shown -ne 2 -or !$ready.selection_ready -or
         ($ready.hosts.pane_id -join ',') -cne ($opened.members.pane_id -join ',')) {
         throw 'The returned group ID or pane IDs did not resolve to the verified ready roster'
@@ -1035,7 +1053,8 @@ try {
     }
     $recents = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
     $null = Wait-Until 'the history stores validated files and the before/after pair' {
-        $catalog = [IO.File]::ReadAllText($recents) | ConvertFrom-Json
+        $catalog = Read-AtomicFixtureJson $recents
+        if (!$catalog) { return }
         ($catalog.entries | Where-Object { $_.kind -ceq 'deployment-evidence' -and
             [FixtureDialog]::SameFile($historyEvidence, $_.paths[0]) }) -and
             ($catalog.entries | Where-Object { $_.kind -ceq 'deployment-comparison-bundle' -and
@@ -1051,7 +1070,8 @@ try {
         if ($trigger -and $trigger.Current.IsOffscreen) { Move-NativeControlIntoView $trigger $pinScroll }
     })
     $pinnedEntry = Wait-Until 'the bundle is pinned in the saved catalog' {
-        $catalog = [IO.File]::ReadAllText($recents) | ConvertFrom-Json
+        $catalog = Read-AtomicFixtureJson $recents
+        if (!$catalog) { return }
         $catalog.entries | Where-Object { $_.pinned -and [FixtureDialog]::SameFile($portablePair, $_.paths[0]) }
     }
     $listedPins = & $Cli list-saved-diagnostics --section pinned --kind deployment-comparison-bundle | ConvertFrom-Json
@@ -1175,8 +1195,7 @@ try {
     $reviewName = 'deployment settings review.md'
     $reviewMarkdown = Join-Path $env:W11TERM_SFTP_PICKER_SMOKE_DIR $reviewName
     $null = Wait-Until 'enter the review name in the Markdown save dialog' {
-        [FixtureDialog]::SetCommonDialogFilename($dialog, $reviewName) -or
-            [FixtureDialog]::SetFilename($dialog, $reviewName, 'deployment-settings-comparison.md')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $reviewName, 'deployment-settings-comparison.md')
     }
     $null = Wait-Until 'save the package comparison Markdown' { [FixtureDialog]::ClickButton($dialog, 1) }
     try {
@@ -1302,7 +1321,7 @@ try {
     Invoke-Button (Wait-Until 'the policy rules have a second page' {
         $next = Find-Element 'Next policy changes page' $button
         if ($next -and !$next.Current.IsOffscreen) { return $next }
-        Move-NativeControlIntoView $next $policyPagerScroll
+        Move-NativeControlIntoView $next $policyPagerScroll -HalfPage
     })
     $null = Wait-Until 'the final page shows the last added SHA-256 requirement' {
         (Find-Element 'SHA-256 requirement added  version-proof-13.txt') -and
@@ -1434,7 +1453,8 @@ try {
         throw 'The deployment diagnostic control response must wait for the reader error'
     }
     $null = Wait-Until 'verify that the invalid ZIP was not remembered' {
-        $catalog = [IO.File]::ReadAllText($recents) | ConvertFrom-Json
+        $catalog = Read-AtomicFixtureJson $recents
+        if (!$catalog) { return }
         !($catalog.entries | Where-Object { [FixtureDialog]::SameFile($invalidEarlier, $_.paths[0]) })
     }
     $null = Wait-Until 'close the invalid deployment evidence viewer after it appears' {

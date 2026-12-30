@@ -4,27 +4,35 @@ use self::fuzzy::Label;
 use std::{cmp::Reverse, ops::Range};
 
 mod alert;
+mod command;
 mod fuzzy;
 mod profile;
 mod tab;
+mod workspace;
+pub use command::{CommandBinding, CommandState};
 pub use profile::ProfileState;
-pub use tab::TabState;
+pub use tab::{ActivityFilter, TabState};
+pub use workspace::WorkspaceState;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Syntax {
     Text,
+    Commands,
     Runs,
     Tabs,
     Alerts,
     Profiles,
+    Workspaces,
 }
 
 #[derive(Clone, Copy)]
 enum Subject<'a> {
     Run(u64),
+    Command(CommandState),
     Tab(TabState),
     Alert(&'a crate::events::Notice),
     Profile(ProfileState<'a>),
+    Workspace(WorkspaceState),
 }
 
 type Rank = (usize, Reverse<i64>);
@@ -65,10 +73,12 @@ enum MatchMode {
     Suffix,
     Whole,
     RunId(u64),
+    Command(command::Filter),
     Tab(tab::Filter),
     Alert(alert::Filter),
     Profile(profile::Filter),
     ProfileAddress(profile::AddressFilter),
+    Workspace(workspace::Filter),
 }
 
 #[derive(Clone, Copy)]
@@ -377,8 +387,14 @@ impl Term {
                 excluded,
             };
         }
-        if matches!(syntax, Syntax::Tabs | Syntax::Alerts | Syntax::Profiles)
-            && token.contains(&(':', false))
+        if matches!(
+            syntax,
+            Syntax::Commands
+                | Syntax::Tabs
+                | Syntax::Alerts
+                | Syntax::Profiles
+                | Syntax::Workspaces
+        ) && token.contains(&(':', false))
             && !token.iter().any(|(_, escaped)| *escaped)
         {
             let text = token.iter().map(|&(c, _)| c).collect::<String>();
@@ -392,9 +408,11 @@ impl Term {
                 };
             }
             let mode = match syntax {
+                Syntax::Commands => command::Filter::parse(&text).map(MatchMode::Command),
                 Syntax::Tabs => tab::Filter::parse(&text).map(MatchMode::Tab),
                 Syntax::Alerts => alert::Filter::parse(&text).map(MatchMode::Alert),
                 Syntax::Profiles => profile::Filter::parse(&text).map(MatchMode::Profile),
+                Syntax::Workspaces => workspace::Filter::parse(&text).map(MatchMode::Workspace),
                 _ => None,
             };
             if let Some(mode) = mode {
@@ -449,8 +467,18 @@ impl Term {
             return (matches!(subject,Some(Subject::Run(run)) if run == id) != self.excluded)
                 .then_some(Match::Constraint);
         }
+        if let MatchMode::Command(filter) = self.mode {
+            return (matches!(subject, Some(Subject::Command(state)) if filter.matches(state))
+                != self.excluded)
+                .then_some(Match::Constraint);
+        }
         if let MatchMode::Tab(filter) = self.mode {
             return (matches!(subject,Some(Subject::Tab(tab)) if filter.matches(tab))
+                != self.excluded)
+                .then_some(Match::Constraint);
+        }
+        if let MatchMode::Workspace(filter) = self.mode {
+            return (matches!(subject, Some(Subject::Workspace(state)) if filter.matches(state))
                 != self.excluded)
                 .then_some(Match::Constraint);
         }
@@ -508,7 +536,9 @@ impl MatchMode {
             Self::Suffix => field.strip_suffix(text).map(str::len),
             Self::Whole => (field == text).then_some(0),
             Self::RunId(_)
+            | Self::Command(_)
             | Self::Tab(_)
+            | Self::Workspace(_)
             | Self::Alert(_)
             | Self::Profile(_)
             | Self::ProfileAddress(_) => None,

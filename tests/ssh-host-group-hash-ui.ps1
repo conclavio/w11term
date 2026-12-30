@@ -184,6 +184,7 @@ try {
     Invoke-NativeMenuAction 'Show comparison results' 'Digest mismatch (3)'
     Invoke-NativeMenuAction 'Show comparison results' "Save full report as JSON$ellipsis"
     $dialog = Wait-OwnedDialog 'Save SSH group file comparison as JSON'
+    Set-ExportFixtureName $dialog 'ssh-group-files.json'
     $null = Wait-Until 'save all host fingerprints' { [FixtureDialog]::ClickButton($dialog, 1) }
     $reportFile = Join-Path $State 'ssh-group-files.json'
     $null = Wait-Until 'the report covers filtered and hidden hosts' {

@@ -5,6 +5,25 @@ function Click([string]$Name) {
     })
 }
 
+# Replacing a panel can retire its UIA provider between queries. Wait for
+# a real value, including an intentionally empty string, before comparing it.
+function Read-AnalysisField([string]$Label) {
+    $result = Wait-Until "readable '$Label' field" {
+        try {
+            $control = Find-Element $Label ([System.Windows.Automation.ControlType]::Edit)
+            $pattern = $null
+            if ($control -and $control.TryGetCurrentPattern(
+                    [System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern) -and $pattern) {
+                $text = $pattern.Current.Value
+                if ($null -ne $text) { return @{ Text = $text } }
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+    $result.Text
+}
+
 function Set-Field([string]$Name, [string]$Text) {
     $field = Wait-Until "enabled '$Name' field" {
         $element = Find-Element $Name $edit
@@ -35,30 +54,5 @@ function Set-MaskedKey([string]$Name = 'OpenRouter API key', [string]$Key = $pro
 }
 
 function Wait-AnalysisWindow {
-    $window = Wait-InputWindow
-    # The HWND title can be set before WinUI finishes its first layout. Wait
-    # for the live toolbar instead of forcing a minimize during activation.
-    if ([FixtureMessages]::IsIconic($window)) {
-        $null = [FixtureMessages]::ShowWindowAsync($window, 9)
-    }
-    $null = Wait-Until 'OpenRouter fixture toolbar to finish loading' {
-        Find-Element 'New tab' ([System.Windows.Automation.ControlType]::Button) -Visible
-    }
-    if (![FixtureMessages]::HasForegroundInput($window)) {
-        $null = [FixtureMessages]::SetForegroundWindow($window)
-    }
-    $null = Wait-Until 'OpenRouter fixture window to receive keyboard input' {
-        if ([FixtureMessages]::IsIconic($window)) { return $false }
-        if ([FixtureMessages]::HasForegroundInput($window)) { return $true }
-        # Windows can decline background activation. Focus a real UIA child
-        # in this fixture, re-resolving it if startup remounts the toolbar.
-        try {
-            $control = Find-Element 'New tab' ([System.Windows.Automation.ControlType]::Button) -Visible
-            if ($control -and $control.Current.IsEnabled) { $control.SetFocus() }
-        } catch [System.Windows.Automation.ElementNotAvailableException] {
-            return $false
-        }
-        [FixtureMessages]::HasForegroundInput($window)
-    }
-    return $window
+    Wait-InteractiveFixtureWindow
 }

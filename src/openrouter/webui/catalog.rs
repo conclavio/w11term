@@ -35,7 +35,11 @@ pub(crate) fn visible(raw: &RawValue) -> Option<Model> {
         return None;
     }
     let name = row.name.filter(|name| name != &row.id).unwrap_or_default();
-    Some(Model { id: row.id, name })
+    Some(Model {
+        id: row.id,
+        name,
+        facts: Default::default(),
+    })
 }
 
 pub fn models(
@@ -43,9 +47,14 @@ pub fn models(
     preferred: &str,
     cancelled: impl Fn() -> bool,
 ) -> Result<ModelCatalog> {
-    let (base, headers) = connection::credentials(server)?;
+    let (base, headers) = connection::model_credentials(server, false)?;
+    let path = if server.is_openai() {
+        "models"
+    } else {
+        "api/models"
+    };
     let (status, bytes) = crate::https::request(
-        &base.join("api/models")?,
+        &base.join(path)?,
         crate::https::Request::Json {
             headers: &headers,
             body: None,
@@ -53,8 +62,17 @@ pub fn models(
         4 * 1024 * 1024,
         cancelled,
     )?;
-    completions::check_status(status)?;
-    parse(&bytes, preferred)
+    completions::model_status(status, server.provider())?;
+    parse(&bytes, preferred).map_err(|error| {
+        if server.is_openai() {
+            anyhow::anyhow!(
+                "Could not read the {} model list. Enter the model ID manually.",
+                server.provider()
+            )
+        } else {
+            error
+        }
+    })
 }
 
 fn parse(bytes: &[u8], preferred: &str) -> Result<ModelCatalog> {
@@ -109,6 +127,20 @@ mod tests {
         );
         assert!(parse(br#"{"data":[]}"#, "").is_err());
         assert!(parse(br#"{"messages":[]}"#, "").is_err());
+    }
+
+    #[test]
+    fn account_catalogs_cannot_claim_openrouter_pricing_or_limits() {
+        let rows = parse(
+            br#"{"data":[{
+            "id":"vendor/model","context_length":1000000,
+            "pricing":{"prompt":"0","completion":"0"},
+            "facts":{"context_tokens":999999}
+        }]}"#,
+            "",
+        )
+        .unwrap();
+        assert_eq!(rows.models[0].facts, Default::default());
     }
 
     #[test]

@@ -149,13 +149,10 @@ try {
     $null = Control @('close-pane','--pane',"$child")
     Wait-Focus $solo
     Press-Key 0x7d # F14, leave Focus mode
-    $menu = [System.Windows.Automation.ControlType]::MenuItem
-    Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' $button })
-    $panesMenu = Wait-Until 'Panes submenu' { Find-Element 'Panes' $menu }
-    $panesMenu.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    $null = Wait-Until 'solo pane has disabled native Rotate split menu item and assigned chord' {
-        $item = Find-Element $rotate $menu
-        $item -and !$item.Current.IsEnabled
+    Expect-Disabled
+    $null = Get-PaneLayoutAction 'Copy pane as image'
+    if (Find-Element $rotate ([System.Windows.Automation.ControlType]::MenuItem)) {
+        throw 'Solo Pane layout still offers rotation'
     }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"

@@ -18,7 +18,7 @@ async fn native_sftp_properties_opens_link_targets_and_keeps_the_search() {
         root.join("fixture-links.json"),
         serde_json::json!({
             "/shell directory/file-link": ["objects/payload [file].txt", "/shell directory/objects/payload [file].txt"],
-            "/shell directory/directory-link": ["/shell directory/objects/subfolder", "/shell directory/objects/subfolder"],
+            "/shell directory/directory-link": ["/shell directory/objects", "/shell directory/objects"],
             "/shell directory/broken-link": ["missing", "/shell directory/missing"]
         }).to_string(),
     ).unwrap();

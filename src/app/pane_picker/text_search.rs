@@ -10,6 +10,7 @@ use w11term::search::{
 };
 use w11term::ssh::SshTransport;
 
+mod address;
 mod match_list;
 mod surrounding;
 use match_list::MatchList;
@@ -27,16 +28,18 @@ pub enum Scope {
     Tab,
     Pane,
     Login,
+    Address,
     Profile,
     Folder,
 }
 
-const SCOPES: [(Scope, &str); 7] = [
+const SCOPES: [(Scope, &str); 8] = [
     (Scope::All, "All windows"),
     (Scope::Window, "This window"),
     (Scope::Tab, "This tab"),
     (Scope::Pane, "This pane"),
     (Scope::Login, "This SSH login"),
+    (Scope::Address, "This SSH address"),
     (Scope::Profile, "This profile"),
     (Scope::Folder, "This folder"),
 ];
@@ -62,7 +65,7 @@ impl Scope {
         SCOPES
             .into_iter()
             .filter(|&(scope, _)| match scope {
-                Self::Login => ssh || self == scope,
+                Self::Login | Self::Address => ssh || self == scope,
                 Self::Profile => named || self == scope,
                 Self::Folder => folder || self == scope,
                 _ => true,
@@ -96,6 +99,7 @@ enum SearchRange {
     Tab(TabId),
     Pane(clipboard_paste::Origin),
     Folder(Arc<here::FolderPanes>),
+    Address(Arc<address::Panes>),
     Profile {
         name: String,
         endpoint: Option<String>,
@@ -122,7 +126,7 @@ impl SearchRange {
             Self::Profile { name, endpoint } => {
                 profile == Some((name.as_str(), endpoint.as_deref()))
             }
-            Self::Login { .. } | Self::Folder(_) => self.still_in_scope(pane),
+            Self::Login { .. } | Self::Address(_) | Self::Folder(_) => self.still_in_scope(pane),
         }
     }
 
@@ -136,9 +140,18 @@ impl SearchRange {
                     && login.pane_ids.contains(&pane)
             }
             Self::Folder(panes) => panes.includes(pane),
+            Self::Address(panes) => panes.includes(pane),
             _ => true,
         }
     }
+}
+
+pub struct ContextAction {
+    pane: u64,
+    index: usize,
+    radius: u8,
+    text: String,
+    comparison: Option<(pane_text::ReferenceTarget, pane_text::ExcerptAction)>,
 }
 
 pub enum Action {
@@ -160,7 +173,7 @@ pub enum Action {
     Invalid(u64, String),
     Choose(u64, u64, usize),
     Copy(u64, u64, usize),
-    CopyContext(u64, u64, usize, u8, String),
+    Context(u64, ContextAction),
     ContextSize(u64, u8),
     Revealed(u64, u64, ScreenId, bool),
     RemoteFinished(u64, u64, bool),
@@ -405,14 +418,21 @@ impl RemoteReveal {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ContextOrigin {
+    Find,
+    List,
+}
+
 pub(super) struct Results {
     instance: u64,
     epoch: u64,
     scope: Scope,
     pane_origin: Option<clipboard_paste::Origin>,
+    address_origin: Option<Arc<address::Origin>>,
     initial_match: Option<usize>,
     newest_first: bool,
-    show_context: bool,
+    context_from: Option<ContextOrigin>,
     context_radius: u8,
     reopen_list: Option<u64>,
     range: Option<SearchRange>,
@@ -437,9 +457,10 @@ impl Default for Results {
             epoch: instance,
             scope: Scope::default(),
             pane_origin: None,
+            address_origin: None,
             initial_match: None,
             newest_first: false,
-            show_context: false,
+            context_from: None,
             context_radius: 2,
             reopen_list: None,
             range: None,
@@ -521,7 +542,7 @@ impl Results {
         let current = self
             .list
             .as_ref()
-            .filter(|_| !self.revealing && !self.show_context)
+            .filter(|_| !self.revealing && self.context_from.is_none())
             .map(|list| list.status(self.scope == Scope::Pane));
         let mut status = current.unwrap_or_else(|| self.status.clone());
         if self.newest_first {
@@ -578,7 +599,7 @@ impl Picker {
         let instance = self.text.instance;
         let selected = self.text_selection();
         let listing = self.text.list.is_some();
-        let previewing = self.text.show_context;
+        let previewing = self.text.context_from.is_some();
         let preview_label = if previewing {
             "Hide surrounding lines"
         } else {
@@ -1123,6 +1144,10 @@ impl TerminalApp {
         action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        let comparison_blocked = matches!(&action, Action::Context(_, request) if request.comparison.is_some())
+            && (!self.can_open_window_dialog()
+                || self.export.pending.is_some()
+                || self.switcher.is_some());
         let origin = self.paste_origin();
         let Some(picker) = self.picker.as_mut().filter(|p| p.mode == Mode::Text) else {
             return;
@@ -1144,7 +1169,7 @@ impl TerminalApp {
             | Action::Choose(e, ..)
             | Action::ToggleList(e, ..)
             | Action::Copy(e, ..)
-            | Action::CopyContext(e, ..)
+            | Action::Context(e, _)
             | Action::ContextSize(e, _)
             | Action::Revealed(e, ..)
             | Action::RemoteFinished(e, ..) => *e == epoch,
@@ -1154,13 +1179,25 @@ impl TerminalApp {
         }
         // Keep edits, refreshes and delayed results scoped to the same split
         // and login that opened the list, even if the connection is replaced.
-        if picker.text.scope == Scope::Pane
-            && (origin.is_none() || origin != picker.text.pane_origin)
-            && !matches!(
-                action,
-                Action::Close(_) | Action::Scope(..) | Action::Revealed(..)
-            )
-        {
+        let stale_origin = match picker.text.scope {
+            Scope::Pane => {
+                (origin.is_none() || origin != picker.text.pane_origin)
+                    && !matches!(action, Action::Revealed(..))
+            }
+            Scope::Address => picker
+                .text
+                .address_origin
+                .as_deref()
+                .is_none_or(|expected| {
+                    self.tabs
+                        .active()
+                        .and_then(address::Origin::capture)
+                        .as_ref()
+                        != Some(expected)
+                }),
+            _ => false,
+        };
+        if stale_origin && !matches!(action, Action::Close(_) | Action::Scope(..)) {
             picker.text.cancel();
             picker.text.rows.clear();
             picker.text.status = "Original pane unavailable. Close search or change scope.".into();
@@ -1183,7 +1220,7 @@ impl TerminalApp {
             }
             Action::Edit(_, query) => {
                 if query != picker.query {
-                    picker.text.show_context = false;
+                    picker.text.context_from = None;
                     self.edit_text_query(query, ctx);
                 }
             }
@@ -1191,6 +1228,14 @@ impl TerminalApp {
                 if !picker.text.revealing && scope != picker.text.scope {
                     picker.text.scope = scope;
                     picker.text.pane_origin = origin;
+                    picker.text.address_origin = if scope == Scope::Address {
+                        self.tabs
+                            .active()
+                            .and_then(address::Origin::capture)
+                            .map(Arc::new)
+                    } else {
+                        None
+                    };
                     let query = picker.query.clone();
                     self.edit_text_query(query, ctx);
                     self.focus_picker_input(0, ctx);
@@ -1257,6 +1302,12 @@ impl TerminalApp {
                             return;
                         };
                         SearchRange::Pane(origin)
+                    }
+                    Scope::Address => {
+                        let Some(origin) = picker.text.address_origin.clone() else {
+                            return;
+                        };
+                        SearchRange::Address(Arc::new(address::Panes::capture(self, origin)))
                     }
                     Scope::Folder => {
                         let Some(panes) = here::FolderPanes::capture(self) else {
@@ -1420,8 +1471,17 @@ impl TerminalApp {
             }
             Action::Copy(_, pane, index) => self.copy_text_match(Some((pane, index)), ctx),
             Action::ContextSize(_, radius) => self.resize_text_context(Some(radius), ctx),
-            Action::CopyContext(_, pane, index, radius, text) => {
-                if !picker.text.show_context
+            Action::Context(
+                _,
+                ContextAction {
+                    pane,
+                    index,
+                    radius,
+                    text,
+                    comparison,
+                },
+            ) => {
+                if picker.text.context_from.is_none()
                     || picker.text.context_radius != radius
                     || picker.text.task.is_some()
                     || picker.text.revealing
@@ -1431,11 +1491,39 @@ impl TerminalApp {
                 {
                     return;
                 }
-                picker.text.copy_notice = Some(if w11term::clipboard::write(&text).is_ok() {
-                    "Surrounding lines copied"
-                } else {
-                    "Could not copy surrounding lines"
-                });
+                let notice = match comparison {
+                    None if w11term::clipboard::write(&text).is_ok() => "Surrounding lines copied",
+                    None => "Could not copy surrounding lines",
+                    Some(_) if comparison_blocked => "Finish the active review or dialog first.",
+                    Some((target, operation)) => {
+                        let label = format!("Search context · Pane {pane} · Match {}", index + 1);
+                        match self
+                            .pane_text
+                            .apply_excerpt(Some(target), operation, label, text)
+                        {
+                            Err(reason) => reason,
+                            Ok(pane_text::ExcerptResult::Pinned(status)) => {
+                                self.export.status = Some(status);
+                                "Surrounding lines pinned"
+                            }
+                            Ok(pane_text::ExcerptResult::Compare(read)) => {
+                                picker.text.copy_notice = None;
+                                let Some(picker) = self.picker.take() else {
+                                    return;
+                                };
+                                self.keyboard.set_picker(None);
+                                let prior = Box::new(TextReturn {
+                                    active: self.tabs.active_id(),
+                                    origin,
+                                    picker,
+                                });
+                                self.inspect_search_context(prior, read, ctx);
+                                return;
+                            }
+                        }
+                    }
+                };
+                picker.text.copy_notice = Some(notice);
                 self.announce_text_selection();
                 self.focus_picker_input(0, ctx);
             }
@@ -1675,6 +1763,15 @@ impl TerminalApp {
         {
             return None;
         }
+        if let SearchRange::Address(panes) = range
+            && !panes.matches_target(
+                pane,
+                &live.source,
+                live.session.frames.load().connection_generation,
+            )
+        {
+            return None;
+        }
         // Splits can move and profiles can be renamed while a result is on screen.
         let key = live_profile_key(live);
         range
@@ -1707,7 +1804,7 @@ impl TerminalApp {
 
     fn stale_text_result(&mut self, pane: u64) {
         let picker = self.picker.as_mut().unwrap();
-        picker.text.show_context = false;
+        picker.text.context_from = None;
         picker.text.list = None;
         picker.text.rows.retain(|row| row.pane != pane);
         picker.move_by(0);
@@ -1821,9 +1918,12 @@ mod tests {
     #[test]
     fn search_scope_order_tracks_the_active_source_and_keeps_the_selected_scope() {
         assert_eq!(Scope::All.available(false, false, false), SCOPES[..4]);
-        assert_eq!(Scope::All.available(true, false, false), SCOPES[..5]);
-        assert_eq!(Scope::All.available(true, true, false), SCOPES[..6]);
+        assert_eq!(Scope::All.available(true, false, false), SCOPES[..6]);
+        assert_eq!(Scope::All.available(true, true, false), SCOPES[..7]);
         assert_eq!(Scope::All.available(true, true, true), SCOPES);
+        let retained = Scope::Address.available(false, false, false);
+        assert_eq!(retained[4], (Scope::Address, "This SSH address"));
+        assert_eq!(retained.len(), 5);
         let local = Scope::All.available(false, true, false);
         assert_eq!(Scope::Profile.index(&local), 4);
         assert_eq!(Scope::Profile.available(false, false, false), local);

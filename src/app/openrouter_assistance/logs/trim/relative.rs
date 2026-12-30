@@ -77,7 +77,10 @@ impl PageState {
         };
         if !self.linked_interval_log(app)
             || !self.conversation_visible()
-            || self.redaction.is_none()
+            || !self
+                .redaction
+                .as_ref()
+                .is_some_and(redaction::Editor::targets_preview)
             || self.redaction_pending()
             || app.reviewed_log_range()?.0 != source.view
         {
@@ -127,7 +130,7 @@ impl TerminalApp {
         {
             if let Some(text) = edited {
                 page.review = None;
-                editor.replace(health_log, text);
+                editor.replace_log(health_log, text);
                 page.status = None;
             } else {
                 page.status =

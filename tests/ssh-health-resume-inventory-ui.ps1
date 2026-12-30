@@ -58,6 +58,41 @@ try {
         $older = Find-Element 'Inspect service overlay-worker.service' $button
         $recent -and $older -and $recent.Current.BoundingRectangle.Top -lt $older.Current.BoundingRectangle.Top
     }
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $filter = Find-Element 'Filter systemd services'
+    $filter.GetCurrentPattern($value).SetValue('broken')
+    $null = Wait-Until 'the failed worker is hidden by running status' { Find-Element '0 of 4 services' }
+    (Find-Element 'Filter systemd services').GetCurrentPattern($value).SetValue('worker')
+    $null = Wait-Until 'both running workers match the search' { Find-Element '2 of 4 services' }
+    if (@(Read-LiveLogTrace $servicesTrace).Count -ne 1) {
+        throw 'Returning from the recording or filtering repeated the held inventory request'
+    }
+    Click-Health 'Back to Health'
+    $null = Wait-Until 'the overview replaces the services listing' { Find-Element 'Health overview' $button }
+
+    # A new running unit tests the query, and the failed worker tests the status.
+    $output = Join-Path $fixture 'services-output'
+    $fresh = [IO.File]::ReadAllText($output).Replace("`nstarts`n", "`nother.service loaded active running Other daemon`nstarts`n")
+    [IO.File]::WriteAllText($output, $fresh)
+    Click-Health 'Systemd services'
+    $null = Wait-Until 'a fresh SSH read keeps the search, running filter and recent order' {
+        $recent = Find-Element 'Inspect service z-restarted.service' $button
+        $older = Find-Element 'Inspect service overlay-worker.service' $button
+        $field = Find-Element 'Filter systemd services'
+        $recent -and $older -and $recent.Current.BoundingRectangle.Top -lt $older.Current.BoundingRectangle.Top -and
+            (Find-Element '2 of 5 services') -and $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'worker'
+    }
+    Click-Health 'Close SSH Health'
+    $null = Wait-Until 'Health has closed' { !(Find-Element 'Close SSH Health' $button) }
+    Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
+    Click-Health 'Systemd services'
+    $null = Wait-Until 'closing Health resets the service search, status and order' {
+        $failed = Find-Element 'Inspect service bad.service' $button
+        $older = Find-Element 'Inspect service overlay-worker.service' $button
+        $field = Find-Element 'Filter systemd services'
+        $failed -and $older -and $failed.Current.BoundingRectangle.Top -lt $older.Current.BoundingRectangle.Top -and
+            (Find-Element '5 of 5 services') -and $field -and $field.GetCurrentPattern($value).Current.Value -ceq ''
+    }
 } finally {
     Close-FixtureApp $app
 }

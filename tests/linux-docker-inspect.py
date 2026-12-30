@@ -79,6 +79,22 @@ def fixture_image(directory):
     return contents.getvalue()
 
 
+def scratchpad_check(kind, container, expected_exit=0):
+    script = Path(__file__).resolve().parents[1] / f"src/ssh/health/docker/scratchpad_{kind}.sh"
+    result = subprocess.run(
+        ["/bin/sh", "-c", script.read_text().rstrip(), "w11term-docker-check", container],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == expected_exit, result
+    if expected_exit:
+        assert not result.stdout and "inspected container ID" in result.stderr, result
+        return
+    assert container not in result.stdout
+    assert "w11term-unrequested-environment-value" not in result.stdout
+    assert "w11term-private-process-argument" not in result.stdout
+    return result.stdout.splitlines()
+
+
 def check_usage(container, tag):
     args = ("container", "stats", "--no-stream", "--no-trunc", "--format", "{{json .}}",
             "--", container)
@@ -89,6 +105,16 @@ def check_usage(container, tag):
     assert running["MemUsage"].endswith(" / 64MiB"), running
     assert running["PIDs"] == "1", running
     assert all(" / " in running[field] for field in ("NetIO", "BlockIO")), running
+    state = scratchpad_check("state", container)
+    assert state == ["State: running", "Health: none", "Restarts: 0", "OOM killed: false", "Exit code: 0"], state
+    usage = scratchpad_check("usage", container)
+    assert [line.split(": ", 1)[0] for line in usage] == [
+        "CPU", "Memory", "Memory percent", "Network I/O", "Block I/O", "Tasks",
+    ], usage
+    assert usage[1].endswith(" / 64MiB") and usage[5] == "Tasks: 1", usage
+    # Docker accepts a prefix. Both scripts must withhold a different returned ID.
+    for kind in ("state", "usage"):
+        scratchpad_check(kind, container[:12], expected_exit=82)
     peer = docker("container", "create", tag, "/fixture")
     try:
         rows = [json.loads(line) for line in docker(*args, peer).splitlines()]
@@ -104,6 +130,7 @@ def check_usage(container, tag):
     stopped = json.loads(docker(*args))
     assert stopped["ID"] == container, stopped
     assert stopped["MemUsage"] == "0B / 0B", stopped
+    assert scratchpad_check("state", container)[0] == "State: exited"
 
 
 def check_restart_policy(container, tag, projection):

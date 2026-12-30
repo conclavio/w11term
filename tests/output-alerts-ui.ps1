@@ -43,6 +43,10 @@ try {
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','ready')
     Run-Palette $arm
     Run-Palette 'Cancel output notification'
+    $null = Wait-Until 'canceled output watch disappears from list' {
+        $row = (Control @('list')).sessions | Where-Object id -eq $remote
+        $row -and !$row.PSObject.Properties['notifications']
+    }
     Write-RemoteLine 'cancelled-output'
     if (@(Read-Alerts).Count) { throw 'Cancelled watch still fired' }
 
@@ -50,6 +54,14 @@ try {
     $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
     Wait-Focus $local
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','PS ')
+    $listed = (Control @('list')).sessions | Where-Object id -eq $remote
+    $inspected = Control @('inspect','--pane',"$remote")
+    foreach ($report in @($listed, $inspected)) {
+        if ($report.notifications.one_shot.output -cne 'next-output' -or $report.notifications.automatic) {
+            throw 'The background pane should be watching for its next output'
+        }
+    }
+    Wait-Focus $local
     Write-RemoteLine 'private-marker'
     Write-RemoteLine 'another-output'
     Visit-Alert 'New terminal output'
@@ -91,9 +103,20 @@ try {
         $rows.Count -eq 1 -and $rows[0].Contains('palette-ssh') -and
             $rows[0].Contains('Matching line') -and $rows[0] -notmatch 'private-marker'
     }
+    $listed = (Control @('list')).sessions | Where-Object id -eq $remote
+    $inspected = Control @('inspect','--pane',"$remote")
+    foreach ($report in @($listed, $inspected)) {
+        if ($report.notifications.one_shot.matching_line -ne $true -or
+            ($report.notifications | ConvertTo-Json -Depth 5 -Compress) -match 'private-marker|unrelated') {
+            throw 'A matching line watch must be visible without disclosing its query'
+        }
+    }
     Write-RemoteLine 'private-marker-one'
     $null = Wait-Until 'one-shot watch removed from the open picker' {
         @(Get-PickerRows).Count -eq 0 -and (Find-Element 'No matching panes')
+    }
+    if ((Control @('inspect','--pane',"$remote")).PSObject.Properties['notifications']) {
+        throw 'The one-shot rule must disappear when the match arrives'
     }
     Press-Key 27
     $null = Wait-Until 'picker dismissed' { !(Find-Element 'Find pane' $edit) }

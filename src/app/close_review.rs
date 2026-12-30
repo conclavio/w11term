@@ -20,6 +20,7 @@ pub enum Draft {
     QuickConnect,
     SshProfile,
     LocalProfile,
+    Workspace,
 }
 
 // Snapshot the exact loss boundary. Closing a pane never needs permission
@@ -40,6 +41,7 @@ impl AppTab {
             Page::QuickConnect(draft) if draft.has_input() => Some(Draft::QuickConnect),
             Page::NewProfile(draft) if draft.has_changes() => Some(Draft::SshProfile),
             Page::LocalProfile(draft) if draft.has_changes() => Some(Draft::LocalProfile),
+            Page::Workspaces(page) if page.has_tab_changes() => Some(Draft::Workspace),
             _ => None,
         }
     }
@@ -112,17 +114,20 @@ impl Review {
                 let mut quick = 0;
                 let mut profiles = 0;
                 let mut files = 0;
+                let mut workspaces = 0;
                 for (_, draft) in &single.drafts {
                     match draft {
                         Draft::QuickConnect => quick += 1,
                         Draft::SshProfile | Draft::LocalProfile => profiles += 1,
                         Draft::Sftp(_) => files += 1,
+                        Draft::Workspace => workspaces += 1,
                     }
                 }
                 let drafts = [
                     (files, "unsaved SFTP draft"),
                     (profiles, "unsaved profile"),
                     (quick, "Quick Connect form"),
+                    (workspaces, "unsaved workspace layout"),
                 ]
                 .into_iter()
                 .filter(|(count, _)| *count > 0)
@@ -182,7 +187,7 @@ impl TerminalApp {
     ) {
         match draft {
             Draft::Sftp(serial) => self.resume_sftp_draft(id, serial, context),
-            Draft::QuickConnect | Draft::SshProfile | Draft::LocalProfile => {
+            Draft::QuickConnect | Draft::SshProfile | Draft::LocalProfile | Draft::Workspace => {
                 if self.can_open_window_dialog()
                     && self.tabs.get(id).and_then(AppTab::at_risk_draft) == Some(draft)
                     && let Some(group) = self.tabs.group_id(id)
@@ -304,6 +309,32 @@ impl TerminalApp {
 mod tests {
     use super::*;
     use w11term::pane_layout::Axis;
+
+    #[test]
+    fn unsaved_workspace_edits_are_reviewed_on_tab_and_window_close() {
+        let mut tabs = Tabs::default();
+        let editor = tabs.insert(AppTab {
+            label: "Workspaces".into(),
+            page: Page::Workspaces(workspace_view::WorkspacePage::with_tab_changes()),
+        });
+        let other = tabs.insert(AppTab {
+            label: "Settings".into(),
+            page: Page::Settings(None),
+        });
+        for target in [Target::Tab, Target::Pane] {
+            let close = Single::capture(&tabs, editor, target, AppTab::at_risk_draft).unwrap();
+            assert_eq!(close.drafts, [(editor, Draft::Workspace)]);
+            let unrelated = Single::capture(&tabs, other, target, AppTab::at_risk_draft).unwrap();
+            assert!(unrelated.drafts.is_empty());
+        }
+        tabs.set_group_pinned(editor, true);
+        let close = Single::capture(&tabs, other, Target::Window, AppTab::at_risk_draft).unwrap();
+        assert_eq!(close.drafts, [(editor, Draft::Workspace)]);
+        tabs.get_mut(editor).unwrap().page = Page::Workspaces(Default::default());
+        assert!(!close.still_matches(&tabs, AppTab::at_risk_draft));
+        let clean = Single::capture(&tabs, other, Target::Window, AppTab::at_risk_draft).unwrap();
+        assert!(clean.drafts.is_empty());
+    }
 
     #[test]
     fn tab_close_counts_hidden_drafts_and_rejects_a_new_draft_or_neighbor() {

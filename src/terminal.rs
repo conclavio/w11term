@@ -22,8 +22,8 @@ mod retained_rows;
 pub use retained_rows::RetainedRows;
 mod scrollback_view;
 pub use scrollback_view::{
-    BookmarkEntry, BookmarkKey, BookmarkScreen, BookmarkTarget, CommandContext, ScrollbackTarget,
-    ScrollbackView,
+    BookmarkEntry, BookmarkKey, BookmarkRevision, BookmarkScreen, BookmarkTarget, CommandContext,
+    ScrollbackTarget, ScrollbackView,
 };
 #[cfg(test)]
 mod program_status_tests;
@@ -33,8 +33,10 @@ mod scrollback_tests;
 mod sixel_tests;
 #[cfg(test)]
 mod vscode_shell_tests;
-pub(crate) use export::{MAX_TEXT as TEXT_EXPORT_LIMIT, export_text, retained_text_rows};
-pub use export::{comparison_viewport, export_viewport, viewport_text};
+pub use export::{
+    MAX_TEXT as TEXT_EXPORT_LIMIT, comparison_viewport, export_viewport, viewport_text,
+};
+pub(crate) use export::{export_text, retained_text_rows};
 pub use kitty::KeypadKey;
 
 pub type Rgba = [f32; 4];
@@ -663,7 +665,7 @@ pub struct Snapshot {
     application_title: Option<Arc<ApplicationTitle>>,
     pub command_history: Arc<std::collections::VecDeque<Arc<wezterm_term::CompletedCommand>>>,
     pub latest_command_id: u64,
-    command_output_spans: Arc<[(u64, isize, isize)]>,
+    command_output_spans: Arc<[wezterm_term::CommandOutput]>,
     pub failed_command_rows: Arc<[isize]>,
     pub scrollback_bookmarks: Arc<[isize]>,
     pub command_context: Option<CommandContext>,
@@ -703,6 +705,16 @@ struct FrozenImage {
 struct ApplicationTitle {
     raw: Arc<str>,
     caption: String,
+}
+
+/// Use one blank per concealed cell for visible-text consumers. This keeps
+/// grapheme boundaries and separates the visible words on either side.
+pub fn visible_cell_text<'a>(cell: &'a wezterm_term::CellRef<'_>) -> &'a str {
+    if cell.attrs().invisible() {
+        " "
+    } else {
+        cell.str()
+    }
 }
 
 impl Snapshot {
@@ -773,11 +785,7 @@ impl Snapshot {
                 .visible_cells()
                 .take_while(|cell| cell.cell_index() < self.cols)
             {
-                let value = if cell.attrs().invisible() {
-                    " "
-                } else {
-                    cell.str()
-                };
+                let value = visible_cell_text(&cell);
                 let value = if text.is_empty() {
                     value.trim_start()
                 } else {
@@ -1349,6 +1357,49 @@ mod tests {
         events.command_stream(Some(8));
         assert_eq!(events.reviewed_command(prompt), ReviewedCommand::Unmatched);
         assert!(events.reviewed_result(prompt).is_none());
+    }
+
+    #[test]
+    fn shell_marker_setup_refreshes_after_publication_until_the_first_capture() {
+        use crate::events::{Inbox, ShellMarkerStatus::*};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let inbox = Inbox::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
+        let (mut term, events) = watched_terminal();
+        events.command_stream(Some(1));
+        events.connect_inbox(1, "Loopback", &inbox);
+        inbox.acknowledge_wake();
+        let before = calls.load(Ordering::Relaxed);
+        let check = |expected, wakes: usize| {
+            assert_eq!(events.shell_marker_status(1), Some(expected));
+            events.publish_review_change();
+            let wake = inbox.acknowledge_wake();
+            assert!(!wake.flash_taskbar && !wake.watches_changed && wake.bells.is_empty());
+            assert_eq!(calls.load(Ordering::Relaxed), before + wakes);
+        };
+        term.advance_bytes(b"$ ");
+        check(Absent, 0);
+        events.observe_matched_shell_prompt();
+        check(RegexOnly, 1);
+        term.advance_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+        assert_eq!(calls.load(Ordering::Relaxed), before + 1);
+        check(Prompt, 2);
+        term.advance_bytes(b"echo one\r\n\x1b]133;C\x07");
+        check(Command, 3);
+        term.advance_bytes(b"one\r\n\x1b]133;D;0\x07");
+        assert_eq!(term.command_history().len(), 1);
+        check(Command, 4);
+        term.advance_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07true\r\n\x1b]133;C\x07\x1b]133;D;0\x07");
+        check(Command, 4);
+        term.advance_bytes(b"\x1bc");
+        assert!(term.command_history().is_empty());
+        check(Reset, 5);
+        term.advance_bytes(b"\x1b]633;A\x07$ \x1b]633;B\x07");
+        check(Prompt, 6);
     }
 
     #[test]

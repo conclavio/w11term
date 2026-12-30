@@ -2730,12 +2730,18 @@ pub mod public {
     pub struct ScrollViewer {
         horizontal_scroll_bar_visibility: Property<ScrollBarVisibility>,
         vertical_scroll_bar_visibility: Property<ScrollBarVisibility>,
+        on_scroll_up: Option<Callback<()>>,
         element_state: Option<std::rc::Rc<ElementState>>,
         content: Option<Box<Element>>,
     }
     impl ScrollViewer {
         pub fn new() -> Self {
             Self::default()
+        }
+        /// Called when the vertical offset decreases away from the bottom.
+        pub fn on_scroll_up(mut self, callback: impl IntoUnitCallback) -> Self {
+            self.on_scroll_up = Some(callback.into_unit_callback());
+            self
         }
         pub fn horizontal_scroll_bar_visibility(
             mut self,
@@ -7203,6 +7209,7 @@ pub mod public {
                     let ScrollViewer {
                         horizontal_scroll_bar_visibility,
                         vertical_scroll_bar_visibility,
+                        on_scroll_up,
                         element_state,
                         content,
                     } = value;
@@ -7212,6 +7219,7 @@ pub mod public {
                             ScrollViewerMountedProps {
                                 horizontal_scroll_bar_visibility,
                                 vertical_scroll_bar_visibility,
+                                on_scroll_up,
                             },
                         )),
                         reference: None,
@@ -8487,6 +8495,7 @@ pub mod public {
                         == mounted.horizontal_scroll_bar_visibility
                         && value.vertical_scroll_bar_visibility
                             == mounted.vertical_scroll_bar_visibility
+                        && value.on_scroll_up == mounted.on_scroll_up
                 }
                 (Self::ScrollView(value), MountedProps::ScrollView(mounted)) => {
                     true && value.horizontal_scroll_bar_visibility
@@ -9242,7 +9251,9 @@ pub mod public {
                     visit(EventId::InfoBarClosed, value.on_closed.is_some());
                 }
                 Self::PersonPicture(_) => {}
-                Self::ScrollViewer(_) => {}
+                Self::ScrollViewer(value) => {
+                    visit(EventId::ScrollViewerScrollUp, value.on_scroll_up.is_some());
+                }
                 Self::ScrollView(_) => {}
                 Self::Image(value) => {
                     visit(
@@ -11589,7 +11600,9 @@ impl MountedEventsExt for MountedProps {
                 visit(EventId::InfoBarClosed, values.on_closed.is_some());
             }
             Self::PersonPicture(_) => {}
-            Self::ScrollViewer(_) => {}
+            Self::ScrollViewer(values) => {
+                visit(EventId::ScrollViewerScrollUp, values.on_scroll_up.is_some());
+            }
             Self::ScrollView(_) => {}
             Self::Image(values) => {
                 visit(
@@ -11975,6 +11988,9 @@ impl MountedEventsExt for MountedProps {
                 .on_is_checked_changed
                 .as_ref()
                 .map(|callback| callback.call(*value)),
+            (Self::ScrollViewer(values), EventId::ScrollViewerScrollUp, EventPayload::Unit) => {
+                values.on_scroll_up.as_ref().map(|callback| callback.call(()))
+            }
             (Self::RadioButton(values), EventId::RadioButtonChecked, EventPayload::Bool(value)) => {
                 values
                     .on_checked
@@ -13177,11 +13193,13 @@ impl PartialEq for PersonPictureMountedProps {
 pub(crate) struct ScrollViewerMountedProps {
     horizontal_scroll_bar_visibility: Property<ScrollBarVisibility>,
     vertical_scroll_bar_visibility: Property<ScrollBarVisibility>,
+    on_scroll_up: Option<Callback<()>>,
 }
 impl PartialEq for ScrollViewerMountedProps {
     fn eq(&self, other: &Self) -> bool {
         true && self.horizontal_scroll_bar_visibility == other.horizontal_scroll_bar_visibility
             && self.vertical_scroll_bar_visibility == other.vertical_scroll_bar_visibility
+            && self.on_scroll_up == other.on_scroll_up
     }
 }
 #[derive(Clone, Debug)]
@@ -14214,6 +14232,7 @@ pub enum EventId {
     RadioButtonChecked,
     RadioButtonsSelectionChanged,
     InfoBarClosed,
+    ScrollViewerScrollUp,
     ImageImageOpened,
     ImageImageFailed,
     ListBoxSelectionChanged,
@@ -16619,7 +16638,13 @@ const SCROLL_VIEWER_PROPERTIES: &[PropertyDescriptor] = &[
         observes_feedback: false,
     },
 ];
-const SCROLL_VIEWER_EVENTS: &[EventDescriptor] = &[];
+const SCROLL_VIEWER_EVENTS: &[EventDescriptor] = &[EventDescriptor {
+    id: EventId::ScrollViewerScrollUp,
+    name: "ScrollUp",
+    field: "on_scroll_up",
+    payload: "Unit",
+    interface: "Microsoft.UI.Xaml.IDependencyObject",
+}];
 const SCROLL_VIEWER_SLOTS: &[SlotDescriptor] = &[];
 const SCROLL_VIEW_PROPERTIES: &[PropertyDescriptor] = &[
     PropertyDescriptor {

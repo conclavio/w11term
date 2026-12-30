@@ -390,6 +390,7 @@ mod tests {
                     id: id.into(),
                     command: command.into(),
                     sampling: sampling.into(),
+                    fallback_source: None,
                 }),
             },
             collection: Collection {
@@ -411,6 +412,7 @@ mod tests {
                             finished_unix_ms: Some(2),
                             exit_status: Some(0),
                             status: SampleStatus::Ok,
+                            fallback_source: None,
                             stdout: output(),
                             stderr: output(),
                         }

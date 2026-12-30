@@ -31,6 +31,7 @@ pub enum Field {
 
 pub struct Loaded {
     report: Report,
+    gaps: Arc<crate::app::log_results::Gaps>,
     next: Option<timeline::Key>,
 }
 
@@ -55,6 +56,7 @@ pub(in crate::app::health) struct Form {
 
 struct Pending {
     batch: Batch,
+    reference: Option<timing::Reference>,
     cancel: TransferCancel,
     show_last_page: bool,
 }
@@ -154,9 +156,12 @@ impl Batch {
         } else {
             timeline::search(&draft.paths, &request, &pattern, cancel)?
         };
+        let next = page.next;
+        let report = page.into_report(&draft.query, &request, self.offset());
         Ok(Loaded {
-            next: page.next,
-            report: page.into_report(&draft.query, &request, self.offset()),
+            next,
+            gaps: gaps::rank(&report, 0..report.timeline.len()),
+            report,
         })
     }
 }
@@ -325,6 +330,12 @@ impl TerminalApp {
         let visit = form.visit.clone();
         form.pending = Some(Pending {
             batch: batch.clone(),
+            // Only adjacent batches and continuation start in an open timeline.
+            // Running the search form always begins a new measurement scope.
+            reference: match self.health.saved.as_ref() {
+                Some(saved::ViewState::LogTimeline(State::Ready(browser))) => browser.reference,
+                _ => None,
+            },
             cancel: cancel.clone(),
             show_last_page,
         });
@@ -385,7 +396,14 @@ impl TerminalApp {
             }
             Action::Cancel(visit) if Arc::ptr_eq(&visit, &form.visit) => {
                 if let Some(saved) = &form.saved {
-                    *state = State::Ready(saved.revisit(ctx));
+                    *state = State::Ready(
+                        saved.revisit(
+                            form.pending
+                                .as_ref()
+                                .map_or(saved.reference, |pending| pending.reference),
+                            ctx,
+                        ),
+                    );
                 } else {
                     form.pending = None;
                     form.visit = Arc::new(());
@@ -397,7 +415,7 @@ impl TerminalApp {
                 };
                 match result {
                     Ok(loaded) => {
-                        let Loaded { report, next } = *loaded;
+                        let Loaded { report, next, gaps } = *loaded;
                         let mut batch = pending.batch.clone();
                         batch.next = next;
                         let first = if pending.show_last_page {
@@ -409,8 +427,10 @@ impl TerminalApp {
                             visit,
                             report: Arc::new(report),
                             origin: Origin::Search(batch),
+                            gaps,
                             first,
                             selected: None,
+                            reference: pending.reference,
                             filter: filter::Filter::default(),
                             sources: sources::Sources::default(),
                         }));

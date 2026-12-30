@@ -13,11 +13,15 @@ use w11term::{
 
 mod export;
 mod filter;
+mod gaps;
 mod related;
+mod review;
 mod search;
 mod sources;
+mod timing;
 
 pub(super) use related::Comparison;
+pub(super) use review::Jump;
 
 pub(super) const TITLE: &str = "Saved SSH log timeline";
 const PAGE_SIZE: usize = 12;
@@ -31,6 +35,10 @@ pub enum Action {
     },
     Page(Arc<()>, bool),
     Select(Arc<()>, usize),
+    Timing(timing::Action),
+    Gap(gaps::Target),
+    Review(review::Page),
+    Reveal(Arc<()>),
     OpenSource(Arc<()>, usize),
     OpenSourceAtTime(Arc<()>, usize, usize),
     Save(Arc<()>),
@@ -56,9 +64,11 @@ pub(super) enum State {
 pub struct Browser {
     visit: Arc<()>,
     report: Arc<Report>,
+    gaps: Arc<crate::app::log_results::Gaps>,
     origin: Origin,
     first: usize,
     selected: Option<usize>,
+    reference: Option<timing::Reference>,
     filter: filter::Filter,
     sources: sources::Sources,
 }
@@ -102,11 +112,16 @@ impl State {
         }
     }
 
-    pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(
+        &self,
+        export_idle: bool,
+        app: &TerminalApp,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let body = match self {
             Self::Loading(_) => caption("Opening SSH log timeline…").into(),
             Self::Failed(error) => caption(&diagnostics::safe_text(error)).into(),
-            Self::Ready(browser) => browser.view(ctx),
+            Self::Ready(browser) => browser.view(app, ctx),
             Self::Search(form) => form.view(ctx),
             Self::Comparison(comparison) => comparison.view(ctx),
         };
@@ -147,9 +162,14 @@ impl State {
 }
 
 impl Browser {
-    fn revisit(&self, ctx: &ComponentContext<TerminalApp>) -> Box<Self> {
+    fn revisit(
+        &self,
+        reference: Option<timing::Reference>,
+        ctx: &ComponentContext<TerminalApp>,
+    ) -> Box<Self> {
         let mut browser = Box::new(Self {
             visit: Arc::new(()),
+            reference,
             ..self.clone()
         });
         browser.refresh_filter(ctx);
@@ -219,6 +239,7 @@ impl Browser {
     }
 
     pub(super) fn refresh_filter(&mut self, ctx: &ComponentContext<TerminalApp>) {
+        self.sync_window();
         let (matches_changed, next) = self.filter.advance(&self.report);
         if matches_changed {
             self.first = 0;
@@ -268,7 +289,7 @@ impl Browser {
         })
     }
 
-    fn view(&self, ctx: &ViewContext<TerminalApp>) -> View {
+    fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
         let end = self.next_index();
         let count = self.entry_count();
         let total = self.report.timeline.len();
@@ -346,7 +367,23 @@ impl Browser {
         if matches!(self.origin, Origin::Saved(_)) && total > 0 {
             rows.push(KeyedView::new("filter", self.filter.view(&self.visit, ctx)));
         }
-        rows.push(KeyedView::new("range", caption(&range)));
+        if let Some(reference) = self.reference {
+            rows.push(KeyedView::new(
+                "time-reference",
+                reference.controls(self, ctx),
+            ));
+        }
+        rows.push(KeyedView::new(
+            "range",
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                .column_spacing(6.0)
+                .children((
+                    caption(&range).vertical_alignment(VerticalAlignment::Center),
+                    Grid::new().grid_column(1).children((self.gap_menu(ctx),)),
+                    self.review_button(app.can_start_analysis(), ctx),
+                )),
+        ));
         if matches!(self.origin, Origin::Saved(_)) {
             rows.push(KeyedView::new(
                 "timeline-sources",
@@ -435,11 +472,14 @@ impl Browser {
                     ))
                     .on_click(ctx.callback(move |_| message(Action::Select(visit.clone(), index))))
                     .content(StackPanel::new().spacing(2.0).children((
-                        caption(&format!(
-                            "{timestamp} · {} · Line {}",
-                            visible(&name.to_string_lossy(), 140),
-                            hit.line
-                        )),
+                        self.time_heading(
+                            hit,
+                            &format!(
+                                "{timestamp} · {} · Line {}",
+                                visible(&name.to_string_lossy(), 140),
+                                hit.line
+                            ),
+                        ),
                         label,
                         caption(&visible(&hit.text, 180)),
                     ))),
@@ -447,14 +487,15 @@ impl Browser {
             if self.selected == Some(index) {
                 rows.push(KeyedView::new(
                     "entry-details",
-                    self.selected_view(index, ctx),
+                    self.jump_target(index, app, ctx)
+                        .children((self.selected_view(index, app.can_start_analysis(), ctx),)),
                 ));
             }
         }
         StackPanel::new().spacing(6.0).keyed_children(rows)
     }
 
-    fn selected_view(&self, index: usize, ctx: &ViewContext<TerminalApp>) -> View {
+    fn selected_view(&self, index: usize, idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let hit = &self.report.timeline[index];
         let source = &self.report.files[hit.file_index];
         let visit = self.visit.clone();
@@ -489,7 +530,8 @@ impl Browser {
         StackPanel::new().spacing(5.0).children((
             caption(&diagnostics::safe_text(&source.path.to_string_lossy())),
             caption(&format!(
-                "SSH {} · {}",
+                "Event {} · SSH {} · {}",
+                self.report.entry_offset.saturating_add(index + 1),
                 visible(source.endpoint.as_deref().unwrap_or_default(), 200),
                 visible(source.source.as_deref().unwrap_or_default(), 300),
             )),
@@ -497,10 +539,21 @@ impl Browser {
                 .max_height(210.0)
                 .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
                 .content(text),
-            Button::new()
-                .is_enabled(!self.sources.busy())
-                .on_click(ctx.callback(move |_| message(Action::OpenSource(visit.clone(), index))))
-                .content("Open original log line"),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                .column_spacing(6.0)
+                .children((
+                    Button::new()
+                        .is_enabled(!self.sources.busy())
+                        .on_click(
+                            ctx.callback(move |_| {
+                                message(Action::OpenSource(visit.clone(), index))
+                            }),
+                        )
+                        .content("Open original log line"),
+                    self.measure_button(index, ctx),
+                    self.pair_button(idle, ctx),
+                )),
             related::button(self, index, ctx),
         ))
     }
@@ -548,9 +601,11 @@ impl TerminalApp {
                             Some(Box::new(Browser {
                                 visit: Arc::new(()),
                                 origin: Origin::Saved(path),
+                                gaps: gaps::rank(&report, 0..report.timeline.len()),
                                 report: Arc::new(report),
                                 first: 0,
                                 selected: None,
+                                reference: None,
                                 filter: filter::Filter::default(),
                                 sources,
                             }))
@@ -621,6 +676,34 @@ impl TerminalApp {
         };
         let State::Ready(browser) = state else { return };
         match action {
+            Action::Gap(target) if self.health.open => {
+                if let Some(number) = target.destination(browser) {
+                    let report = Arc::downgrade(&browser.report);
+                    self.select_timeline_event(&report, number);
+                }
+            }
+            Action::Timing(action) if self.health.open => {
+                if let Some(number) = browser.apply_timing(action) {
+                    let report = Arc::downgrade(&browser.report);
+                    self.select_timeline_event(&report, number);
+                } else {
+                    browser.refresh_filter(ctx);
+                }
+            }
+            Action::Review(page)
+                if self.health.open
+                    && let Some(evidence) = page.draft(browser) =>
+            {
+                let report = browser.report.clone();
+                self.review_log_timeline(&report, evidence, ctx);
+            }
+            Action::Reveal(ticket) => {
+                if self.health.open
+                    && let Some(jump) = &self.health.timeline_jump
+                {
+                    jump.reveal(&ticket, browser);
+                }
+            }
             Action::Continue(visit)
                 if Arc::ptr_eq(&visit, &browser.visit)
                     && matches!(browser.origin, Origin::Saved(_))
@@ -634,7 +717,7 @@ impl TerminalApp {
                 if let Origin::Search(batch) = &browser.origin
                     && let Some(saved) = &batch.saved
                 {
-                    *state = State::Ready(saved.revisit(ctx));
+                    *state = State::Ready(saved.revisit(browser.reference, ctx));
                 }
             }
             Action::Filter(visit, query)
@@ -655,7 +738,7 @@ impl TerminalApp {
                         if let Some(adjacent) = batch.adjacent(forward) {
                             self.start_log_timeline_search(adjacent, !forward, ctx);
                         } else if !forward && let Some(saved) = &batch.saved {
-                            *state = State::Ready(saved.revisit(ctx));
+                            *state = State::Ready(saved.revisit(browser.reference, ctx));
                         }
                     }
                     return;
@@ -692,7 +775,11 @@ impl TerminalApp {
                     && let Some((query, entries)) =
                         browser.filter.export_selection(&browser.report) =>
             {
-                let (query, entries) = (query.to_owned(), entries.clone());
+                let query = browser
+                    .filter
+                    .window()
+                    .map_or_else(|| query.to_owned(), |window| window.label(query));
+                let entries = entries.clone();
                 let report = browser.report.clone();
                 self.begin_text_export(
                     text_export::Subject::SshLogTimelineMarkdown,

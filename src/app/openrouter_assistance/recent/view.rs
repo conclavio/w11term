@@ -54,6 +54,24 @@ impl Panel {
                 }
                 button("Back to analysis", Change::Close)
             }
+            Detail::Interrupted(key, cache) => {
+                if let Some(entry) = page.item(*key)
+                    && let Some(partial) = self.interrupted(entry)
+                {
+                    fields.push(line("summary", format!("#{key}  {}", entry.title())));
+                    fields.push(KeyedView::new(
+                        "position",
+                        self.navigation(id, ctx, entry, None),
+                    ));
+                    fields.push(line("reason", &partial.reason));
+                    fields.push(KeyedView::new(
+                        "resume",
+                        button("Open draft", Change::Resume(*key)),
+                    ));
+                    fields.push(answer(cache, &partial.text));
+                }
+                button("Back to recent analyses", Change::List)
+            }
             Detail::Preview(key, index, cache) => {
                 if let Some(entry) = page.item(*key)
                     && let Some(turn) = entry.turns.get(*index)
@@ -61,14 +79,37 @@ impl Panel {
                     fields.push(line("summary", format!("#{key}  {}", entry.title())));
                     fields.push(KeyedView::new(
                         "position",
-                        self.navigation(id, ctx, *index, entry.turns.len(), &turn.reply),
+                        self.navigation(id, ctx, entry, Some(*index)),
                     ));
                     if let Some(row) = self.results.get(key).filter(|row| row.index == *index) {
-                        fields.push(line("match", &row.snippet));
+                        if row.reply_match.is_some() && page.quote_target().is_some() {
+                            fields.push(KeyedView::new(
+                                "match",
+                                Grid::new()
+                                    .columns([GridLength::STAR, GridLength::Auto])
+                                    .column_spacing(8.0)
+                                    .children((
+                                        TextBlock::new()
+                                            .text(&row.snippet)
+                                            .vertical_alignment(VerticalAlignment::Center)
+                                            .text_wrapping(TextWrapping::Wrap),
+                                        Button::new()
+                                            .grid_column(1)
+                                            .automation_name("Quote matching lines")
+                                            .style(ButtonStyle::Subtle)
+                                            .on_click(ctx.callback(self.event(id, Change::QuoteMatch(*key))))
+                                            .content(TextBlock::new().text("Quote matching lines").tooltip_with(
+                                                title_tools::below("Attach the matching part of this reply with up to two lines on either side."),
+                                            )),
+                                    )),
+                            ));
+                        } else {
+                            fields.push(line("match", &row.snippet));
+                        }
                     }
-                    let quote = if page.can_attach() {
-                        let label = "Attach recent reply to follow-up";
-                        title_tools::button(label)
+                    let quote = if let Some(target) = page.quote_target() {
+                        let label = format!("Attach recent reply to {target}");
+                        title_tools::button(&label)
                             .on_click(ctx.callback(self.event(id, Change::Attach(*key))))
                             .content(
                                 FontIcon::new()
@@ -88,17 +129,8 @@ impl Panel {
                     if !turn.question.is_empty() {
                         fields.push(line("question", display_safe(&turn.question)));
                     }
-                    fields.push(KeyedView::new(
-                        "answer",
-                        Border::new()
-                            .padding(Thickness::uniform(14.0))
-                            .background(Color::rgb(35, 37, 41))
-                            .content(
-                                cache
-                                    .get_or_init(|| read_only_answer(&turn.reply.text))
-                                    .clone(),
-                            ),
-                    ));
+                    fields.push(answer(cache, &turn.reply.text));
+                    fields.push(KeyedView::new("usage", billing::usage_view(&turn.reply)));
                 }
                 button("Back to recent analyses", Change::List)
             }
@@ -162,13 +194,19 @@ impl Panel {
         &self,
         id: TabId,
         ctx: &ViewContext<TerminalApp>,
-        index: usize,
-        count: usize,
-        reply: &Reply,
+        entry: &Analysis,
+        index: Option<usize>,
     ) -> View {
+        let count = entry.turns.len();
+        let pages = count + usize::from(self.interrupted(entry).is_some());
+        let position = index.unwrap_or(count);
         let step = |label: &str, glyph: &str, later: bool| {
             title_tools::button(label)
-                .is_enabled(if later { index + 1 < count } else { index > 0 })
+                .is_enabled(if later {
+                    position + 1 < pages
+                } else {
+                    position > 0
+                })
                 .on_click(ctx.callback(self.event(id, Change::Step(later))))
                 .content(
                     FontIcon::new()
@@ -176,14 +214,20 @@ impl Panel {
                         .tooltip_with(title_tools::below(label)),
                 )
         };
-        let mut label = format!("Reply {} of {count}", index + 1);
-        if let Some(model) = &reply.model {
-            label.push_str(&format!(" · {}", approval_text_preview(model, 80)));
-        }
-        if reply.truncated {
-            label.push_str(" · Incomplete");
-        }
-        let controls = if count > 1 {
+        let label = if let Some(index) = index {
+            let reply = &entry.turns[index].reply;
+            let mut label = format!("Reply {} of {count}", index + 1);
+            if let Some(model) = &reply.model {
+                label.push_str(&format!(" · {}", approval_text_preview(model, 80)));
+            }
+            if reply.truncated {
+                label.push_str(" · Incomplete");
+            }
+            label
+        } else {
+            "Interrupted reply · Local preview only".into()
+        };
+        let controls = if pages > 1 {
             StackPanel::new()
                 .grid_column(1)
                 .orientation(Orientation::Horizontal)
@@ -211,6 +255,8 @@ impl Panel {
         let found = self.results.get(&key);
         let preview = if found.is_some() {
             format!("Preview matching reply #{key}")
+        } else if self.interrupted(item).is_some() {
+            format!("Preview interrupted reply #{key}")
         } else {
             format!("Preview latest answer #{key}")
         };
@@ -250,7 +296,7 @@ impl Panel {
                             },
                         )),
                     ),
-                if item.turns.is_empty() {
+                if item.turns.is_empty() && self.interrupted(item).is_none() {
                     View::empty()
                 } else {
                     title_tools::button(&preview)
@@ -272,4 +318,14 @@ impl Panel {
                     ),
             ))
     }
+}
+
+fn answer(cache: &std::cell::OnceCell<View>, text: &str) -> KeyedView {
+    KeyedView::new(
+        "answer",
+        Border::new()
+            .padding(Thickness::uniform(14.0))
+            .background(Color::rgb(35, 37, 41))
+            .content(cache.get_or_init(|| read_only_answer(text)).clone()),
+    )
 }

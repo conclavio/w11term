@@ -579,6 +579,7 @@ mod tests {
         page.turns[0].output = Some(CapturedOutput::Command(output::Source::new(
             33,
             Default::default(),
+            None,
         )));
         page.link_edit(&unlink, false);
         assert!(page.terminal().is_none() && page.turns[0].output.is_none());

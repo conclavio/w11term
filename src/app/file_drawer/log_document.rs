@@ -39,6 +39,7 @@ pub enum Action {
     OpenMatchResult(usize),
     Save(LogSaveKind),
     CopyEntry,
+    MoveToWindow(Arc<Page>, TimestampFormat),
     ReviewEntry(Arc<Page>, NonZeroUsize, TimestampFormat),
     ExportWriting(LogSaveKind, Arc<()>),
     ExportFinished(Option<String>),
@@ -74,6 +75,18 @@ struct Snapshot {
     index: Arc<Mutex<Index>>,
     stats: Stats,
     version: LogVersion,
+}
+
+/// The detached reader owns the local capture after the Files preview closes.
+/// No remote handle, follow timer or transfer cancellation token goes with it.
+pub(in crate::app) struct ReaderCapture {
+    pub(in crate::app) path: String,
+    pub(in crate::app) index: Arc<Mutex<Index>>,
+    pub(in crate::app) stats: Stats,
+    pub(in crate::app) page: Arc<Page>,
+    pub(in crate::app) focus: Option<usize>,
+    pub(in crate::app) timestamps: TimestampFormat,
+    pub(in crate::app) query: Option<Query>,
 }
 
 /// Only the local, already indexed capture crosses into the analysis tab.
@@ -420,6 +433,8 @@ impl Document {
         let action = match action {
             Action::Submit(navigation) if !self.working && self.snapshot.is_some() => {
                 match navigation {
+                    LogNavigation::Back => Action::Back,
+                    LogNavigation::Forward => Action::Forward,
                     LogNavigation::Find { previous } if self.has_current_match() => {
                         self.show_match_list = false;
                         if previous {
@@ -630,7 +645,7 @@ impl Document {
                     _ => Travel::Visit,
                 };
                 let operation = match action {
-                    Action::Back | Action::Forward if !self.show_match_list && !self.following => {
+                    Action::Back | Action::Forward if self.can_travel() => {
                         let active = self.active_query.as_ref().filter(|q| *q == &self.query);
                         let Some(read) = self.history.destination(travel, active) else {
                             return;
@@ -756,6 +771,88 @@ impl Document {
             },
             rejected_read(),
         );
+    }
+
+    fn can_travel(&self) -> bool {
+        self.snapshot.is_some()
+            && self.page.is_some()
+            && !self.working
+            && !self.show_match_list
+            && !self.following
+    }
+
+    fn can_detach(&self) -> bool {
+        self.can_travel()
+            && self.saving.is_none()
+            && self
+                .page
+                .as_ref()
+                .is_some_and(|page| !page.lines.is_empty())
+    }
+
+    fn reader_capture(
+        &self,
+        page: Arc<Page>,
+        timestamps: TimestampFormat,
+    ) -> Option<ReaderCapture> {
+        if !self.can_detach()
+            || !Arc::ptr_eq(&page, self.page.as_ref()?)
+            || self.timestamps != timestamps
+        {
+            return None;
+        }
+        let snapshot = self.snapshot.as_ref()?;
+        let focus = self.copyable_entry().map(|(n, _)| n.get() - 1);
+        let query = (self.has_current_match() && focus.is_some() && focus == page.matched)
+            .then(|| self.query.clone());
+        Some(ReaderCapture {
+            path: self.path.clone(),
+            index: snapshot.index.clone(),
+            stats: snapshot.stats,
+            page,
+            focus,
+            timestamps,
+            query,
+        })
+    }
+
+    pub(super) fn move_to_window(
+        &mut self,
+        endpoint: String,
+        page: Arc<Page>,
+        timestamps: TimestampFormat,
+        ctx: &ComponentContext<TerminalApp>,
+    ) -> bool {
+        let Some(capture) = self.reader_capture(page, timestamps) else {
+            return false;
+        };
+        if capture.open_reader(endpoint, ctx) {
+            return true;
+        }
+        self.set_notice(Some(
+            "Could not open a new window. The log is still here.".into(),
+        ));
+        false
+    }
+
+    pub(super) fn navigation_buttons(
+        &self,
+        pane: u64,
+        generation: u64,
+        serial: u64,
+    ) -> crate::input::NavigationButtons {
+        use crate::input::{LogNavigation, NavigationButtons, Shortcut};
+        if !self.can_travel() {
+            return NavigationButtons::default();
+        }
+        let submit = |direction| Shortcut::SubmitFileLog(pane, generation, serial, direction);
+        NavigationButtons {
+            back: self.history.can_back().then(|| submit(LogNavigation::Back)),
+            forward: self
+                .history
+                .can_forward()
+                .then(|| submit(LogNavigation::Forward)),
+        }
     }
 
     fn has_current_match(&self) -> bool {
@@ -912,13 +1009,27 @@ impl Document {
                                     .text(source)
                                     .text_wrapping(TextWrapping::Wrap)
                                     .is_text_selection_enabled(true),
-                                Button::new()
+                                StackPanel::new()
                                     .grid_column(1)
-                                    .is_enabled(self.can_save(LogSaveKind::Snapshot))
-                                    .on_click(context.callback(move |_| {
-                                        dispatch(Action::Save(LogSaveKind::Snapshot))
-                                    }))
-                                    .content(LogSaveKind::Snapshot.label()),
+                                    .orientation(Orientation::Horizontal)
+                                    .spacing(6.0)
+                                    .children((
+                                        self.page
+                                            .as_ref()
+                                            .filter(|_| !self.following && !self.show_match_list)
+                                            .map(|page| {
+                                                button(
+                                                    "Move to window",
+                                                    self.can_detach(),
+                                                    Action::MoveToWindow(
+                                                        page.clone(),
+                                                        self.timestamps,
+                                                    ),
+                                                )
+                                            })
+                                            .unwrap_or_else(View::empty),
+                                        save(LogSaveKind::Snapshot),
+                                    )),
                             )),
                     ),
                     KeyedView::new(
@@ -1102,12 +1213,12 @@ impl Document {
                                     .children((
                                         button(
                                             "Back",
-                                            ready && self.history.can_back(),
+                                            self.can_travel() && self.history.can_back(),
                                             Action::Back,
                                         ),
                                         button(
                                             "Forward",
-                                            ready && self.history.can_forward(),
+                                            self.can_travel() && self.history.can_forward(),
                                             Action::Forward,
                                         ),
                                         icon_button(
@@ -1652,6 +1763,102 @@ mod tests {
                 "tail": digest,
             }))?,
         })
+    }
+
+    #[test]
+    fn only_the_current_paused_preview_can_move_its_local_index() -> Result<()> {
+        let cancel = TransferCancel::default();
+        let snapshot = log_snapshot(&cancel)?;
+        let page = Arc::new(snapshot.index.lock().unwrap().page(0, None, &cancel)?);
+        let (mut doc, _) = Document::open("test.log".into(), LogStart::Page(None));
+        doc.page = Some(page.clone());
+        doc.snapshot = Some(snapshot.clone());
+        let clock = doc.timestamps;
+        let capture = |doc: &Document| doc.reader_capture(page.clone(), clock);
+        assert!(capture(&doc).is_none());
+        doc.working = false;
+        assert!(
+            doc.reader_capture(Arc::new((*page).clone()), clock)
+                .is_none()
+        );
+        assert!(
+            doc.reader_capture(page.clone(), TimestampFormat::Server)
+                .is_none()
+        );
+        doc.following = true;
+        assert!(capture(&doc).is_none());
+        doc.following = false;
+        doc.show_match_list = true;
+        assert!(capture(&doc).is_none());
+        doc.show_match_list = false;
+        doc.saving = Some(Arc::new(()));
+        assert!(capture(&doc).is_none());
+        doc.saving = None;
+        let unselected = capture(&doc).unwrap();
+        assert_eq!(unselected.focus, None);
+        doc.selected_line = Some(0);
+        let selected = capture(&doc).unwrap();
+        assert_eq!(selected.focus, Some(0));
+        assert!(Arc::ptr_eq(&snapshot.index, &selected.index));
+        drop(doc);
+        cancel.cancel();
+        assert_eq!(
+            selected
+                .index
+                .lock()
+                .unwrap()
+                .page(0, None, &Default::default())?
+                .lines,
+            ["ready"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn mouse_buttons_stay_with_the_paused_file_and_its_position() -> Result<()> {
+        use crate::input::{LogNavigation, NavigationButtons, Shortcut};
+        let cancel = TransferCancel::default();
+        let snapshot = log_snapshot(&cancel)?;
+        let (mut doc, _) = Document::open("test.log".into(), LogStart::Page(None));
+        doc.page = Some(Arc::new(snapshot.index.lock().unwrap().page(
+            0,
+            Some(0),
+            &cancel,
+        )?));
+        doc.snapshot = Some(snapshot);
+        doc.history
+            .commit(Location::Page(0), Travel::Visit, Location::Line(0));
+        assert_eq!(
+            doc.navigation_buttons(5, 2, 9),
+            NavigationButtons::default()
+        );
+        doc.working = false;
+        assert_eq!(
+            doc.navigation_buttons(5, 2, 9).back,
+            Some(Shortcut::SubmitFileLog(5, 2, 9, LogNavigation::Back))
+        );
+        doc.following = true;
+        assert_eq!(
+            doc.navigation_buttons(5, 2, 9),
+            NavigationButtons::default()
+        );
+        doc.following = false;
+        doc.show_match_list = true;
+        assert_eq!(
+            doc.navigation_buttons(5, 2, 9),
+            NavigationButtons::default()
+        );
+        doc.show_match_list = false;
+        doc.history
+            .commit(Location::Line(0), Travel::Back, Location::Page(0));
+        assert_eq!(
+            doc.navigation_buttons(5, 2, 9),
+            NavigationButtons {
+                back: None,
+                forward: Some(Shortcut::SubmitFileLog(5, 2, 9, LogNavigation::Forward))
+            }
+        );
+        Ok(())
     }
 
     #[test]

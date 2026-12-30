@@ -91,41 +91,13 @@ function Choose-Settings([string]$Path, [switch]$Save) {
         return
     }
     $null = Wait-Until 'enter the settings filename' {
-        if ($Save) { [FixtureDialog]::SetCommonDialogFilename($dialog, $Path) }
+        if ($Save) { [FixtureDialog]::SetTimestampedFilename($dialog, $Path, 'syscall-capture-settings.json') }
         else { [FixtureDialog]::SetFilename($dialog, $Path, '') }
     }
     $null = Wait-Until 'accept the settings filename' { [FixtureDialog]::ClickButton($dialog, 1) }
 }
 
-function Choose-Report([string]$Path, [string]$Trace, [switch]$Save, [string]$Side) {
-    $ellipsis = [char]0x2026
-    if ($Side) {
-        Set-NativeExpansion 'Syscall comparison capture reports' $true
-        Click "Verify $($Side.ToLowerInvariant()) capture report$ellipsis"
-    } else {
-        Set-NativeExpansion 'Syscall capture report' $true
-        if ($Save) { Click "Save capture report$ellipsis" } else { Click $verifyLabel }
-    }
-    $title = if ($Save) { 'Save syscall capture report' } else { 'Open syscall capture report' }
-    $dialog = Wait-OwnedDialog $title
-    if (!$Path) {
-        $null = Wait-Until 'cancel the capture report picker' { [FixtureDialog]::ClickButton($dialog, 2) }
-        return
-    }
-    $suggestion = [IO.Path]::GetFileName($Trace) + '.json'
-    $null = Wait-Until "enter the filename in '$title'" {
-        [FixtureDialog]::SetFilename($dialog, $Path, $suggestion) -or
-            [FixtureDialog]::SetCommonDialogFilename($dialog, $Path)
-    }
-    $null = Wait-Until 'accept the report filename' { [FixtureDialog]::ClickButton($dialog, 1) }
-}
-
-function Open-SavedTrace([string]$Path) {
-    Click ('Open syscall trace' + [char]0x2026)
-    $dialog = Wait-OwnedDialog 'Open syscall trace'
-    $null = Wait-Until 'enter the saved trace path' { [FixtureDialog]::SetFilename($dialog, $Path, '') }
-    $null = Wait-Until 'open the saved trace' { [FixtureDialog]::ClickButton($dialog, 1) }
-}
+. (Join-Path $PSScriptRoot 'support/syscall-reports.ps1')
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -136,6 +108,54 @@ try {
     $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
     Run-Palette 'Syscall trace viewer'
     Click ('Capture over SSH' + [char]0x2026)
+    Select-NativeComboItem 'Syscall capture target' 'Attach to PID'
+    Set-Field 'Linux process ID' '817'
+    Click 'Find Linux process'
+    $null = Wait-Until 'the running process search opens' { Find-Element 'Filter Linux processes' $edit }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back dismisses the search and keeps the typed PID' {
+        !(Find-Element 'Filter Linux processes') -and (Read-Field 'Linux process ID') -eq '817'
+    }
+    Click 'Find Linux process'
+    Click 'Next Linux processes'
+    $null = Wait-Until 'last page of trace targets' {
+        (Find-Element "Select PID 42${dot}worker" $button) -and !(Find-Element "Select PID 817${dot}daemon" $button)
+    }
+    Set-Field 'Filter Linux processes' '42'
+    $null = Wait-Until 'PID search excludes a different process' {
+        !(Find-Element 'Next Linux processes' $button) -and
+        !(Find-Element "Select PID 817${dot}daemon" $button) -and
+            (Find-Element "Select PID 42${dot}worker" $button)
+    }
+    Click "Select PID 42${dot}worker"
+    $null = Wait-Until 'picking the running process updates the trace draft' {
+        (Read-Field 'Linux process ID') -eq '42' -and !(Find-Element 'Filter Linux processes') -and
+            !(Find-Element $saveLabel $button)
+    }
+    Set-Field 'Time limit (seconds)' '7'
+    $null = Wait-Until 'review stays visible while editing the time limit' {
+        Find-Element 'Review syscall capture' $button -Visible
+    }
+    Click 'Review syscall capture'
+    $null = Wait-Until 'attach review is bounded and does not enable EXITKILL' {
+        $argsLine = Find-TraceText 'strace '
+        $argsLine -and $argsLine.Current.Name.Contains('"-p","42"') -and
+            !$argsLine.Current.Name.Contains('--kill-on-exit') -and
+            (Find-Element "PID 42${dot}/bin/sh" -Visible) -and (Find-TraceText '7 seconds') -and
+            (Find-Element $saveLabel $button -Visible)
+    }
+    Click 'Go back in active view'
+    $null = Wait-Until 'Back returns to the draft without losing the selected process or duration' {
+        !(Find-Element $saveLabel $button) -and (Read-Field 'Linux process ID') -eq '42' -and
+            (Read-Field 'Time limit (seconds)') -eq '7'
+    }
+    Click 'Review syscall capture'
+    $null = Wait-Until 'the same process can be reviewed again' { Find-Element $saveLabel $button -Visible }
+    if ([IO.File]::Exists($started)) { throw 'Review attached to the process' }
+    Select-NativeComboItem 'Syscall capture target' 'Launch program'
+    $null = Wait-Until 'switching modes invalidates the PID review' {
+        (Find-Element 'Linux executable' $edit) -and !(Find-Element $saveLabel $button)
+    }
     Set-Field 'Working directory (optional)' '/home/test'
     Set-Field 'Arguments (JSON array)' '["one argument","$literal","--flag"]'
     Set-Field 'Time limit (seconds)' '30'
@@ -234,9 +254,18 @@ try {
     Click $saveLabel
     $dialog = Wait-Until 'owned syscall trace save dialog' { Find-OwnedDialog 'Save syscall trace' }
     if ([IO.File]::Exists($started)) { throw 'The command started before the destination was approved' }
-    $null = Wait-Until 'enter the trace output path' { [FixtureDialog]::SetFilename($dialog, $destination, 'syscall-trace.strace') }
+    $null = Wait-Until 'enter the trace output path' { [FixtureDialog]::SetTimestampedFilename($dialog, $destination, 'syscall-trace.strace') }
     $null = Wait-Until 'confirm the trace output path' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'remote trace worker started' { [IO.File]::Exists($started) }
+    $null = Wait-Until 'the running trace has a visible progress indicator and Stop' {
+        (Find-Element 'Stop syscall capture' $button -Visible) -and
+            (Find-VisibleProgressBar 'Syscall capture progress') -and (Find-CaptureClock 30)
+    }
+    $firstClock = Find-CaptureClock 30
+    $null = Wait-Until 'the clock advances while the syscall trace is running' {
+        $clock = Find-CaptureClock 30
+        $clock -and $clock -cne $firstClock
+    }
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
     Run-Palette 'Diagnostics overview'
@@ -276,8 +305,9 @@ try {
     }
     $captureHistory = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
     $null = Wait-Until 'the report saved by the capture viewer enters history' {
-        $entries = ([IO.File]::ReadAllText($captureHistory) | ConvertFrom-Json).entries
-        $entries | Where-Object { $_.paths.Count -eq 1 -and $_.capture_report -and
+        $catalog = Read-AtomicFixtureJson $captureHistory
+        if (!$catalog) { return }
+        $catalog.entries | Where-Object { $_.paths.Count -eq 1 -and $_.capture_report -and
             [FixtureDialog]::SameFile($_.paths[0], $destination) -and
             [FixtureDialog]::SameFile($_.capture_report, $captureReport) }
     }
@@ -311,8 +341,9 @@ try {
             (Find-Element "SHA-256 $($report.sha256)")
     }
     $null = Wait-Until 'verifying the report remembers it under the renamed trace' {
-        $entries = ([IO.File]::ReadAllText($captureHistory) | ConvertFrom-Json).entries
-        $entries | Where-Object { $_.paths.Count -eq 1 -and $_.capture_report -and
+        $catalog = Read-AtomicFixtureJson $captureHistory
+        if (!$catalog) { return }
+        $catalog.entries | Where-Object { $_.paths.Count -eq 1 -and $_.capture_report -and
             [FixtureDialog]::SameFile($_.paths[0], $renamed) -and
             [FixtureDialog]::SameFile($_.capture_report, $captureReport) }
     }
@@ -330,7 +361,8 @@ try {
         (Find-TraceText 'Trace SHA-256 differs from the syscall capture report') -and
             (Test-VerifiedTraceReport $report.sha256)
     }
-    $entry = ([IO.File]::ReadAllText($captureHistory) | ConvertFrom-Json).entries |
+    $catalog = Wait-Until 'recent diagnostics after the failed replacement' { Read-AtomicFixtureJson $captureHistory }
+    $entry = $catalog.entries |
         Where-Object { $_.paths.Count -eq 1 -and [FixtureDialog]::SameFile($_.paths[0], $renamed) } |
         Select-Object -First 1
     if (!$entry.capture_report -or ![FixtureDialog]::SameFile($entry.capture_report, $captureReport)) {
@@ -351,7 +383,7 @@ try {
         throw 'The repeated command started before the new destination was approved'
     }
     $null = Wait-Until 'enter the repeat trace path' {
-        [FixtureDialog]::SetFilename($dialog, $repeated, 'syscall-trace.strace')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $repeated, 'syscall-trace.strace')
     }
     $null = Wait-Until 'confirm the repeat trace path' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the repeated remote command starts' {
@@ -435,7 +467,7 @@ try {
     Click ('Export summary comparison' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Save syscall summary comparison'
     $null = Wait-Until 'enter capture summary output filename' {
-        [FixtureDialog]::SetFilename($dialog, $summaryExport, 'syscall-summary-comparison.json')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $summaryExport, 'syscall-summary-comparison.json')
     }
     $null = Wait-Until 'save capture summary output' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'capture summary output saved' {
@@ -476,7 +508,7 @@ try {
     Click $saveLabel
     $dialog = Wait-OwnedDialog 'Save syscall trace'
     $null = Wait-Until 'enter the original trace path again' {
-        [FixtureDialog]::SetFilename($dialog, $destination, 'syscall-trace.strace')
+        [FixtureDialog]::SetTimestampedFilename($dialog, $destination, 'syscall-trace.strace')
     }
     $null = Wait-Until 'confirm reusing the original trace path' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'the same-path recapture starts' { [IO.File]::Exists($started) }

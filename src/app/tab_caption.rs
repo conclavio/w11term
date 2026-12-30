@@ -71,15 +71,18 @@ fn compact_prefix(header: &str, title: &str, activity: &Activity) -> Option<Stri
         .strip_suffix(title)?
         .strip_suffix(" · ")?
         .strip_suffix(&activity.label)?;
-    let badge = match activity.kind {
+    Some(format!("{markers}{} ", activity_badge(activity)))
+}
+
+pub(super) fn activity_badge(activity: &Activity) -> &str {
+    match activity.kind {
         ActivityKind::Working if activity.label.ends_with('%') => activity.label.as_str(),
         ActivityKind::Working => "▶",
         ActivityKind::Waiting => "?",
         ActivityKind::Paused => "Ⅱ",
         ActivityKind::Error => "!",
         ActivityKind::Done => "✓",
-    };
-    Some(format!("{markers}{badge} "))
+    }
 }
 
 fn text_width(font: &TextFormat, text: &str) -> Option<f32> {

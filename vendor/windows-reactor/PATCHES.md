@@ -13,6 +13,9 @@ patch when upgrading to a release that provides Border::pointer_cursor.
 The local element reference can request scrolling after layout for the SFTP
 log tail. [WinUI StartBringIntoView](https://learn.microsoft.com/windows/windows-app-sdk/api/winrt/microsoft.ui.xaml.uielement.startbringintoview)
 
+The keyboard accelerator mapping exposes F, G, F3, Escape and the Shift
+modifier for detached log windows. Each window registers its own shortcuts.
+
 Compact toolbar buttons and toggle buttons can set native
 [Control.Padding](https://learn.microsoft.com/windows/windows-app-sdk/api/winrt/microsoft.ui.xaml.controls.control.padding)
 to reserve the content area for their icons.
@@ -50,3 +53,13 @@ the Windows App SDK 2.4.0 WinMD.
 
 RichTextBlock renders a hyperlink as plain text if the native URI or
 navigation property cannot be set. The rest of the paragraph still renders.
+
+RichTextInline::Action uses the WinUI Hyperlink Click event from the SDK
+2.4.0 WinMD. It queues a local numeric action through RichText::on_action
+without setting NavigateUri. Detached log readers use it for line numbers.
+
+`ScrollViewer::on_scroll_up` uses WinUI's VerticalOffset dependency property
+and checks ScrollableHeight to ignore movement clamped to the bottom during
+layout. It registers a native callback only while the app is following a
+streaming analysis reply. The bindings expose the existing property slots
+and IDependencyObject.GetValue.

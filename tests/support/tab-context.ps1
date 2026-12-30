@@ -17,6 +17,22 @@ public static class TabContextPointer {
         var name = new StringBuilder(256);
         return GetClassName(target, name, name.Capacity) > 0 && name.ToString() != "InputNonClientPointerSource";
     }
+    public static bool LeaveSidebarHover(IntPtr root, Point target, Point away) {
+        // A previous row's tooltip can cover this row indefinitely while
+        // the pointer stays on its owner. Move within the fixture, never
+        // click through a popup or dismiss another application's window.
+        var hit = WindowFromPhysicalPoint(target);
+        uint hitPid, rootPid;
+        Point cursor;
+        var name = new StringBuilder(256);
+        if (GetWindowThreadProcessId(hit, out hitPid) == 0 ||
+            GetWindowThreadProcessId(root, out rootPid) == 0 || hitPid != rootPid ||
+            GetClassName(hit, name, name.Capacity) == 0 ||
+            name.ToString() != "Microsoft.UI.Content.PopupWindowSiteBridge" ||
+            !GetPhysicalCursorPos(out cursor) || !IsClientTarget(root, cursor) ||
+            !IsClientTarget(root, away)) return false;
+        return SetPhysicalCursorPos(away.X, away.Y);
+    }
     public static string DescribeHit(Point point) {
         var hit = WindowFromPhysicalPoint(point);
         var root = GetAncestor(hit, 2);
@@ -60,11 +76,11 @@ function Open-Context([string]$Title, [string]$Action, [switch]$SidebarButton) {
     $priorHit = [TabContextPointer]::DescribeHit($point)
     # A pin can update the accessible name before WinUI moves the header
     # and dismisses the old flyout. Require two matching layout samples.
-    $layout = @{ Bounds = $null; Header = '' }
+    $layout = @{ Bounds = $null; Header = ''; Away = $null }
     $tabItems = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $tab)
     try {
-        $null = Wait-Until "right-click on '$Title' reaches the fixture client area" {
+        $open = {
             try {
                 $currentHeader = Find-Element $Title $tab -Visible
                 if (!$currentHeader -or (Find-Element 'Close tab' $menu -Visible) -or
@@ -103,9 +119,53 @@ function Open-Context([string]$Title, [string]$Action, [switch]$SidebarButton) {
                 if (!(Test-RetiredNativeProvider $_)) { throw }
                 return
             }
-            [TabContextPointer]::RightClick($window, $point)
+            if ([TabContextPointer]::RightClick($window, $point)) { return $true }
+            if ($SidebarButton -and $savedCursor -and !$layout.Away -and [FixtureMessages]::HasForegroundInput($window)) {
+                $client = $root.Current.BoundingRectangle
+                $away = New-Object TabContextPointer+Point
+                $away.X = [int]($client.Left + $client.Width * 0.75)
+                $away.Y = [int]($client.Top + $client.Height / 2)
+                if ([TabContextPointer]::LeaveSidebarHover($window, $point, $away)) {
+                    $layout.Away = $away
+                    $layout.Bounds = $null
+                }
+            }
+            return $false
         }
-        Wait-Until "tab context menu item '$Action'" { Find-Element $Action $menu -Visible }
+        $null = Wait-Until "right-click on '$Title' reaches the fixture client area" $open
+        $layout.Bounds = $null
+        $layout.Retry = $SidebarButton -and $Title.StartsWith('Sidebar pane ', [StringComparison]::Ordinal)
+        $elapsed = [Diagnostics.Stopwatch]::StartNew()
+        $visibleMenu = [System.Windows.Automation.AndCondition]::new(
+            [System.Windows.Automation.PropertyCondition]::new(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $menu),
+            [System.Windows.Automation.PropertyCondition]::new(
+                [System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false))
+        Wait-Until "tab context menu item '$Action'" {
+            try {
+                $item = Find-Element $Action $menu -Visible
+                if ($item) { return $item }
+                if (!$layout.Retry) { return }
+                # WinUI can consume a second right-click while dismissing the
+                # previous flyout. Retry only the opening gesture, once. Any
+                # visible menu means the gesture worked, even if an item is missing.
+                if (Find-NativeFixtureElement $visibleMenu) {
+                    $layout.Retry = $false
+                    return
+                }
+                if ($elapsed.ElapsedMilliseconds -lt 1000) { return }
+                $cursor = New-Object TabContextPointer+Point
+                if (![FixtureMessages]::HasForegroundInput($window) -or
+                    ![TabContextPointer]::GetPhysicalCursorPos([ref]$cursor) -or
+                    $cursor.X -ne $point.X -or $cursor.Y -ne $point.Y) {
+                    $layout.Retry = $false
+                    return
+                }
+                if (& $open) { $layout.Retry = $false }
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+            }
+        }
     } catch {
         $failure = $_
         $roots = [System.Windows.Automation.AutomationElement]::RootElement
@@ -120,7 +180,8 @@ function Open-Context([string]$Title, [string]$Action, [switch]$SidebarButton) {
     } finally {
         $current = New-Object TabContextPointer+Point
         if ($savedCursor -and [TabContextPointer]::GetPhysicalCursorPos([ref]$current) -and
-            $current.X -eq $point.X -and $current.Y -eq $point.Y) {
+            (($current.X -eq $point.X -and $current.Y -eq $point.Y) -or
+             ($layout.Away -and $current.X -eq $layout.Away.X -and $current.Y -eq $layout.Away.Y))) {
             $null = [TabContextPointer]::SetPhysicalCursorPos($previous.X, $previous.Y)
         }
     }

@@ -26,7 +26,7 @@ impl<T> Default for History<T> {
     }
 }
 
-impl<T: Copy + Eq> History<T> {
+impl<T: Clone + Eq> History<T> {
     pub(super) fn new_search(&mut self) {
         self.search = self.search.wrapping_add(1);
     }
@@ -45,8 +45,8 @@ impl<T: Copy + Eq> History<T> {
 
     pub(super) fn target(&self, travel: Travel) -> Option<T> {
         match travel {
-            Travel::Back => self.back.back().copied(),
-            Travel::Forward => self.forward.back().copied(),
+            Travel::Back => self.back.back().cloned(),
+            Travel::Forward => self.forward.back().cloned(),
             Travel::Visit => None,
         }
     }

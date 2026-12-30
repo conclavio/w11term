@@ -546,16 +546,7 @@ impl TerminalApp {
             })
             .flatten();
         let mut traces = compare.traces().clone();
-        let sources = state.anchor.and_then(|anchor| {
-            let source = |side: usize| {
-                let raw = compare.traces()[side].events()[anchor.event(side)]
-                    .originals()
-                    .next()?;
-                Some((raw.source_number(), raw.line))
-            };
-            Some([source(0)?, source(1)?])
-        });
-        let mut sources = sources;
+        let mut sources = state.anchor_sources();
         if swapping {
             traces.swap(0, 1);
             if let Some(sources) = &mut sources {
@@ -776,6 +767,16 @@ impl TerminalApp {
 }
 
 impl ViewState {
+    pub(super) fn back_action(&self, tab: TabId) -> Action {
+        if self.aggregate.open {
+            Action::Aggregate(aggregate::Action::Back(tab))
+        } else if self.timing_picker.open {
+            Action::TimingPicker(timing_picker::Action::Back(tab))
+        } else {
+            Action::Back(tab)
+        }
+    }
+
     fn scope(&self) -> ComparisonScope {
         ComparisonScope::new(self.timing, self.change_kind)
             .with_alignment(self.alignment)
@@ -788,6 +789,18 @@ impl ViewState {
             || self.change_kind.is_some()
             || self.alignment.is_some()
             || self.process_filter.applied().iter().any(Option::is_some)
+    }
+
+    fn anchor_sources(&self) -> Option<[(usize, u32); 2]> {
+        let anchor = self.anchor?;
+        let compare = self.compare.as_ref()?;
+        let source = |side: usize| {
+            let raw = compare.traces()[side].events()[anchor.event(side)]
+                .originals()
+                .next()?;
+            Some((raw.source_number(), raw.line))
+        };
+        Some([source(0)?, source(1)?])
     }
 
     pub(super) fn working(&self) -> Option<&Arc<Trace>> {
@@ -1507,7 +1520,7 @@ fn evidence_text(
         );
     }
     if let Some(pid) = trace.events()[event].pid {
-        let _ = writeln!(evidence, "PID {pid}");
+        let _ = writeln!(evidence, "{}", actor_label(trace, Some(pid)));
     }
     for raw in trace.events()[event].originals() {
         append_raw(&mut evidence, trace, raw);

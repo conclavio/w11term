@@ -1,9 +1,9 @@
 //! Short, fixed labels for SSH state. Never carry a server's failure text
 //! into a pane search result, window title or accessibility announcement.
-use super::{AppTab, LiveTab, Source, TabId, Tabs};
+use super::{AppTab, LiveTab, Source, TabId, Tabs, command_history};
 use std::collections::{BTreeMap, BTreeSet};
 use w11term::{
-    events::SshConnectionPhase,
+    events::{SshConnectionPhase, SshInterruption},
     prompts::{Prompt, Question},
 };
 
@@ -54,11 +54,50 @@ impl Phase {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Interruption {
+    pub count: u64,
+    pub started_unix_ms: u64,
+    pub restored_after_ms: Option<u64>,
+}
+
+impl From<SshInterruption> for Interruption {
+    fn from(gap: SshInterruption) -> Self {
+        Self {
+            count: gap.count,
+            started_unix_ms: gap.started_unix_ms,
+            // Only the completed duration is stable between activity updates.
+            restored_after_ms: (!gap.in_progress()).then(|| gap.elapsed_ms()),
+        }
+    }
+}
+
+impl Interruption {
+    pub(super) fn detail(self) -> String {
+        let time = command_history::timestamp_label(self.started_unix_ms);
+        let count = match self.count {
+            1 => "1 disconnect".to_owned(),
+            n => format!("{n} disconnects"),
+        };
+        let when = match (self.restored_after_ms, time) {
+            (Some(ms), time) => {
+                let duration = command_history::elapsed_label(ms);
+                let since = time.map(|t| format!(" · Dropped {t}")).unwrap_or_default();
+                format!("Recovered in {duration}{since}")
+            }
+            (None, Some(time)) => format!("Down since {time}"),
+            (None, None) => "Still down".to_owned(),
+        };
+        format!("{when} · {count}")
+    }
+}
+
 // A prompt is independent of the transport phase. A retry can require
 // authentication too. Only retain a fixed public label for the question.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Status {
     pub(super) phase: Phase,
+    pub(super) interruption: Option<Interruption>,
     prompt: Option<&'static str>,
 }
 
@@ -66,6 +105,7 @@ impl Status {
     pub(super) fn new(phase: SshConnectionPhase, prompt: Option<&Prompt>) -> Self {
         Self {
             phase: phase.into(),
+            interruption: None,
             prompt: prompt.map(|p| match &p.question {
                 Question::HostKey { .. } => "SSH host key required",
                 Question::Authentication { .. } => "SSH sign-in required",
@@ -85,6 +125,9 @@ pub(super) enum Filter {
     Prompt,
     Pending,
     Offline,
+    Interruptions,
+    Down,
+    Restored,
     Exact(Phase),
 }
 
@@ -96,6 +139,9 @@ impl Filter {
             ("ssh:prompt", Self::Prompt),
             ("ssh:pending", Self::Pending),
             ("ssh:offline", Self::Offline),
+            ("ssh:interruptions", Self::Interruptions),
+            ("ssh:down", Self::Down),
+            ("ssh:restored", Self::Restored),
             ("ssh:queued", Self::Exact(Queued)),
             ("ssh:connecting", Self::Exact(Connecting)),
             ("ssh:reconnecting", Self::Exact(Reconnecting)),
@@ -109,12 +155,23 @@ impl Filter {
         .map(|(_, filter)| filter)
     }
 
+    pub(super) fn shows_interruptions(self) -> bool {
+        matches!(self, Self::Interruptions | Self::Down | Self::Restored)
+    }
+
     pub(super) fn matches(self, status: Status) -> bool {
         match self {
             Self::All => true,
             Self::Prompt => status.prompt.is_some(),
             Self::Pending => status.phase.pending(),
             Self::Offline => status.phase.offline(),
+            Self::Interruptions => status.interruption.is_some(),
+            Self::Down => status
+                .interruption
+                .is_some_and(|gap| gap.restored_after_ms.is_none()),
+            Self::Restored => status
+                .interruption
+                .is_some_and(|gap| gap.restored_after_ms.is_some()),
             Self::Exact(expected) => expected == status.phase,
         }
     }

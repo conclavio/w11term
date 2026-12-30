@@ -15,14 +15,15 @@ impl SftpReview {
     }
 
     fn new(origin: (u64, u64), endpoint: String, capture: ReviewCapture) -> Self {
-        let snapshot = disk::Snapshot::from_sftp(&capture);
+        let line = capture.number.get() - 1;
+        let snapshot =
+            disk::Snapshot::from_sftp(&capture.index, capture.stats, &capture.page, Some(line));
         let mut document = Document::new(Snapshot {
             lines: Lines::Indexed(Arc::new(snapshot)),
             first: 0,
             shortened: capture.page.selection_clipped,
             from_follow: false,
         });
-        let line = capture.number.get() - 1;
         document.timestamps = capture.timestamps;
         document.selected_line = Some(line);
         if capture.page.matched == Some(line) {

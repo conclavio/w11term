@@ -12,6 +12,38 @@ pub(super) struct Editor {
     remote: String,
     local_input: ElementRef<TextBox>,
     remote_input: ElementRef<TextBox>,
+    staged: Option<StagedName>,
+}
+
+#[derive(Clone)]
+struct StagedName {
+    ports: (u16, u16),
+    token: Arc<()>,
+    input: ElementRef<TextBox>,
+}
+
+impl ProfileDraft {
+    pub(super) fn stage_forward(&mut self, ports: (u16, u16)) -> Option<Arc<()>> {
+        if self.pending_edit().is_some() || self.local_forwards.iter().any(|p| p.ports() == ports) {
+            return None;
+        }
+        self.local_forwards.push(LocalForwardPreset {
+            local_port: ports.0.try_into().ok()?,
+            remote_port: ports.1.try_into().ok()?,
+            start_on_connect: false,
+            name: None,
+        });
+        self.saved = false;
+        self.clear_feedback();
+        let token = Arc::new(());
+        self.forward_editor.expanded = true;
+        self.forward_editor.staged = Some(StagedName {
+            ports,
+            token: token.clone(),
+            input: ElementRef::new(),
+        });
+        Some(token)
+    }
 }
 
 pub enum Edit {
@@ -55,6 +87,16 @@ fn start_label(remote: u16, active: &BTreeSet<u16>) -> String {
 }
 
 impl Editor {
+    pub(super) fn reveal_name(&self, token: &Arc<()>) -> Option<&ElementRef<TextBox>> {
+        let target = self.staged.as_ref()?;
+        if self.expanded && Arc::ptr_eq(token, &target.token) {
+            let _ = target.input.request_bring_into_view();
+            Some(&target.input)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn has_input(&self) -> bool {
         !self.local.is_empty() || !self.remote.is_empty()
     }
@@ -136,6 +178,9 @@ impl Editor {
                 }
             }
             Edit::Remove(ports) => {
+                if self.staged.as_ref().is_some_and(|s| s.ports == ports) {
+                    self.staged = None;
+                }
                 let count = presets.len();
                 presets.retain(|saved| saved.ports() != ports);
                 return count != presets.len();
@@ -194,6 +239,10 @@ impl Editor {
                 let ports = preset.ports();
                 let active = automatic.get(&ports.0).cloned().unwrap_or_default();
                 let action = start_label(ports.1, &active);
+                let mut name = TextBox::new();
+                if let Some(staged) = self.staged.as_ref().filter(|s| s.ports == ports) {
+                    name = name.element_ref(&staged.input);
+                }
                 KeyedView::new(
                     label.clone(),
                     Grid::new()
@@ -204,8 +253,7 @@ impl Editor {
                                 TextBlock::new()
                                     .text(&label)
                                     .text_wrapping(TextWrapping::Wrap),
-                                TextBox::new()
-                                    .automation_name(format!("Saved forward name: {label}"))
+                                name.automation_name(format!("Saved forward name: {label}"))
                                     .placeholder_text("Forward name (optional)")
                                     .text(preset.name.as_deref().unwrap_or_default())
                                     .on_text_changed(context.callback(move |name| {
@@ -310,6 +358,30 @@ mod tests {
             start_on_connect: auto,
             name: Some(format!("Service {remote}")),
         }
+    }
+
+    #[test]
+    fn a_running_forward_stages_one_manual_pair_without_replacing_an_automatic_destination() {
+        let mut draft = ProfileDraft::default();
+        draft.local_forwards.push(preset(15000, 80, true));
+        assert!(draft.stage_forward((0, 81)).is_none());
+        assert!(draft.stage_forward((15000, 0)).is_none());
+        let pair = (15000, 81);
+        let token = draft.stage_forward(pair).unwrap();
+        assert!(draft.forward_editor.expanded && draft.has_changes());
+        assert!(draft.local_forwards[0].start_on_connect);
+        let added = &draft.local_forwards[1];
+        assert_eq!(added.ports(), pair);
+        assert!(added.name.is_none() && !added.start_on_connect);
+        assert!(draft.stage_forward(pair).is_none());
+        assert_eq!(draft.local_forwards.len(), 2);
+        let editor = &mut draft.forward_editor;
+        assert!(editor.reveal_name(&Arc::new(())).is_none());
+        assert!(editor.update(&mut draft.local_forwards, Edit::Remove(pair)));
+        assert!(editor.reveal_name(&token).is_none());
+        editor.update(&mut draft.local_forwards, Edit::Local("12345".into()));
+        assert!(draft.stage_forward(pair).is_none());
+        assert_eq!(draft.forward_editor.local, "12345");
     }
 
     #[test]

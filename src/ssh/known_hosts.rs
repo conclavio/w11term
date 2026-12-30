@@ -9,6 +9,9 @@ use russh::keys::{
 use sha1::Sha1;
 use std::{path::Path, time::SystemTime};
 
+mod storage;
+pub(super) use storage::learn;
+
 fn glob(pattern: &str, value: &str) -> bool {
     let pattern = pattern.as_bytes();
     let value = value.as_bytes();
@@ -109,30 +112,29 @@ fn matching_key<'a>(
     Ok((marker, recorded))
 }
 
+fn lookup_name(host: &str, port: u16) -> String {
+    let host = host.to_ascii_lowercase();
+    if port == 22 {
+        host
+    } else {
+        format!("[{host}]:{port}")
+    }
+}
+
 fn matching_keys(
-    path: &Path,
+    text: &[u8],
     host: &str,
     port: u16,
     mut visit: impl FnMut(Marker, PublicKey, usize) -> Result<()>,
 ) -> Result<()> {
-    let text = match std::fs::read(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error).context("reading known_hosts"),
-    };
     ensure!(
         ![b"\xff\xfe".as_slice(), b"\xfe\xff", b"\0\0\xfe\xff"]
             .iter()
             .any(|bom| text.starts_with(bom)),
         "known_hosts must be a UTF-8 or OpenSSH text file"
     );
-    let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&text);
-    let host = host.to_ascii_lowercase();
-    let host = if port == 22 {
-        host
-    } else {
-        format!("[{host}]:{port}")
-    };
+    let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text);
+    let host = lookup_name(host, port);
     for (index, line) in text.split(|byte| *byte == b'\n').enumerate() {
         let line_number = index + 1;
         // Only the selector, marker and key fields affect trust. Comments may
@@ -177,7 +179,7 @@ fn matching_keys(
 pub(super) fn preferences(path: &Path, host: &str, port: u16) -> Result<(bool, Vec<Algorithm>)> {
     let mut authority = false;
     let mut found = Vec::new();
-    matching_keys(path, host, port, |marker, key, _| {
+    matching_keys(&storage::read(path)?, host, port, |marker, key, _| {
         authority |= marker == Marker::Authority;
         let algorithm = key.algorithm();
         if marker == Marker::Host && !found.contains(&algorithm) {
@@ -249,10 +251,20 @@ pub(super) fn verify(
     presented: &PublicKeyOrCertificate,
     pin: Option<&str>,
 ) -> Result<bool> {
+    verify_bytes(&storage::read(path)?, host, port, presented, pin)
+}
+
+fn verify_bytes(
+    text: &[u8],
+    host: &str,
+    port: u16,
+    presented: &PublicKeyOrCertificate,
+    pin: Option<&str>,
+) -> Result<bool> {
     let key = presented.public_key();
     let certificate = presented.certificate();
     let (mut known, mut trusted, mut authority, mut trusted_signer) = (false, false, false, false);
-    matching_keys(path, host, port, |marker, recorded, line| {
+    matching_keys(text, host, port, |marker, recorded, line| {
         let same_key = recorded.key_data() == key.key_data();
         let same_signer =
             certificate.is_some_and(|cert| cert.signature_key() == recorded.key_data());
@@ -307,6 +319,115 @@ pub(super) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_first_trust_learns_the_same_host_once_without_replacing_a_key() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let path = fixture.path().join(".ssh").join("known_hosts");
+        let key = signing_key().public_key().clone();
+        let accept = || learn(&path, "Fixture.Example", 2222, key.clone(), &|| Ok(()));
+        std::thread::scope(|scope| -> Result<()> {
+            let other = scope.spawn(accept);
+            accept()?;
+            other.join().unwrap()
+        })?;
+        let saved = std::fs::read(&path)?;
+        assert_eq!(
+            saved,
+            format!("[fixture.example]:2222 {}\n", key.to_openssh()?).as_bytes()
+        );
+        let changed = signing_key().public_key().clone();
+        assert!(learn(&path, "fixture.example", 2222, changed, &|| Ok(())).is_err());
+        assert_eq!(std::fs::read(&path)?, saved);
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_trust_store_is_never_treated_as_an_unknown_host() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let path = fixture.path().join("known_hosts");
+        let oversize = 16 * 1024 * 1024 + 1;
+        std::fs::File::create(&path)?.set_len(oversize)?;
+        let key = signing_key().public_key().clone();
+        let presented = PublicKeyOrCertificate::from(key.clone());
+        assert!(
+            preferences(&path, "host", 22)
+                .unwrap_err()
+                .to_string()
+                .contains("16 MiB")
+        );
+        assert!(verify(&path, "host", 22, &presented, None).is_err());
+        assert!(learn(&path, "host", 22, key, &|| Ok(())).is_err());
+        assert_eq!(std::fs::metadata(&path)?.len(), oversize);
+        Ok(())
+    }
+
+    #[test]
+    fn first_trust_preserves_opaque_bytes_and_refuses_linked_files() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let path = fixture.path().join("known_hosts");
+        let key = signing_key().public_key().clone();
+        let initial = b"# old comment \xff";
+        std::fs::write(&path, initial)?;
+        let link = fixture.path().join("other");
+        std::fs::hard_link(&path, &link)?;
+        let accept = || learn(&path, "machine", 22, key.clone(), &|| Ok(()));
+        assert!(accept().is_err());
+        assert_eq!(std::fs::read(&link)?, initial);
+        std::fs::remove_file(&link)?;
+        accept()?;
+        let mut expected = initial.to_vec();
+        expected.extend_from_slice(format!("\nmachine {}\n", key.to_openssh()?).as_bytes());
+        assert_eq!(std::fs::read(&path)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn first_trust_refuses_a_directory_junction() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let target = fixture.path().join("target");
+        std::fs::create_dir(&target)?;
+        assert!(
+            std::process::Command::new("cmd.exe")
+                .current_dir(fixture.path())
+                .args(["/d", "/c", "mklink", "/j", "alias", "target"])
+                .output()?
+                .status
+                .success()
+        );
+        let path = fixture
+            .path()
+            .join("alias")
+            .join(".ssh")
+            .join("known_hosts");
+        let key = signing_key().public_key().clone();
+        assert!(learn(&path, "machine", 22, key, &|| Ok(())).is_err());
+        assert!(!target.join(".ssh").try_exists()?);
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_confirmation_is_checked_after_locking_before_append() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let path = fixture.path().join("known_hosts");
+        let initial = b"# unchanged\n";
+        std::fs::write(&path, initial)?;
+        let key = signing_key().public_key().clone();
+        let error = learn(&path, "machine", 22, key, &|| {
+            // A second reader is excluded only once the writer owns the file.
+            if std::fs::File::open(&path).is_err() {
+                bail!("confirmation withdrawn");
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("confirmation withdrawn"),
+            "{error:#}"
+        );
+        assert_eq!(std::fs::read(&path)?, initial);
+        Ok(())
+    }
 
     #[test]
     fn damaged_unrelated_records_and_opaque_comments_leave_valid_keys_in_order() {

@@ -184,6 +184,9 @@ impl TerminalApp {
         if scope.login {
             picker.query.push_str("ssh:here ");
         }
+        if scope.address {
+            picker.query.push_str("addr:here ");
+        }
         if scope.folder {
             picker.query.push_str("cwd:here ");
         }

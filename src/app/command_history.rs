@@ -1,6 +1,6 @@
 use super::*;
 use regex::{Regex, RegexBuilder};
-use std::{cmp::Reverse, collections::HashMap, ops::Range, sync::Weak};
+use std::{borrow::Cow, cmp::Reverse, collections::HashMap, ops::Range, sync::Weak};
 use w11term::control::CommandStatus;
 use w11term::events::CommandLink;
 use w11term::saved_commands::{Entry, valid_command_text};
@@ -8,13 +8,19 @@ use w11term::terminal::Snapshot;
 use wezterm_term::CompletedCommand;
 
 mod assistance;
-pub(super) use assistance::Excerpt;
+pub(super) use assistance::{Excerpt, comparison as comparison_excerpt};
 mod browser;
 mod compare;
+pub(super) mod filters;
+mod markdown;
+pub(super) use markdown::block as markdown_block;
 mod matching_lines;
 pub(super) mod navigation;
-mod pages;
+pub(super) mod pages;
+mod setup;
+mod visible;
 pub use compare::Request as CompareRequest;
+pub use visible::{ReferenceAction, RunComparison};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OutputCapture {
@@ -30,6 +36,10 @@ pub enum ReferenceFile {
 
 pub(super) struct HistoryPage {
     pane: u64,
+    directory_visit: Option<(CommandLink, Weak<()>)>,
+    setup_menu: std::cell::OnceCell<Menu>,
+    setup_review: Option<setup::Review>,
+    setup_return: Option<openrouter_assistance::ConversationTarget>,
     selected: Option<(u64, u64)>, // Connection generation and command id.
     search: HistorySearch,
     show_search_help: bool,
@@ -38,6 +48,7 @@ pub(super) struct HistoryPage {
     browser: Option<Box<browser::Browser>>,
     stepping: Option<navigation::Step>,
     window_search: Option<Box<pane_picker::WindowHistoryReturn>>,
+    alert_return: Option<Box<attention::HistoryReturn>>,
     status: CommandStatus,
     order: HistoryOrder,
     feedback: String,
@@ -47,6 +58,43 @@ pub(super) struct HistoryPage {
 }
 
 impl HistoryPage {
+    fn owns_directory_visit(&self, pane: u64, visit: &Arc<()>) -> Option<CommandLink> {
+        let (link, owner) = self.directory_visit.as_ref()?;
+        (owner.ptr_eq(&Arc::downgrade(visit))
+            && self.shows_command(pane, *link)
+            && self.setup_review.is_none()
+            && self.save.is_none())
+        .then_some(*link)
+    }
+
+    pub(super) fn back_message(&self, source_open: impl FnOnce(u64) -> bool) -> Option<Message> {
+        if self.save.is_some() {
+            return None;
+        }
+        let request = if let Some(review) = &self.setup_review {
+            review.back()
+        } else if let Some(panel) = &self.comparison {
+            HistoryAction::Compare(CompareRequest::Back(panel.request.clone()))
+        } else if let Some(browser) = &self.browser {
+            browser.back()
+        } else if self.window_search.is_some() {
+            HistoryAction::ReturnToWindowSearch
+        } else if self
+            .alert_return
+            .as_deref()
+            .is_some_and(attention::HistoryReturn::available)
+        {
+            HistoryAction::ReturnToAlerts
+        } else if let Some(target) = self.setup_return {
+            HistoryAction::ReturnToAnalysis(target)
+        } else if source_open(self.pane) {
+            HistoryAction::Return
+        } else {
+            return None;
+        };
+        Some(Message::History(Action::InPane(self.pane, request)))
+    }
+
     pub(super) fn shows_command(&self, pane: u64, link: CommandLink) -> bool {
         self.pane == pane
             && self.selected == Some((link.generation, link.id))
@@ -67,7 +115,7 @@ enum MenuKind {
 }
 
 const SHELL_MENU: &str = "Open shell in command directory";
-const SHELL_TARGETS: [(&str, &str, directory_split::Destination); 3] = [
+pub(super) const SHELL_TARGETS: [(&str, &str, directory_split::Destination); 3] = [
     ("tab", "New tab", directory_split::Destination::Tab),
     (
         "right",
@@ -169,6 +217,7 @@ struct SaveDraft {
 
 pub enum Action {
     Open,
+    ReturnFromFiles(u64, TabId),
     AttachOutput {
         page: TabId,
         target: openrouter_assistance::FollowUpTarget,
@@ -192,11 +241,26 @@ pub enum Action {
     ComparisonReady {
         page: TabId,
         request: Arc<()>,
-        result: Result<text_diff::Difference, &'static str>,
+        result: Result<text_diff::OutputComparison, &'static str>,
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SetupAccount {
+    Saved(String),
+    OneTime,
+}
+
+#[derive(Clone)]
+pub struct ScratchpadCapture {
+    pub(super) entry: Weak<CompletedCommand>,
+    pub(super) existing: Option<Arc<()>>,
+}
+
 pub enum HistoryAction {
+    Script(setup::Request),
+    ReturnToAnalysis(openrouter_assistance::ConversationTarget),
+    Setup(u64, SetupAccount),
     Preview(CommandLink, navigation::Request),
     OutputPage(pages::Change),
     Browse(browser::Action),
@@ -211,6 +275,7 @@ pub enum HistoryAction {
     Copy(u64, u64, CopyPart),
     ExportOutput((u64, u64)),
     ExplainOutput((u64, u64)),
+    Collect(clipboard_paste::Origin, ScratchpadCapture),
     ShowOutput((u64, u64)),
     OpenDirectory((u64, u64)),
     OpenShell(CommandLink, directory_split::Destination),
@@ -224,6 +289,7 @@ pub enum HistoryAction {
     CancelSave((u64, u64)),
     Return,
     ReturnToWindowSearch,
+    ReturnToAlerts,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -233,7 +299,7 @@ pub enum HistoryOrder {
     Slowest,
 }
 
-enum DirectoryNavigation {
+pub(super) enum DirectoryNavigation {
     Sftp(TabId, String),
     Explorer(explorer::Location),
 }
@@ -242,38 +308,68 @@ enum DirectoryNavigation {
 pub enum CopyPart {
     Command,
     Output,
+    Markdown,
     MatchingLine { start: usize, end: usize },
 }
 
 impl InView {
     fn copy_part(self) -> Option<CopyPart> {
         match self {
-            Self::Open => None,
+            Self::Open | Self::Manual | Self::Explain | Self::SaveOutput | Self::Collect => None,
             Self::CopyCommand => Some(CopyPart::Command),
             Self::CopyOutput => Some(CopyPart::Output),
+            Self::CopyMarkdown => Some(CopyPart::Markdown),
         }
     }
 
     pub(super) fn target(self, frame: &Snapshot) -> Option<CommandLink> {
         let link = frame.command_in_view()?;
-        if let Some(part) = self.copy_part() {
-            part.nonempty_text(frame.command_for_link(link)?)?;
+        let entry = frame.command_for_link(link)?;
+        match self {
+            Self::Explain | Self::Collect if !can_analyze(entry) => return None,
+            Self::SaveOutput if entry.output.is_err() => return None,
+            Self::Manual
+                if entry
+                    .command
+                    .as_deref()
+                    .is_none_or(|line| line.trim().is_empty()) =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+        if let Some(part) = self.copy_part()
+            && !part.available(entry, false)
+        {
+            return None;
         }
         Some(link)
     }
 }
 
 impl CopyPart {
-    fn nonempty_text(self, entry: &CompletedCommand) -> Option<&str> {
+    pub(super) fn available(self, entry: &CompletedCommand, allow_empty: bool) -> bool {
+        // Rendering is deferred until copy, including for every palette refresh.
+        match self {
+            Self::Markdown => markdown::parts(entry).is_some(),
+            _ => self
+                .text(entry)
+                .is_some_and(|text| allow_empty || !text.is_empty()),
+        }
+    }
+
+    pub(super) fn nonempty_text(self, entry: &CompletedCommand) -> Option<Cow<'_, str>> {
         self.text(entry).filter(|text| !text.is_empty())
     }
 
-    fn text(self, entry: &CompletedCommand) -> Option<&str> {
+    pub(super) fn text(self, entry: &CompletedCommand) -> Option<Cow<'_, str>> {
         match self {
-            Self::Command => entry.command.as_deref(),
-            Self::Output => entry.output.as_ref().ok().map(String::as_str),
+            Self::Command => entry.command.as_deref().map(Cow::Borrowed),
+            Self::Output => entry.output.as_deref().ok().map(Cow::Borrowed),
+            Self::Markdown => markdown::transcript(entry).map(Cow::Owned),
             Self::MatchingLine { start, end } => {
                 navigation::matching_line(entry.output.as_deref().ok()?, start..end)
+                    .map(Cow::Borrowed)
             }
         }
     }
@@ -291,30 +387,35 @@ pub(super) const ORDER_OPTIONS: [(HistoryOrder, &str); 2] = [
     (HistoryOrder::Slowest, "Slowest first"),
 ];
 
-/// Literal history searches can restrict matching to the command's output.
-/// Strip the operator only at the start, after any window scope filters.
+/// Window scope comes first, then command metadata, then the text query.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct HistoryTerms<'a> {
+    filters: filters::Filters,
     pub(super) text: &'a str,
     pub(super) output_only: bool,
 }
 
 impl<'a> HistoryTerms<'a> {
     fn parse(text: &'a str, fuzzy: bool) -> Self {
+        let (filters, text) = filters::Filters::parse(text);
         let prefixed = |s: &str| s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("out:"));
         if !fuzzy && prefixed(text) {
             return Self {
+                filters,
                 text: text[4..].trim_start(),
                 output_only: true,
             };
         }
-        let text = if !fuzzy && let Some(literal) = text.strip_prefix('\'').filter(|s| prefixed(s))
-        {
+        let text = if !fuzzy
+            && let Some(literal) = text.strip_prefix('\'').filter(|s| {
+                prefixed(s) || filters::Filters::parse(s).0 != filters::Filters::default()
+            }) {
             literal
         } else {
             text
         };
         Self {
+            filters,
             text,
             output_only: false,
         }
@@ -369,9 +470,9 @@ impl HistorySearch {
     fn update_matcher(&mut self) {
         let terms = HistoryTerms::parse(&self.query, self.fuzzy);
         self.needle = terms.text.to_lowercase();
-        self.matcher = if self.fuzzy && !self.query.trim().is_empty() {
+        self.matcher = if self.fuzzy && !terms.text.trim().is_empty() {
             Some(HistoryMatcher::Command(
-                command_palette::query::Query::names_and_details(&self.query),
+                command_palette::query::Query::names_and_details(terms.text),
             ))
         } else if (self.include_output || terms.output_only)
             && !self.fuzzy
@@ -388,9 +489,11 @@ impl HistorySearch {
         let matcher = self.matcher.as_ref()?;
         let mut cache = self.cache.borrow_mut();
         if cache.history.as_ptr() != Arc::as_ptr(&frame.command_history) {
+            let filters = self.terms().filters;
             cache.entries = frame
                 .command_history
                 .iter()
+                .filter(|entry| filters.matches(entry))
                 .filter_map(|entry| {
                     let matched = match matcher {
                         HistoryMatcher::Command(pattern) => {
@@ -421,8 +524,18 @@ impl HistorySearch {
     }
 
     fn includes(&self, frame: &Snapshot, entry: &CompletedCommand, status: CommandStatus) -> bool {
-        let terms = self.terms();
+        self.matches_terms(frame, entry, status, self.terms())
+    }
+
+    fn matches_terms(
+        &self,
+        frame: &Snapshot,
+        entry: &CompletedCommand,
+        status: CommandStatus,
+        terms: HistoryTerms<'_>,
+    ) -> bool {
         status.matches(entry.exit_code)
+            && terms.filters.matches(entry)
             && if self.fuzzy {
                 self.matcher.is_none() || self.cached_match(frame, entry.id).is_some()
             } else if terms.output_only {
@@ -441,32 +554,48 @@ pub(super) fn output_matcher(query: &str) -> Option<Regex> {
         .ok()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowTarget {
+    pub(super) pane: u64,
+    pub(super) link: CommandLink,
+    // A sibling result remains bound to the window that published it.
+    pub(super) window: Option<u64>,
+}
+
 pub(super) struct WindowCapture {
-    pane: u64,
-    source: directory_split::DirectorySource,
-    label: String,
-    profile: Option<String>,
-    address: Option<String>,
-    position: String,
-    summary: String,
-    origin: String,
-    frame: Arc<Snapshot>,
+    pub(super) window: Option<u64>,
+    pub(super) pane: u64,
+    pub(super) source: directory_split::DirectorySource,
+    pub(super) label: String,
+    pub(super) profile: Option<String>,
+    pub(super) address: Option<String>,
+    pub(super) position: String,
+    pub(super) summary: String,
+    pub(super) origin: String,
+    pub(super) frame: Arc<Snapshot>,
 }
 
 pub(super) fn command_picker_origin(pane: u64, source: &Source, name: &str) -> String {
+    let ssh = match source {
+        Source::Ssh(ssh) => Some((ssh.user.as_str(), ssh.host.as_str(), ssh.port)),
+        _ => None,
+    };
+    picker_origin(pane, ssh, name)
+}
+
+pub(super) fn picker_origin(pane: u64, ssh: Option<(&str, &str, u16)>, name: &str) -> String {
     use w11term::diagnostic_text::{approval_text_preview, ssh_endpoint};
 
     let mut origin = format!("Pane {pane}");
-    if let Source::Ssh(ssh) = source {
-        let user = approval_text_preview(&ssh.user, 24);
-        let host = ssh
-            .host
+    if let Some((user, host, port)) = ssh {
+        let user = approval_text_preview(user, 24);
+        let host = host
             .strip_prefix('[')
             .and_then(|host| host.strip_suffix(']'))
-            .unwrap_or(&ssh.host);
+            .unwrap_or(host);
         let host = approval_text_preview(host, 55);
         origin.push_str(" · ");
-        origin.push_str(&ssh_endpoint(&user, &host, ssh.port));
+        origin.push_str(&ssh_endpoint(&user, &host, port));
     }
     if !name.is_empty() {
         origin.push_str(" · ");
@@ -477,6 +606,7 @@ pub(super) fn command_picker_origin(pane: u64, source: &Source, name: &str) -> S
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub(super) struct WindowHistoryOptions {
+    pub(super) all_windows: bool,
     pub(super) status: CommandStatus,
     pub(super) order: HistoryOrder,
     pub(super) include_output: bool,
@@ -505,7 +635,10 @@ pub(super) fn window_history_rows(
         .then(|| output_matcher(query))
         .flatten();
     let mut rows = Vec::new();
-    let commands = captures.iter().flat_map(|capture| {
+    let scoped = captures
+        .iter()
+        .filter(|capture| options.all_windows || capture.window.is_none());
+    let commands = scoped.flat_map(|capture| {
         let source_matches = !terms.output_only
             && fuzzy.is_none()
             && (capture.summary.to_lowercase().contains(&needle)
@@ -517,7 +650,9 @@ pub(super) fn window_history_rows(
             .frame
             .command_history
             .iter()
-            .filter(move |command| options.status.matches(command.exit_code))
+            .filter(move |command| {
+                options.status.matches(command.exit_code) && terms.filters.matches(command)
+            })
             .map(move |command| (capture, command, source_matches))
     });
     for (capture, command, source_matches) in commands {
@@ -559,7 +694,8 @@ pub(super) fn window_history_rows(
                                 (&capture.label, true),
                                 (capture.profile.as_deref().unwrap_or_default(), true),
                                 (capture.address.as_deref().unwrap_or_default(), false),
-                                (&capture.position, false),
+                                // Sibling positions include the user-assigned window name.
+                                (&capture.position, capture.window.is_some()),
                                 (directory.as_deref().unwrap_or_default(), false),
                             ]
                             .into_iter(),
@@ -593,7 +729,14 @@ pub(super) fn window_history_rows(
         rows.push((
             Reverse((duration, command.finished_at, pane, command.id)),
             command_palette::Row {
-                id: command_palette::CommandId::OpenWindowCommand(pane, link, hit.map(Box::new)),
+                id: command_palette::CommandId::OpenWindowCommand(
+                    WindowTarget {
+                        pane,
+                        link,
+                        window: capture.window,
+                    },
+                    hit.map(Box::new),
+                ),
                 label,
                 chord: elapsed,
                 enabled: true,
@@ -679,14 +822,25 @@ pub(super) fn analysis_excerpt(
     entry: &CompletedCommand,
     hit: Option<Range<usize>>,
 ) -> Option<Excerpt> {
+    analysis_excerpt_with_budget(entry, hit, w11term::openrouter::MAX_INPUT)
+}
+
+pub(super) fn analysis_excerpt_with_budget(
+    entry: &CompletedCommand,
+    hit: Option<Range<usize>>,
+    budget: usize,
+) -> Option<Excerpt> {
     let output = entry.output.as_ref().ok()?;
     if output.trim().is_empty() {
-        return entry.exit_code.map(|code| Excerpt {
-            text: format!("Completed command · exit {code}\nNo visible output was captured."),
-            ..Default::default()
-        });
+        return entry
+            .exit_code
+            .map(|code| Excerpt {
+                text: format!("Completed command · exit {code}\nNo visible output was captured."),
+                ..Default::default()
+            })
+            .filter(|excerpt| excerpt.text.len() <= budget);
     }
-    Some(assistance::excerpt(output, &command_status(entry), hit))
+    assistance::excerpt_with_budget(output, &command_status(entry), hit, budget)
 }
 
 pub(super) fn command_status(entry: &CompletedCommand) -> String {
@@ -731,13 +885,6 @@ pub(super) fn timing_label(entry: &CompletedCommand) -> String {
     fields.join(" · ")
 }
 
-fn command_directory(
-    source: &Source,
-    entry: &CompletedCommand,
-) -> Option<directory_split::Directory> {
-    directory_split::Directory::reported(source, entry.reported_directory.as_deref()?)
-}
-
 fn selected_command(frame: &Snapshot, selected: Option<(u64, u64)>) -> Option<&CompletedCommand> {
     let (generation, id) = selected?;
     frame
@@ -758,12 +905,13 @@ fn history_matches<'a>(
     status: CommandStatus,
     order: HistoryOrder,
 ) -> Vec<&'a CompletedCommand> {
+    let terms = search.terms();
     let mut matches: Vec<_> = frame
         .command_history
         .iter()
         .rev()
         .map(AsRef::as_ref)
-        .filter(|entry| search.includes(frame, entry, status))
+        .filter(|entry| search.matches_terms(frame, entry, status, terms))
         .collect();
     if order == HistoryOrder::Slowest {
         matches.sort_unstable_by_key(|entry| Reverse((entry.timing.duration_ms, entry.id)));
@@ -823,7 +971,7 @@ impl TerminalApp {
     }
 
     #[cfg(feature = "ui-smoke")]
-    pub(super) fn history_smoke_verify_older(&self) {
+    pub(super) fn history_smoke_verify_older(&mut self, ctx: &ComponentContext<Self>) {
         let Page::CommandHistory(page) = &self.tabs.active().unwrap().page else {
             panic!("expected history page")
         };
@@ -832,6 +980,28 @@ impl TerminalApp {
         assert_eq!(selected.command.as_deref(), Some("first"));
         assert_eq!(selected.output.as_deref(), Ok("first result\r\n"));
         assert_eq!(selected.exit_code, Some(0));
+        let pane = page.pane;
+        let id = self.tabs.active_id().unwrap();
+        let generation = frame.connection_generation;
+        self.history_script(id, pane, setup::Request::Open(generation), ctx);
+        assert!(matches!(&self.tabs.active().unwrap().page,
+            Page::CommandHistory(history) if history.setup_review.is_some()));
+        let capture = |id| OutputCapture {
+            pane,
+            link: CommandLink { generation, id },
+        };
+        self.start_history_comparison(
+            id,
+            capture(selected.id),
+            capture(frame.command_history.back().unwrap().id),
+            false,
+            ctx,
+        );
+        assert!(matches!(&self.tabs.active().unwrap().page,
+            Page::CommandHistory(history) if history.setup_review.is_none() && history.comparison.is_some()));
+        self.update(Message::Shortcut(Shortcut::NavigateBack), ctx);
+        assert!(matches!(&self.tabs.active().unwrap().page,
+            Page::CommandHistory(history) if history.comparison.is_none()));
     }
 
     pub(super) fn history_frame(&self, pane: u64) -> Option<Arc<Snapshot>> {
@@ -840,6 +1010,50 @@ impl TerminalApp {
             Page::Terminal(live) => Some(live.session.frames.load()),
             _ => None,
         }
+    }
+
+    fn history_scratchpad_origin(
+        &self,
+        pane: u64,
+        connection: u64,
+    ) -> Option<clipboard_paste::Origin> {
+        let (tab, live) = self.suggestion_source(Some((pane, connection)))?;
+        if live.read_only.get() || self.sibling_history_preview(pane).is_some() {
+            return None;
+        }
+        Some(clipboard_paste::Origin {
+            pane,
+            group: self.tabs.group_id(tab)?,
+            connection,
+        })
+    }
+
+    fn scratchpad_capture(
+        &self,
+        origin: clipboard_paste::Origin,
+        entry: &Arc<CompletedCommand>,
+    ) -> ScratchpadCapture {
+        ScratchpadCapture {
+            entry: Arc::downgrade(entry),
+            existing: self.collected_shell_result((origin.pane, origin.connection), entry.id),
+        }
+    }
+
+    pub(super) fn sibling_history_preview(&self, pane: u64) -> Option<WindowTarget> {
+        let Page::CommandHistory(page) = &self.tabs.get(self.history_tab_for_pane(pane)?)?.page
+        else {
+            return None;
+        };
+        page.window_search.as_ref()?.sibling()
+    }
+
+    // Only explicit cross-window previews can read a sibling's history.
+    // Shell actions and group operations still require a local terminal.
+    fn review_history_frame(&self, pane: u64) -> Option<Arc<Snapshot>> {
+        if let Some(target) = self.sibling_history_preview(pane) {
+            return Some(self.sibling_command(target)?.capture.frame);
+        }
+        self.history_frame(pane)
     }
 
     pub(super) fn window_command_history_rows(
@@ -852,7 +1066,7 @@ impl TerminalApp {
             return Vec::new();
         };
         window_history_rows(
-            self.window_command_captures(&filter),
+            self.window_command_captures(&filter, options.all_windows),
             terms,
             options,
             &filter,
@@ -863,6 +1077,7 @@ impl TerminalApp {
     pub(super) fn window_command_captures(
         &self,
         filter: &pane_picker::PaneFilter,
+        all_windows: bool,
     ) -> Vec<WindowCapture> {
         let mut captures = Vec::new();
         for tab in self.tabs.entries().iter().map(|entry| &entry.value) {
@@ -894,6 +1109,7 @@ impl TerminalApp {
                 None => format!("{label} · {position}"),
             };
             captures.push(WindowCapture {
+                window: None,
                 pane,
                 source,
                 label: label.to_owned(),
@@ -905,20 +1121,23 @@ impl TerminalApp {
                 frame,
             });
         }
+        if all_windows {
+            self.append_sibling_history(&mut captures, filter);
+        }
         captures
     }
 
-    fn history_directory(
+    pub(super) fn command_directory(
         &self,
         pane: u64,
         generation: u64,
-        entry: &CompletedCommand,
+        report: Option<&str>,
     ) -> Option<(directory_split::Directory, Option<DirectoryNavigation>)> {
         let tab_id = self.tab_for_pane(pane)?;
         let Page::Terminal(live) = &self.tabs.get(tab_id)?.page else {
             return None;
         };
-        let directory = command_directory(&live.source, entry)?;
+        let directory = directory_split::Directory::reported(&live.source, report?)?;
         let navigation = match &directory {
             directory_split::Directory::Ssh(path) => (live.session.ssh_connection_generation()
                 == Some(generation)
@@ -931,7 +1150,7 @@ impl TerminalApp {
         Some((directory, navigation))
     }
 
-    fn history_insert_target(
+    pub(super) fn history_insert_target(
         &self,
         pane: u64,
         frame: &Snapshot,
@@ -1018,9 +1237,28 @@ impl TerminalApp {
         })
     }
 
+    pub(super) fn has_pending_history_save(&self, pane: u64) -> bool {
+        let Some(Page::CommandHistory(page)) = self
+            .history_tab_for_pane(pane)
+            .and_then(|id| self.tabs.get(id))
+            .map(|tab| &tab.page)
+        else {
+            return false;
+        };
+        // A draft for an evicted command is no longer editable.
+        page.save.as_ref().is_some_and(|draft| {
+            !draft.name.is_empty()
+                && self
+                    .review_history_frame(pane)
+                    .is_some_and(|frame| single_line_command(&frame, draft.target).is_some())
+        })
+    }
+
     pub(super) fn choose_history_output(&mut self, pane: u64, ctx: &ComponentContext<Self>) {
         // Preserve any open search, comparison, or unsaved command in this tab.
-        if let Some(id) = self.history_tab_for_pane(pane) {
+        if let Some(id) = self.history_tab_for_pane(pane)
+            && self.sibling_history_preview(pane).is_none()
+        {
             self.tabs.select(id);
             self.sync_selection(ctx);
             self.activate(ctx);
@@ -1038,6 +1276,28 @@ impl TerminalApp {
         self.open_command_history_preview(pane, target, None, None, ctx)
     }
 
+    pub(super) fn open_alert_history(
+        &mut self,
+        pane: u64,
+        link: CommandLink,
+        origin: attention::HistoryReturn,
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        if self.has_pending_history_save(pane) || !self.open_command_history(pane, Some(link), ctx)
+        {
+            return false;
+        }
+        let Some(id) = self.tabs.active_id() else {
+            return false;
+        };
+        let Some(Page::CommandHistory(page)) = self.tabs.get_mut(id).map(|tab| &mut tab.page)
+        else {
+            return false;
+        };
+        page.alert_return = Some(Box::new(origin));
+        true
+    }
+
     pub(super) fn open_command_history_preview(
         &mut self,
         pane: u64,
@@ -1046,13 +1306,27 @@ impl TerminalApp {
         window_search: Option<pane_picker::WindowHistoryReturn>,
         ctx: &ComponentContext<Self>,
     ) -> bool {
-        let Some(source) = self.tab_for_pane(pane).and_then(|id| self.tabs.get(id)) else {
-            return false;
-        };
-        let Some(frame) = self.history_frame(pane) else {
-            return false;
-        };
-        let label = format!("History · {}", source.label);
+        let (label, frame) =
+            if let Some(selection) = window_search.as_ref().and_then(|s| s.sibling()) {
+                if pane != selection.pane || target != Some(selection.link) {
+                    return false;
+                }
+                let Some(source) = self.sibling_command(selection) else {
+                    return false;
+                };
+                (
+                    format!("History · {}", source.capture.position),
+                    source.capture.frame,
+                )
+            } else {
+                let Some(source) = self.tab_for_pane(pane).and_then(|id| self.tabs.get(id)) else {
+                    return false;
+                };
+                let Some(frame) = self.history_frame(pane) else {
+                    return false;
+                };
+                (format!("History · {}", source.label), frame)
+            };
         let search = HistorySearch::default();
         let selected = match target {
             Some(link) if frame.has_command(link) => Some((link.generation, link.id)),
@@ -1062,6 +1336,10 @@ impl TerminalApp {
         let existing = self.history_tab_for_pane(pane);
         let page = Page::CommandHistory(HistoryPage {
             pane,
+            directory_visit: None,
+            setup_menu: Default::default(),
+            setup_review: None,
+            setup_return: None,
             selected,
             search,
             show_search_help: false,
@@ -1070,6 +1348,7 @@ impl TerminalApp {
             browser: None,
             stepping: None,
             window_search: window_search.map(Box::new),
+            alert_return: None,
             status: CommandStatus::All,
             order: HistoryOrder::Newest,
             feedback: String::new(),
@@ -1078,7 +1357,7 @@ impl TerminalApp {
             comparison: None,
         });
         if let Some(id) = existing {
-            self.tabs.get_mut(id).unwrap().page = page;
+            *self.tabs.get_mut(id).unwrap() = AppTab { label, page };
             self.tabs.select(id);
         } else {
             self.tabs.insert(AppTab { label, page });
@@ -1088,7 +1367,36 @@ impl TerminalApp {
         true
     }
 
+    pub(super) fn history_from_files(&self, live: &LiveTab) -> Option<TabId> {
+        let visit = live.files.command_visit()?;
+        let pane = live.session.pane_id;
+        let id = self.history_tab_for_pane(pane)?;
+        let Page::CommandHistory(page) = &self.tabs.get(id)?.page else {
+            return None;
+        };
+        let link = page.owns_directory_visit(pane, visit)?;
+        (live.session.ssh_connection_generation() == Some(link.generation)
+            && live.session.frames.load().has_command(link))
+        .then_some(id)
+    }
+
     pub(super) fn handle_history(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        if let Action::ReturnFromFiles(pane, tab) = action {
+            if !matches!(self.toolbar_back(),
+                Some(Message::History(Action::ReturnFromFiles(source, page))) if (source, page) == (pane, tab))
+            {
+                return;
+            }
+            self.file_action(FileAction::Close(pane), ctx);
+            if matches!(self.tabs.active().map(|source| &source.page),
+                Some(Page::Terminal(live)) if live.session.pane_id == pane && !live.files.open)
+                && self.tabs.select(tab)
+            {
+                self.sync_selection(ctx);
+                self.activate(ctx);
+            }
+            return;
+        }
         if let Action::AttachOutput { page, target, hit } = action {
             if self.tabs.active_id() != Some(page) {
                 return;
@@ -1105,7 +1413,12 @@ impl TerminalApp {
                     .history_attachment(history)
                     .filter(|(current, _, current_hit)| *current == target && *current_hit == hit)
                     .is_some_and(|(_, entry, _)| {
-                        self.attach_to_follow_up(target, &entry, analysis_excerpt(&entry, hit), ctx)
+                        self.attach_to_follow_up(
+                            target,
+                            &entry,
+                            analysis_excerpt_with_budget(&entry, hit, target.limit()),
+                            ctx,
+                        )
                     });
             if !staged
                 && let Some(Page::CommandHistory(view)) =
@@ -1117,6 +1430,52 @@ impl TerminalApp {
             return;
         }
         if let Action::InView(operation, target) = action {
+            if operation == InView::Collect {
+                if let Some((origin, link)) = target
+                    && self.paste_origin() == Some(origin)
+                    && let Some(return_to) = self.tab_for_pane(origin.pane)
+                    && let Some(frame) = self.history_frame(origin.pane)
+                    && operation.target(&frame) == Some(link)
+                    && let Some(entry) = frame.command_for_link(link)
+                    && self.can_open_ssh_scratchpad(origin)
+                {
+                    let capture = self.scratchpad_capture(origin, entry);
+                    if let Err(reason) =
+                        self.collect_from_command_history(return_to, origin, &[capture], ctx)
+                    {
+                        self.export.status = Some(reason.into());
+                    }
+                } else {
+                    self.export.status = Some(
+                        "Choose a retained command in a writable SSH pane and try again.".into(),
+                    );
+                }
+                return;
+            }
+            if operation == InView::Explain {
+                if let Some((origin, link)) = target
+                    && self.can_start_analysis()
+                    && let Some((_, frame)) = self
+                        .openrouter_viewport()
+                        .filter(|(active, _)| *active == origin)
+                    && frame.command_in_view() == Some(link)
+                    && let Some(entry) = frame.command_for_link(link)
+                    && let Some(text) = analysis_excerpt(entry, None)
+                {
+                    self.review_command_output(
+                        openrouter_assistance::CommandStart::Terminal(&frame),
+                        (origin.pane, origin.connection),
+                        text,
+                        entry,
+                        ctx,
+                    );
+                } else {
+                    self.window_error = Some(
+                        "The command in view changed or analysis is busy. Choose the command again.".into(),
+                    );
+                }
+                return;
+            }
             if let Some((origin, link)) = target
                 && self.paste_origin() == Some(origin)
                 && link.generation == origin.connection
@@ -1126,14 +1485,30 @@ impl TerminalApp {
                 && !frame.alternate
                 && let Some(entry) = frame.command_for_link(link)
             {
-                if let Some(part) = operation.copy_part() {
-                    let name = if operation == InView::CopyCommand {
-                        "command"
+                if operation == InView::Manual {
+                    if frame.command_in_view() == Some(link)
+                        && let Some(line) = entry.command.as_deref()
+                        && let Some(lookup) = self.recorded_reference_query(origin.pane, line)
+                    {
+                        self.open_recorded_reference(lookup, ctx);
                     } else {
-                        "output"
+                        self.export.status = Some("No manual lookup is available for this command. Check the capture and any open example editor.".into());
+                    }
+                } else if operation == InView::SaveOutput {
+                    if frame.command_in_view() == Some(link) && entry.output.is_ok() {
+                        self.export_command_output(origin.pane, entry, ctx);
+                    } else {
+                        self.export.status =
+                            Some("The command in view changed or has no captured output.".into());
+                    }
+                } else if let Some(part) = operation.copy_part() {
+                    let name = match part {
+                        CopyPart::Command => "command",
+                        CopyPart::Markdown => "Markdown",
+                        _ => "output",
                     };
                     self.export.status = Some(match part.nonempty_text(entry) {
-                        Some(text) => match w11term::clipboard::write(text) {
+                        Some(text) => match w11term::clipboard::write(&text) {
                             Ok(()) => format!("Copied {name} from capture {}", link.id),
                             Err(error) => format!("Could not copy {name}. {error:#}"),
                         },
@@ -1231,6 +1606,34 @@ impl TerminalApp {
         if source != pane {
             return;
         }
+        if let HistoryAction::Script(request) = action {
+            self.history_script(id, pane, request, ctx);
+            return;
+        }
+        if let HistoryAction::ReturnToAnalysis(target) = action {
+            if history.setup_return == Some(target) {
+                if let Some(tab) = self.history_return_tab(target) {
+                    self.tabs.select(tab);
+                    self.sync_selection(ctx);
+                    self.activate(ctx);
+                } else if let Some(Page::CommandHistory(view)) =
+                    self.tabs.get_mut(id).map(|tab| &mut tab.page)
+                {
+                    view.setup_return = None;
+                    view.feedback = "The original analysis changed or was closed.".into();
+                }
+            }
+            return;
+        }
+        if let HistoryAction::Setup(generation, account) = action {
+            if let Err(error) = self.history_shell_setup(pane, generation, &account, ctx)
+                && let Some(Page::CommandHistory(view)) =
+                    self.tabs.get_mut(id).map(|tab| &mut tab.page)
+            {
+                view.feedback = error.into();
+            }
+            return;
+        }
         if let HistoryAction::Preview(link, operation) = action {
             self.request_history_preview(id, Some(link), operation, ctx);
             return;
@@ -1243,13 +1646,34 @@ impl TerminalApp {
             self.history_compare(id, pane, request, ctx);
             return;
         }
+        if matches!(action, HistoryAction::ReturnToAlerts) {
+            if let Some(saved) = history.alert_return.as_deref().cloned() {
+                self.restore_command_alert(saved, ctx);
+            }
+            return;
+        }
         if matches!(action, HistoryAction::ReturnToWindowSearch) {
             if let Some(saved) = history.window_search.as_deref().cloned() {
                 self.restore_window_history(saved, ctx);
             }
             return;
         }
-        let Some(frame) = self.history_frame(pane) else {
+        if matches!(action, HistoryAction::Return)
+            && let Some(selection) = history.window_search.as_ref().and_then(|s| s.sibling())
+            && let Some(window) = selection.window
+        {
+            if let Some(source) = self.sibling_command(selection) {
+                self.request_window_result(
+                    window,
+                    tab_windows::SearchTarget::Pane {
+                        group: source.group,
+                        pane,
+                    },
+                );
+            }
+            return;
+        }
+        let Some(frame) = self.review_history_frame(pane) else {
             return;
         };
         let Page::CommandHistory(page) = &mut self.tabs.get_mut(id).unwrap().page else {
@@ -1287,11 +1711,15 @@ impl TerminalApp {
         }
         let previous_selection = page.selected;
         match action {
-            HistoryAction::Compare(_)
+            HistoryAction::Setup(..)
+            | HistoryAction::Script(_)
+            | HistoryAction::ReturnToAnalysis(_)
+            | HistoryAction::Compare(_)
             | HistoryAction::Preview(..)
             | HistoryAction::OutputPage(..)
             | HistoryAction::Browse(_)
             | HistoryAction::ReturnToWindowSearch
+            | HistoryAction::ReturnToAlerts
             | HistoryAction::ToggleSearchHelp => unreachable!(),
             HistoryAction::Search(query) => {
                 page.search.query = query;
@@ -1340,10 +1768,11 @@ impl TerminalApp {
                     {
                         return;
                     }
-                    page.feedback = match w11term::clipboard::write(text) {
+                    page.feedback = match w11term::clipboard::write(&text) {
                         Ok(()) => match part {
                             CopyPart::Command => "Copied command".into(),
                             CopyPart::Output => "Copied output".into(),
+                            CopyPart::Markdown => "Copied Markdown".into(),
                             CopyPart::MatchingLine { .. } => "Copied matching line".into(),
                         },
                         Err(error) => format!("Could not copy to clipboard · {error}"),
@@ -1352,10 +1781,12 @@ impl TerminalApp {
             }
             HistoryAction::ExportOutput(target) => {
                 if page.selected == Some(target)
-                    && let Some(output) = selected_command(&frame, Some(target))
-                        .and_then(|entry| CopyPart::Output.text(entry))
+                    && let Some(entry) = frame.command_for_link(CommandLink {
+                        generation: target.0,
+                        id: target.1,
+                    })
                 {
-                    self.export_command_output(pane, target.1, output, ctx);
+                    self.export_command_output(pane, entry, ctx);
                 }
                 return;
             }
@@ -1397,7 +1828,9 @@ impl TerminalApp {
                     return;
                 }
                 let navigation = selected_command(&frame, Some(target))
-                    .and_then(|entry| self.history_directory(pane, target.0, entry))
+                    .and_then(|entry| {
+                        self.command_directory(pane, target.0, entry.reported_directory.as_deref())
+                    })
                     .and_then(|(_, navigation)| navigation);
                 match navigation {
                     Some(DirectoryNavigation::Explorer(location)) => {
@@ -1405,6 +1838,24 @@ impl TerminalApp {
                     }
                     Some(DirectoryNavigation::Sftp(tab, path)) if self.tabs.select(tab) => {
                         self.file_action(FileAction::Reveal(pane, target.0, path, None), ctx);
+                        if let Some(Page::Terminal(live)) =
+                            self.tabs.get_mut(tab).map(|tab| &mut tab.page)
+                            && live.files.open
+                            && live.session.ssh_connection_generation() == Some(target.0)
+                        {
+                            let visit = live.files.begin_command_visit();
+                            if let Some(Page::CommandHistory(page)) =
+                                self.tabs.get_mut(id).map(|tab| &mut tab.page)
+                            {
+                                page.directory_visit = Some((
+                                    CommandLink {
+                                        generation: target.0,
+                                        id: target.1,
+                                    },
+                                    visit,
+                                ));
+                            }
+                        }
                         self.sync_selection(ctx);
                         self.activate(ctx);
                     }
@@ -1424,6 +1875,24 @@ impl TerminalApp {
                 self.open_command_history_logs(id, pane, link, destination, ctx);
                 return;
             }
+            HistoryAction::Collect(origin, capture) => {
+                if page.comparison.is_none()
+                    && page.browser.is_none()
+                    && page.setup_review.is_none()
+                    && origin.pane == pane
+                    && let Some(entry) = capture.entry.upgrade()
+                    && page.selected == Some((origin.connection, entry.id))
+                    && page.search.includes(&frame, &entry, page.status)
+                    && self.sibling_history_preview(pane).is_none()
+                    && let Err(reason) =
+                        self.collect_from_command_history(id, origin, &[capture], ctx)
+                    && let Some(Page::CommandHistory(page)) =
+                        self.tabs.get_mut(id).map(|tab| &mut tab.page)
+                {
+                    page.feedback = reason.into();
+                }
+                return;
+            }
             HistoryAction::ExplainOutput(target) => {
                 if page.comparison.is_none()
                     && page.browser.is_none()
@@ -1433,7 +1902,7 @@ impl TerminalApp {
                     && let Some(text) = analysis_excerpt(entry, page.preview_match(&frame, entry))
                 {
                     self.review_command_output(
-                        Some(id),
+                        openrouter_assistance::CommandStart::History(id),
                         (pane, frame.connection_generation),
                         text,
                         entry,
@@ -1542,6 +2011,9 @@ impl TerminalApp {
     }
 
     pub(super) fn history_view(&self, page: &HistoryPage, ctx: &ViewContext<Self>) -> View {
+        if let Some(review) = &page.setup_review {
+            return review.view(self, page.pane, ctx);
+        }
         if let Some(comparison) = &page.comparison {
             return self.history_comparison_view(page, comparison, ctx);
         }
@@ -1563,16 +2035,44 @@ impl TerminalApp {
                             ctx.callback(move |_| action(HistoryAction::ReturnToWindowSearch)),
                         )
                         .content("Back to search results")
+                } else if let Some(target) = page
+                    .setup_return
+                    .filter(|target| self.history_return_tab(*target).is_some())
+                {
+                    Button::new()
+                        .grid_column(1)
+                        .on_click(
+                            ctx.callback(move |_| action(HistoryAction::ReturnToAnalysis(target))),
+                        )
+                        .content("Back to analysis")
                 } else {
                     View::empty()
                 },
             ));
-        let Some(frame) = self.history_frame(page.pane) else {
+        let Some(frame) = self.review_history_frame(page.pane) else {
             return StackPanel::new().margin(16.0).spacing(8.0).children((
                 page_heading,
-                TextBlock::new().text("The source pane has closed"),
+                TextBlock::new().text(
+                    if page
+                        .window_search
+                        .as_ref()
+                        .and_then(|s| s.sibling())
+                        .is_some()
+                    {
+                        "The source window or command is no longer available."
+                    } else {
+                        "The source pane has closed"
+                    },
+                ),
             ));
         };
+        if let Some(setup) = self.history_setup_view(page, &frame, ctx) {
+            return Grid::new()
+                .margin(16.0)
+                .row_spacing(14.0)
+                .rows([GridLength::Auto, GridLength::STAR])
+                .children((page_heading, setup));
+        }
         let generation = frame.connection_generation;
         let selected = selected_command(&frame, page.selected)
             .filter(|entry| page.search.includes(&frame, entry, page.status));
@@ -1664,18 +2164,27 @@ impl TerminalApp {
         };
         let copy_button = |label: &'static str, part: CopyPart| {
             let id = selected
-                .filter(|entry| part.text(entry).is_some())
+                .filter(|entry| part.available(entry, true))
                 .map(|entry| entry.id);
-            Button::new()
-                .is_enabled(id.is_some())
-                .on_click(ctx.callback(move |_| {
-                    action(HistoryAction::Copy(
-                        generation,
-                        id.unwrap_or_default(),
-                        part,
-                    ))
-                }))
-                .content(label)
+            let copy = ctx.callback(move |_| {
+                action(HistoryAction::Copy(
+                    generation,
+                    id.unwrap_or_default(),
+                    part,
+                ))
+            });
+            if matches!(part, CopyPart::Markdown) {
+                title_tools::button(label)
+                    .is_enabled(id.is_some())
+                    .on_click(copy)
+                    .content(TextBlock::new().text("M↓"))
+                    .tooltip_with(title_tools::below(label))
+            } else {
+                Button::new()
+                    .is_enabled(id.is_some())
+                    .on_click(copy)
+                    .content(label)
+            }
         };
         let single_line_target = page
             .selected
@@ -1693,45 +2202,51 @@ impl TerminalApp {
         let export_target = page.selected.filter(|_| {
             selected.is_some_and(|entry| entry.output.is_ok()) && self.export.pending.is_none()
         });
-        let show_target = page
-            .selected
-            .filter(|_| selected.is_some() && !frame.alternate && page.showing.is_none());
-        let directory = selected
-            .and_then(|entry| {
-                self.history_directory(pane, generation, entry)
-                    .map(|(path, navigation)| (entry.id, path, navigation.is_some()))
-            })
-            .map_or_else(View::empty, |(id, path, can_open)| {
-                let link = CommandLink { generation, id };
-                let shell = if self.command_shell_target(pane, link).is_some() {
-                    View::component::<CommandMenuButton>(CommandMenu {
-                        kind: MenuKind::Shell,
-                        pane,
-                        link,
-                        sender: ctx.sender(),
-                    })
-                } else {
-                    View::empty()
-                };
-                StackPanel::new().spacing(4.0).children((
-                    TextBlock::new()
-                        .text(format!("Working directory · {}", path.display()))
-                        .text_wrapping(TextWrapping::Wrap)
-                        .is_text_selection_enabled(true),
-                    StackPanel::new()
-                        .orientation(Orientation::Horizontal)
-                        .spacing(4.0)
-                        .children((
-                            Button::new()
-                                .is_enabled(can_open)
-                                .on_click(ctx.callback(move |_| {
-                                    action(HistoryAction::OpenDirectory((generation, id)))
-                                }))
-                                .content("Open command directory"),
-                            shell,
-                        )),
-                ))
-            });
+        let show_target = page.selected.filter(|_| {
+            selected.is_some()
+                && !frame.alternate
+                && page.showing.is_none()
+                && self.tab_for_pane(pane).is_some()
+        });
+        let directory = selected.and_then(|entry| {
+            self.command_directory(pane, generation, entry.reported_directory.as_deref())
+                .map(|(path, navigation)| (entry.id, path, navigation.is_some()))
+        });
+        let directory_target = directory
+            .as_ref()
+            .filter(|(_, _, can_open)| *can_open)
+            .map(|(id, _, _)| (generation, *id));
+        let directory = directory.map_or_else(View::empty, |(id, path, can_open)| {
+            let link = CommandLink { generation, id };
+            let shell = if self.command_shell_target(pane, link).is_some() {
+                View::component::<CommandMenuButton>(CommandMenu {
+                    kind: MenuKind::Shell,
+                    pane,
+                    link,
+                    sender: ctx.sender(),
+                })
+            } else {
+                View::empty()
+            };
+            StackPanel::new().spacing(4.0).children((
+                TextBlock::new()
+                    .text(format!("Working directory · {}", path.display()))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .is_text_selection_enabled(true),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(4.0)
+                    .children((
+                        Button::new()
+                            .is_enabled(can_open)
+                            .on_click(ctx.callback(move |_| {
+                                action(HistoryAction::OpenDirectory((generation, id)))
+                            }))
+                            .content("Open command directory"),
+                        shell,
+                    )),
+            ))
+        });
         let timing = selected.map_or_else(View::empty, |entry| {
             TextBlock::new()
                 .automation_id("command-timing")
@@ -1764,14 +2279,8 @@ impl TerminalApp {
                         generation,
                         id: entry.id,
                     };
-                    let baseline = |success| {
-                        frame
-                            .previous_command_run(link, success)
-                            .filter(|entry| entry.output.is_ok())
-                            .map(|entry| entry.id)
-                    };
-                    let previous = baseline(false);
-                    let successful = baseline(true);
+                    let previous = visible::previous_id(&frame, link, false);
+                    let successful = visible::previous_id(&frame, link, true);
                     View::component::<CommandMenuButton>(CommandMenu {
                         kind: MenuKind::Earlier {
                             previous,
@@ -1841,6 +2350,17 @@ impl TerminalApp {
                     single_line_target.filter(|_| page.save.is_none()),
                     HistoryAction::BeginSave,
                 ),
+                // The matching lines replace the normal directory row.
+                if browser.is_some() && directory_target.is_some() {
+                    tool(
+                        "Open command directory",
+                        "\u{e8b7}",
+                        directory_target,
+                        HistoryAction::OpenDirectory,
+                    )
+                } else {
+                    View::empty()
+                },
                 group("Output").margin(Thickness::new(10.0, 0.0, 0.0, 0.0)),
                 tool(
                     "Show output in pane",
@@ -1854,6 +2374,28 @@ impl TerminalApp {
                     export_target,
                     HistoryAction::ExportOutput,
                 ),
+                if browser.is_none()
+                    && let Some(entry) = selected.filter(|e| can_analyze(e))
+                    && let Some(capture) = frame.command_for_link(CommandLink { generation, id: entry.id })
+                    && let Some(origin) = self.history_scratchpad_origin(pane, generation)
+                {
+                    let capture = self.scratchpad_capture(origin, capture);
+                    let (label, glyph, tip) = if capture.existing.is_some() {
+                        ("View collected output in SSH scratchpad", "\u{e8a5}", "Open your existing local result with its edits")
+                    } else {
+                        ("Collect output in SSH scratchpad", "\u{e896}", "Review the captured output in the SSH scratchpad without running the command again")
+                    };
+                    title_tools::button(label)
+                        .width(32.0)
+                        .height(32.0)
+                        .on_click(ctx.callback(move |_| {
+                            action(HistoryAction::Collect(origin, capture.clone()))
+                        }))
+                        .content(FontIcon::new().glyph(glyph))
+                        .tooltip_with(title_tools::below(tip))
+                } else {
+                    View::empty()
+                },
                 if let Some(browser) = browser {
                     browser.review_button(pane, page.stepping.is_some(), None, ctx)
                 } else {
@@ -1936,6 +2478,7 @@ impl TerminalApp {
                             .content("Refresh history"),
                         copy_button("Copy command", CopyPart::Command),
                         copy_button("Copy output", CopyPart::Output),
+                        copy_button("Copy command and output as Markdown", CopyPart::Markdown),
                         Button::new()
                             .on_click(ctx.callback(move |_| action(HistoryAction::Return)))
                             .content("Return to pane"),
@@ -1971,7 +2514,7 @@ impl TerminalApp {
                             116.0,
                             "Pane command history search syntax",
                             [
-                                "out:error searches only output. Check Fuzzy search for command operators.",
+                                "Filter with exit:2 or duration:>=30s. Add out:error to search output with Fuzzy search off.",
                                 "gst matches git status by letters in order.",
                                 "^git matches a prefix. 'status' matches a whole word.",
                                 "!debug excludes a term. git | cargo accepts either term.",
@@ -2053,10 +2596,13 @@ impl TerminalApp {
 mod tests {
     use super::*;
 
-    #[test]
-    fn shell_menu_requires_the_same_history_selection_and_connection() {
-        let mut page = HistoryPage {
+    fn history_page() -> HistoryPage {
+        HistoryPage {
             pane: 4,
+            directory_visit: None,
+            setup_menu: Default::default(),
+            setup_review: None,
+            setup_return: None,
             selected: Some((7, 15)),
             search: HistorySearch::default(),
             show_search_help: false,
@@ -2065,13 +2611,102 @@ mod tests {
             browser: None,
             stepping: None,
             window_search: None,
+            alert_return: None,
             status: CommandStatus::All,
             order: HistoryOrder::Newest,
             feedback: String::new(),
             save: None,
             showing: None,
             comparison: None,
+        }
+    }
+
+    #[test]
+    fn back_from_files_requires_the_original_history_page_visit_and_command() {
+        let mut page = history_page();
+        let link = CommandLink {
+            generation: 7,
+            id: 15,
         };
+        let visit = Arc::new(());
+        page.directory_visit = Some((link, Arc::downgrade(&visit)));
+        assert_eq!(page.owns_directory_visit(4, &visit), Some(link));
+        assert_eq!(page.owns_directory_visit(3, &visit), None);
+        assert_eq!(page.owns_directory_visit(4, &Arc::new(())), None);
+        assert_eq!(history_page().owns_directory_visit(4, &visit), None);
+        page.selected = Some((7, 16));
+        assert_eq!(page.owns_directory_visit(4, &visit), None);
+        page.selected = Some((8, 15));
+        assert_eq!(page.owns_directory_visit(4, &visit), None);
+    }
+
+    #[test]
+    fn window_back_leaves_the_matches_list_before_leaving_the_capture() {
+        let mut page = history_page();
+        let link = CommandLink {
+            generation: 7,
+            id: 15,
+        };
+        let visit = Arc::new(());
+        page.directory_visit = Some((link, Arc::downgrade(&visit)));
+        let offer = matching_lines::Offer {
+            query: "word".into(),
+            range: 0..4,
+        };
+        page.browser = Some(Box::new(
+            browser::scan("word\n", link, offer, None, false, || false).unwrap(),
+        ));
+        assert_eq!(page.owns_directory_visit(4, &visit), Some(link));
+        assert!(matches!(
+            page.back_message(|_| true),
+            Some(Message::History(Action::InPane(
+                4,
+                HistoryAction::Browse(_)
+            )))
+        ));
+        page.browser = None;
+        assert!(matches!(
+            page.back_message(|_| true),
+            Some(Message::History(Action::InPane(4, HistoryAction::Return)))
+        ));
+    }
+
+    #[test]
+    fn history_back_follows_the_original_inbox_visit_only_while_it_is_open() {
+        let mut page = history_page();
+        let visit = Arc::new(());
+        page.alert_return = Some(Box::new(attention::HistoryReturn::Inbox {
+            tab: 17,
+            visit: Arc::downgrade(&visit),
+        }));
+        assert!(matches!(
+            page.back_message(|_| false),
+            Some(Message::History(Action::InPane(
+                4,
+                HistoryAction::ReturnToAlerts
+            )))
+        ));
+        drop(visit);
+        assert!(matches!(
+            page.back_message(|_| true),
+            Some(Message::History(Action::InPane(4, HistoryAction::Return)))
+        ));
+        assert!(page.back_message(|_| false).is_none());
+    }
+
+    #[test]
+    fn history_back_requires_a_live_source_pane() {
+        let page = history_page();
+        assert!(matches!(
+            page.back_message(|pane| pane == 4),
+            Some(Message::History(Action::InPane(4, HistoryAction::Return)))
+        ));
+        assert!(page.back_message(|_| false).is_none());
+    }
+
+    #[test]
+    fn shell_menu_requires_the_same_history_selection_and_connection() {
+        let mut page = history_page();
         let offered = CommandLink {
             generation: 7,
             id: 15,
@@ -2180,10 +2815,37 @@ mod tests {
         };
         assert_eq!(ordered(HistoryOrder::Newest), [5, 3, 2, 1]);
         assert_eq!(ordered(HistoryOrder::Slowest), [3, 1, 2, 5]);
+        let ids = |query: &str, fuzzy| {
+            let mut search = HistorySearch {
+                query: query.to_owned(),
+                fuzzy,
+                ..Default::default()
+            };
+            search.update_matcher();
+            history_matches(&frame, &search, CommandStatus::All, HistoryOrder::Newest)
+                .into_iter()
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("exit:1", false), [5, 3, 2, 1]);
+        assert_eq!(ids("duration:>=45ms exit:1 timed", false), [3, 1]);
+        assert_eq!(ids("duration:>=45ms duration:<900ms", false), [3, 1]);
+        assert_eq!(ids("duration:<=0ms", false), [2]);
+        assert_eq!(ids("duration:>45ms ^timed", true), [4]);
+        assert!(ids("exit:2", false).is_empty());
     }
 
     #[test]
     fn output_only_is_a_literal_history_operator_after_scope_filters() {
+        let terms = HistoryTerms::window("addr:here exit:2 duration:>5s out: timeout", false);
+        assert!(terms.output_only);
+        assert_eq!(terms.text, "timeout");
+        assert_eq!(HistoryTerms::parse("'exit:2", false).text, "exit:2");
+        assert_eq!(
+            HistoryTerms::parse("'duration:>1s", false).text,
+            "duration:>1s"
+        );
+        assert_eq!(HistoryTerms::parse("out:exit:2", false).text, "exit:2");
         let terms = HistoryTerms::window("ssh:here cwd:here Out: retry failed", false);
         assert!(terms.output_only);
         assert_eq!(terms.text, "retry failed");
@@ -2191,6 +2853,7 @@ mod tests {
         assert_eq!(
             HistoryTerms::window("ssh:here 'out:ready", false),
             HistoryTerms {
+                filters: Default::default(),
                 text: "out:ready",
                 output_only: false
             }
@@ -2204,6 +2867,7 @@ mod tests {
             assert_eq!(
                 HistoryTerms::parse(input, fuzzy),
                 HistoryTerms {
+                    filters: Default::default(),
                     text: input,
                     output_only: false
                 }
@@ -2346,11 +3010,11 @@ mod tests {
         entry.command = Some("  report --all".into());
         entry.output = Ok("first\n\n  second \n".into());
         assert_eq!(
-            CopyPart::Command.nonempty_text(&entry),
+            CopyPart::Command.nonempty_text(&entry).as_deref(),
             Some("  report --all")
         );
         assert_eq!(
-            CopyPart::Output.nonempty_text(&entry),
+            CopyPart::Output.nonempty_text(&entry).as_deref(),
             Some("first\n\n  second \n")
         );
         entry.output = Err("Unavailable");
@@ -2373,8 +3037,14 @@ mod tests {
         assert!(command_text_matches(&entry, "[ångström]"));
         assert!(!command_text_matches(&entry, "archived"));
         assert!(!command_text_matches(&entry, ".*"));
-        assert_eq!(CopyPart::Command.text(&entry), Some(command.as_str()));
-        assert_eq!(CopyPart::Output.text(&entry), Some("archived result\r\n"));
+        assert_eq!(
+            CopyPart::Command.text(&entry).as_deref(),
+            Some(command.as_str())
+        );
+        assert_eq!(
+            CopyPart::Output.text(&entry).as_deref(),
+            Some("archived result\r\n")
+        );
         entry.command = None;
         assert!(command_text_matches(&entry, ""));
         assert!(!command_text_matches(&entry, "9"));
@@ -2440,6 +3110,86 @@ mod tests {
     }
 
     #[test]
+    fn sibling_commands_require_explicit_scope_and_keep_their_owner_and_generation() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let terminal = w11term::terminal::create(TerminalSize::default(), tx);
+        let mut frame = Snapshot::capture(&terminal, None, 1, 0, String::new(), 0);
+        frame.connection_generation = 7;
+        frame.command_history = Arc::new(VecDeque::from([Arc::new(CompletedCommand {
+            id: 4,
+            start_token: None,
+            finished_at: Instant::now(),
+            timing: Default::default(),
+            command: Some("git status".into()),
+            reported_directory: None,
+            output: Ok("on branch release".into()),
+            exit_code: Some(0),
+        })]));
+        let frame = Arc::new(frame);
+        let rows = |all_windows, query: &str, fuzzy| {
+            let position = "Window 2 · Build machine · Pane 10";
+            window_history_rows(
+                vec![WindowCapture {
+                    window: Some(2),
+                    pane: 10,
+                    source: directory_split::DirectorySource::Local,
+                    label: "Shell".into(),
+                    profile: None,
+                    address: None,
+                    position: position.into(),
+                    summary: format!("Shell · {position}"),
+                    origin: position.into(),
+                    frame: frame.clone(),
+                }],
+                query,
+                WindowHistoryOptions {
+                    all_windows,
+                    fuzzy,
+                    ..Default::default()
+                },
+                &pane_picker::PaneFilter::default(),
+                || false,
+            )
+        };
+        for (query, fuzzy) in [
+            ("", false),
+            ("Build machine", false),
+            ("bldmch", true),
+            ("out:branch", false),
+        ] {
+            assert!(rows(false, query, fuzzy).is_empty());
+            let found = rows(true, query, fuzzy);
+            let [row] = found.as_slice() else {
+                panic!("Expected one sibling result for {query}")
+            };
+            let command_palette::CommandId::OpenWindowCommand(target, hit) = &row.id else {
+                unreachable!()
+            };
+            assert_eq!(
+                *target,
+                WindowTarget {
+                    pane: 10,
+                    window: Some(2),
+                    link: CommandLink {
+                        generation: 7,
+                        id: 4
+                    },
+                }
+            );
+            assert_eq!(hit.is_some(), query.starts_with("out:"));
+            assert!(row.label.starts_with("Window 2 · Build machine · Pane 10"));
+            assert!(
+                frame
+                    .command_for_link(CommandLink {
+                        generation: 8,
+                        ..target.link
+                    })
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
     fn window_history_search_combines_fields_without_changing_literal_shell_search() {
         let (tx, _) = tokio::sync::mpsc::unbounded_channel();
         let terminal = w11term::terminal::create(TerminalSize::default(), tx);
@@ -2470,6 +3220,7 @@ mod tests {
         let rows = |query, fuzzy, status| {
             window_history_rows(
                 vec![WindowCapture {
+                    window: None,
                     pane: 4,
                     source: directory_split::DirectorySource::from_source(&source).unwrap(),
                     label: "Customer logs".into(),
@@ -2495,7 +3246,11 @@ mod tests {
             rows(query, fuzzy, status)
                 .into_iter()
                 .map(|row| {
-                    let command_palette::CommandId::OpenWindowCommand(_, link, hit) = row.id else {
+                    let command_palette::CommandId::OpenWindowCommand(
+                        WindowTarget { link, .. },
+                        hit,
+                    ) = row.id
+                    else {
                         unreachable!()
                     };
                     (link.id, hit.is_some())
@@ -2505,6 +3260,11 @@ mod tests {
         let all = CommandStatus::All;
         assert_eq!(results("log | head", false, all), [(1, false)]);
         assert_eq!(results("out:logs", false, all), [(1, true)]);
+        assert_eq!(results("exit:1 out:logs", false, all), [(1, true)]);
+        assert_eq!(results("exit:0 ^git", true, all), [(2, false)]);
+        assert!(results("exit:0 out:logs", false, all).is_empty());
+        assert!(results("exit:1", false, CommandStatus::Succeeded).is_empty());
+        assert!(results("duration:>=0ms", false, all).is_empty());
         assert_eq!(results("OUT: pipeline |!", false, all), [(2, true)]);
         assert!(results("out:git", false, all).is_empty());
         assert!(results("out:/srv", false, all).is_empty());
@@ -2519,7 +3279,9 @@ mod tests {
             row.label,
             r"Pane 4 · ops@fleet.example.test:2290 · Customer logs · exit 0 · 前\u{202e} pipeline |! · git status"
         );
-        let command_palette::CommandId::OpenWindowCommand(4, _, Some(hit)) = &row.id else {
+        let command_palette::CommandId::OpenWindowCommand(WindowTarget { pane: 4, .. }, Some(hit)) =
+            &row.id
+        else {
             panic!("expected the exact output match in pane 4");
         };
         assert_eq!(hit.range.start, "前\u{202e} ".len());

@@ -7,6 +7,8 @@ use chrono::{Local, NaiveDate};
 pub(super) enum Filter {
     Unread(bool),
     Category(NoticeCategory),
+    Exit(Option<i32>),
+    Failed,
     Pane(u64),
     Run(u64),
     On(NaiveDate),
@@ -21,6 +23,9 @@ impl Filter {
             ("is", "unread") => Self::Unread(true),
             ("is", "read") => Self::Unread(false),
             ("type", _) => Self::Category(serde_json::from_value(value.into()).ok()?),
+            ("exit", "failed") => Self::Failed,
+            ("exit", "unknown") => Self::Exit(None),
+            ("exit", _) => Self::Exit(Some(value.parse().ok()?)),
             ("pane", _) => Self::Pane(value.parse().ok()?),
             ("run", _) => Self::Run(value.parse().ok()?),
             ("on", _) => Self::On(value.parse().ok()?),
@@ -35,6 +40,11 @@ impl Filter {
         match self {
             Self::Unread(wanted) => row.unread == wanted,
             Self::Category(category) => row.category == category,
+            Self::Exit(code) => row.category == NoticeCategory::Command && row.exit_code == code,
+            Self::Failed => {
+                row.category == NoticeCategory::Command
+                    && row.exit_code.is_some_and(|code| code != 0)
+            }
             Self::Pane(id) => position(row.target) == Some(Position::Pane(id)),
             Self::Run(id) => position(row.target) == Some(Position::Run(id)),
             Self::On(date) => day() == date,
@@ -145,6 +155,39 @@ mod tests {
                 .rank_text_fields([("type:bell", true)].into_iter())
                 .is_some()
         );
+    }
+
+    #[test]
+    fn command_exit_filters_use_reported_status_and_skip_unrelated_alerts() {
+        let inbox = Inbox::new(|| {});
+        let events = Events::default();
+        events.connect_inbox(4, "East", &inbox);
+        events.push(
+            "notification",
+            json!({"title":"exit:17 exit:failed exit:unknown exit:no", "exit_code":17}),
+        );
+        events.push("command-finished", json!({"exit_code":null}));
+        events.push("command-finished", json!({"exit_code":0}));
+        events.push("command-finished", json!({"exit_code":-1}));
+        inbox.mark_all_read();
+        events.push("command-finished", json!({"exit_code":17}));
+        let rows = inbox.rows();
+        let hits = |s: &str| {
+            let query = Query::alerts(s);
+            rows.iter()
+                .enumerate()
+                .filter_map(|(index, row)| query.matches_alert(row, &row.source).then_some(index))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(hits("EXIT:failed"), [0, 1]);
+        assert_eq!(hits("is:unread exit:failed pane:4"), [0]);
+        assert_eq!(hits("exit:17"), [0]);
+        assert!(hits("exit:1").is_empty());
+        assert_eq!(hits("exit:-1 | exit:0"), [1, 2]);
+        assert_eq!(hits("exit:unknown"), [3]);
+        assert_eq!(hits("type:command !exit:failed !exit:unknown"), [2]);
+        assert_eq!(hits("'exit:failed"), [4]);
+        assert_eq!(hits("exit:no"), [4]);
     }
 
     #[test]

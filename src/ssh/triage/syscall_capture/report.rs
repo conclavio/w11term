@@ -20,6 +20,10 @@ pub struct SyscallCaptureReportReview {
     pub host_key_fingerprint: String,
     pub program: String,
     pub directory: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_start_ticks: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_start_ticks: Option<u64>,
     pub options: SyscallOptions,
     pub strace_arguments: Vec<String>,
 }
@@ -33,6 +37,8 @@ impl From<&Plan> for SyscallCaptureReportReview {
             host_key_fingerprint: plan.host_key_fingerprint.clone(),
             program: plan.program.clone(),
             directory: plan.directory.clone(),
+            process_start_ticks: plan.process_start_ticks,
+            thread_start_ticks: plan.thread_start_ticks,
             options: plan.options.clone(),
             strace_arguments: plan.strace_arguments.clone(),
         }
@@ -110,12 +116,24 @@ impl SyscallCaptureReport {
             report.schema_version
         );
         let maximum = report.reviewed.options.clone().validate()?.max_bytes();
+        let reviewed = &report.reviewed;
+        let thread = reviewed.options.target_tid.is_some();
+        ensure!(
+            reviewed.process_start_ticks.is_some() == thread
+                && reviewed.thread_start_ticks.is_some() == thread
+                && (!thread
+                    || reviewed.strace_arguments
+                        == reviewed.options.strace_arguments(&reviewed.program)),
+            "Invalid thread identity or strace arguments in syscall capture report"
+        );
         ensure!(
             (1..=maximum).contains(&report.bytes),
             "Syscall capture report has an invalid byte count"
         );
         match (report.stop_reason.as_str(), report.command_exit_status) {
-            ("command-exited", Some(_)) | ("stopped" | "time-limit", None) => {}
+            ("command-exited", Some(_)) if report.reviewed.options.target_pid.is_none() => {}
+            ("detached", None) if report.reviewed.options.target_pid.is_some() => {}
+            ("stopped" | "time-limit", None) => {}
             ("byte-budget", None) if report.bytes == maximum => {}
             _ => anyhow::bail!("Syscall capture report has an invalid capture outcome"),
         }

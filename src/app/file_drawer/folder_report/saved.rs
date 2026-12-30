@@ -6,6 +6,7 @@ use w11term::{
 
 mod bundle;
 pub(in crate::app) mod deployment_compare;
+mod deployment_review;
 mod editor;
 mod live;
 mod policy;
@@ -22,6 +23,8 @@ pub enum Action {
     Compare(deployment_compare::Action),
     Loaded(u64, Result<Option<LoadedReport>, String>),
     Browse(u64, comparison::Action),
+    Analyze(u64, Arc<()>, ReviewChoice),
+    Resume(u64),
     Policy(u64, policy::Action),
     Live(u64, live::Action),
     OpenEditor(u64),
@@ -80,11 +83,29 @@ impl Panel {
             bundle: None,
             deployment_comparison: None,
             editor: None,
-            // WinUI keeps the original Closed subscription while the dialog is open.
-            closed: context
-                .sender()
-                .callback(move |_| Message::SavedFolderComparison(Action::Close(ticket))),
+            closed: Self::close_callback(ticket, context),
         }
+    }
+
+    fn close_callback(
+        ticket: u64,
+        context: &ComponentContext<TerminalApp>,
+    ) -> Callback<ContentDialogResult> {
+        context
+            .sender()
+            .callback(move |_| Message::SavedFolderComparison(Action::Close(ticket)))
+    }
+
+    pub(in crate::app) fn resume_message(&self) -> Message {
+        Message::SavedFolderComparison(Action::Resume(self.ticket))
+    }
+
+    fn renew_dialog(&mut self, context: &ComponentContext<TerminalApp>) {
+        // The previous ContentDialog may still post Closed or a click. Neither
+        // may affect the reopened report, even when its rows are unchanged.
+        self.ticket = NEXT_REPORT.fetch_add(1, Ordering::Relaxed);
+        self.close_ticket = self.ticket;
+        self.closed = Self::close_callback(self.ticket, context);
     }
 
     fn set_report(&mut self, report: Arc<FolderComparisonReport>) {
@@ -143,6 +164,57 @@ impl Panel {
         self.editor = Some(editor::Panel::new(selection, sources));
     }
 
+    fn can_analyze_report(&self) -> bool {
+        self.diagnostic_ticket.is_none()
+            && self.live.as_ref().is_none_or(live::Panel::ready)
+            && self.bundle.as_ref().is_none_or(|bundle| bundle.report_open)
+            && self
+                .deployment_comparison
+                .as_ref()
+                .is_none_or(deployment_compare::Panel::can_leave_report)
+            && self.editor.is_none()
+            && self.policy.ready()
+    }
+
+    fn choose_analysis(
+        &mut self,
+        revision: &Arc<()>,
+        choice: ReviewChoice,
+        current: Option<openrouter_assistance::QuoteTarget>,
+        available: bool,
+    ) -> Option<(Option<openrouter_assistance::QuoteTarget>, String)> {
+        if self.diagnostic_ticket.is_some() {
+            return None;
+        }
+        if let Some(comparison) = &mut self.deployment_comparison
+            && !comparison.report_open
+        {
+            return comparison.choose_analysis(revision, choice, current, available);
+        }
+        if let Some(bundle) = &mut self.bundle
+            && !bundle.report_open
+        {
+            return bundle.choose_analysis(revision, choice, current, available);
+        }
+        if !self.can_analyze_report() {
+            return None;
+        }
+        let report = self.report.as_ref()?.as_ref().ok()?;
+        if self.policy.showing_findings() {
+            self.policy
+                .choose_analysis(revision, choice, current, available)
+        } else {
+            self.browser.choose_analysis(
+                &report.comparison,
+                &report.checks,
+                revision,
+                choice,
+                current,
+                available,
+            )
+        }
+    }
+
     fn report_view(
         &self,
         report: &FolderComparisonReport,
@@ -198,11 +270,15 @@ impl Panel {
                 super::Action::Browse(action) => {
                     Message::SavedFolderComparison(Action::Browse(ticket, action))
                 }
+                super::Action::Analyze(revision, choice) => {
+                    Message::SavedFolderComparison(Action::Analyze(ticket, revision, choice))
+                }
                 _ => Message::ControlIdle,
             },
             0,
             comparison::Controls::Saved {
                 reference_label: &reference_label,
+                analyze: self.can_analyze_report(),
             },
             &report.checks,
         ));
@@ -226,7 +302,8 @@ impl Panel {
         } else {
             match self.report.as_ref() {
                 Some(Ok(_)) if self.policy.showing_findings() => {
-                    self.policy.findings(self.ticket, context)
+                    self.policy
+                        .findings(self.ticket, self.can_analyze_report(), context)
                 }
                 Some(Ok(report)) => self.report_view(report, context),
                 Some(Err(error)) => TextBlock::new()
@@ -341,6 +418,49 @@ impl TerminalApp {
                     }
                     Ok(None) => self.close_saved_folder_comparison(context),
                     Err(error) => panel.report = Some(Err(error)),
+                }
+            }
+            Action::Analyze(ticket, revision, choice) => {
+                let current = self.file_question(None);
+                let available = self.analysis_available();
+                let Some((target, text)) = self
+                    .saved_folder_comparison
+                    .as_mut()
+                    .filter(|panel| panel.ticket == ticket)
+                    .and_then(|panel| panel.choose_analysis(&revision, choice, current, available))
+                else {
+                    return;
+                };
+                let Some(panel) = self.saved_folder_comparison.take() else {
+                    return;
+                };
+                // A directly launched ZIP can have no other tab. Dismiss only
+                // the modal here, leaving the diagnostics window alive.
+                self.keyboard.set_modal(false);
+                if self.review_file_text(None, target, text, context)
+                    && let Some(id) = self.tabs.active_id()
+                    && let Some(Page::OpenRouter(page)) =
+                        self.tabs.get_mut(id).map(|tab| &mut tab.page)
+                {
+                    page.file_return = Some(analysis::Return::Saved(Box::new(panel)));
+                } else {
+                    self.saved_folder_comparison = Some(panel);
+                    self.keyboard.set_modal(true);
+                }
+            }
+            Action::Resume(ticket) => {
+                if !matches!(self.toolbar_back(), Some(Message::SavedFolderComparison(Action::Resume(current))) if ticket == current)
+                {
+                    return;
+                }
+                if let Some(id) = self.tabs.active_id()
+                    && let Some(Page::OpenRouter(page)) =
+                        self.tabs.get_mut(id).map(|tab| &mut tab.page)
+                    && let Some(analysis::Return::Saved(mut panel)) = page.file_return.take()
+                {
+                    panel.renew_dialog(context);
+                    self.saved_folder_comparison = Some(*panel);
+                    self.keyboard.set_modal(true);
                 }
             }
             Action::Browse(ticket, action) => {

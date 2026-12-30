@@ -1,6 +1,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/launch-windows.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/window-bounds.cs')
 $keymap.shortcuts.drop_down = 'F13'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
@@ -99,6 +100,9 @@ try {
     $null = Control @('resize','--pane',"$($child.pane)",'--cols','81','--rows','23')
     Wait-Docked 60
     Wait-Text $pane 'ready'
+    Close-LaunchSibling $window $owner.window_id $pane
+    Wait-Docked 60
+    Close-LastLaunchWindow $window
 } finally {
     Close-FixtureApp $app
 }

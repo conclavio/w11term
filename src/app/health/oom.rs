@@ -81,6 +81,21 @@ pub(super) fn observe(
     (current, latest)
 }
 
+pub(super) fn memory_header(header: View, kills: u128) -> View {
+    let message = match kills {
+        0 => return header,
+        1 => "1 OOM kill in history".to_owned(),
+        _ => format!("{kills} OOM kills in history"),
+    };
+    StackPanel::new().children((
+        header,
+        TextBlock::new()
+            .text(message)
+            .font_size(12.0)
+            .foreground(Color::rgb(255, 193, 105)),
+    ))
+}
+
 pub(super) fn view(
     reading: &Reading,
     connection: Option<Connection>,

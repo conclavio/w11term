@@ -19,7 +19,7 @@ function Click-Peak([string]$name) {
     Invoke-Button (Wait-Until $name {
         $item = Find-Element $name $button
         if (!$item -or !$item.Current.IsEnabled) { return }
-        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll } else { $item }
+        if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll -HalfPage } else { $item }
     })
 }
 function Read-PeakDraft {

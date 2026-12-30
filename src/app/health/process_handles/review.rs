@@ -118,7 +118,7 @@ impl State {
                         )),
                     ));
                 }
-                rows.extend(browser.view(false, false, ctx));
+                rows.extend(browser.view(None, ctx));
                 StackPanel::new().spacing(7.0).keyed_children(rows)
             }
         };

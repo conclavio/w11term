@@ -42,6 +42,16 @@ pub struct ViewState {
 }
 
 impl ViewState {
+    pub(super) fn back_action(&self) -> Action {
+        if self.call_paths.is_some() {
+            Action::CallerPaths(call_paths::Action::Back)
+        } else if self.symbols.open {
+            Action::Symbols(symbol_view::Action::Back)
+        } else {
+            Action::Back
+        }
+    }
+
     pub(super) fn new(before: ProfileSource, after: ProfileSource) -> Self {
         let capture_context = capture_context::Context::new([before.report, after.report]);
         let comparison = Arc::new(Comparison::new(

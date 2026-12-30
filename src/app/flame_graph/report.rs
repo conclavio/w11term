@@ -78,6 +78,35 @@ impl Verified {
     }
 }
 
+pub(super) fn save_companion(
+    profile: &Profile,
+    folded: &Path,
+    report: Option<&CpuProfileCaptureReport>,
+) -> Source {
+    let Some(report) = report else {
+        return Source::Unavailable("No CPU profile report was produced.".into());
+    };
+    let path = match file_picker::save_companion(folded, |path| report.save(path)) {
+        Ok(path) => path,
+        Err(error) => {
+            return Source::Unavailable(format!(
+                "Could not save the JSON report · {error:#}. Use Save capture report… to choose another location."
+            ));
+        }
+    };
+    match Verified::open(profile, folded, path.clone()) {
+        Ok(verified) if report.matches_profile(profile) => Source::Verified(verified),
+        Ok(_) => Source::Unavailable(format!(
+            "The profile changed before the report could be verified · {}",
+            display_path(&path)
+        )),
+        Err(error) => Source::Unavailable(format!(
+            "Saved the report but could not verify it · {} · {error:#}",
+            display_path(&path)
+        )),
+    }
+}
+
 enum Task {
     Save(Arc<CpuProfileCaptureReport>, ProfileSource),
     Verify(ProfileSource),
@@ -194,7 +223,8 @@ pub(super) fn finish(panel: &mut Panel, result: Outcome) -> Option<(PathBuf, Pat
     let mut association = None;
     panel.status = Some(match result {
         Outcome::Saved(Ok(verified)) => {
-            association = Some((loaded.path.clone(), verified.path));
+            association = Some((loaded.path.clone(), verified.path.clone()));
+            loaded.report = Some(Source::Verified(verified));
             "Saved CPU profile report".into()
         }
         Outcome::Saved(Err(error)) => {

@@ -83,7 +83,7 @@ async fn native_named_window_is_searchable_and_can_restore_the_default_title() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "finds and restores a named window without changing its active tab or pane"]
 async fn native_find_window_preserves_the_current_tab_and_drops_closed_windows() {
-    run("WindowSearch", b"ssh-probe/").await;
+    run("WindowSearch", b"ssh-probe/\x1b]9;4;4;17\x07\x1b]9;4;0\x07").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -455,7 +455,10 @@ impl Picker {
                     .automation_name(format!("Journal for invocation {}", run.id.as_str()))
                     .is_enabled(!busy)
                     .on_click(ctx.callback(move |_| {
-                        message(Action::OpenInvocation(visit.clone(), id.clone()))
+                        message(Action::OpenServiceJournal(
+                            visit.clone(),
+                            ServiceJournal::Invocation(id.clone()),
+                        ))
                     }))
                     .content(detail(&label, &span)),
             )

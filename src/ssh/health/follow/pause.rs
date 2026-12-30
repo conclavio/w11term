@@ -82,7 +82,7 @@ impl Target {
                 "SSH log wait",
                 command,
                 FollowMode::NewEntries { docker },
-                cancel,
+                super::owner::Control::new(cancel),
                 &mut output,
                 None,
             )
