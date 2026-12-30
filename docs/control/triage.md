@@ -249,6 +249,10 @@ In a Linux triage comparison, choose **Check comparison budgets…** and open a 
 
 The verdict shows each measured change and its limit in settings order. **Inconclusive** explains which evidence is missing. Use the document icon on a limit to inspect its source readings. For example, a throughput limit for `sda` opens **Disk devices** at that disk’s peak on each side. The two peaks can be in different intervals. **Back to budget results** restores your previous view, filter and selection.
 
+Choose **Review budget verdict with OpenRouter…** to preview the entire check, including limits on other pages and outside the current filter. Each row includes the available before and after measurements, direction, observed change or coverage gap, limit and local result. Numbered aliases replace resource names and IDs. Host details, file paths and raw output stay local. You can edit the evidence and question before sending.
+
+Choose **Inspect budget limit** on a cited result to open its readings. Only unchanged, uniquely numbered rows with local evidence can open. Replacing or dismissing the verdict, swapping reports or leaving the comparison retires those links.
+
 Use the pencil on a verdict row to edit its limit, even if the current filter hides it or the device has disappeared. **Remove limit** rechecks the remaining rules in their original order. Removing the last rule clears the verdict. Edits and removals leave the original settings file intact. Save a new settings file to keep your changes.
 
 Choose **Save budget verdict…** for the JSON report produced by `check-linux-triage`. It includes the original evidence rows, which may contain host-specific names. **Swap reports** clears the verdict because the direction of each change reverses. Run the check again to compare in the new order.

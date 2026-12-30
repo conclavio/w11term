@@ -6,7 +6,71 @@ mod triage_pair;
 #[ignore = "checks saved budgets against the complete pair behind a filtered triage bundle"]
 fn native_triage_checks_comparison_budgets() {
     let state = tempfile::tempdir().unwrap();
+    write_budget_pair(state.path());
+    super::super::drive_gui("triage-budget-ui.ps1", state.path());
+}
+
+#[test]
+#[ignore = "reviews all six loaded limits and follows only budget citations with matching evidence"]
+fn native_triage_reviews_loaded_budget_verdicts() {
+    let state = tempfile::tempdir().unwrap();
     let dir = state.path();
+    write_budget_pair(dir);
+    let approved = dir.join("approved-0");
+    check_column_reviews(
+        dir,
+        "triage-budget-analysis-ui.ps1",
+        ["Disk [triage:1]. Missing [triage:5]. CPU [triage:6]."],
+        move |_, evidence, question| {
+            assert_eq!(question, "Which limits need attention?");
+            let preview = fs::read_to_string(&approved).unwrap();
+            assert_eq!(evidence.trim_end(), preview.trim_end());
+            let text = evidence.to_ascii_lowercase();
+            assert!(text.starts_with("linux performance budget verdict · exceeded"));
+            let rows: Vec<_> = text
+                .lines()
+                .filter(|line| line.starts_with("[triage:"))
+                .collect();
+            assert_eq!(rows.len(), 6);
+            for (index, (metric, outcome)) in [
+                ("peak disk throughput increase", "exceeded"),
+                ("peak disk throughput increase", "passed"),
+                ("peak disk throughput increase", "inconclusive"),
+                ("peak disk write rate increase", "passed"),
+                ("peak disk iops increase", "inconclusive"),
+                ("peak cpu busy increase", "passed"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let row = rows[index];
+                assert!(row.starts_with(&format!("[triage:{}] ", index + 1)));
+                assert!(row.contains(metric) && row.contains(outcome), "{row}");
+            }
+            assert!(rows[0].contains("iostat · disk 1"));
+            assert!(rows[0].contains("before 14.00 kib/s · after 18.00 kib/s"));
+            assert!(rows[0].contains("observed 4.00 kib/s · limit 1.00 kib/s"));
+            assert!(rows[1].contains("observed 1.00 kib/s · limit 1.00 kib/s"));
+            assert!(rows[3].contains("iostat · disk 1"));
+            assert!(rows[4].contains("before unavailable · after unavailable"));
+            assert!(rows[5].contains("vmstat") && rows[5].contains("observed 12.00 pp"));
+            for hidden in [
+                "sda",
+                "sdb",
+                "sdc",
+                "1 0 20 4 76",
+                "missing counter",
+                "device rkb/s",
+                ".json",
+                ".w11triage",
+            ] {
+                assert!(!text.contains(hidden), "unexpected {hidden} in verdict");
+            }
+        },
+    );
+}
+
+fn write_budget_pair(dir: &std::path::Path) {
     fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
     // The throughput peak moves to a different interval. The second disk hits
     // its inclusive limit and the third disappears.
@@ -28,7 +92,6 @@ fn native_triage_checks_comparison_budgets() {
         samples[5]["stdout"]["text"] = json!(disks);
         fs::write(dir.join(format!("{name}.json")), report.to_string()).unwrap();
     }
-    super::super::drive_gui("triage-budget-ui.ps1", dir);
 }
 
 #[test]

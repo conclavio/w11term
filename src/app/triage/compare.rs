@@ -198,7 +198,12 @@ impl Panel {
     pub(in crate::app) fn matches_pair(&self, source: &Source) -> bool {
         self.pending.is_none()
             && self.comparison.as_ref().is_some_and(|view| {
-                !view.editing_budget() && source.matches(&view.visit, view.swapped)
+                !view.editing_budget()
+                    && if source.is_budget() {
+                        view.matches_budget(source)
+                    } else {
+                        source.matches(&view.visit, view.swapped)
+                    }
             })
     }
 

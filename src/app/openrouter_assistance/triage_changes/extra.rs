@@ -36,7 +36,7 @@ impl Extra {
 impl Source {
     pub(in crate::app::openrouter_assistance) fn approve(&mut self, extra: &mut Extra, text: &str) {
         self.last_extra = extra.number;
-        if self.columns {
+        if matches!(self.kind, Kind::Columns(_)) {
             extra.approved = extra.digest == table_digest(text);
             return;
         }
@@ -51,11 +51,7 @@ impl Source {
     }
 
     fn includes(&self, selection: Selection) -> bool {
-        self.scope == selection.scope
-            && self
-                .rows
-                .iter()
-                .any(|row| row.index == selection.index && row.interval == selection.interval)
+        self.rows.iter().any(|row| row.selection == Some(selection))
     }
 }
 
@@ -136,7 +132,7 @@ impl TerminalApp {
         }
         let source = page.linked_pair(self)?;
         let selection = self.triage.selected_change()?;
-        if source.columns != columns {
+        if matches!(source.kind, Kind::Columns(_)) != columns {
             return None;
         }
         if source.includes(selection)
