@@ -69,6 +69,7 @@ pub enum CopyKey {
     First,
     Last,
     Word(WordMotion),
+    Field(WordMotion),
     FindMatch { previous: bool },
     Jump { mark: Mark, previous: bool },
     Character,
@@ -123,9 +124,14 @@ impl CopyKey {
             0x22 => PageDown,
             0x47 if shift => Last,
             0x47 => First,
-            0x57 if !shift => Word(WordMotion::NextStart),
-            0x42 if !shift => Word(WordMotion::PreviousStart),
-            0x45 if !shift => Word(WordMotion::NextEnd),
+            0x57 | 0x42 | 0x45 => {
+                let motion = match vk {
+                    0x57 => WordMotion::NextStart,
+                    0x42 => WordMotion::PreviousStart,
+                    _ => WordMotion::NextEnd,
+                };
+                if shift { Field(motion) } else { Word(motion) }
+            }
             0x4e => FindMatch { previous: shift },
             0xdb | 0xdd => Jump {
                 mark: if shift { Mark::Failure } else { Mark::Output },
@@ -471,6 +477,7 @@ impl CopyMode {
             Digit(_)
             | Backspace
             | Word(_)
+            | Field(_)
             | FindMatch { .. }
             | SelectOutput
             | ToggleBookmark
@@ -1234,14 +1241,16 @@ mod tests {
             for row in frame.oldest_stable_row..frame.first_stable_row + 3 {
                 for col in 0..frame.cols {
                     let from = Point { row, col };
-                    let mut point = from;
-                    for steps in 1..=12 {
-                        point = word_target(&t, 0, id, point, motion, "/").unwrap();
-                        assert_eq!(
-                            counted_word_target(&t, 0, id, from, motion, steps, "/"),
-                            Some(point),
-                            "{motion:?} {steps} from {from:?}"
-                        );
+                    for delimiters in ["/", ""] {
+                        let mut point = from;
+                        for steps in 1..=12 {
+                            point = word_target(&t, 0, id, point, motion, delimiters).unwrap();
+                            assert_eq!(
+                                counted_word_target(&t, 0, id, from, motion, steps, delimiters),
+                                Some(point),
+                                "{motion:?} {steps} from {from:?} using {delimiters:?}"
+                            );
+                        }
                     }
                 }
             }
@@ -1448,7 +1457,13 @@ mod tests {
             assert_eq!(CopyKey::from_vk(vk, mods), Some(Word(expected)));
             assert!(Word(expected).repeats());
         }
-        assert_eq!(CopyKey::from_vk(0x57, Mods::SHIFT), None);
+        for (vk, motion) in [(0x57, NextStart), (0x42, PreviousStart), (0x45, NextEnd)] {
+            assert_eq!(CopyKey::from_vk(vk, Mods::SHIFT), Some(Field(motion)));
+            assert!(Field(motion).repeats());
+            for extra in [Mods::CTRL, Mods::ALT, Mods::SUPER] {
+                assert_eq!(CopyKey::from_vk(vk, Mods::SHIFT | extra), None);
+            }
+        }
         assert_eq!(CopyKey::from_vk(0x27, Mods::CTRL | Mods::SHIFT), None);
         assert_eq!(CopyKey::from_vk(0x57, Mods::ALT), None);
     }

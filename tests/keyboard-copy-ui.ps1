@@ -156,6 +156,18 @@ try {
     Press-Key 0x1b
     $null = Wait-Until 'return from Escape' { !(Copy-ModeOpen) }
 
+    if ($verifyClipboard -and $env:W11TERM_VERIFY_HOSTED_PASTE -ceq '1') {
+        Press-Key 0x77
+        $null = Wait-Until 'copy mode for field navigation' { Copy-ModeOpen }
+        Add-Type -AssemblyName System.Windows.Forms
+        if ([FixtureMessages]::GetForegroundWindow() -ne $window) { throw 'Fixture lost keyboard input' }
+        # g 0 2W B v E. The configured colon still divides ordinary words.
+        [Windows.Forms.SendKeys]::SendWait('g02+w+bv+e')
+        Wait-Selection '/srv/game/zone:pilot' 'counted field motion across punctuation'
+        Press-Key 0x1b
+        $null = Wait-Until 'field navigation closed' { !(Copy-ModeOpen) }
+    }
+
     # From the first retained line move into the numeric column of the table.
     # The inline blanks are significant: the fixture requests padded block copies.
     $column = '731','42 ','8  '

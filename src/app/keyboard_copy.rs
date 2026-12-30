@@ -145,7 +145,7 @@ impl ActiveCopy {
             let shortcuts = [
                 (
                     "Move",
-                    "Arrows or h j k l · w b e words · 3j down three rows",
+                    "Arrows or h j k l · w b e words · W B E fields · 3j down three rows",
                 ),
                 (
                     "Scroll",
@@ -633,7 +633,7 @@ impl TerminalApp {
                     );
                     break;
                 }
-                CopyKey::Word(motion) => {
+                CopyKey::Word(motion) | CopyKey::Field(motion) => {
                     let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
                     mode.pending = Some(Pending::Word(request));
                     let (reply, result) = tokio::sync::oneshot::channel();
@@ -642,13 +642,16 @@ impl TerminalApp {
                         cursor: mode.state.cursor,
                         motion,
                         count,
-                        delimiters: self
-                            .appearance
-                            .read()
-                            .unwrap()
-                            .interaction
-                            .word_delimiters
-                            .clone(),
+                        delimiters: if matches!(key, CopyKey::Field(_)) {
+                            String::new()
+                        } else {
+                            self.appearance
+                                .read()
+                                .unwrap()
+                                .interaction
+                                .word_delimiters
+                                .clone()
+                        },
                         reply,
                     });
                     ctx.spawn_background_with_rejection(
