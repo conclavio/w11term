@@ -98,8 +98,10 @@ pub enum Request {
     Save(Arc<Verdict>),
     SaveSettings(Arc<Verdict>),
     Edit(Arc<[usize]>, usize),
+    Revise(Arc<Verdict>, usize),
     Type(Arc<()>, String),
     Apply(Arc<()>),
+    Remove(Arc<()>),
     Show(Arc<Verdict>, usize),
     Inspect(Arc<Verdict>, usize),
     Dismiss(Arc<Verdict>),
@@ -137,6 +139,17 @@ impl Panel {
                     if let Ok(limits) = edit.updated() {
                         let model = view.model.clone();
                         self.run_budget_task(owner, model, Task::Apply(limits), ctx);
+                    }
+                }
+                Request::Remove(token) if Arc::ptr_eq(&token, &edit.token) => {
+                    if let Some(remaining) = edit.without_limit() {
+                        if remaining.is_empty() {
+                            view.editor = None;
+                            view.budgets = None;
+                        } else {
+                            let model = view.model.clone();
+                            self.run_budget_task(owner, model, Task::Apply(remaining), ctx);
+                        }
                     }
                 }
                 _ => {}
@@ -177,6 +190,12 @@ impl Panel {
                     && start.is_multiple_of(PAGE) =>
             {
                 review.start = start;
+            }
+            Request::Revise(result, index)
+                if Arc::ptr_eq(&result, &review.verdict)
+                    && (review.start..review.start + PAGE).contains(&index) =>
+            {
+                view.editor = Editor::from_verdict(result, index);
             }
             Request::Inspect(result, index)
                 if Arc::ptr_eq(&result, &review.verdict)
@@ -324,6 +343,7 @@ impl Review {
         for index in self.start..end {
             let row = &verdict.rows[index];
             let result = verdict.clone();
+            let revise = verdict.clone();
             let description = match row.observed {
                 Some(n) => format!("{n} {} · limit {} {}", row.unit, row.maximum, row.unit),
                 None => format!(
@@ -341,14 +361,22 @@ impl Review {
             fields.push(KeyedView::new(
                 format!("budget-{index}"),
                 Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto])
+                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                     .column_spacing(6.)
                     .children((
                         TextBlock::new()
                             .text(label)
                             .text_wrapping(TextWrapping::Wrap),
-                        title_tools::button(&format!("Inspect budget {}", index + 1))
+                        title_tools::button(&format!("Edit budget {}", index + 1))
                             .grid_column(1)
+                            .is_enabled(idle)
+                            .on_click(
+                                ctx.callback(move |_| send(Request::Revise(revise.clone(), index))),
+                            )
+                            .content(FontIcon::new().glyph("\u{e70f}"))
+                            .tooltip_with(title_tools::below("Edit or remove this limit")),
+                        title_tools::button(&format!("Inspect budget {}", index + 1))
+                            .grid_column(2)
                             .is_enabled(idle && row.target.is_some())
                             .on_click(
                                 ctx.callback(move |_| {

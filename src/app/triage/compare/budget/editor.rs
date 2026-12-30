@@ -74,6 +74,43 @@ impl Comparison {
 }
 
 impl Editor {
+    // An absent disk or process has no source row to select. Keep the
+    // original typed target even when it has disappeared from both reports.
+    pub(super) fn from_verdict(result: Arc<Verdict>, index: usize) -> Option<Self> {
+        let row = result.rows.get(index)?;
+        let target = result.limits.get(index)?.clone();
+        let readings = match row.observed {
+            Some(value) => format!("Observed change · {value:.2} {}", row.unit),
+            None => format!(
+                "Inconclusive · {}",
+                row.reason.unwrap_or("Evidence unavailable")
+            ),
+        };
+        Some(Self {
+            token: Arc::default(),
+            index,
+            text: target.maximum_text(),
+            target,
+            previous: Some(result),
+            readings,
+        })
+    }
+
+    fn existing(&self) -> Option<&Verdict> {
+        self.previous.as_deref().filter(|result| {
+            result
+                .limits
+                .get(self.index)
+                .is_some_and(|rule| rule.same_target(&self.target))
+        })
+    }
+
+    pub(super) fn without_limit(&self) -> Option<Vec<Budget>> {
+        let mut limits = self.existing()?.limits.clone();
+        limits.remove(self.index);
+        Some(limits)
+    }
+
     pub(super) fn updated(&self) -> anyhow::Result<Vec<Budget>> {
         let limit = self.target.with_maximum(&self.text)?;
         let mut limits = self
@@ -107,7 +144,7 @@ impl Editor {
             "Limits use hundredths, even when the readings above are rounded. Apply checks both reports."
                 .into()
         };
-        vec![
+        let mut fields = vec![
             detail("limit-name", display_output(&self.target.label())),
             detail("limit-readings", display_output(&self.readings)),
             detail(
@@ -139,6 +176,29 @@ impl Editor {
                     )),
             ),
             detail("limit-help", help),
-        ]
+        ];
+        if let Some(result) = self.existing() {
+            let remove = self.token.clone();
+            fields.push(KeyedView::new(
+                "limit-remove",
+                StackPanel::new()
+                    .spacing(6.)
+                    .children((
+                        TextBlock::new()
+                            .text(if result.limits.len() == 1 {
+                                "Removing the only limit clears the verdict. Saved files stay unchanged."
+                            } else {
+                                "Removing this limit rechecks the others. Saved files stay unchanged."
+                            })
+                            .text_wrapping(TextWrapping::Wrap),
+                        Button::new()
+                            .automation_name("Remove limit")
+                            .is_enabled(idle)
+                            .on_click(ctx.callback(move |_| send(Request::Remove(remove.clone()))))
+                            .content("Remove limit"),
+                    )),
+            ));
+        }
+        fields
     }
 }

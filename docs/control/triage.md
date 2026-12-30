@@ -247,6 +247,8 @@ In a Linux triage comparison, choose **Check comparison budgets…** and open a 
 
 The verdict shows each measured change and its limit in settings order. **Inconclusive** explains which evidence is missing. Use the document icon on a limit to inspect its source readings. For example, a throughput limit for `sda` opens **Disk devices** at that disk’s peak on each side. The two peaks can be in different intervals. **Back to budget results** restores your previous view, filter and selection.
 
+Use the pencil on a verdict row to edit its limit, even if the current filter hides it or the device has disappeared. **Remove limit** rechecks the remaining rules in their original order. Removing the last rule clears the verdict. Edits and removals leave the original settings file intact. Save a new settings file to keep your changes.
+
 Choose **Save budget verdict…** for the JSON report produced by `check-linux-triage`. It includes the original evidence rows, which may contain host-specific names. **Swap reports** clears the verdict because the direction of each change reverses. Run the check again to compare in the new order.
 
 Run `check-linux-triage BEFORE AFTER` to set inclusive limits for a baseline and a new saved report from the same SSH endpoint. Use one or more of the following flags.
