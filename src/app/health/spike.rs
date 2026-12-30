@@ -1,4 +1,6 @@
 use super::*;
+mod logs;
+pub use logs::Request;
 pub(super) use w11term::events::HealthSpike as Hit;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,11 +177,16 @@ impl Panel {
     }
 
     pub(super) fn spike_view(&self, ctx: &ViewContext<TerminalApp>) -> Option<KeyedView> {
-        self.connection?;
+        let connection = self.connection?;
         if let Watch::Held(hit) = self.spike {
             return Some(KeyedView::new(
                 "held-spike",
-                caption(&format!("Paused · {}", hit.description())),
+                View::component::<logs::Logs>(logs::Input {
+                    source: connection,
+                    sample: Arc::downgrade(&self.reading.as_ref()?.snapshot),
+                    hit,
+                    sender: ctx.sender(),
+                }),
             ));
         }
         let source = self.spike_source()?;

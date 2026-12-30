@@ -77,11 +77,38 @@ try {
         (Find-Element $held) -and (Find-Element 'Resume SSH Health sampling' $button) -and
             (Find-Element 'Attention inbox, 0 unread' $button)
     }
+    # Only the boot and exact five-minute window from the held sample are accepted.
+    $sampleTime = (Control @('ssh-health-history','--pane',"$remote")).sampled_at
+    $at = ([DateTimeOffset]$sampleTime).ToUniversalTime()
+    $second = $at.ToUnixTimeSeconds()
+    $query = "--since=@$($second - 150) --until=@$($second + 149).999999 --system --boot=9bad41f738254cc5b7e928eba53a1615"
+    $iso = 'yyyy-MM-ddTHH:mm:ss'
+    $early = $at.AddSeconds(-10).ToString($iso, [Globalization.CultureInfo]::InvariantCulture)
+    $match = $at.ToString($iso, [Globalization.CultureInfo]::InvariantCulture)
+    $rows = @("$early+0000 app: older entry", "$match+0000 app: during the spike")
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-windows'), $query)
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-journal-window-0'), (($rows -join [char]10) + [char]10))
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-mode'), 'journal-windows')
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-trace'), '')
+    Invoke-NativeMenuAction 'Logs around health spike' 'System journal'
+    $null = Wait-Until 'nearest entry in the original boot and spike window' {
+        $log = Find-Element 'System journal'
+        $log -and (Find-Element 'Showing line 2') -and (Find-Element 'Back to SSH Health' $button) -and
+            $log.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains('during the spike')
+    }
+    Click-Spike 'Go back in active view'
+    $null = Wait-Until 'Back returns to the same spike' {
+        (Find-Element $held) -and (Find-Element 'Resume SSH Health sampling' $button)
+    }
+    if ((Control @('ssh-health-history','--pane',"$remote")).sampled_at -ne $sampleTime) {
+        throw 'The log viewer replaced the frozen spike'
+    }
     Click-Spike 'Resume SSH Health sampling'
     $null = Wait-Until 'a higher reading after resume does not rearm the watch' {
         $recent = (Control @('ssh-health-history','--pane',"$remote")).history
         $recent.buckets[-1].peaks.memory.ram_used_percent -eq 88 -and
-            (Find-Element 'Pause SSH Health sampling' $button) -and !(Find-Element $held)
+            (Find-Element 'Pause SSH Health sampling' $button) -and !(Find-Element $held) -and
+            !(Find-Element 'Logs around health spike' $button)
     }
     Invoke-NativeMenuAction 'SSH Health options' $watch
     Select-NativeComboItem 'Health watch metric' 'New OOM kill' -Close
