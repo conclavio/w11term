@@ -217,6 +217,7 @@ impl PageState {
             (CapturedOutput::HealthLog(source), Attachment::HealthLog { health_log }) => {
                 source.retain_reviewed(health_log)
             }
+            (CapturedOutput::ReaderLine(_), Attachment::LogEntry { .. }) => {}
             (CapturedOutput::Cpu(rows), Attachment::CpuProfile { cpu_profile }) => {
                 self.cpu_source.as_mut()?.approve(rows, cpu_profile);
             }
@@ -246,6 +247,7 @@ impl PageState {
                 | CapturedOutput::PacketRange(_)
                 | CapturedOutput::WatchPoint(_)
                 | CapturedOutput::Cpu(_)
+                | CapturedOutput::ReaderLine(_)
                 | CapturedOutput::HealthLog(_) => None,
             });
         let sources = initial

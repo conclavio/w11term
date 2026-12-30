@@ -88,28 +88,27 @@ impl Reader {
             };
             link.clone()
         } else {
-            let location = self.location();
             let sender = ctx.sender();
-            let recall = sender.clone();
             let refresh = sender.clone();
             review::Link::register(
                 self.keys.navigation.as_ref(),
                 move |token, status| {
                     sender.send(Edit::ReviewStatus(token, status));
                 },
-                move |view| recall.send(Edit::Recall(view, Box::new(location.clone()))),
                 move || {
                     refresh.send(Edit::RefreshReview);
                 },
             )
         };
+        let location = self.location();
+        let recall = ctx.sender();
         let status = link.request(
             owner,
             token,
             target,
-            entry.line + 1,
+            (entry.line + 1, &entry.original.text),
             (self.source.timestamps, self.source.snapshot.shortened),
-            &entry.original.text,
+            move |view| recall.send(Edit::Recall(view, Box::new(location.clone()))),
         );
         if target.is_none() && status.is_ok() {
             // Each analysis gets its own marker, even when two point to

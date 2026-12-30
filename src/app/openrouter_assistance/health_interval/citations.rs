@@ -97,6 +97,7 @@ impl PageState {
                         | CapturedOutput::PacketRange(_)
                         | CapturedOutput::WatchPoint(_)
                         | CapturedOutput::Cpu(_)
+                        | CapturedOutput::ReaderLine(_)
                         | CapturedOutput::HealthLog(_) => None,
                     }),
             )

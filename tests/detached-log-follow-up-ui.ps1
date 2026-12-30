@@ -38,6 +38,7 @@ try {
     $null = Wait-ProfileControl 'Pop out log snapshot' $button -Invoke
     $reader = Wait-LogSnapshot '*' 'started private-id'
     try {
+        $readerWindow = [IntPtr]$reader.Current.NativeWindowHandle
         Invoke-ReaderAction '1002'
         Invoke-ReaderAction ('Explain full log entry' + [char]0x2026)
         $null = Wait-Until 'the original entry is editable before submission' {
@@ -77,11 +78,31 @@ try {
         Click 'Review follow-up'
         Send-ApprovedDraft 1
         $null = Wait-Until 'second reply arrived in the same conversation' {
-            (Find-Element 'Follow-up received') -and (Find-Element 'Ask a follow-up' $edit)
+            (Find-Element 'Cited evidence') -and (Find-Element 'Ask a follow-up' $edit)
+        }
+        Set-NativeExpansion 'Cited evidence' $true
+        $null = Wait-Until 'only the two distinct approved entries are linked' {
+            (Find-Element ('Cited evidence ' + [char]0xb7 + ' 2')) -and
+                (Find-Element 'Inspect log line 1002' $button) -and (Find-Element 'Inspect log line 1003' $button) -and
+                !(Find-Element 'Inspect log line 1004' $button) -and !(Find-Element 'Inspect log line 9999' $button)
         }
 
+        Set-Field 'Ask a follow-up' 'Keep this draft'
         Invoke-ReaderAction 'Back to log'
-        Invoke-ReaderAction '1002'
+        Invoke-ReaderAction '1004'
+        $null = Wait-Until 'the detached reader has moved to an unreviewed entry' {
+            (Find-ReaderItem 'Line 1004') -and (Read-DisplayedHealthLog $readerWindow) -like '*private-neighbor after*'
+        }
+        Click 'Inspect log line 1003'
+        $null = Wait-Until 'the follow-up citation restores the full entry in the original reader' {
+            (Find-ReaderItem 'Line 1003') -and (Read-DisplayedHealthLog $readerWindow) -like '*completed *retained tail*'
+        }
+        Click 'Inspect log line 1002'
+        $null = Wait-Until 'the initial citation shows the local original while preserving the draft' {
+            (Find-ReaderItem 'Line 1002') -and (Read-DisplayedHealthLog $readerWindow) -like '*started private-id*' -and
+                (Read-AnalysisField 'Ask a follow-up') -ceq 'Keep this draft' -and
+                !(Find-Element 'Send reviewed request' $button)
+        }
         Invoke-ReaderAction $attach
         $null = Wait-Until 'reattaching the first entry withholds the unredacted source without sending' {
             $text = Read-AnalysisField $preview
