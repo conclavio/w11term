@@ -8,6 +8,7 @@ const DEADLINE: Duration = Duration::from_secs(9);
 const MAX_BODY: usize = 512 * 1024;
 const MAX_ROWS: usize = 1025;
 const HEADER: &[u8] = b"w11term-health-disk-v1\0";
+const INODE_HEADER: &[u8] = b"w11term-health-inodes-v1\0";
 const FILE_HEADER: &[u8] = b"w11term-health-files-v1\0device=";
 const COMPLETE: &[u8] = b"\0disk-end=complete\0";
 const PARTIAL: &[u8] = b"\0disk-end=partial\0";
@@ -85,14 +86,36 @@ impl RemotePath {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiskUnit {
+    Space,
+    Inodes,
+}
+
+impl DiskUnit {
+    fn header(self) -> &'static [u8] {
+        match self {
+            Self::Space => HEADER,
+            Self::Inodes => INODE_HEADER,
+        }
+    }
+}
+
+enum Scan {
+    Directories(DiskUnit),
+    Files,
+}
+
 #[derive(Debug)]
 pub struct Directory {
     pub path: RemotePath,
-    pub allocated_bytes: u64,
+    /// Allocated bytes or inode count, as specified by Usage::unit.
+    pub amount: u64,
 }
 
 #[derive(Debug)]
 pub struct Usage {
+    pub unit: DiskUnit,
     pub total: Option<u64>,
     pub directories: Vec<Directory>,
     pub partial: bool,
@@ -118,8 +141,7 @@ impl Target {
         directory: RemotePath,
         cancel: oneshot::Receiver<()>,
     ) -> Result<Usage> {
-        let output = self.scan(None, mount_id, &directory, false, cancel)?;
-        parse(&output, &directory)
+        self.disk_directories_blocking(None, mount_id, directory, DiskUnit::Space, cancel)
     }
 
     pub fn disk_usage_on_device_blocking(
@@ -129,8 +151,25 @@ impl Target {
         directory: RemotePath,
         cancel: oneshot::Receiver<()>,
     ) -> Result<Usage> {
-        let output = self.scan(Some(device), mount_id, &directory, false, cancel)?;
-        parse(&output, &directory)
+        self.disk_directories_blocking(Some(device), mount_id, directory, DiskUnit::Space, cancel)
+    }
+
+    pub fn disk_directories_blocking(
+        self,
+        device: Option<(u32, u32)>,
+        mount_id: u32,
+        directory: RemotePath,
+        unit: DiskUnit,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<Usage> {
+        let output = self.scan(
+            device,
+            mount_id,
+            &directory,
+            Scan::Directories(unit),
+            cancel,
+        )?;
+        parse(&output, &directory, unit)
     }
 
     pub fn disk_files_blocking(
@@ -140,7 +179,7 @@ impl Target {
         directory: RemotePath,
         cancel: oneshot::Receiver<()>,
     ) -> Result<FileUsage> {
-        let output = self.scan(device, mount_id, &directory, true, cancel)?;
+        let output = self.scan(device, mount_id, &directory, Scan::Files, cancel)?;
         parse_files(&output, &directory)
     }
 
@@ -149,7 +188,7 @@ impl Target {
         device: Option<(u32, u32)>,
         mount_id: u32,
         directory: &RemotePath,
-        files: bool,
+        scan: Scan,
         cancel: oneshot::Receiver<()>,
     ) -> Result<Vec<u8>> {
         ensure!(
@@ -162,23 +201,23 @@ impl Target {
         }
         let mut args =
             device.map_or_else(String::new, |(major, minor)| format!(" {major}:{minor}"));
-        if files {
+        let (suffix, header) = match scan {
+            Scan::Directories(DiskUnit::Space) => ("", HEADER.len()),
+            Scan::Directories(DiskUnit::Inodes) => (" inodes", INODE_HEADER.len()),
+            // A file scan adds a decimal u64 device ID and its NUL terminator.
+            Scan::Files => (" files", FILE_HEADER.len() + 21),
+        };
+        if !suffix.is_empty() {
             if device.is_none() {
                 args.push_str(" ''");
             }
-            args.push_str(" files");
+            args.push_str(suffix);
         }
         let command = format!(
             "/bin/bash -c {} w11term-health-disk {mount_id} {}{args}",
             triage::quote(PROBE),
             triage::quote(&escaped)
         );
-        // A file scan adds a decimal u64 device ID and its NUL terminator.
-        let header = if files {
-            FILE_HEADER.len() + 21
-        } else {
-            HEADER.len()
-        };
         self.read_blocking(
             "SSH disk scan",
             command,
@@ -275,12 +314,16 @@ fn parse_files(output: &[u8], directory: &RemotePath) -> Result<FileUsage> {
     Ok(FileUsage { files, partial })
 }
 
-fn parse(output: &[u8], directory: &RemotePath) -> Result<Usage> {
+fn parse(output: &[u8], directory: &RemotePath, unit: DiskUnit) -> Result<Usage> {
     let (records, cut_short) = scan_records(
         output
-            .strip_prefix(HEADER)
-            .context("Missing disk scan header")?,
+            .strip_prefix(unit.header())
+            .context("Unexpected disk scan measurement")?,
     )?;
+    ensure!(
+        unit != DiskUnit::Inodes || !records.is_empty(),
+        "No inode counts returned. Check directory access and support for du --inodes, or retry."
+    );
     let mut total = None;
     let mut directories = BTreeMap::new();
     for (index, row) in records
@@ -312,15 +355,12 @@ fn parse(output: &[u8], directory: &RemotePath) -> Result<Usage> {
     ensure!(total.is_some() || partial, "Missing disk scan total");
     let mut directories: Vec<_> = directories
         .into_iter()
-        .map(|(path, allocated_bytes)| Directory {
-            path,
-            allocated_bytes,
-        })
+        .map(|(path, amount)| Directory { path, amount })
         .collect();
-    directories.sort_unstable_by(|a, b| {
-        (Reverse(a.allocated_bytes), &a.path).cmp(&(Reverse(b.allocated_bytes), &b.path))
-    });
+    directories
+        .sort_unstable_by(|a, b| (Reverse(a.amount), &a.path).cmp(&(Reverse(b.amount), &b.path)));
     Ok(Usage {
+        unit,
         total,
         directories,
         partial,
@@ -398,7 +438,8 @@ mod tests {
             .concat(),
             COMPLETE,
         );
-        let disk = parse(&output, &root).unwrap();
+        let disk = parse(&output, &root, DiskUnit::Space).unwrap();
+        assert_eq!(disk.unit, DiskUnit::Space);
         assert_eq!(disk.total, Some(13));
         assert!(!disk.partial);
         assert_eq!(disk.directories[0].path.name(), "alpha");
@@ -407,14 +448,14 @@ mod tests {
             b"/media/a b/raw\xff\tname\n"
         );
         assert_eq!(disk.directories[1].path.parent(), Some(root));
-        assert_eq!(disk.directories[2].allocated_bytes, 2);
+        assert_eq!(disk.directories[2].amount, 2);
     }
 
     #[test]
     fn partial_results_discard_an_incomplete_path_and_refuse_outside_rows() {
         let directory = RemotePath::mount(b"/tmp/test").unwrap();
         let records = [b"1024\t/tmp/test/valid\0".as_slice(), b"2\t/tmp/test/half"].concat();
-        let disk = parse(&reply(&records, PARTIAL), &directory).unwrap();
+        let disk = parse(&reply(&records, PARTIAL), &directory, DiskUnit::Space).unwrap();
         assert!(disk.partial);
         assert!(disk.total.is_none());
         assert_eq!(disk.directories[0].path.name(), "valid");
@@ -423,8 +464,51 @@ mod tests {
             b"1\t/tmp/outside\0",
             b"1\t/tmp/test/deep/child\0",
         ] {
-            assert!(parse(&reply(outside, PARTIAL), &directory).is_err());
+            assert!(parse(&reply(outside, PARTIAL), &directory, DiskUnit::Space).is_err());
         }
-        assert!(parse(&reply(b"1\t/tmp/test/incomplete", COMPLETE), &directory).is_err());
+        assert!(
+            parse(
+                &reply(b"1\t/tmp/test/incomplete", COMPLETE),
+                &directory,
+                DiskUnit::Space
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn inode_scans_sort_counts_check_units_and_keep_only_complete_children() {
+        let root = RemotePath::mount(b"/").unwrap();
+        let body = b"2\t/tmp\x0012\t/var\x002\t/etc\x0017\t/\0";
+        let payload = [INODE_HEADER, body, COMPLETE].concat();
+        let disk = parse(&payload, &root, DiskUnit::Inodes).unwrap();
+        assert_eq!(disk.unit, DiskUnit::Inodes);
+        assert_eq!(disk.total, Some(17));
+        assert!(!disk.partial);
+        assert_eq!(disk.directories[0].amount, 12);
+        assert_eq!(disk.directories[0].path.name(), "var");
+        assert_eq!(disk.directories[1].path.name(), "etc");
+        assert!(parse(&payload, &root, DiskUnit::Space).is_err());
+        assert!(parse(&reply(body, COMPLETE), &root, DiskUnit::Inodes).is_err());
+
+        let partial = |rows: &[u8]| {
+            parse(
+                &[INODE_HEADER, rows, PARTIAL].concat(),
+                &root,
+                DiskUnit::Inodes,
+            )
+        };
+        let result = partial(b"5\t/done\x001\t/cut").unwrap();
+        assert!(result.partial && result.total.is_none());
+        assert_eq!(result.directories.len(), 1);
+        assert_eq!(result.directories[0].path.name(), "done");
+        assert!(
+            partial(b"")
+                .unwrap_err()
+                .to_string()
+                .contains("du --inodes")
+        );
+        assert!(partial(b"5\t/deep/child\0").is_err());
+        assert!(partial(b"18446744073709551616\t/overflow\0").is_err());
     }
 }

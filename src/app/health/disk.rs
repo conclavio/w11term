@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::BTreeMap;
 use w11term::ssh::health::{
-    BlockIoSample, DiskFiles, DiskUsage, FilesystemScan, Mount, RemotePath,
+    BlockIoSample, DiskFiles, DiskUnit, DiskUsage, FilesystemScan, Mount, RemotePath,
 };
 
 pub enum Listing {
@@ -25,7 +25,7 @@ pub enum Action {
     },
     Child(Arc<()>, RemotePath),
     LargestFiles(Arc<()>),
-    Directories(Arc<()>),
+    Directories(Arc<()>, DiskUnit),
     Browse(Arc<()>, Option<usize>),
     Up(Arc<()>),
     Retry(Arc<()>),
@@ -166,6 +166,7 @@ struct Location {
     device_number: Option<(u32, u32)>,
     root: RemotePath,
     directory: RemotePath,
+    unit: DiskUnit,
 }
 
 pub(super) struct Navigation {
@@ -198,6 +199,14 @@ fn message(action: Action) -> Message {
 
 fn path_label(path: &str) -> String {
     diagnostics::safe_text(path).replace('\t', "\\t")
+}
+
+fn directory_amount(unit: DiskUnit, amount: u64) -> String {
+    match unit {
+        DiskUnit::Space => bytes(amount),
+        DiskUnit::Inodes if amount == 1 => "1 inode".into(),
+        DiskUnit::Inodes => format!("{amount} inodes"),
+    }
 }
 
 // A Linux scan can represent arbitrary filename bytes. Never use the
@@ -337,7 +346,7 @@ fn disk_row(name: &str, label: &str, value: &str, action: Callback<()>) -> View 
 impl Navigation {
     pub(super) fn back_action(&self) -> Action {
         if self.directories.is_some() {
-            Action::Directories(self.ticket.clone())
+            Action::Directories(self.ticket.clone(), self.location.unit)
         } else if self.location.directory == self.location.root {
             Action::Mounts(self.ticket.clone())
         } else {
@@ -393,7 +402,7 @@ impl Navigation {
                 disk_row(
                     &format!("Scan directory {label}"),
                     &label,
-                    &bytes(directory.allocated_bytes),
+                    &directory_amount(data.unit, directory.amount),
                     sender.callback(move |_| message(Action::Child(ticket.clone(), path.clone()))),
                 )
             },
@@ -497,36 +506,44 @@ impl Navigation {
             View::empty()
         };
         let file_view = self.directories.is_some();
-        let switch = if file_view || matches!(self.phase, Phase::Ready { .. }) {
-            let tab = |column, files, label: &'static str| {
-                let ticket = self.ticket.clone();
-                Button::new()
-                    .grid_column(column)
-                    .style(if files == file_view {
-                        ButtonStyle::Default
-                    } else {
-                        ButtonStyle::Subtle
+        // Keep both directory choices accessible even when du --inodes
+        // is unavailable or a long scan has been stopped.
+        let current = (!file_view).then_some(self.location.unit);
+        let tab = |column, unit: Option<DiskUnit>, label: &'static str| {
+            let ticket = self.ticket.clone();
+            Button::new()
+                .grid_column(column)
+                .style(if current == unit {
+                    ButtonStyle::Default
+                } else {
+                    ButtonStyle::Subtle
+                })
+                .is_enabled(
+                    unit.is_some() || file_view || matches!(self.phase, Phase::Ready { .. }),
+                )
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .padding(Thickness::xy(2.0, 3.0))
+                .on_click(ctx.callback(move |_| {
+                    message(match unit {
+                        Some(unit) => Action::Directories(ticket.clone(), unit),
+                        None => Action::LargestFiles(ticket.clone()),
                     })
-                    .horizontal_alignment(HorizontalAlignment::Stretch)
-                    .padding(Thickness::xy(2.0, 3.0))
-                    .on_click(ctx.callback(move |_| {
-                        message(if files {
-                            Action::LargestFiles(ticket.clone())
-                        } else {
-                            Action::Directories(ticket.clone())
-                        })
-                    }))
-                    .content(TextBlock::new().font_size(12.0).text(label))
-            };
-            Grid::new()
-                .columns([GridLength::STAR, GridLength::STAR])
-                .children((tab(0, false, "Directories"), tab(1, true, "Largest files")))
-        } else {
-            View::empty()
+                }))
+                .content(TextBlock::new().font_size(12.0).text(label))
         };
+        let switch = Grid::new()
+            .columns([GridLength::STAR, GridLength::STAR, GridLength::Star(1.5)])
+            .children((
+                tab(0, Some(DiskUnit::Space), "Space"),
+                tab(1, Some(DiskUnit::Inodes), "Inodes"),
+                tab(2, None, "Largest files"),
+            ));
         let body: View = match &self.phase {
             Phase::Scanning { .. } if file_view => {
                 caption("Checking files in this directory…").into()
+            }
+            Phase::Scanning { .. } if self.location.unit == DiskUnit::Inodes => {
+                caption("Counting inodes by directory…").into()
             }
             Phase::Scanning { .. } => caption("Scanning allocated disk space…").into(),
             Phase::Stopped => caption("Disk scan stopped").into(),
@@ -548,13 +565,18 @@ impl Navigation {
                 ))
             }
             Phase::Ready { usage, rows } => {
-                let coverage = if usage.partial {
-                    "Partial disk scan"
-                } else {
-                    "Disk scan complete"
+                let coverage = match (usage.unit, usage.partial) {
+                    (DiskUnit::Space, false) => "Disk scan complete",
+                    (DiskUnit::Space, true) => "Partial disk scan",
+                    (DiskUnit::Inodes, false) => "Inode scan complete",
+                    (DiskUnit::Inodes, true) => "Partial inode scan",
                 };
                 let summary = usage.total.map_or(coverage.to_owned(), |total| {
-                    format!("{coverage} · {} allocated", bytes(total))
+                    let amount = directory_amount(usage.unit, total);
+                    match usage.unit {
+                        DiskUnit::Space => format!("{coverage} · {amount} allocated"),
+                        DiskUnit::Inodes => format!("{coverage} · {amount}"),
+                    }
                 });
                 StackPanel::new().spacing(3.0).children((
                     caption(&summary),
@@ -708,6 +730,7 @@ impl TerminalApp {
                     device_number,
                     root: path.clone(),
                     directory: path,
+                    unit: DiskUnit::Space,
                 }
             }
             Action::Mount { .. } => return,
@@ -723,14 +746,21 @@ impl TerminalApp {
                         directories = Some(usage.clone());
                         disk.location.clone()
                     }
-                    Action::Directories(ticket) if Arc::ptr_eq(&ticket, &disk.ticket) => {
-                        if let Some(usage) = disk.directories.take() {
-                            disk.ticket = Arc::new(());
-                            self.health.disk_revision = self.health.disk_revision.wrapping_add(1);
-                            disk.revision = self.health.disk_revision;
-                            disk.phase = disk.ready(usage, ctx.sender());
+                    Action::Directories(ticket, unit) if Arc::ptr_eq(&ticket, &disk.ticket) => {
+                        if unit == disk.location.unit {
+                            if let Some(usage) = disk.directories.take() {
+                                disk.ticket = Arc::new(());
+                                self.health.disk_revision =
+                                    self.health.disk_revision.wrapping_add(1);
+                                disk.revision = self.health.disk_revision;
+                                disk.phase = disk.ready(usage, ctx.sender());
+                            }
+                            return;
                         }
-                        return;
+                        Location {
+                            unit,
+                            ..disk.location.clone()
+                        }
                     }
                     Action::Child(ticket, path)
                         if Arc::ptr_eq(&ticket, &disk.ticket)
@@ -782,10 +812,11 @@ impl TerminalApp {
         let target = session.health_target(connection.generation);
         let ticket = Arc::new(());
         let (cancel, canceled) = oneshot::channel();
-        let (mount_id, device_number, directory) = (
+        let (mount_id, device_number, directory, unit) = (
             location.mount_id,
             location.device_number,
             location.directory.clone(),
+            location.unit,
         );
         self.health.pending = None;
         let files = directories.is_some();
@@ -813,13 +844,15 @@ impl TerminalApp {
                                 .disk_files_blocking(device_number, mount_id, directory, canceled)
                                 .map(|files| Listing::Files(Arc::new(files)));
                         }
-                        match device_number {
-                            Some(number) => target.disk_usage_on_device_blocking(
-                                mount_id, number, directory, canceled,
-                            ),
-                            None => target.disk_usage_blocking(mount_id, directory, canceled),
-                        }
-                        .map(|dirs| Listing::Directories(Arc::new(dirs)))
+                        target
+                            .disk_directories_blocking(
+                                device_number,
+                                mount_id,
+                                directory,
+                                unit,
+                                canceled,
+                            )
+                            .map(|dirs| Listing::Directories(Arc::new(dirs)))
                     })
                     .map_err(|error| format!("{error:#}"));
                 message(Action::Finished(ticket, result))
@@ -832,6 +865,13 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inode_counts_are_exact_and_never_scaled_as_storage() {
+        assert_eq!(directory_amount(DiskUnit::Space, 4096), "4.0 KiB");
+        assert_eq!(directory_amount(DiskUnit::Inodes, 4096), "4096 inodes");
+        assert_eq!(directory_amount(DiskUnit::Inodes, 1), "1 inode");
+    }
 
     #[test]
     fn device_browser_is_private_while_connecting_and_retires_old_actions() {

@@ -917,7 +917,7 @@ cgroup_mount_id() {
                 self.assertEqual(bounded[2:4], [b"4", b"partial"])
                 self.assertEqual(bounded.index(b"end", 6), 6 + 4 * 3)
 
-    def disk_probe(self, path, mount_id=None, device=None, *, files=False):
+    def disk_probe(self, path, mount_id=None, device=None, *, files=False, inodes=False):
         if mount_id is None:
             mount_id = subprocess.check_output(
                 ["findmnt", "--noheadings", "--raw", "--output", "ID", "--target", path],
@@ -925,8 +925,8 @@ cgroup_mount_id() {
             ).strip()
         encoded = "".join(f"\\0{byte:03o}" for byte in os.fsencode(path))
         args = ["/bin/bash", ROOT / "src/ssh/health-disk-probe.sh", mount_id, encoded]
-        if files:
-            args.extend([device or "", "files"])
+        if files or inodes:
+            args.extend([device or "", "files" if files else "inodes"])
         elif device is not None:
             args.append(device)
         return subprocess.run(
@@ -972,6 +972,38 @@ cgroup_mount_id() {
             refused = self.disk_probe(link)
             self.assertEqual(refused.returncode, 2)
             self.assertIn(b"symbolic link", refused.stderr)
+
+    def test_disk_inodes_count_nested_entries_once_and_keep_mount_guards(self):
+        with tempfile.TemporaryDirectory(prefix="w11term disk '") as root:
+            directory = os.fsencode(Path(root).resolve())
+            logs = directory + b"/events\tnew\n\xff"
+            media = directory + b"/media"
+            os.mkdir(logs)
+            os.mkdir(media)
+            os.mkdir(logs + b"/child")
+            with open(logs + b"/empty", "wb"), open(logs + b"/child/nested", "wb"):
+                pass
+            os.link(logs + b"/empty", logs + b"/hard-link")
+            with open(media + b"/large", "wb") as f:
+                f.write(b"x" * 131072)
+            os.symlink(logs, directory + b"/alias")
+            device = subprocess.check_output(
+                ["findmnt", "--noheadings", "--raw", "--output", "MAJ:MIN", "--target", directory],
+                text=True,
+            ).strip()
+            for scope in (None, device):
+                result = self.disk_probe(directory, device=scope, inodes=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                rows = result.stdout.split(b"\0")
+                self.assertEqual(rows[0], b"w11term-health-inodes-v1")
+                self.assertEqual(rows[-3:], [b"", b"disk-end=complete", b""])
+                counts = {path: int(n) for n, path in (r.split(b"\t", 1) for r in rows[1:-3])}
+                # Each directory and the symlink have their own inode.
+                self.assertEqual(counts, {logs: 4, media: 2, directory: 8})
+            self.assertEqual(self.disk_probe(directory + b"/alias", inodes=True).returncode, 2)
+            self.assertEqual(self.disk_probe(directory, mount_id="0", inodes=True).returncode, 2)
+            major, minor = map(int, device.split(":"))
+            self.assertEqual(self.disk_probe(directory, device=f"{major}:{minor + 1}", inodes=True).returncode, 2)
 
     def test_disk_files_preserve_names_and_only_report_immediate_regular_files(self):
         with tempfile.TemporaryDirectory(prefix="w11term files '") as root:
@@ -1055,6 +1087,12 @@ cgroup_mount_id() {
             self.assertGreater(len(rows), 0)
             self.assertLessEqual(len(rows), 1025)
             root = os.fsencode(Path(directory).resolve())
+            self.assertFalse(any(row.split(b"\t", 1)[1] == root for row in rows))
+            inode_scan = self.disk_probe(root, inodes=True)
+            self.assertEqual(inode_scan.returncode, 0, inode_scan.stderr)
+            rows = [row for row in inode_scan.stdout.split(b"\0") if b"\t" in row]
+            self.assertGreater(len(rows), 0)
+            self.assertLessEqual(len(rows), 1025)
             self.assertFalse(any(row.split(b"\t", 1)[1] == root for row in rows))
 
 
