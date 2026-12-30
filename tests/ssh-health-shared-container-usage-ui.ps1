@@ -4,6 +4,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/ssh-docker.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
+. (Join-Path $PSScriptRoot 'support/inspection-logs.ps1')
 $edit = [System.Windows.Automation.ControlType]::Edit
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
@@ -174,6 +175,9 @@ try {
             $rows.Contains("Memory limit$($dot)Unavailable$($arrow)32.0 MiB") -and
             $rows.Contains("Restarts$($dot)Unavailable$($arrow)4")
     }
+    Test-InspectionLog container $container
+    Wait-ContainerUsage 'Resume live usage'
+    if (!(Find-Element 'Clear inspection baseline' $button)) { throw 'Opening logs lost the pinned inspection' }
     if (@(Get-UsageRequests).Count -ne $count) { throw 'Comparing details restarted a paused monitor' }
 
     Click-Docker 'Back to containers'

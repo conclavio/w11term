@@ -147,6 +147,43 @@ impl Inspection {
         }
     }
 
+    fn comparison_target(&self) -> Option<InventoryTarget> {
+        if !self.showing_details() {
+            return None;
+        }
+        if let Some(service) = self.current_service() {
+            // A restart can span multiple invocations. Use the canonical unit
+            // that both readings resolved to, never the requested alias.
+            return service
+                .unit
+                .has_journal()
+                .then(|| InventoryTarget::Service(service.unit.clone()));
+        }
+        Some(InventoryTarget::Container(
+            self.current_container()?.0.clone(),
+        ))
+    }
+
+    pub(super) fn comparison_log(&self, visit: &Arc<()>, ticket: &Arc<()>) -> Option<Browser> {
+        if !Arc::ptr_eq(&self.visit, visit) {
+            return None;
+        }
+        let range = self.changes.log_range(ticket)?;
+        let target = self.comparison_target()?;
+        let (label, name) = match &target {
+            InventoryTarget::Service(unit) => ("Back to service details", unit.name().to_owned()),
+            InventoryTarget::Container(_) => ("Back to container details", self.name.clone()),
+        };
+        let mut log = Browser {
+            return_label: label,
+            start_range: Some(range),
+            direct: true,
+            ..Browser::new(target.kind())
+        };
+        log.select_target_log(target, name);
+        Some(log)
+    }
+
     // Only completed read-only views can move. The panel checks a process
     // tool against both the previous owner and the new visit.
     pub(super) fn prepare_service_for_sibling(&mut self) -> bool {
@@ -905,7 +942,20 @@ impl Inspection {
             && !self.requested
             && !matches!(pending, Some(Request::Inspect(_)))
         {
-            identity = self.changes.heading(identity, ctx);
+            let logs = app
+                .health
+                .inventory
+                .as_ref()
+                .filter(|browser| browser.can_open_inspection_logs())
+                .and_then(|_| self.comparison_target())
+                .map(|target| {
+                    let label = match target {
+                        InventoryTarget::Service(_) => "Service journal between inspections",
+                        InventoryTarget::Container(_) => "Container logs between inspections",
+                    };
+                    (&self.visit, label)
+                });
+            identity = self.changes.heading(identity, logs, ctx);
         }
         let mut fields = vec![KeyedView::new("identity", identity)];
         let section = match &self.view {

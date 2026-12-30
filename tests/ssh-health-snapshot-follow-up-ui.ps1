@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
+. (Join-Path $PSScriptRoot 'support/inspection-logs.ps1')
 
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
@@ -54,6 +55,7 @@ try {
     }
     Click 'Use inspection as baseline'
     $null = Wait-Until 'first measurement pinned' { Find-Element 'Clear inspection baseline' $button }
+    if (Find-Element 'Service journal between inspections' $button) { throw 'One sample has no interval' }
     # A failed refresh must not become the comparison baseline.
     $mode = Join-Path $fixture 'service-details-mode'
     [IO.File]::WriteAllText($mode, 'different')
@@ -62,6 +64,7 @@ try {
         (Get-NativeTextLabels | Where-Object { $_.Contains('Previous result') }) -and
             !(Get-NativeExpander 'Changes since last inspection') -and
             !(Get-NativeExpander 'Changes since pinned inspection') -and
+            !(Find-Element 'Service journal between inspections' $button) -and
             !(Find-Element 'Use inspection as baseline' $button)
     }
     [IO.File]::WriteAllText($mode, 'ok')
@@ -80,6 +83,7 @@ try {
             $rows.Contains("Restarts$($dot)1$($arrow)4 (+3)") -and
             $rows.Contains("Memory$($dot)Unavailable$($arrow)1.0 MiB")
     }
+    Test-InspectionLog service 'worker@canonical.service'
     Click 'Clear inspection baseline'
     Set-NativeExpansion 'Changes since last inspection' $true
     $null = Wait-Until 'clearing the pin immediately restores the previous successful reading' {
@@ -87,7 +91,7 @@ try {
         $rows.Contains("Restarts$($dot)2$($arrow)4 (+2)") -and
             !$rows.Contains("State$($dot)active$($arrow)failed")
     }
-    Set-NativeExpansion 'Changes since last inspection' $false
+    Test-InspectionLog service 'worker@canonical.service'
     Invoke-NativeMenuAction 'Review updated snapshot' 'Attach snapshot to follow-up'
     $null = Wait-Until 'the new reading preserves the question and clears the old approval' {
         $text = Read-AnalysisField $preview
@@ -115,6 +119,7 @@ try {
     $null = Wait-Until 'the same alias resolving to a different unit requires a new review' {
         (Find-Element "Canonical unit$($dot)worker@replacement.service") -and
             (Find-Element "Canonical service changed$($dot)Comparison reset") -and
+            !(Find-Element 'Service journal between inspections' $button) -and
             (Find-Element 'Use inspection as baseline' $button) -and
             !(Find-Element 'Clear inspection baseline' $button) -and
             !(Get-NativeExpander 'Changes since last inspection') -and

@@ -27,6 +27,8 @@ For a quick local comparison, choose **Refresh service details** and expand **Ch
 
 Before changing a service, select the pin beside its name (**Use inspection as baseline**). Refresh as often as needed and open **Changes since pinned inspection** to check recovery against that same reading. **Clear inspection baseline** immediately restores the comparison of the two latest successful readings. The pin stays local to this inspection and clears if the alias resolves to a different unit.
 
+Use **Service journal between inspections** beside the pin to read the canonical unit’s journal across runs. The window includes the whole second of each reading on the Windows clock. A pin sets the start of the window until you clear it. **Back to service details** restores the comparison. If the Windows and server clocks differ, adjust the range in the viewer.
+
 Only successful readings count. A failed refresh keeps the previous result for the next comparison. Changing the canonical service or opening a new inspection resets the comparison. No extra SSH or model request is needed.
 
 **Service message** shows up to 240 characters of the [status reported by the service](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html#StatusText). A service can also report an errno separately from its process exit code. Refresh the details to check for an update.
