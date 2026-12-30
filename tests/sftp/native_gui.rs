@@ -11918,7 +11918,7 @@ async fn native_cli_waits_for_new_ssh_logs_and_cancels_each_tool_channel() {
     drive_mixed_gui("wait-ssh-log-ui.ps1", &ssh, state.path());
     let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
     assert_eq!(pty.lines().count(), 1);
-    assert_follow_channels(root, pty.trim(), 3);
+    assert_follow_channels(root, pty.trim(), 6);
     server.abort();
 }
 

@@ -122,6 +122,7 @@ The CLI writes JSON to standard output. Most calls return one reply. `follow-ssh
 - [Capture, search and compare SSH logs](docs/control/logs.md)
   <a id="capture-ssh-log-snapshots"></a>
   <a id="wait-for-a-new-ssh-log-line"></a>
+  <a id="wait-for-a-new-docker-event"></a>
   <a id="search-a-saved-ssh-log"></a>
   <a id="find-gaps-between-matching-entries"></a>
   <a id="exchange-saved-ssh-log-bookmarks"></a>

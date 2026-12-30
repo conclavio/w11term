@@ -100,16 +100,52 @@ impl Target {
         timestamps: TimestampFormat,
         timeout: std::time::Duration,
     ) -> Result<(LogFollowSnapshot, usize)> {
+        self.wait_for_match(
+            command,
+            FollowMode::NewEntries { docker },
+            Matcher::Text(pattern, timestamps),
+            timeout,
+        )
+        .await
+    }
+
+    pub(crate) async fn wait_for_new_docker_event(
+        self,
+        filter: DockerActivityFilter,
+        timeout: std::time::Duration,
+    ) -> Result<DockerEvent> {
+        let (capture, _) = self
+            .wait_for_match(
+                super::super::docker::new_events_command(),
+                FollowMode::JsonLines,
+                Matcher::Activity(filter, None),
+                timeout,
+            )
+            .await?;
+        DockerEvent::from_activity_line(capture.lines.last().context("Missing Docker event")?)
+    }
+
+    async fn wait_for_match(
+        self,
+        command: String,
+        mode: FollowMode,
+        matcher: Matcher,
+        timeout: std::time::Duration,
+    ) -> Result<(LogFollowSnapshot, usize)> {
+        let (source, operation) = match &matcher {
+            Matcher::Text(..) => ("SSH log", "SSH log wait"),
+            Matcher::Activity(..) => ("Docker event", "Docker event wait"),
+        };
         let (mut follow, cancel, mut output) = Output::channel();
         // Arm before opening the channel so the first packet is eligible.
         // Dropping the request cancels run_follow even if the CLI disconnects.
-        follow.arm(Matcher::Text(pattern, timestamps));
+        follow.arm(matcher);
         let rule = follow.pause.borrow().clone().expect("just armed");
         let worker = crate::ssh::NETWORK.spawn(async move {
             self.run_follow(
-                "SSH log wait",
+                operation,
                 command,
-                FollowMode::NewEntries { docker },
+                mode,
                 super::owner::Control::new(cancel),
                 &mut output,
                 None,
@@ -119,8 +155,8 @@ impl Target {
         let finished = tokio::select! {
             biased;
             _ = rule.ready.notified() => None,
-            result = worker => Some(result.context("The SSH log wait worker stopped")?),
-            _ = tokio::time::sleep(timeout) => bail!("Timed out waiting for a new matching SSH log entry"),
+            result = worker => Some(result.with_context(|| format!("The {source} wait worker stopped"))?),
+            _ = tokio::time::sleep(timeout) => bail!("Timed out waiting for a new matching {source} entry"),
         };
         if let Some(hit) = follow.take_pause() {
             return Ok(hit);
@@ -128,7 +164,7 @@ impl Target {
         if let Some(result) = finished {
             result?;
         }
-        bail!("SSH log stream ended before a new matching entry arrived")
+        bail!("{source} stream ended before a new matching entry arrived")
     }
 }
 

@@ -3,8 +3,9 @@ use crate::sftp::TransferCancel;
 use crate::ssh::{
     CaptureStop, TriageReport, TriageTarget,
     health::{
-        ContainerId, InvocationId, JournalBootId, JournalSeverity, LogRange, OomIncrease,
-        ProcessScope, ServiceRunList, ServiceUnit, SystemdTimer, Target as HealthTarget, TimerUnit,
+        ContainerId, DockerActivityFilter, InvocationId, JournalBootId, JournalSeverity, LogRange,
+        OomIncrease, ProcessScope, ServiceRunList, ServiceUnit, SystemdTimer,
+        Target as HealthTarget, TimerUnit,
         group::{
             SnapshotPlan,
             report::Report as GroupHealthReport,
@@ -117,6 +118,33 @@ fn timer_value(timer: &SystemdTimer, state: Option<&str>) -> Value {
         "last": timer.last.map(timer_time),
         "activates": timer.activates.iter().map(|unit| unit.name.as_str()).collect::<Vec<_>>(),
     })
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaitForDockerEvent {
+    pub pane: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_generation: Option<NonZeroU64>,
+    #[serde(default)]
+    pub filter: String,
+    #[serde(default = "super::default_wait_timeout")]
+    pub timeout_seconds: u64,
+}
+
+impl WaitForDockerEvent {
+    fn prepare(&self) -> Result<DockerActivityFilter> {
+        ensure!(self.pane != 0, "Provide a positive pane ID");
+        ensure!(
+            (1..=3600).contains(&self.timeout_seconds),
+            "Docker event wait timeout must be 1..=3600 seconds"
+        );
+        DockerActivityFilter::checked(&self.filter)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        self.prepare().map(drop)
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -761,6 +789,28 @@ impl Registry {
             },
             "unit_file": details.unit_file,
             "drop_ins": details.drop_in_paths,
+        }))
+    }
+
+    pub(super) async fn wait_for_docker_event(&self, request: WaitForDockerEvent) -> Result<Value> {
+        let filter = request.prepare()?;
+        let target = self
+            .ssh_health_target(request.pane, request.connection_generation)
+            .await?;
+        let generation = target.connection_generation();
+        let row = target
+            .wait_for_new_docker_event(filter, Duration::from_secs(request.timeout_seconds))
+            .await?;
+        Ok(json!({
+            "pane": request.pane,
+            "connection_generation": generation,
+            "event": {
+                "kind": row.kind, "action": row.event.action, "id": row.id, "name": row.name,
+                "scope": row.scope, "compose_project": row.compose_project, "compose_service": row.compose_service,
+                "time": row.event.time.map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)),
+                "exit_code": row.event.exit_code, "signal": row.event.signal,
+                "container_id": row.container_id().as_ref().map(ContainerId::full),
+            }
         }))
     }
 
