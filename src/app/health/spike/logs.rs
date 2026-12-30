@@ -1,17 +1,23 @@
-//! Freeze the menu and all four log destinations to one observed sample.
+//! Bind the log and process actions to the same frozen observation.
 use super::*;
 use std::sync::Weak;
 use w11term::ssh::health::{JournalBootId, LogRange};
 
 #[derive(Clone)]
+enum Destination {
+    Logs(LogDestination),
+    Processes,
+}
+
+#[derive(Clone)]
 pub struct Request {
     source: Connection,
     sample: Weak<Snapshot>,
-    destination: LogDestination,
+    destination: Destination,
 }
 
 impl TerminalApp {
-    pub(in crate::app::health) fn open_spike_logs(&mut self, request: Request) {
+    pub(in crate::app::health) fn inspect_spike(&mut self, request: Request) {
         let Some(reading) = &self.health.reading else {
             return;
         };
@@ -27,6 +33,17 @@ impl TerminalApp {
         {
             return;
         }
+        let Destination::Logs(log) = request.destination else {
+            if let Watch::Held(hit) = self.health.spike
+                && let Processes::Sample(sample) = &reading.snapshot.processes
+            {
+                self.health.open_processes(Some(process_order(
+                    hit,
+                    sample.readable_storage().is_some(),
+                )));
+            }
+            return;
+        };
         // Center the request on the Windows observation, even if the user
         // returned to the frozen reading much later from another pane.
         let Some(range) = LogRange::around_sample(reading.timestamp) else {
@@ -37,11 +54,28 @@ impl TerminalApp {
             .boot_id
             .as_deref()
             .and_then(JournalBootId::from_kernel_id);
-        let browser = request
-            .destination
+        let browser = log
             .interval_browser(range, "Back to SSH Health", boot)
             .with_event(Some(reading.timestamp.to_utc()));
         self.open_health_inventory(browser);
+    }
+}
+
+fn process_order(hit: Hit, storage: bool) -> process_list::Order {
+    use process_list::Order;
+    match hit {
+        Hit::Ram { .. }
+        | Hit::Swap { .. }
+        | Hit::Oom { .. }
+        | Hit::Pressure {
+            series: PressureSeries::MemorySome | PressureSeries::MemoryFull,
+            ..
+        } => Order::Memory,
+        Hit::Pressure {
+            series: PressureSeries::IoSome | PressureSeries::IoFull,
+            ..
+        } if storage => Order::Storage,
+        _ => Order::Cpu,
     }
 }
 
@@ -60,9 +94,9 @@ impl PartialEq for Input {
 }
 
 // Avoid rebuilding the flyout on every timer tick.
-pub(super) struct Logs;
+pub(super) struct Actions;
 
-impl Component for Logs {
+impl Component for Actions {
     type Input = Input;
     type Message = ();
 
@@ -78,7 +112,11 @@ impl Component for Logs {
             sender,
         } = input.clone();
         let tip = "Open five minutes of logs around the spike · Time observed on Windows";
-        Button::new()
+        let has_processes = sample
+            .upgrade()
+            .is_some_and(|s| matches!(s.processes, Processes::Sample(_)));
+        let log_sample = sample.clone();
+        let logs = Button::new()
             .automation_name("Logs around health spike")
             .automation_help_text(tip)
             .style(ButtonStyle::Subtle)
@@ -97,12 +135,75 @@ impl Component for Logs {
                     ))
                     .tooltip_with(title_tools::below(tip)),
             )
-            .menu(LogDestination::menu(sender, move |destination| {
-                Message::Health(Action::SpikeLogs(Request {
+            .menu(LogDestination::menu(sender.clone(), move |destination| {
+                Message::Health(Action::InspectSpike(Request {
+                    source,
+                    sample: log_sample.clone(),
+                    destination: Destination::Logs(destination),
+                }))
+            }));
+        if !has_processes {
+            return logs;
+        }
+        let processes = title_tools::button("Processes at health spike")
+            .width(32.)
+            .height(32.)
+            .grid_column(1)
+            .on_click(sender.callback(move |_| {
+                Message::Health(Action::InspectSpike(Request {
                     source,
                     sample: sample.clone(),
-                    destination,
+                    destination: Destination::Processes,
                 }))
             }))
+            .content(
+                FontIcon::new()
+                    .glyph("\u{e9d2}")
+                    .tooltip_with(title_tools::below(
+                        "Show processes at the time of the spike",
+                    )),
+            );
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(4.)
+            .children((logs, processes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use process_list::Order;
+
+    #[test]
+    fn spike_type_chooses_a_relevant_ranking_with_available_data() {
+        let pressure = |series| Hit::Pressure {
+            series,
+            basis_points: 42,
+            limit_basis_points: 10,
+        };
+        assert!(
+            process_order(
+                Hit::Core {
+                    core: 7,
+                    percent: 99,
+                    limit: 95
+                },
+                true
+            ) == Order::Cpu
+        );
+        assert!(
+            process_order(
+                Hit::Ram {
+                    percent: 89,
+                    limit: 80
+                },
+                true
+            ) == Order::Memory
+        );
+        assert!(process_order(Hit::Oom { count: 1 }, false) == Order::Memory);
+        assert!(process_order(pressure(PressureSeries::MemorySome), true) == Order::Memory);
+        assert!(process_order(pressure(PressureSeries::IoFull), true) == Order::Storage);
+        assert!(process_order(pressure(PressureSeries::IoFull), false) == Order::Cpu);
     }
 }

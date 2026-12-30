@@ -26,20 +26,22 @@ function Write-SpikeReading([int]$Tick, [int]$Free, [int]$Kills, [string]$Pressu
             "pressure`tio`tfull avg10=$Pressure avg60=3.00 avg300=2.00 total=550", 'end'
         )
     }
-    $sample = Join-Path $fixture 'health-sample'
+    $sample = Join-Path $fixture ('health-samples/{0:D8}.ready' -f $Tick)
     [IO.File]::WriteAllText("$sample.tmp", (($records -join [char]10) + [char]10))
-    if ([IO.File]::Exists($sample)) {
-        [IO.File]::Replace("$sample.tmp", $sample, [NullString]::Value)
-    } else {
-        [IO.File]::Move("$sample.tmp", $sample)
-    }
+    [IO.File]::Move("$sample.tmp", $sample)
 }
 
 function Click-Spike([string]$Name) {
-    Invoke-Button (Wait-Until "enabled $Name" {
-        $item = Find-Element $Name $button
-        if ($item -and $item.Current.IsEnabled) { $item }
-    })
+    try {
+        Invoke-Button (Wait-Until "enabled $Name" {
+            $item = Find-Element $Name $button
+            if ($item -and $item.Current.IsEnabled) { $item }
+        })
+    } catch {
+        $labels = (Get-NativeTextLabels | Select-Object -First 16) -join ' / '
+        $probes = Get-Content (Join-Path $fixture 'health-trace') -Tail 8
+        throw "$_ Health labels: $labels. Latest probes: $probes"
+    }
 }
 
 Write-SpikeReading 100 6144 8
@@ -53,6 +55,16 @@ try {
     Invoke-NativeMenuAction 'SSH Health options' $watch
     Select-NativeComboItem 'Health watch metric' 'RAM used' -Close
     Select-NativeComboItem 'Health watch threshold' "$atLeast 75%" -Close
+    $processData = @(
+        "process-io-units`t100.00`t100`t4096",
+        "process-io-linked`t42`t1`t7`t4`t2`t256`tbusy-worker`t1000`t0",
+        "process-end`tcomplete"
+    ) -join [char]10
+    $processFile = Join-Path $fixture 'health-io-sample'
+    [IO.File]::WriteAllText($processFile, $processData + [char]10)
+    $include = 'Include process CPU, memory and I/O'
+    (Wait-CheckBox $include ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $null = Wait-CheckBox $include ([System.Windows.Automation.ToggleState]::On)
     (Wait-CheckBox 'Keep watching across tabs' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
     $null = Wait-CheckBox 'Keep watching across tabs' ([System.Windows.Automation.ToggleState]::On)
     Click-Spike 'Start health watch'
@@ -79,6 +91,7 @@ try {
     $null = Control @('send-text','--pane',"$remote",'--no-paste','shell-during-spike')
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','5','shell-during-spike')
     Write-SpikeReading 115 1024 9
+    [IO.File]::WriteAllText($processFile, $processData.Replace('busy-worker','later-worker') + [char]10)
     $null = Wait-Until 'the spike is not visible on PowerShell' {
         (Find-Element 'Select a connected Linux SSH pane') -and !(Find-Element $held)
     }
@@ -92,6 +105,19 @@ try {
     }
     # Only the boot and exact five-minute window from the held sample are accepted.
     $sampleTime = (Control @('ssh-health-history','--pane',"$remote")).sampled_at
+    $trace = Join-Path $fixture 'health-trace'
+    $probes = [IO.File]::ReadAllText($trace)
+    Click-Spike 'Processes at health spike'
+    $null = Wait-Until 'the process list is taken from the original spike' {
+        (Find-Element 'busy-worker') -and !(Find-Element 'later-worker') -and
+            (Find-Element "Resident memory for PID 42${dot}1.0 MiB")
+    }
+    Click-Spike 'Go back in active view'
+    $null = Wait-Until 'back to the frozen spike' { Find-Element 'Processes at health spike' $button }
+    if ([IO.File]::ReadAllText($trace) -cne $probes -or
+        (Control @('ssh-health-history','--pane',"$remote")).sampled_at -ne $sampleTime) {
+        throw 'Opening the frozen process list sampled the live host again'
+    }
     $at = ([DateTimeOffset]$sampleTime).ToUniversalTime()
     $second = $at.ToUnixTimeSeconds()
     $query = "--since=@$($second - 150) --until=@$($second + 149).999999 --system --boot=9bad41f738254cc5b7e928eba53a1615"
@@ -126,6 +152,7 @@ try {
     Invoke-NativeMenuAction 'SSH Health options' $watch
     Select-NativeComboItem 'Health watch metric' 'New OOM kill' -Close
     $null = Wait-Until 'incident watches have no percent threshold' { !(Find-Element 'Health watch threshold') }
+    $null = Wait-CheckBox $include ([System.Windows.Automation.ToggleState]::Off)
     Click-Spike 'Start health watch'
     Write-SpikeReading 120 512 9
     Click-Spike 'Refresh SSH Health'
@@ -138,6 +165,7 @@ try {
     $null = Wait-Until 'a fresh incident pauses the overview' {
         (Find-Element "Paused${dot}2 new OOM kills") -and (Find-Element 'Resume SSH Health sampling' $button)
     } 20
+    if (Find-Element 'Processes at health spike' $button) { throw 'Offered a process list without a sample' }
     Click-Spike 'Resume SSH Health sampling'
     Invoke-NativeMenuAction 'SSH Health options' $watch
     Select-NativeComboItem 'Health watch metric' "PSI${dot}I/O full" -Close

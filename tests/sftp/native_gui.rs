@@ -641,7 +641,8 @@ async fn native_ssh_health_spike_watch_stops_at_the_first_matching_reading() {
         unreachable!()
     };
     let root = remote.path();
-    fs::write(root.join("health-mode"), "sample").unwrap();
+    fs::create_dir(root.join("health-samples")).unwrap();
+    fs::write(root.join("health-mode"), "sequence").unwrap();
     fs::write(root.join("health-trace"), []).unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
@@ -649,6 +650,7 @@ async fn native_ssh_health_spike_watch_stops_at_the_first_matching_reading() {
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
     let trace = fs::read_to_string(root.join("health-trace")).unwrap();
     assert!(trace.contains("probe ") && !trace.contains("process-probe "));
+    assert!(trace.matches("process-io-probe ").count() >= 2);
     server.abort();
 }
 

@@ -118,7 +118,7 @@ impl TerminalApp {
                     watch.pending = Some(Self::start_health_probe(
                         source,
                         target,
-                        ProcessScope::None,
+                        watch.spike.process_scope(),
                         &mut state.sampling,
                         ctx,
                     ));
@@ -187,9 +187,12 @@ impl TerminalApp {
         let hit = watch.spike.observe(&reading);
         state.reading = Some(Box::new(reading));
         state.error = None;
-        state
-            .sampling
-            .completed(pending.slot_at, pending.processes, ProcessScope::None, now);
+        state.sampling.completed(
+            pending.slot_at,
+            pending.processes,
+            watch.spike.process_scope(),
+            now,
+        );
         if let Some(hit) = hit {
             state.background = None;
             state.spike = Some(hit);
