@@ -120,6 +120,7 @@ pub enum Section {
 
 pub enum Action {
     ReaderEntry(reader::Request),
+    ReturnReader(TabId, u64, u64),
     Jump(TabId, Arc<()>, String),
     RevealEarlier(TabId, Arc<()>, Arc<()>),
     ShowReport(TabId, u64, usize),
@@ -1762,6 +1763,10 @@ impl TerminalApp {
             return;
         }
         let id = match &action {
+            Action::ReturnReader(id, sequence, view) => {
+                self.restore_reviewed_entry(*id, *sequence, *view);
+                return;
+            }
             Action::OpenDiagnosticText(id, target) => {
                 if self.tabs.active_id() == Some(*id)
                     && self.can_open_window_dialog()
@@ -4233,6 +4238,9 @@ impl PageState {
                 .column_spacing(10.0)
                 .children((heading, source))
         };
+        if let Some(button) = self.reader_button(id, ctx) {
+            return with_source(heading, button);
+        }
         let link = self.link_heading(id, app, ctx);
         if let Some(restore) = self
             .reviewed_interval(id, app)
