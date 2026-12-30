@@ -37,11 +37,12 @@ pub use docker::{
     ContainerDetails, ContainerDiskRow, ContainerEvent, ContainerEventsWindow, ContainerFilter,
     ContainerFilterState, ContainerHealthCheck, ContainerHealthChecks, ContainerId,
     ContainerProcess, ContainerProcesses, ContainerRestartChange, ContainerRestartPolicy,
-    ContainerUsage, ContainerUsageSnapshot, DockerBuildCacheDiskUsage, DockerContainerDiskUsage,
-    DockerDiskUsage, DockerEvent, DockerEventResource, DockerImageConsumers, DockerImageDetails,
-    DockerImageDiskUsage, DockerImageId, DockerImageRow, DockerNetworkDetails,
-    DockerNetworkEndpoint, DockerNetworkId, DockerNetworkRow, DockerVolumeDetails,
-    DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeRow, DockerVolumeTarget, ImageDiskRow,
+    ContainerUsage, ContainerUsageSnapshot, DockerActivityFilter, DockerBuildCacheDiskUsage,
+    DockerContainerDiskUsage, DockerDiskUsage, DockerEvent, DockerEventResource,
+    DockerImageConsumers, DockerImageDetails, DockerImageDiskUsage, DockerImageId, DockerImageRow,
+    DockerNetworkDetails, DockerNetworkEndpoint, DockerNetworkId, DockerNetworkRow,
+    DockerVolumeDetails, DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeRow,
+    DockerVolumeTarget, ImageDiskRow,
 };
 pub use docker::{ContainerFilesystemChange, FilesystemChangeKind};
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};

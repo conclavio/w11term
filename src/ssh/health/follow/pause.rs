@@ -1,14 +1,33 @@
 //! Freeze one bounded tail at ingestion. The viewer polls at 5 Hz and can
 //! miss an entire window of short lines between two paints.
 use super::super::log_snapshot::text::{Query, TimestampFormat};
+use super::super::{ComposeActivityScope, DockerActivityFilter, DockerEvent};
 use super::{FollowMode, LogFollow, LogFollowSnapshot, Output, Tail, Target};
 use anyhow::{Context, Result, bail};
 use std::sync::{Arc, OnceLock};
 use tokio::sync::Notify;
 
+enum Matcher {
+    Text(regex::Regex, TimestampFormat),
+    Activity(DockerActivityFilter, Option<ComposeActivityScope>),
+}
+
+impl Matcher {
+    fn offset(&self, line: &str) -> Option<usize> {
+        match self {
+            Self::Text(pattern, timestamps) => pattern
+                .find(&timestamps.for_line(line))
+                .map(|hit| hit.start()),
+            Self::Activity(filter, scope) => {
+                let event = DockerEvent::from_scoped_activity_line(line, scope.as_ref()).ok()??;
+                filter.matches(&event).then_some(0)
+            }
+        }
+    }
+}
+
 pub(super) struct Rule {
-    pattern: regex::Regex,
-    timestamps: TimestampFormat,
+    matcher: Matcher,
     hit: OnceLock<(LogFollowSnapshot, usize)>,
     ready: Notify,
 }
@@ -17,9 +36,9 @@ impl Rule {
     pub(super) fn observe(&self, tail: &Tail) {
         if self.hit.get().is_none()
             && let Some(line) = tail.lines.back()
-            && let Some(hit) = self.pattern.find(&self.timestamps.for_line(line))
+            && let Some(offset) = self.matcher.offset(line)
         {
-            let _ = self.hit.set((tail.snapshot(), hit.start()));
+            let _ = self.hit.set((tail.snapshot(), offset));
             self.ready.notify_one();
         }
     }
@@ -33,14 +52,23 @@ impl LogFollow {
         timestamps: TimestampFormat,
     ) -> anyhow::Result<()> {
         let pattern = query.compile()?;
-        self.arm(pattern, timestamps);
+        self.arm(Matcher::Text(pattern, timestamps));
         Ok(())
     }
 
-    fn arm(&mut self, pattern: regex::Regex, timestamps: TimestampFormat) {
+    /// Keep the first complete event accepted by the same local filter and
+    /// Compose scope as the activity list, even if the next batch evicts it.
+    pub fn pause_on_activity(
+        &mut self,
+        filter: DockerActivityFilter,
+        scope: Option<ComposeActivityScope>,
+    ) {
+        self.arm(Matcher::Activity(filter, scope));
+    }
+
+    fn arm(&mut self, matcher: Matcher) {
         self.pause.send_replace(Some(Arc::new(Rule {
-            pattern,
-            timestamps,
+            matcher,
             hit: OnceLock::new(),
             ready: Notify::new(),
         })));
@@ -75,7 +103,7 @@ impl Target {
         let (mut follow, cancel, mut output) = Output::channel();
         // Arm before opening the channel so the first packet is eligible.
         // Dropping the request cancels run_follow even if the CLI disconnects.
-        follow.arm(pattern, timestamps);
+        follow.arm(Matcher::Text(pattern, timestamps));
         let rule = follow.pause.borrow().clone().expect("just armed");
         let worker = crate::ssh::NETWORK.spawn(async move {
             self.run_follow(
@@ -115,6 +143,48 @@ mod tests {
             regex: true,
             match_case: true,
         }
+    }
+
+    #[test]
+    fn activity_stops_on_first_complete_new_scoped_event_before_a_burst_evicts_it() {
+        let (mut stream, _cancel, mut output) = Output::channel();
+        let mut buffer = LineBuffer {
+            json_lines: true,
+            ..Default::default()
+        };
+        let event = |name: &str, service: &str, code: &str| {
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "kind":"container", "name":name, "id":"abcd", "action":"die",
+                    "compose_project":"ops", "compose_service":service, "exit_code":code,
+                    "time":1782864310, "time_nano":1782864310000000000i64
+                })
+            )
+        };
+        buffer.input(event("old", "web", "137").as_bytes(), &mut output.tail);
+        let scope = ComposeActivityScope::new("ops", Some("web")).unwrap();
+        stream.pause_on_activity(
+            DockerActivityFilter::new("action:die exit:137"),
+            Some(scope),
+        );
+        buffer.input(b"bad record\n", &mut output.tail);
+        buffer.input(event("other", "db", "137").as_bytes(), &mut output.tail);
+        buffer.input(event("137", "web", "0").as_bytes(), &mut output.tail);
+        let hit = event("first", "web", "137");
+        buffer.input(hit.trim_end().as_bytes(), &mut output.tail);
+        assert!(stream.take_pause().is_none());
+        buffer.input(b"\n", &mut output.tail);
+        buffer.input(event("second", "web", "137").as_bytes(), &mut output.tail);
+        for _ in 0..=MAX_LINES {
+            output.tail.push("after".into(), false);
+        }
+        output.publish(None);
+        let (capture, _) = stream.take_pause().unwrap();
+        assert_eq!(&**capture.lines.last().unwrap(), hit.trim_end());
+        assert!(stream.poll().unwrap().snapshot.unwrap().first > 4);
+        assert!(!stream.pause_armed());
+        assert!(stream.take_pause().is_none());
     }
 
     #[test]

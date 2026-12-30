@@ -1121,13 +1121,13 @@ async fn native_ssh_health_docker_activity_follows_shared_shells_only() {
     assert_eq!(pty.lines().count(), 3);
     let recent = fs::read_to_string(root.join("docker-activity-trace")).unwrap();
     assert_eq!(recent.lines().count(), 1, "{recent}");
-    // The log drill-down must not silently resume the stream. The test
-    // starts it once and explicitly resumes it twice.
+    // Neither the log drill-down nor the one-shot watch restarts the
+    // stream. The test starts it once and explicitly resumes it three times.
     let live = fs::read_to_string(root.join("live-log-trace")).unwrap();
     let follows = live
         .lines()
         .filter(|line| line.starts_with("activity-follow "));
-    assert_eq!(follows.count(), 3, "{live}");
+    assert_eq!(follows.count(), 4, "{live}");
     server.abort();
 }
 

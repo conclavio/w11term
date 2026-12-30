@@ -7,6 +7,7 @@ use serde::Deserialize;
 use std::{collections::HashSet, time::Duration};
 use tokio::sync::oneshot;
 
+mod activity_filter;
 mod build_cache_disk_usage;
 mod compose_configuration;
 mod compose_dependencies;
@@ -27,6 +28,7 @@ mod restart;
 mod usage;
 mod volume;
 mod volume_disk_usage;
+pub use activity_filter::DockerActivityFilter;
 pub use build_cache_disk_usage::DockerBuildCacheDiskUsage;
 pub use compose_configuration::{ComposeConfiguration, ComposeConfigurationSource};
 pub use compose_dependencies::{

@@ -1589,10 +1589,14 @@ try {
     $null = Wait-Until 'the live replay keeps the same scope' {
         (Find-Element '1 of 1 captured events') -and (Find-Element 'Inspect container web-shadow' $button)
     }
+    Click-Docker 'Pause on next matching Docker event'
+    $null = Wait-Until 'watching new activity for this Compose service' { Find-Element 'Cancel Docker activity watch' $button }
     $composeLiveEvent = '{"id":"worker-old","name":"retired-worker","kind":"container","action":"destroy","time":1782864310,"time_nano":0,"compose_project":"edge-prod","compose_service":"worker"}'
-    [IO.File]::AppendAllText((Join-Path $fixture 'docker-compose-activity-live-output'), $composeLiveEvent + "`n")
+    $unrelated = $composeLiveEvent.Replace('worker','unrelated')
+    [IO.File]::AppendAllText((Join-Path $fixture 'docker-compose-activity-live-output'), "$unrelated`n$composeLiveEvent`n")
     $null = Wait-Until 'a destroyed worker appears even after it leaves the container roster' {
-        (Find-Element '2 of 2 captured events') -and (Find-Element "container${dot}retired-worker")
+        (Find-Element 'Paused on matching Docker event') -and
+            (Find-Element '2 of 2 captured events') -and (Find-Element "container${dot}retired-worker")
     }
     Click-Docker 'Back to service containers'
     Wait-LiveLogClose $followTrace $composeActivityChannel
