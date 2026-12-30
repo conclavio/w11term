@@ -18,7 +18,10 @@ pub struct Verdict {
 }
 
 impl Verdict {
-    fn evaluate(model: &TriageComparison, budgets: Vec<Budget>) -> anyhow::Result<Self> {
+    pub(in crate::app::triage) fn evaluate(
+        model: &TriageComparison,
+        budgets: Vec<Budget>,
+    ) -> anyhow::Result<Self> {
         let report = model.check(&budgets);
         let mut json = Vec::new();
         report.write(&mut json)?;
