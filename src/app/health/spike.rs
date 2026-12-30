@@ -75,8 +75,8 @@ fn description(rule: Rule) -> String {
 pub(super) enum Watch {
     #[default]
     Off,
-    Editing(Rule),
-    Waiting(Rule),
+    Editing(Rule, bool),
+    Waiting(Rule, bool),
     Held(Hit),
 }
 
@@ -85,33 +85,49 @@ pub enum Edit {
     Open,
     Choose(Metric),
     Limit(Metric, u16),
+    AcrossTabs(bool),
     Arm,
     Cancel,
 }
 
 impl Watch {
+    pub(super) fn across_tabs(&self) -> bool {
+        matches!(self, Self::Waiting(_, true))
+    }
+
+    pub(super) fn background_label(&self, reading: Option<&Reading>) -> Option<String> {
+        let Self::Waiting(rule, true) = *self else {
+            return None;
+        };
+        Some(waiting_label(rule, reading))
+    }
+
     pub(super) fn edit(&mut self, edit: Edit) {
         match (&mut *self, edit) {
             (Self::Off, Edit::Open) => {
-                *self = Self::Editing(Rule {
-                    metric: Metric::Cpu,
-                    limit_bp: 9000,
-                })
+                *self = Self::Editing(
+                    Rule {
+                        metric: Metric::Cpu,
+                        limit_bp: 9000,
+                    },
+                    false,
+                )
             }
-            (Self::Waiting(rule), Edit::Open) => *self = Self::Editing(*rule),
-            (Self::Editing(rule), Edit::Choose(metric)) => {
+            (Self::Waiting(rule, keep), Edit::Open) => *self = Self::Editing(*rule, *keep),
+            (Self::Editing(_, keep), Edit::AcrossTabs(value)) => *keep = value,
+            (Self::Editing(rule, _), Edit::Choose(metric)) => {
                 let pressure = matches!(metric, Metric::Pressure(_));
                 if pressure != matches!(rule.metric, Metric::Pressure(_)) {
                     rule.limit_bp = if pressure { 500 } else { 9000 };
                 }
                 rule.metric = metric;
             }
-            (Self::Editing(rule), Edit::Limit(metric, value))
+            (Self::Editing(rule, _), Edit::Limit(metric, value))
                 if rule.metric == metric && limits(metric).contains(&value) =>
             {
                 rule.limit_bp = value
             }
-            (Self::Editing(rule), Edit::Arm) => *self = Self::Waiting(*rule),
+            (Self::Editing(rule, keep), Edit::Arm) => *self = Self::Waiting(*rule, *keep),
             (_, Edit::Cancel) => self.cancel_wait(),
             _ => {}
         }
@@ -130,7 +146,7 @@ impl Watch {
     }
 
     pub(super) fn observe(&mut self, reading: &Reading) -> Option<Hit> {
-        let Self::Waiting(rule) = self else {
+        let Self::Waiting(rule, _) = self else {
             return None;
         };
         let hit = rule.check(
@@ -167,7 +183,7 @@ impl Panel {
         let source = self.spike_source()?;
         let message = move |edit| Message::Health(Action::Spike(source, edit));
         let cancel = title_tools::button("Cancel health watch")
-            .grid_column(if matches!(self.spike, Watch::Editing(_)) {
+            .grid_column(if matches!(self.spike, Watch::Editing(..)) {
                 2
             } else {
                 1
@@ -181,17 +197,21 @@ impl Panel {
                     .tooltip_with(title_tools::below("Cancel health watch")),
             );
         match self.spike {
-            Watch::Waiting(rule) => Some(KeyedView::new(
+            Watch::Waiting(rule, keep) => Some(KeyedView::new(
                 "waiting-spike",
                 Grid::new()
                     .columns([GridLength::STAR, GridLength::Auto])
                     .children((
-                        caption(&waiting_label(rule, self.reading.as_ref()))
-                            .vertical_alignment(VerticalAlignment::Center),
+                        caption(&format!(
+                            "{}{}",
+                            waiting_label(rule, self.reading.as_ref()),
+                            if keep { " · Across tabs" } else { "" }
+                        ))
+                        .vertical_alignment(VerticalAlignment::Center),
                         cancel,
                     )),
             )),
-            Watch::Editing(rule) => {
+            Watch::Editing(rule, keep) => {
                 let metric = ComboBox::new()
                     .automation_name("Health watch metric")
                     .horizontal_alignment(HorizontalAlignment::Stretch)
@@ -233,6 +253,18 @@ impl Panel {
                             .columns([GridLength::STAR, GridLength::Auto])
                             .column_spacing(6.)
                             .children((metric, threshold)),
+                        CheckBox::new()
+                            .automation_name("Keep watching across tabs")
+                            .is_enabled(self.recent.has_watch_slot())
+                            .is_checked(keep)
+                            .on_is_checked_changed(
+                                ctx.callback(move |enabled| message(Edit::AcrossTabs(enabled))),
+                            )
+                            .content(if self.recent.has_watch_slot() {
+                                "Keep watching across tabs"
+                            } else {
+                                "Three background watches active"
+                            }),
                         Grid::new()
                             .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                             .column_spacing(4.)
@@ -277,13 +309,22 @@ mod tests {
         ] {
             watch.edit(edit);
         }
-        assert!(matches!(watch, Watch::Editing(Rule { limit_bp: 500, .. })));
+        assert!(matches!(
+            watch,
+            Watch::Editing(Rule { limit_bp: 500, .. }, false)
+        ));
         watch.edit(Edit::Limit(pressure, 25));
         watch.edit(Edit::Choose(Metric::Pressure(PressureSeries::MemorySome)));
-        assert!(matches!(watch, Watch::Editing(Rule { limit_bp: 25, .. })));
+        assert!(matches!(
+            watch,
+            Watch::Editing(Rule { limit_bp: 25, .. }, false)
+        ));
         watch.edit(Edit::Choose(Metric::Ram));
         watch.edit(Edit::Limit(pressure, 25));
-        assert!(matches!(watch, Watch::Editing(Rule { limit_bp: 9000, .. })));
+        assert!(matches!(
+            watch,
+            Watch::Editing(Rule { limit_bp: 9000, .. }, false)
+        ));
     }
 
     #[test]
@@ -298,14 +339,17 @@ mod tests {
             watch.edit(edit);
         }
         watch.release();
-        assert!(matches!(watch, Watch::Waiting(_)));
+        assert!(matches!(watch, Watch::Waiting(_, false)));
         watch.edit(Edit::Open);
         assert!(matches!(
             watch,
-            Watch::Editing(Rule {
-                metric: Metric::Swap,
-                limit_bp: 5000
-            })
+            Watch::Editing(
+                Rule {
+                    metric: Metric::Swap,
+                    limit_bp: 5000
+                },
+                false
+            )
         ));
         watch.edit(Edit::Cancel);
         watch.edit(Edit::Arm);
@@ -337,7 +381,7 @@ mod tests {
         panel.suspend_live();
         assert!(panel.spike_source().is_none());
         panel.select_live(second, "u@host".into(), 11);
-        assert!(matches!(panel.spike, Watch::Waiting(_)));
+        assert!(matches!(panel.spike, Watch::Waiting(_, false)));
         assert_eq!(panel.spike_source().unwrap().pane, 2);
         panel.select_live(first, "u@host".into(), 12);
         assert!(matches!(panel.spike, Watch::Off));

@@ -1,0 +1,295 @@
+//! Keep a one-shot watch on its authenticated transport when focus moves.
+//! Park the current probe with its ticket so a tab switch cannot duplicate
+//! a sample, lose the first matching response or feed it to the new pane.
+use super::*;
+
+pub(super) struct Watch {
+    pub(super) spike: spike::Watch,
+    pub(super) pending: Option<Pending>,
+    preferred: Option<u64>,
+    visit: Arc<()>,
+}
+
+impl Watch {
+    pub(super) fn new(
+        source: Option<Connection>,
+        pending: Option<Pending>,
+        spike: spike::Watch,
+    ) -> Self {
+        Self {
+            spike,
+            pending,
+            preferred: source.map(|c| c.pane),
+            visit: Arc::new(()),
+        }
+    }
+}
+
+impl Connections {
+    pub(in crate::app::health) fn has_watch_slot(&self) -> bool {
+        self.entries
+            .iter()
+            .filter(|(_, state)| state.background.is_some())
+            .count()
+            < MAX_INACTIVE
+    }
+
+    pub(super) fn evict_excess(&mut self) {
+        if self.entries.len() > MAX_INACTIVE {
+            // An ordinary detour must never evict an armed watch.
+            if let Some(index) = self
+                .entries
+                .iter()
+                .rposition(|(_, state)| state.background.is_none())
+            {
+                self.entries.remove(index);
+            }
+        }
+    }
+
+    pub(in crate::app::health) fn cancel_watch(&mut self, visit: &Arc<()>) {
+        for (_, state) in &mut self.entries {
+            if state
+                .background
+                .as_ref()
+                .is_some_and(|watch| Arc::ptr_eq(&watch.visit, visit))
+            {
+                state.background = None;
+                return;
+            }
+        }
+    }
+
+    pub(in crate::app::health) fn cancel_watches(&mut self) {
+        for (_, state) in &mut self.entries {
+            state.background = None;
+        }
+    }
+}
+
+impl TerminalApp {
+    // Prefer the pane that armed the watch. A surviving sibling may take
+    // over only if it is still in this window on that exact transport.
+    fn watch_session(
+        &self,
+        membership: &Membership,
+        preferred: Option<u64>,
+    ) -> Option<(Connection, &Session)> {
+        if !connected(membership) {
+            return None;
+        }
+        let owner = membership.borrow().clone();
+        preferred
+            .into_iter()
+            .chain(owner.pane_ids.iter().copied())
+            .find_map(|pane| {
+                let Page::Terminal(live) = &self.tabs.get(self.tab_for_pane(pane)?)?.page else {
+                    return None;
+                };
+                let session = live.session.as_ref();
+                let generation = session.health_connection_generation()?;
+                let link = session.ssh_connection_at(generation)?;
+                (link.transport_id() == owner.id)
+                    .then_some((Connection { pane, generation }, session))
+            })
+    }
+
+    pub(in crate::app::health) fn poll_background_watches(&mut self, ctx: &ComponentContext<Self>) {
+        for index in 0..self.health.recent.entries.len() {
+            let (membership, state) = &self.health.recent.entries[index];
+            let Some(watch) = &state.background else {
+                continue;
+            };
+            let Some((source, session)) = self.watch_session(membership, watch.preferred) else {
+                self.health.recent.entries[index].1.background = None;
+                continue;
+            };
+            if watch.pending.is_some() || state.sampling.is_waiting(Instant::now()) {
+                continue;
+            }
+            let target = session.health_target(source.generation);
+            let state = &mut self.health.recent.entries[index].1;
+            let Some(watch) = &mut state.background else {
+                continue;
+            };
+            match target {
+                Ok(target) => {
+                    watch.preferred = Some(source.pane);
+                    watch.pending = Some(Self::start_health_probe(
+                        source,
+                        target,
+                        ProcessScope::None,
+                        &mut state.sampling,
+                        ctx,
+                    ));
+                }
+                Err(error) => {
+                    state.error = Some(error.to_string());
+                    state.sampling.failed(Instant::now());
+                }
+            }
+        }
+    }
+
+    pub(in crate::app::health) fn finish_background_watch(
+        &mut self,
+        ticket: &Arc<()>,
+        result: Result<Box<Snapshot>, String>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(index) = self.health.recent.entries.iter().position(|(_, state)| {
+            state
+                .background
+                .as_ref()
+                .and_then(|w| w.pending.as_ref())
+                .is_some_and(|p| Arc::ptr_eq(&p.ticket, ticket))
+        }) else {
+            return;
+        };
+        let (membership, state) = &self.health.recent.entries[index];
+        let preferred = state.background.as_ref().and_then(|w| w.preferred);
+        let Some((source, _)) = self.watch_session(membership, preferred) else {
+            self.health.recent.entries[index].1.background = None;
+            return;
+        };
+        let state = &mut self.health.recent.entries[index].1;
+        let Some(watch) = &mut state.background else {
+            return;
+        };
+        let Some(pending) = watch.pending.take() else {
+            return;
+        };
+        let now = Instant::now();
+        let snapshot = match result {
+            Ok(snapshot) => snapshot,
+            Err(_) if pending.source != source => {
+                state.sampling.refresh();
+                return;
+            }
+            Err(error) => {
+                state.error = Some(error);
+                state.sampling.failed(now);
+                return;
+            }
+        };
+        let reading = Reading::new(
+            Arc::from(snapshot),
+            &mut state.history,
+            resource_history::SampleTime {
+                slot_at: pending.slot_at,
+                observed_at: now,
+            },
+            pending.started_at,
+            state.reading.as_deref(),
+            source,
+            ctx.sender(),
+        );
+        let hit = watch.spike.observe(&reading);
+        state.reading = Some(Box::new(reading));
+        state.error = None;
+        state
+            .sampling
+            .completed(pending.slot_at, pending.processes, ProcessScope::None, now);
+        if let Some(hit) = hit {
+            state.background = None;
+            state.spike = Some(hit);
+            state.sampling.pause();
+            if let Some(session) = self.history_log_session(source.pane, source.generation) {
+                session.events.record_health_spike(source.generation, hit);
+            }
+        }
+    }
+
+    pub(in crate::app::health) fn background_watch_rows(
+        &self,
+        ctx: &ViewContext<Self>,
+    ) -> Vec<KeyedView> {
+        self.health
+            .recent
+            .entries
+            .iter()
+            .filter_map(|(membership, state)| {
+                let watch = state.background.as_ref()?;
+                let (source, _) = self.watch_session(membership, watch.preferred)?;
+                let label = watch.spike.background_label(state.reading.as_deref())?;
+                let pane = source.pane;
+                let visit = watch.visit.clone();
+                let cancel = format!("Cancel health watch for pane {pane}");
+                let status = if state.error.is_some() {
+                    " · Retrying"
+                } else {
+                    ""
+                };
+                Some(KeyedView::new(
+                    format!("background-watch-{}", membership.borrow().id),
+                    Grid::new()
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .children((
+                            caption(&format!("Pane {pane} · {label}{status}"))
+                                .vertical_alignment(VerticalAlignment::Center),
+                            title_tools::button(&cancel)
+                                .grid_column(1)
+                                .width(30.)
+                                .height(28.)
+                                .on_click(ctx.callback(move |_| {
+                                    Message::Health(Action::CancelBackgroundWatch(visit.clone()))
+                                }))
+                                .content(
+                                    FontIcon::new()
+                                        .glyph("\u{e711}")
+                                        .tooltip_with(title_tools::below(&cancel)),
+                                ),
+                        )),
+                ))
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delayed_cancel_cannot_stop_a_new_visit_to_the_same_watch() {
+        let mut panel = Panel {
+            open: true,
+            ..Panel::default()
+        };
+        let (login, membership) = watch::channel(Arc::new(SshTransport {
+            id: 1,
+            pane_ids: [1].into(),
+        }));
+        let source = Connection {
+            pane: 1,
+            generation: 3,
+        };
+        panel.select_live(source, "a@host".into(), 1);
+        panel.recent.observe(membership);
+        for edit in [
+            spike::Edit::Open,
+            spike::Edit::AcrossTabs(true),
+            spike::Edit::Arm,
+        ] {
+            panel.spike.edit(edit);
+        }
+        panel.change_transport(None, None, None);
+        let visit = |panel: &Panel| {
+            panel.recent.entries[0]
+                .1
+                .background
+                .as_ref()
+                .unwrap()
+                .visit
+                .clone()
+        };
+        let old = visit(&panel);
+        panel.select_live(source, "a@host".into(), 1);
+        panel.recent.observe(login.subscribe());
+        panel.change_transport(None, None, None);
+        panel.recent.cancel_watch(&old);
+        let current = visit(&panel);
+        panel.recent.cancel_watch(&current);
+        assert!(panel.recent.entries[0].1.background.is_none());
+    }
+}
