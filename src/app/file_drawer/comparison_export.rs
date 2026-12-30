@@ -108,6 +108,10 @@ fn write_pane_report(
         before.0,
         after.0,
     )?;
+    if let Some(times) = archive.command_durations_ms() {
+        let timing = crate::app::command_history::comparison_timing(times);
+        writeln!(output, "{timing}\r")?;
+    }
     write_snapshot_changes(output, before.1, after.1, options)?;
     Ok(())
 }

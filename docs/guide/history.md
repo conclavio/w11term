@@ -60,6 +60,8 @@ You can also work directly from the terminal. Choose **Use command output in vie
 
 The draft shows original line numbers and marks shortened or omitted content. It leaves out unchanged lines and identifying headers. When sections are too large to align, it skips lines present on both sides, including moved lines and changes in repeat counts. Review the text before sending. After a reply, open **Cited evidence** to check the reference or selected line in its original capture. Nearby rows stay local. Choose **Back to command differences** to inspect the same comparison again.
 
+The **Elapsed** line compares the reference and selected run. It shows how much faster or slower the selected command was, even if both outputs match. Times come from the shell markers observed by w11term. A missing start marker leaves the elapsed time unavailable. Saved command comparisons and full difference reports include these times.
+
 Choose **Save both command outputs…** in the comparison toolbar to keep both sides in a `.w11diff` file. Reopen it with `w11term --open-file-comparison run.w11diff` after the sessions close. The archive contains the full output, including any sensitive text, and supports up to 256 KiB per side. For larger captures, use **Save full differences…** or save each output separately.
 
 Scripts can use [`compare-command-output`](../control/commands.md#compare-retained-command-output) to compare with the previous run, the last successful run, or a specific capture from another pane. Add `--require-match` to exit with code 2 if the output or exit code differs. The reply omits command lines and output text. Add `--save-comparison run.w11diff` to save a new archive.

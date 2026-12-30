@@ -108,6 +108,7 @@ pub(super) struct Panel {
     selected: OutputCapture,
     before: String,
     after: String,
+    timing: String,
     problem: Option<&'static str>,
     result: Option<Result<text_diff::OutputComparison, &'static str>>,
 }
@@ -324,6 +325,7 @@ impl TerminalApp {
             selected: capture,
             before: self.capture_heading(reference, &before),
             after: self.capture_heading(capture, &after),
+            timing: comparison_timing([before.timing.duration_ms, after.timing.duration_ms]),
             problem: None,
             result: None,
         };
@@ -430,6 +432,7 @@ impl TerminalApp {
             return;
         }
         let (before_heading, after_heading) = (panel.before.clone(), panel.after.clone());
+        let timing = panel.timing.clone();
         self.begin_text_export(
             text_export::Subject::CommandOutputDiff {
                 reference_pane: reference.pane,
@@ -441,6 +444,7 @@ impl TerminalApp {
                 let mut file = io::BufWriter::new(file);
                 writeln!(file, "Reference · {before_heading}\r")?;
                 writeln!(file, "Selected · {after_heading}\r")?;
+                writeln!(file, "{timing}\r")?;
                 text_diff::write_command_changes(
                     &mut file,
                     before.output.as_ref().unwrap(),
@@ -631,6 +635,9 @@ impl TerminalApp {
                         .text_wrapping(TextWrapping::Wrap),
                     TextBlock::new()
                         .text(format!("Selected · {}", panel.after))
+                        .text_wrapping(TextWrapping::Wrap),
+                    TextBlock::new()
+                        .text(panel.timing.clone())
                         .text_wrapping(TextWrapping::Wrap),
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)

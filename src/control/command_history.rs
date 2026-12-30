@@ -458,7 +458,14 @@ mod tests {
         assert_eq!(result["matches"], false);
         assert_eq!(
             result["before"],
-            json!({"kind":"comparison","side":"before","exit_code":7,"bytes":4,"lines":1})
+            json!({"kind":"comparison","side":"before","exit_code":7,"bytes":4,"lines":1,
+                "duration_ms":history["commands"][1]["duration_ms"]})
+        );
+        assert!(result["before"]["duration_ms"].is_u64());
+        assert_eq!(
+            result["duration_delta_ms"],
+            history["commands"][0]["duration_ms"].as_i64().unwrap()
+                - history["commands"][1]["duration_ms"].as_i64().unwrap()
         );
         assert!(!result.to_string().contains("private"));
         assert!(!result.to_string().contains("same"));
