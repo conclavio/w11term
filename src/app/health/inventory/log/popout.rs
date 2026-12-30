@@ -1,6 +1,7 @@
 //! Detached Health log reader. Follow an existing sidebar feed on request
 //! without retaining a terminal, SSH connection or cancellation handle.
 use super::*;
+use crate::app::openrouter_assistance::reader as review;
 use filtered::Filtered;
 use history::Location;
 
@@ -55,9 +56,24 @@ struct Input {
     sftp_query: Option<Query>,
 }
 
-impl PartialEq for Input {
+#[derive(Clone)]
+struct Launch {
+    input: Input,
+    owner: LocalSender<Message>,
+}
+
+impl PartialEq for Launch {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.opening, &other.opening)
+        Arc::ptr_eq(&self.input.opening, &other.input.opening)
+    }
+}
+
+impl Input {
+    fn open(self, ctx: &ComponentContext<TerminalApp>) -> bool {
+        ctx.open_window(View::component::<Reader>(Launch {
+            input: self,
+            owner: ctx.sender(),
+        }))
     }
 }
 
@@ -102,11 +118,12 @@ impl Document {
             .follow
             .as_ref()
             .map(|follow| follow.readers.subscribe());
-        let _ = ctx.open_window(View::component::<Reader>(Input {
+        Input {
             opening: source,
             feed,
             sftp_query: None,
-        }));
+        }
+        .open(ctx);
     }
 
     fn popout_source(&self, title: String) -> Option<Arc<Opening>> {
@@ -321,7 +338,10 @@ impl Read {
 }
 
 struct Reader {
+    owner: Option<LocalSender<Message>>,
+    reviews: std::collections::VecDeque<std::rc::Rc<review::Link>>,
     keys: keys::Bindings,
+    library: saved_searches::LogLibrary,
     source: Source,
     live: live::Live,
     detail: Option<Box<entry::Entry>>,
@@ -343,6 +363,12 @@ struct Reader {
 }
 
 enum Edit {
+    Review(std::sync::Weak<()>, Option<review::Target>),
+    RefreshReview,
+    Recall(u64, Box<Location>),
+    Recalled(Arc<()>, Box<Location>, Result<Arrival, String>),
+    ReviewStatus(std::sync::Weak<()>, &'static str),
+    Library(saved_searches::Action),
     BindNavigation,
     SetFollow(bool),
     Poll,
@@ -350,6 +376,7 @@ enum Edit {
     Filter(String),
     Regex(bool),
     MatchCase(bool),
+    WholeWord(bool),
     Wrap(bool),
     Page(usize),
     ToggleContext,
@@ -397,7 +424,10 @@ impl Source {
 impl Reader {
     fn new(source: Arc<Opening>) -> Self {
         Self {
+            owner: None,
+            reviews: Default::default(),
             keys: keys::Bindings::default(),
+            library: saved_searches::LogLibrary::default(),
             page: source.page.clone(),
             position: source.position,
             focus: source.focus,
@@ -646,10 +676,12 @@ impl Reader {
 }
 
 impl Component for Reader {
-    type Input = Input;
+    type Input = Launch;
     type Message = Edit;
-    fn create(input: &Input, ctx: &ComponentContext<Self>) -> Self {
+    fn create(launch: &Launch, ctx: &ComponentContext<Self>) -> Self {
+        let input = &launch.input;
         let mut reader = Self::new(input.opening.clone());
+        reader.owner = Some(launch.owner.clone());
         reader.keys.bootstrap = Some(format!("w11term-reader-{:032x}", rand::random::<u128>()));
         if let Some(query) = &input.sftp_query
             && let Some(line) = reader.focus
@@ -669,6 +701,39 @@ impl Component for Reader {
     }
 
     fn update(&mut self, edit: Edit, ctx: &ComponentContext<Self>) {
+        if let Edit::Recall(view, location) = edit {
+            self.recall(view, location, ctx);
+            return;
+        }
+        if let Edit::Recalled(ticket, location, result) = edit {
+            self.finish_recall(ticket, *location, result);
+            return;
+        }
+        if let Edit::Review(token, target) = edit {
+            self.review_entry(token, target, ctx);
+            return;
+        }
+        if matches!(edit, Edit::RefreshReview) {
+            return;
+        }
+        if let Edit::Library(action) = edit {
+            if self.detail.is_none() {
+                let was_open = self.library.is_open();
+                let chosen = self.library.update(action, &self.query, ctx, Edit::Library);
+                if let Some(query) = chosen
+                    && (query != self.query || self.error.is_some())
+                {
+                    // Treat a saved search like a jump. Commit the navigation only
+                    // on success so Back restores the full previous match context.
+                    self.begin(Some(Travel::Visit));
+                    self.load(Read::Search(query), ctx);
+                }
+                if was_open && !self.library.is_open() {
+                    let _ = self.keys.filter.request_focus();
+                }
+            }
+            return;
+        }
         if let Some(entry) = &mut self.detail {
             match edit {
                 Edit::Poll | Edit::BindNavigation | Edit::Loaded(..) => (),
@@ -745,6 +810,12 @@ impl Component for Reader {
                     self.refresh(ctx);
                 }
             }
+            Edit::WholeWord(value) if self.query.whole_word != value => {
+                self.query.whole_word = value;
+                if !self.query.text.is_empty() {
+                    self.refresh(ctx);
+                }
+            }
             Edit::Search(ticket) if self.delay.is_some() && self.current(&ticket) => {
                 self.load(Read::Search(self.query.clone()), ctx)
             }
@@ -801,9 +872,12 @@ impl Component for Reader {
             Edit::Wrap(value) => self.wrap = value,
             _ => (),
         }
+        if self.detail.is_some() && self.library.is_open() {
+            self.library.close();
+        }
     }
 
-    fn view(&self, _: &Input, ctx: &mut ViewContext<Self>) -> View {
+    fn view(&self, _: &Launch, ctx: &mut ViewContext<Self>) -> View {
         self.reader_view(ctx)
     }
 }

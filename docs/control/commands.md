@@ -108,6 +108,39 @@ if ($history.commands.Count -gt 0) {
 }
 ```
 
+### Inspect repeated runs
+
+`command-runs --pane ID --id ID --connection-generation N` returns the timing
+history for one retained capture. It uses the same full command line and
+reported directory as [Run history](../guide/history.md). Case and whitespace
+matter. Two absent directory reports match. Results stop at the selected run.
+
+```powershell
+$history = & $ctl --pid 12345 list-commands --pane 42 | ConvertFrom-Json
+if (!$history.ok) { throw $history.error }
+$latest = $history.result.commands[0]
+if (!$latest) { throw 'No retained commands' }
+$runs = & $ctl --pid 12345 command-runs --pane 42 --id $latest.id --connection-generation $history.result.connection_generation | ConvertFrom-Json
+if (!$runs.ok) { throw $runs.error }
+$runs.result.runs | Format-Table id, exit_code, duration_ms
+$runs.result.baseline
+```
+
+The pipe verb `command-runs` requires `pane`, `id` and `connection_generation`.
+It returns those fields and the following two values, omitting command lines,
+paths and output. A missing command line, expired capture or changed connection
+returns an error.
+
+- `runs` lists `id`, `finished_unix_ms`, `duration_ms`, `exit_code` and
+  `output_available` from oldest to newest. A missing duration is null.
+- `baseline.count` counts **earlier** timed runs with exit code zero.
+  `median_ms` is their median. `delta_ms` is the selected duration minus
+  that median, positive for a slowdown. Both can include half a millisecond.
+  `nearest_id`, `fastest_id` and `slowest_id` identify real captures from
+  those samples. The most recent capture wins ties. With no samples, the count
+  is zero and all other baseline fields are null. An untimed selection leaves
+  the delta null even if there is a baseline.
+
 ### Compare retained command output
 
 `compare-command-output` compares completed captures without running a command.
@@ -153,6 +186,13 @@ status checks and the saved output unchanged.
 `matches` normally requires both `output_matches` and `exit_codes_match`. Two missing
 exit codes compare equal and provide no evidence of success.
 
+The reply includes `before.duration_ms` and `after.duration_ms`. The signed
+`duration_delta_ms` is the selected duration minus the reference duration.
+A positive value means the selected run took longer. A zero is a measured
+result. A missing start marker, a local text file or an older archive can
+leave a duration unavailable. If either side is missing, the delta is JSON
+`null`. By default timing has no effect on `matches`.
+
 Use `--output-only` to ignore exit codes. The reply still reports any
 known status difference and sets `exit_codes_compared` to false. Older
 command archives and plain pane comparisons have no structured exit codes.
@@ -171,8 +211,28 @@ the comparison, it keeps the original file text and any explicit exit
 expectation for offline checks.
 
 With `--require-match`, a completed comparison exits 0 for a match or 2 for a
-difference. Without the flag, both results exit 0. An unavailable capture,
-changed generation or other error exits 1.
+difference. Without a match requirement or a timing limit, both results exit 0.
+An unavailable capture, changed generation or other error exits 1.
+
+To catch a slower command even when the output and exit status match, set a
+maximum increase in milliseconds. For example, allow an extra 250 ms and
+save the captures so you can try a tighter limit offline.
+
+```powershell
+& $ctl --pid 12345 compare-command-output --pane 42 --id $latest.id --connection-generation $history.result.connection_generation --previous-success --max-duration-increase-ms 250 --save-comparison run.w11diff
+& $ctl check-file-comparison run.w11diff --max-duration-increase-ms 100
+```
+
+`--max-duration-increase-ms N` implies `--require-match`. The limit is inclusive.
+A faster run counts as zero increase. The pipe field is `max_duration_increase_ms`.
+The result adds `duration_check` with `maximum_increase_ms`, `increase_ms` and
+`outcome`. If both durations are available, the timing outcome is `passed` or
+`exceeded`. Exceeding the limit or failing the text or exit-code comparison
+sets `matches` to false and exits 2. With either timing missing, the check is
+`inconclusive`, `increase_ms` is null, `matches` is false and the CLI exits 1.
+`--output-only` ignores exit codes and keeps the requested timing check.
+A plain `--against-file` reference has no timing and rejects this option.
+The saved file contains the observations, so each replay can use a different limit.
 
 Add `--save-comparison PATH` to keep both full outputs as a reopenable
 `.w11diff` file, including when `--require-match` reports a difference.
@@ -187,6 +247,9 @@ The file omits separate command, directory and host fields. Open it with
 `w11term --open-file-comparison run.w11diff` or recheck it offline
 with `w11term-cli check-file-comparison run.w11diff --require-match`.
 The offline check uses the saved `command_exit_codes` pair, never the labels.
+New command archives also retain `command_durations_ms` in reference and
+selected order. Offline checks use the recorded durations, including when
+the two outputs are identical.
 It reports `output_matches`, `exit_codes_match` and each side's `exit_code`.
 Two unknown statuses match each other. An unknown status differs from any
 known status. A status-only difference leaves `first_difference` null.

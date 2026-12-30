@@ -1,0 +1,971 @@
+//! Thresholds shared by the SSH Health sidebar and control clients.
+use super::{
+    DiskUnit, HISTORY_INTERVAL, Memory, Mount, PressureSeries, PressureStalls, ProcessScope,
+    Report, ReportSample, Snapshot, Target,
+};
+use crate::events::HealthSpike as Hit;
+use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, FixedOffset, Local};
+use sha2::{Digest, Sha256};
+use std::time::Duration;
+use tokio::time::{self, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Metric {
+    Cpu,
+    Core,
+    Ram,
+    Swap,
+    Root,
+    RootInodes,
+    Mount(DiskUnit, Option<MountKey>),
+    Oom,
+    Pressure(PressureSeries),
+}
+
+/// Compact, connection-local identity for a selected mount. A path can be
+/// reused, and the kernel can recycle a mount ID. Keep the raw path (including
+/// non-UTF-8 bytes), boot and device in the comparison, out of event payloads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MountKey {
+    id: u32,
+    identity: [u8; 32],
+}
+
+impl MountKey {
+    pub fn new(snapshot: &Snapshot, mount: &Mount) -> Self {
+        let mut hash = Sha256::new();
+        hash.update(snapshot.boot_id.as_deref().unwrap_or_default().as_bytes());
+        hash.update([0]);
+        hash.update(mount.filesystem.as_bytes());
+        hash.update([0]);
+        if let Some((major, minor)) = mount.device_number {
+            hash.update([1]);
+            hash.update(major.to_le_bytes());
+            hash.update(minor.to_le_bytes());
+        } else {
+            hash.update([0]);
+        }
+        hash.update(mount.path.as_bytes());
+        Self {
+            id: mount.id,
+            identity: hash.finalize().into(),
+        }
+    }
+
+    pub fn id(self) -> u32 {
+        self.id
+    }
+
+    pub fn resolve(self, snapshot: &Snapshot) -> Option<&Mount> {
+        let mount = snapshot.mounts.iter().find(|item| item.id == self.id)?;
+        (snapshot.visible_at(mount.path.as_bytes())?.id == self.id
+            && Self::new(snapshot, mount) == self)
+            .then_some(mount)
+    }
+}
+
+impl Mount {
+    /// df's available byte count excludes blocks reserved for privileged
+    /// callers. A zero-capacity pseudo-filesystem has no useful space gauge.
+    pub fn watch_free(&self, unit: DiskUnit) -> Option<u64> {
+        match unit {
+            DiskUnit::Space => self
+                .space
+                .filter(|space| space.total > 0 && space.is_consistent())
+                .map(|space| space.available),
+            DiskUnit::Inodes => Some(self.inodes?.free()),
+        }
+    }
+
+    pub fn watch_percent(&self, unit: DiskUnit) -> Option<u8> {
+        match unit {
+            DiskUnit::Space => self
+                .space
+                .filter(super::Space::is_consistent)?
+                .used_percent(),
+            DiskUnit::Inodes => Some(self.inodes?.used_percent()),
+        }
+    }
+}
+
+/// Percentage metrics trigger at or above the chosen value. Free capacity
+/// triggers in the opposite direction, in bytes or individual inodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    BasisPoints(u16),
+    AtMost(u64),
+}
+
+pub fn parse_free_limit(unit: DiskUnit, text: &str) -> Result<u64> {
+    let text = text.trim();
+    match unit {
+        DiskUnit::Space => {
+            crate::byte_count::parse(text)?.context("Enter a size in bytes, KiB, MiB or GiB")
+        }
+        DiskUnit::Inodes => {
+            ensure!(
+                !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()),
+                "Enter a whole, nonnegative inode count"
+            );
+            text.parse().context("Inode count is too large")
+        }
+    }
+}
+
+pub fn format_free_limit(unit: DiskUnit, value: u64) -> String {
+    match unit {
+        DiskUnit::Space => crate::byte_count::exact(value),
+        DiskUnit::Inodes => value.to_string(),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Rule {
+    pub metric: Metric,
+    pub limit: Limit,
+}
+
+/// Progress toward a run of matching observations. The default keeps the
+/// original first-match behavior, including the very first gauge reading.
+#[derive(Clone, Copy)]
+pub struct Streak {
+    required: u16,
+    matched: u16,
+}
+
+impl Default for Streak {
+    fn default() -> Self {
+        Self {
+            required: 1,
+            matched: 0,
+        }
+    }
+}
+
+impl Streak {
+    pub fn new(required: u16) -> Result<Self> {
+        anyhow::ensure!(required > 0, "Provide a positive consecutive sample count");
+        Ok(Self {
+            required,
+            matched: 0,
+        })
+    }
+
+    pub fn required(self) -> u16 {
+        self.required
+    }
+
+    pub fn matched(self) -> u16 {
+        self.matched
+    }
+
+    pub fn reset(&mut self) {
+        self.matched = 0;
+    }
+
+    pub fn observe(
+        &mut self,
+        rule: Rule,
+        current: &Snapshot,
+        previous: Option<&Snapshot>,
+        total: Option<u8>,
+        cores: &[(u32, Option<u8>)],
+    ) -> Option<Hit> {
+        let hit = rule.check(current, previous, total, cores);
+        if self.required == 1 {
+            return hit;
+        }
+        // Use remote uptime so a clock change or a repeated snapshot cannot
+        // turn one observation into several. Allow ordinary polling jitter.
+        let adjacent = previous.is_some_and(|before| {
+            current.boot_id == before.boot_id
+                && current.uptime > before.uptime
+                && current.uptime - before.uptime < HISTORY_INTERVAL * 2
+        });
+        if hit.is_none() || !adjacent {
+            self.reset();
+        }
+        let hit = hit?;
+        // A gauge can start a new run after a gap. An interval measurement
+        // spanning that gap needs a fresh baseline first.
+        if !adjacent && matches!(rule.metric, Metric::Cpu | Metric::Core) {
+            return None;
+        }
+        self.matched = self.matched.saturating_add(1);
+        (self.matched >= self.required).then_some(hit)
+    }
+}
+
+impl Rule {
+    // The control client supplies only a literal mount point. Bind it once
+    // when observed, even if this sample lacks its capacity measurements.
+    fn bind_mount(&mut self, snapshot: &Snapshot, path: Option<&str>) {
+        if let Metric::Mount(_, key @ None) = &mut self.metric
+            && let Some(path) = path
+            && let Some(mount) = snapshot.visible_at(path.as_bytes())
+        {
+            *key = Some(MountKey::new(snapshot, mount));
+        }
+    }
+
+    pub fn check(
+        self,
+        current: &Snapshot,
+        previous: Option<&Snapshot>,
+        total: Option<u8>,
+        cores: &[(u32, Option<u8>)],
+    ) -> Option<Hit> {
+        if let Limit::AtMost(limit) = self.limit {
+            let (unit, mount_id, available) = self.free(current)?;
+            if available > limit {
+                return None;
+            }
+            return Some(match unit {
+                DiskUnit::Space => Hit::MountFree {
+                    mount_id,
+                    available_bytes: available,
+                    limit_bytes: limit,
+                },
+                DiskUnit::Inodes => Hit::MountFreeInodes {
+                    mount_id,
+                    free_inodes: available,
+                    limit_inodes: limit,
+                },
+            });
+        }
+        let percentage = match self.metric {
+            Metric::Core => return self.busiest(cores),
+            Metric::Pressure(series) => return self.pressure(series, &current.pressure),
+            // The history and the journal link retain older incidents. Only a
+            // change between these two comparable probes should stop sampling.
+            Metric::Oom => {
+                let before = previous?;
+                let kills = current.oom_kill_delta(before)?;
+                return (kills > 0).then_some(Hit::Oom { count: kills });
+            }
+            _ => self.gauge(current, total),
+        };
+        self.percentage(percentage, None)
+    }
+
+    fn free(self, current: &Snapshot) -> Option<(DiskUnit, u32, u64)> {
+        let Metric::Mount(unit, Some(key)) = self.metric else {
+            return None;
+        };
+        Some((unit, key.id, key.resolve(current)?.watch_free(unit)?))
+    }
+
+    fn gauge(self, current: &Snapshot, total: Option<u8>) -> Option<u8> {
+        match self.metric {
+            Metric::Cpu => total,
+            Metric::Ram => MemoryUsage::new(&current.memory).ram,
+            Metric::Swap => MemoryUsage::new(&current.memory).swap,
+            Metric::Root => current.root_used_percent(),
+            Metric::RootInodes => current.root_inodes().map(|counts| counts.used_percent()),
+            Metric::Mount(unit, Some(key)) => key.resolve(current)?.watch_percent(unit),
+            _ => None,
+        }
+    }
+
+    /// Missing counters are not evidence that an incident is over. A single
+    /// hot core triggers a watch, but all cores must be measured to clear it.
+    pub fn recovered(
+        self,
+        current: &Snapshot,
+        total: Option<u8>,
+        cores: &[(u32, Option<u8>)],
+    ) -> bool {
+        let limit_bp = match self.limit {
+            Limit::AtMost(limit) => return self.free(current).is_some_and(|(_, _, n)| n > limit),
+            Limit::BasisPoints(bp) => bp,
+        };
+        let below = |value: u8| u16::from(value) * 100 < limit_bp;
+        match self.metric {
+            Metric::Core => {
+                !cores.is_empty() && cores.iter().all(|(_, value)| value.is_some_and(below))
+            }
+            Metric::Pressure(series) => series
+                .ten_second_basis_points(&current.pressure)
+                .is_some_and(|value| value < limit_bp),
+            _ => self.gauge(current, total).is_some_and(below),
+        }
+    }
+
+    fn pressure(self, series: PressureSeries, data: &PressureStalls) -> Option<Hit> {
+        let Limit::BasisPoints(limit_bp) = self.limit else {
+            return None;
+        };
+        let basis_points = series.ten_second_basis_points(data)?;
+        (basis_points >= limit_bp).then_some(Hit::Pressure {
+            series,
+            basis_points,
+            limit_basis_points: limit_bp,
+        })
+    }
+
+    fn busiest(self, cores: &[(u32, Option<u8>)]) -> Option<Hit> {
+        let (id, usage) = cores
+            .iter()
+            .filter_map(|&(id, value)| Some((id, value?)))
+            .max_by_key(|&(id, usage)| (usage, std::cmp::Reverse(id)))?;
+        self.percentage(Some(usage), Some(id))
+    }
+
+    fn percentage(self, percentage: Option<u8>, core: Option<u32>) -> Option<Hit> {
+        let Limit::BasisPoints(limit_bp) = self.limit else {
+            return None;
+        };
+        let limit = (limit_bp / 100) as u8;
+        let percent = percentage.filter(|&value| value >= limit)?;
+        Some(match self.metric {
+            Metric::Cpu => Hit::Cpu { percent, limit },
+            Metric::Core => Hit::Core {
+                core: core?,
+                percent,
+                limit,
+            },
+            Metric::Ram => Hit::Ram { percent, limit },
+            Metric::Swap => Hit::Swap { percent, limit },
+            Metric::Root => Hit::Root { percent, limit },
+            Metric::RootInodes => Hit::RootInodes { percent, limit },
+            Metric::Mount(DiskUnit::Space, Some(key)) => Hit::Mount {
+                mount_id: key.id,
+                percent,
+                limit,
+            },
+            Metric::Mount(DiskUnit::Inodes, Some(key)) => Hit::MountInodes {
+                mount_id: key.id,
+                percent,
+                limit,
+            },
+            Metric::Oom | Metric::Pressure(_) | Metric::Mount(_, None) => return None,
+        })
+    }
+}
+
+impl Snapshot {
+    fn visible_at(&self, path: &[u8]) -> Option<&Mount> {
+        self.mounts
+            .iter()
+            .rev()
+            .find(|mount| mount.path.as_bytes() == path)
+    }
+
+    pub fn root_used_percent(&self) -> Option<u8> {
+        self.root_space()?.used_percent()
+    }
+
+    /// Resolve a storage alert against its frozen snapshot. Directory scans
+    /// use the same mount ID and device even when the path is overmounted.
+    pub fn spike_mount(&self, hit: Hit) -> Option<(&Mount, DiskUnit)> {
+        let visible = |mount_id| {
+            let selected = self.mounts.iter().find(|item| item.id == mount_id)?;
+            (self.visible_at(selected.path.as_bytes())?.id == mount_id).then_some(selected)
+        };
+        let (mount, unit, percent) = match hit {
+            Hit::MountFree {
+                mount_id,
+                available_bytes,
+                ..
+            } => {
+                let mount = visible(mount_id)?;
+                return (mount.watch_free(DiskUnit::Space)? == available_bytes)
+                    .then_some((mount, DiskUnit::Space));
+            }
+            Hit::MountFreeInodes {
+                mount_id,
+                free_inodes,
+                ..
+            } => {
+                let mount = visible(mount_id)?;
+                return (mount.watch_free(DiskUnit::Inodes)? == free_inodes)
+                    .then_some((mount, DiskUnit::Inodes));
+            }
+            Hit::Root { percent, .. } => (self.visible_root()?, DiskUnit::Space, percent),
+            Hit::RootInodes { percent, .. } => (self.visible_root()?, DiskUnit::Inodes, percent),
+            Hit::Mount {
+                mount_id, percent, ..
+            }
+            | Hit::MountInodes {
+                mount_id, percent, ..
+            } => {
+                let selected = visible(mount_id)?;
+                let unit = if matches!(hit, Hit::Mount { .. }) {
+                    DiskUnit::Space
+                } else {
+                    DiskUnit::Inodes
+                };
+                (selected, unit, percent)
+            }
+            _ => return None,
+        };
+        (mount.watch_percent(unit)? == percent).then_some((mount, unit))
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct MemoryUsage {
+    pub ram: Option<u8>,
+    pub swap: Option<u8>,
+}
+
+impl MemoryUsage {
+    pub fn new(memory: &Memory) -> Self {
+        Self {
+            ram: used_percentage(memory.used(), memory.total),
+            swap: used_percentage(
+                memory.swap_total.saturating_sub(memory.swap_free),
+                memory.swap_total,
+            ),
+        }
+    }
+}
+
+fn used_percentage(used: u64, total: u64) -> Option<u8> {
+    let used = u128::from(used.min(total));
+    let total = u128::from(total);
+    (total != 0).then(|| ((used * 100 + total / 2) / total) as u8)
+}
+
+pub(crate) struct Match {
+    pub hit: Hit,
+    pub samples: u32,
+    pub sampled_at: DateTime<FixedOffset>,
+    pub report: Report,
+}
+
+impl Target {
+    pub(crate) async fn wait_for_spike(
+        &self,
+        mut rule: Rule,
+        mut streak: Streak,
+        timeout: Duration,
+        processes: ProcessScope,
+        mount_path: Option<&str>,
+    ) -> Result<Match> {
+        let mut lease = self.lease.clone();
+        let observe = async {
+            let mut previous: Option<ReportSample> = None;
+            let mut samples = 0;
+            loop {
+                let next = Instant::now() + HISTORY_INTERVAL;
+                let current = ReportSample {
+                    // The sample before a hit is the baseline for process rates.
+                    snapshot: self.sample(processes).await?.into(),
+                    timestamp: Local::now().fixed_offset(),
+                };
+                samples += 1;
+                let before = previous.as_ref().map(|s| s.snapshot.as_ref());
+                rule.bind_mount(&current.snapshot, mount_path);
+                let cpu = current.snapshot.cpu_usage(before);
+                if let Some(hit) =
+                    streak.observe(rule, &current.snapshot, before, cpu.total, &cpu.cores)
+                {
+                    return Ok(Match {
+                        hit,
+                        samples,
+                        sampled_at: current.timestamp,
+                        report: Report::new(self.endpoint(), current, previous, cpu, false),
+                    });
+                }
+                previous = Some(current);
+                // The probe releases the SSH Health queue before we sleep.
+                // Start a fresh interval after a slow sample, with no burst of missed ticks.
+                time::sleep_until(next).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
+            _ = time::sleep(timeout) => bail!("Timed out waiting for a matching SSH Health reading"),
+            result = observe => result,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_needs_a_measured_value_strictly_below_the_original_limit() {
+        let mut sample = sample_at(10);
+        let core = Rule {
+            metric: Metric::Core,
+            limit: Limit::BasisPoints(9000),
+        };
+        assert!(!core.recovered(&sample, Some(1), &[]));
+        for second in [None, Some(90), Some(91)] {
+            assert!(!core.recovered(&sample, Some(1), &[(0, Some(1)), (1, second)]));
+        }
+        assert!(core.recovered(&sample, None, &[(0, Some(1)), (1, Some(89))]));
+        let psi = Rule {
+            metric: Metric::Pressure(PressureSeries::IoFull),
+            limit: Limit::BasisPoints(50),
+        };
+        assert!(!psi.recovered(&sample, None, &[]));
+        sample.pressure.io.full = Some([0.50, 0., 0.]);
+        assert!(!psi.recovered(&sample, None, &[]));
+        sample.pressure.io.full = Some([0.49, 0., 0.]);
+        assert!(psi.recovered(&sample, None, &[]));
+        let swap = Rule {
+            metric: Metric::Swap,
+            limit: Limit::BasisPoints(7500),
+        };
+        assert!(!swap.recovered(&sample, None, &[]));
+    }
+
+    #[test]
+    fn root_inode_watch_uses_only_the_visible_root_counts_and_requires_measured_recovery() {
+        let rule = Rule {
+            metric: Metric::RootInodes,
+            limit: Limit::BasisPoints(9000),
+        };
+        let sample = |root: &str| {
+            super::super::parse(
+                format!(
+                    "w11term-health-v1\nuptime\t10\nload\t0\t0\t0\ncpu\tcpu\t1\t0\t0\t5\n\
+                     memory\tMemTotal\t8192\nmemory\tMemFree\t4096\n\
+                     mount\t1\t/\text4\t8:1\nmount\t2\t/\txfs\t8:2\nmount\t3\t/other\text4\t8:3\n\
+                     space-inodes\t100\t100\t0\t100\t0\t/other\n{root}\nend\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap()
+        };
+        for row in [
+            "space\t100\t100\t0\t/",
+            "space-inodes\t100\t100\t0\t0\t0\t/",
+            "space-inodes\t100\t100\t0\t100\t101\t/",
+        ] {
+            let missing = sample(row);
+            assert!(rule.check(&missing, None, None, &[]).is_none());
+            assert!(!rule.recovered(&missing, None, &[]));
+        }
+        let below = sample("space-inodes\t100\t100\t0\t1000\t101\t/");
+        assert!(rule.check(&below, None, None, &[]).is_none());
+        assert!(rule.recovered(&below, None, &[]));
+        let at_limit = sample("space-inodes\t100\t1\t99\t1000\t100\t/");
+        assert_eq!(
+            rule.check(&at_limit, None, None, &[]),
+            Some(Hit::RootInodes {
+                percent: 90,
+                limit: 90,
+            })
+        );
+        assert!(!rule.recovered(&at_limit, None, &[]));
+    }
+
+    #[test]
+    fn spike_scan_pins_the_visible_root_and_the_resource_that_triggered() {
+        let snapshot = super::super::parse(
+            b"w11term-health-v1\nuptime\t10\nload\t0\t0\t0\ncpu\tcpu\t1\t0\t0\t5\n\
+              memory\tMemTotal\t8192\nmemory\tMemFree\t4096\n\
+              mount\t1\t/\text4\t8:1\nmount\t2\t/\txfs\t8:2\nmount\t3\t/var\text4\t8:3\n\
+              space-inodes\t100\t85\t15\t100\t0\t/\nend\n",
+        )
+        .unwrap();
+        for (hit, expected) in [
+            (
+                Hit::Root {
+                    percent: 85,
+                    limit: 75,
+                },
+                DiskUnit::Space,
+            ),
+            (
+                Hit::RootInodes {
+                    percent: 100,
+                    limit: 95,
+                },
+                DiskUnit::Inodes,
+            ),
+        ] {
+            let (mount, unit) = snapshot.spike_mount(hit).unwrap();
+            assert_eq!((mount.id, mount.device_number), (2, Some((8, 2))));
+            assert!(mount.path.is_root());
+            assert_eq!(unit, expected);
+        }
+        assert!(
+            snapshot
+                .spike_mount(Hit::Root {
+                    percent: 100,
+                    limit: 95
+                })
+                .is_none()
+        );
+        assert!(snapshot.spike_mount(Hit::Oom { count: 1 }).is_none());
+        assert!(
+            sample_at(10)
+                .spike_mount(Hit::RootInodes {
+                    percent: 100,
+                    limit: 95
+                })
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn consecutive_gauges_restart_on_miss_missing_boot_change_duplicate_and_gap() {
+        let mut streak = Streak::new(2).unwrap();
+        let rule = Rule {
+            metric: Metric::Pressure(PressureSeries::IoFull),
+            limit: Limit::BasisPoints(50),
+        };
+        let mut previous = None;
+        for (tick, boot, value, matched) in [
+            (10, "a", Some(0.50), 1),
+            (15, "a", Some(0.49), 0),
+            (20, "a", Some(0.50), 1),
+            (25, "a", None, 0),
+            (30, "a", Some(0.50), 1),
+            (35, "b", Some(0.50), 1),
+            (35, "b", Some(0.50), 1),
+            (45, "b", Some(0.50), 1),
+            (50, "b", Some(0.75), 2),
+        ] {
+            let mut sample = sample_at(tick);
+            sample.boot_id = Some(boot.into());
+            sample.pressure.io.full = value.map(|v| [v, 0., 0.]);
+            let hit = streak.observe(rule, &sample, previous.as_ref(), None, &[]);
+            assert_eq!(streak.matched(), matched);
+            assert_eq!(hit.is_some(), matched == 2);
+            if let Some(Hit::Pressure { basis_points, .. }) = hit {
+                assert_eq!(basis_points, 75);
+            }
+            previous = Some(sample);
+        }
+    }
+
+    fn sample_at(seconds: u64) -> Snapshot {
+        super::super::parse(format!(
+            "w11term-health-v1\nuptime\t{seconds}\nload\t0\t0\t0\ncpu\tcpu\t1\t0\t0\t5\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\nend\n"
+        ).as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn selected_mount_waits_for_the_literal_visible_mount_and_keeps_its_identity() {
+        let sample =
+            |seconds, id, device: &str| {
+                super::super::parse(format!(
+                "w11term-health-v1\nuptime\t{seconds}\nload\t0\t0\t0\ncpu\tcpu\t1\t0\t0\t5\n\
+                 memory\tMemTotal\t8192\nmemory\tMemFree\t4096\n\
+                 mount\t1\t/\text4\t8:1\nmount\t2\t/data\\040archive\text4\t8:2\n\
+                 mount\t{id}\t/data\\040archive\txfs\t{device}\n\
+                 space-inodes\t100\t100\t0\t100\t0\t/\n\
+                 space-inodes\t100\t70\t10\t1000\t149\t/data archive\nend\n"
+            ).as_bytes()).unwrap()
+            };
+        let selected = sample(10, 3, "8:3");
+        let mut rule = Rule {
+            metric: Metric::Mount(DiskUnit::Space, None),
+            limit: Limit::BasisPoints(8800),
+        };
+        for missing in [
+            "/data",
+            "/data archive/logs",
+            "/Data archive",
+            r"/data\040archive",
+        ] {
+            rule.bind_mount(&selected, Some(missing));
+            assert!(rule.check(&selected, None, None, &[]).is_none());
+            assert!(!rule.recovered(&selected, None, &[]));
+        }
+        rule.bind_mount(&selected, Some("/data archive"));
+        let hit = Hit::Mount {
+            mount_id: 3,
+            percent: 88,
+            limit: 88,
+        };
+        assert_eq!(rule.check(&selected, None, None, &[]), Some(hit));
+        let (mount, unit) = selected.spike_mount(hit).unwrap();
+        assert_eq!(mount.path.as_bytes(), b"/data archive");
+        assert_eq!(unit, DiskUnit::Space);
+        assert!(
+            selected
+                .spike_mount(Hit::Mount {
+                    mount_id: 2,
+                    percent: 88,
+                    limit: 88
+                })
+                .is_none()
+        );
+        assert!(
+            selected
+                .spike_mount(Hit::Mount {
+                    mount_id: 3,
+                    percent: 87,
+                    limit: 88
+                })
+                .is_none()
+        );
+        let mut renamed = sample(15, 3, "8:3");
+        renamed.mounts[2].path = super::super::RemotePath::from_utf8("/renamed").unwrap();
+        let mut rebooted = sample(15, 3, "8:3");
+        rebooted.boot_id = Some("different".into());
+        for replacement in [
+            sample(15, 4, "8:3"),
+            sample(15, 3, "8:4"),
+            renamed,
+            rebooted,
+        ] {
+            rule.bind_mount(&replacement, Some("/data archive"));
+            assert!(
+                rule.check(&replacement, Some(&selected), None, &[])
+                    .is_none()
+            );
+            rule.limit = Limit::BasisPoints(9500);
+            assert!(!rule.recovered(&replacement, None, &[]));
+            rule.limit = Limit::BasisPoints(8800);
+        }
+        let mut streak = Streak::new(2).unwrap();
+        let changed = sample(15, 4, "8:3");
+        let restored = sample(20, 3, "8:3");
+        assert!(streak.observe(rule, &selected, None, None, &[]).is_none());
+        assert!(
+            streak
+                .observe(rule, &changed, Some(&selected), None, &[])
+                .is_none()
+        );
+        assert_eq!(streak.matched(), 0);
+        assert!(
+            streak
+                .observe(rule, &restored, Some(&changed), None, &[])
+                .is_none()
+        );
+        assert_eq!(
+            streak.observe(rule, &sample(25, 3, "8:3"), Some(&restored), None, &[]),
+            Some(hit)
+        );
+    }
+
+    #[test]
+    fn selected_inode_watch_binds_before_capacity_arrives_and_needs_measured_recovery() {
+        let mut current = sample_at(10);
+        current.mounts.push(Mount {
+            id: 42,
+            path: super::super::RemotePath::from_utf8("/var").unwrap(),
+            filesystem: "xfs".to_string(),
+            device_number: Some((8, 1)),
+            space: None,
+            inodes: None,
+        });
+        let mut rule = Rule {
+            metric: Metric::Mount(DiskUnit::Inodes, None),
+            limit: Limit::BasisPoints(10000),
+        };
+        rule.bind_mount(&current, Some("/var"));
+        assert!(!rule.recovered(&current, None, &[]));
+        current.mounts[0].id = 43;
+        current.mounts[0].inodes = super::super::Inodes::new(1001, 0);
+        rule.bind_mount(&current, Some("/var"));
+        assert!(rule.check(&current, None, None, &[]).is_none());
+        current.mounts[0].id = 42;
+        let (_, unit) = current
+            .spike_mount(Hit::MountInodes {
+                mount_id: 42,
+                percent: 100,
+                limit: 100,
+            })
+            .unwrap();
+        assert_eq!(unit, DiskUnit::Inodes);
+        assert_eq!(
+            rule.check(&current, None, None, &[]),
+            Some(Hit::MountInodes {
+                mount_id: 42,
+                percent: 100,
+                limit: 100
+            })
+        );
+        current.mounts[0].inodes = super::super::Inodes::new(1001, 1);
+        assert!(rule.recovered(&current, None, &[]));
+    }
+
+    #[test]
+    fn low_capacity_uses_exact_counts_and_recovery_requires_more_than_the_limit() {
+        use super::super::{Inodes, RemotePath, Space};
+        let mut sample = sample_at(10);
+        let limit = (1u64 << 54) + 1;
+        sample.mounts.push(Mount {
+            id: 5,
+            path: RemotePath::from_utf8("/logs").unwrap(),
+            filesystem: "xfs".into(),
+            device_number: Some((8, 3)),
+            space: None,
+            inodes: None,
+        });
+        let key = MountKey::new(&sample, &sample.mounts[0]);
+        for unit in [DiskUnit::Space, DiskUnit::Inodes] {
+            let rule = Rule {
+                metric: Metric::Mount(unit, Some(key)),
+                limit: Limit::AtMost(limit),
+            };
+            for (free, matches, recovered) in [
+                (None, false, false),
+                (Some(limit), true, false),
+                (Some(0), true, false),
+                (Some(limit + 1), false, true),
+            ] {
+                let mount = &mut sample.mounts[0];
+                mount.space = free.map(|available| Space {
+                    total: limit * 2,
+                    used: 1,
+                    available,
+                });
+                mount.inodes = free.and_then(|n| Inodes::new(limit * 2, n));
+                let hit = rule.check(&sample, None, None, &[]);
+                assert_eq!(hit.is_some(), matches);
+                assert_eq!(rule.recovered(&sample, None, &[]), recovered);
+                if let Some(hit) = hit {
+                    let (mount, measured) = sample.spike_mount(hit).unwrap();
+                    assert_eq!((mount.id, measured), (5, unit));
+                    let json = serde_json::to_value(hit).unwrap();
+                    assert_eq!(json.as_object().unwrap().len(), 4);
+                    assert_eq!(serde_json::from_value::<Hit>(json).unwrap(), hit);
+                    sample.mounts[0].id = 6;
+                    assert!(sample.spike_mount(hit).is_none());
+                    assert!(rule.check(&sample, None, None, &[]).is_none());
+                    assert!(!rule.recovered(&sample, None, &[]));
+                    sample.mounts[0].id = 5;
+                }
+            }
+        }
+        sample.mounts[0].space = Some(Space {
+            total: 0,
+            used: 0,
+            available: 0,
+        });
+        assert_eq!(sample.mounts[0].watch_free(DiskUnit::Space), None);
+        sample.mounts[0].space = Some(Space {
+            total: 2,
+            used: 3,
+            available: 0,
+        });
+        assert_eq!(sample.mounts[0].watch_free(DiskUnit::Space), None);
+    }
+
+    #[test]
+    fn zero_free_is_a_valid_limit_and_does_not_mean_missing() {
+        let sample = super::super::parse(
+            b"w11term-health-v1\nuptime\t10\nload\t0\t0\t0\ncpu\tcpu\t1\t0\t0\t5\n\
+              memory\tMemTotal\t8192\nmemory\tMemFree\t4096\n\
+              mount\t1\t/\text4\t8:1\nspace-inodes\t100\t85\t0\t100\t0\t/\nend\n",
+        )
+        .unwrap();
+        for (unit, expected) in [
+            (
+                DiskUnit::Space,
+                Hit::MountFree {
+                    mount_id: 1,
+                    available_bytes: 0,
+                    limit_bytes: 0,
+                },
+            ),
+            (
+                DiskUnit::Inodes,
+                Hit::MountFreeInodes {
+                    mount_id: 1,
+                    free_inodes: 0,
+                    limit_inodes: 0,
+                },
+            ),
+        ] {
+            let mut rule = Rule {
+                metric: Metric::Mount(unit, None),
+                limit: Limit::AtMost(0),
+            };
+            assert!(rule.check(&sample, None, None, &[]).is_none());
+            rule.bind_mount(&sample, Some("/"));
+            assert_eq!(rule.check(&sample, None, None, &[]), Some(expected));
+        }
+    }
+
+    #[test]
+    fn cpu_interval_across_a_gap_cannot_start_a_run() {
+        let mut streak = Streak::new(2).unwrap();
+        let rule = Rule {
+            metric: Metric::Core,
+            limit: Limit::BasisPoints(9000),
+        };
+        for (before, now, matched) in [(5, 10, 1), (10, 21, 0), (21, 26, 1), (26, 31, 2)] {
+            let hit = streak.observe(
+                rule,
+                &sample_at(now),
+                Some(&sample_at(before)),
+                None,
+                &[(1, Some(90))],
+            );
+            assert_eq!(streak.matched(), matched);
+            assert_eq!(hit.is_some(), matched == 2);
+        }
+    }
+
+    #[test]
+    fn full_memory_does_not_overflow() {
+        assert_eq!(used_percentage(u64::MAX, u64::MAX), Some(100));
+    }
+
+    #[test]
+    fn pressure_uses_only_the_selected_ten_second_series_at_full_precision() {
+        use crate::ssh::health::ResourceStalls;
+        let data = PressureStalls {
+            cpu_some: Some([0.49, 80., 90.]),
+            memory: ResourceStalls {
+                some: Some([0.5, 0., 0.]),
+                full: None,
+            },
+            io: ResourceStalls {
+                some: Some([9.75, 0., 0.]),
+                full: Some([0., 100., 100.]),
+            },
+        };
+        for (series, expected) in
+            PressureSeries::ALL
+                .into_iter()
+                .zip([None, Some(50), None, Some(975), None])
+        {
+            let rule = Rule {
+                metric: Metric::Pressure(series),
+                limit: Limit::BasisPoints(50),
+            };
+            assert_eq!(
+                rule.pressure(series, &data),
+                expected.map(|basis_points| Hit::Pressure {
+                    series,
+                    basis_points,
+                    limit_basis_points: 50,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn percent_limits_include_equality_but_never_missing_data() {
+        let rule = Rule {
+            metric: Metric::Ram,
+            limit: Limit::BasisPoints(7500),
+        };
+        assert!(rule.percentage(None, None).is_none());
+        assert!(rule.percentage(Some(74), None).is_none());
+        assert_eq!(
+            rule.percentage(Some(75), None).unwrap().description(),
+            "RAM used 75% · Limit 75%"
+        );
+        assert!(rule.percentage(Some(100), None).is_some());
+    }
+
+    #[test]
+    fn a_single_hot_core_is_enough_and_ties_use_the_lowest_core_id() {
+        let rule = Rule {
+            metric: Metric::Core,
+            limit: Limit::BasisPoints(9500),
+        };
+        assert!(rule.busiest(&[]).is_none());
+        assert!(rule.busiest(&[(0, None), (2, Some(94))]).is_none());
+        let hit = rule
+            .busiest(&[(12, Some(99)), (3, Some(99)), (1, None), (0, Some(5))])
+            .unwrap();
+        assert_eq!(hit.description(), "CPU 3 99% · Limit 95%");
+    }
+}

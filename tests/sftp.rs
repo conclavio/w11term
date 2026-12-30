@@ -716,13 +716,57 @@ impl server::Handler for Peer {
         if self.root.join("live-log-trace").is_file()
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("exec env LC_ALL=C ")
-            && !command.starts_with("exec env LC_ALL=C docker events ")
+            && (!command.starts_with("exec env LC_ALL=C docker events ")
+                || self.root.join("wait-for-log").is_file())
         {
             let docker = command.contains("docker container logs ");
             if self.root.join("wait-for-log").is_file() {
-                trace_live_log(&self.root, &format!("follow {c} {command}"))?;
                 let journal = "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=0 --follow --system";
-                if command == format!("{journal} --priority=warning") {
+                if command.starts_with("exec env LC_ALL=C docker events ") {
+                    let projection: String = include_str!("../src/ssh/health/docker/events.gotmpl")
+                        .lines()
+                        .map(str::trim)
+                        .collect();
+                    if command != format!("exec env LC_ALL=C docker events --format '{projection}'")
+                    {
+                        s.channel_failure(c)?;
+                        return Ok(());
+                    }
+                    s.channel_success(c)?;
+                    if self.root.join("docker-cli-missing").is_file() {
+                        s.extended_data(
+                            c,
+                            1,
+                            b"env: 'docker': No such file or directory\n".to_vec(),
+                        )?;
+                        s.exit_status_request(c, 127)?;
+                        s.eof(c)?;
+                        s.close(c)?;
+                        return Ok(());
+                    }
+                    let event = |name: &str, service: &str, action: &str| {
+                        format!(
+                            "{}\n",
+                            serde_json::json!({
+                                "kind":"container", "action":action, "id":"a".repeat(64), "scope":"local",
+                                "name":name,"compose_project":"demo","compose_service":service,
+                                "time":1782864310, "time_nano":1782864310375000000i64, "exit_code":"137"
+                            })
+                        )
+                    };
+                    s.extended_data(c, 1, event("diagnostic", "api", "die").into_bytes())?;
+                    s.data(
+                        c,
+                        [
+                            event("other", "db", "die"),
+                            event("first", "api", "die"),
+                            event("second", "api", "die"),
+                            event("gone", "api", "destroy"),
+                        ]
+                        .concat()
+                        .into_bytes(),
+                    )?;
+                } else if command == format!("{journal} --priority=warning") {
                     s.channel_success(c)?;
                     s.data(
                         c,
@@ -746,7 +790,10 @@ impl server::Handler for Peer {
                     )?;
                 } else {
                     s.channel_failure(c)?;
+                    return Ok(());
                 }
+                // Only streams left open need a client TERM and close.
+                trace_live_log(&self.root, &format!("follow {c} {command}"))?;
                 return Ok(());
             }
             let invocation = command
@@ -855,12 +902,11 @@ impl server::Handler for Peer {
                 directory.push(u8::from_str_radix(std::str::from_utf8(&chunk[2..])?, 8)?);
             }
             let directory = String::from_utf8(directory)?;
-            let files = device.is_some_and(|args| args.ends_with(" files"));
-            let device = device
-                .map(|args| args.strip_suffix(" files").unwrap_or(args))
-                .filter(|arg| *arg != "''");
+            let (device, operation) = device
+                .and_then(|args| args.split_once(' '))
+                .map_or((device, "scan"), |(id, operation)| (Some(id), operation));
+            let device = device.filter(|arg| *arg != "''");
             let device = device.map_or_else(String::new, |device| format!(" device={device}"));
-            let operation = if files { "files" } else { "scan" };
             writeln!(
                 fs::OpenOptions::new()
                     .append(true)
@@ -868,8 +914,37 @@ impl server::Handler for Peer {
                 "{operation} {c} {mount} {directory}{device}"
             )?;
             let header = b"w11term-health-disk-v1\0".as_slice();
-            let payload = match (mount, directory.as_str(), files) {
-                ("22", "/data archive/logs", true) => [
+            let payload = match (mount, directory.as_str(), operation) {
+                ("1", "/", "inodes") => b"w11term-health-inodes-v1\0\0disk-end=timeout\0".to_vec(),
+                ("1", "/", "inodes extended") => [
+                    b"w11term-health-inodes-v1\0".as_slice(),
+                    b"980\t/var\0",
+                    b"1024\t/\0",
+                    b"\0disk-end=complete\0",
+                ]
+                .concat(),
+                ("1", "/", "scan") => [
+                    header,
+                    b"1073741824\t/opt\0",
+                    b"2147483648\t/\0",
+                    b"\0disk-end=complete\0",
+                ]
+                .concat(),
+                ("22", "/data archive", "inodes") => [
+                    b"w11term-health-inodes-v1\0".as_slice(),
+                    b"22\t/data archive/logs\0",
+                    b"1001\t/data archive/media\0",
+                    b"1024\t/data archive\0",
+                    b"\0disk-end=complete\0",
+                ]
+                .concat(),
+                ("22", "/data archive/logs", "inodes") => [
+                    b"w11term-health-inodes-v1\0".as_slice(),
+                    b"1\t/data archive/logs/old\0",
+                    b"\0disk-end=partial\0",
+                ]
+                .concat(),
+                ("22", "/data archive/logs", "files") => [
                     b"w11term-health-files-v1\0device=93\0".as_slice(),
                     b"93\t0\t1073741824\t/data archive/logs/sparse.data\0",
                     b"93\t8192\t4194304\t/data archive/logs/access.log\0",
@@ -877,7 +952,7 @@ impl server::Handler for Peer {
                     b"\0disk-end=partial\0",
                 ]
                 .concat(),
-                ("22", "/data archive", false) => [
+                ("22", "/data archive", "scan") => [
                     header,
                     b"2147483648\t/data archive/media\0",
                     b"3221225472\t/data archive/logs\0",
@@ -885,7 +960,7 @@ impl server::Handler for Peer {
                     b"\0disk-end=complete\0",
                 ]
                 .concat(),
-                ("22", "/data archive/logs", false) => [
+                ("22", "/data archive/logs", "scan") => [
                     header,
                     b"4096\t/data archive/logs/old\0",
                     b"\0disk-end=partial\0",
@@ -3486,7 +3561,21 @@ impl server::Handler for Peer {
                 };
                 vec![b'x'; kib * 1024 + 1]
             } else {
-                let mut response = fs::read(self.root.join("health-sample"))?;
+                let sample = if mode == "sequence" {
+                    // A Windows ReplaceFile can briefly hide the old path.
+                    // Only read completed samples, which never change in place.
+                    let entries = fs::read_dir(self.root.join("health-samples"))?
+                        .collect::<std::io::Result<Vec<_>>>()?;
+                    entries
+                        .into_iter()
+                        .map(|entry| entry.path())
+                        .filter(|path| path.extension().is_some_and(|ext| ext == "ready"))
+                        .max()
+                        .ok_or_else(|| anyhow::anyhow!("No completed Health sample"))?
+                } else {
+                    self.root.join("health-sample")
+                };
+                let mut response = fs::read(sample)?;
                 if include_processes {
                     anyhow::ensure!(response.ends_with(b"end\n"));
                     response.truncate(response.len() - b"end\n".len());
@@ -4264,19 +4353,23 @@ impl server::Handler for Peer {
                 c,
                 b"\x1b[35mfixture status\x1b[0m\r\n\x1b]133;D;7\x07".as_slice(),
             )?;
-            if self.root.join("shell directory/src/chart.PNG").is_file() {
+            let earlier_build = self.root.join("shell directory/src/chart.PNG").is_file();
+            if earlier_build {
                 // The first actionable hint must remain src/trace.rs. Neither
                 // a hidden label nor a path with a hidden suffix owns a key.
                 s.data(
                     c,
                     b"\x1b[8msecret.log\x1b[28m src/other.rs\x1b[8m.bak\x1b[28m\r\n".as_slice(),
                 )?;
+                // Both Ctrl+click and keyboard hints must keep using the build
+                // directory even after the shell has moved somewhere else.
+                s.data(c, b"\x1b]7;file://127.0.0.1/shell%20directory\x07\x1b]133;A\x07$ \x1b]133;B\x07build\r\n\x1b]133;C\x07".as_slice())?;
             }
             s.data(
                 c,
                 b"src/trace.rs:11:1\r\n\x1b]7;file://127.0.0.1/shell%20directory\x1b\\".as_slice(),
             )?;
-            if self.root.join("shell directory/src/chart.PNG").is_file() {
+            if earlier_build {
                 s.data(c, b"src/chart.PNG\r\n".as_slice())?;
             }
             if self
@@ -4287,6 +4380,13 @@ impl server::Handler for Peer {
                 s.data(
                     c,
                     b"  File \"src/task runner.py\", line 4, in check\r\n".as_slice(),
+                )?;
+            }
+            if earlier_build {
+                s.data(
+                    c,
+                    b"\x1b]133;D;1\x07\x1b]7;file://127.0.0.1/shell%20directory/src\x07build complete\r\n"
+                        .as_slice(),
                 )?;
             }
         }

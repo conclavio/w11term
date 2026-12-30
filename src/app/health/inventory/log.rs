@@ -15,7 +15,7 @@ mod bookmarks;
 mod disk;
 mod export;
 mod interval;
-use crate::app::health::resource_history::saved_view::LogTimes;
+pub(super) use interval::Anchors;
 mod live_filter;
 mod navigation;
 mod occurrences;
@@ -208,6 +208,7 @@ impl Lines {
 
 #[derive(Clone)]
 pub enum Action {
+    Library(saved_searches::Action),
     PopOut(String),
     StartFollow,
     Save(SaveKind),
@@ -226,6 +227,7 @@ pub enum Action {
     Query(String),
     Regex(bool),
     MatchCase(bool),
+    WholeWord(bool),
     Find { previous: bool },
     Found(Arc<()>, bool, Result<SearchHits, String>),
     Match(bool),
@@ -361,6 +363,10 @@ impl Follow {
         &self.stream
     }
 
+    pub(super) fn stream_mut(&mut self) -> &mut LogFollow {
+        &mut self.stream
+    }
+
     pub(super) fn new(stream: LogFollow, ctx: &ComponentContext<TerminalApp>) -> Self {
         let sender = ctx.sender();
         let timer = crate::ui_timer::RetryTimer::with_next_delay(FOLLOW_POLL_MS, move || {
@@ -439,6 +445,7 @@ pub(super) struct Document {
     event: Option<EventPosition>,
     visit: Arc<()>,
     query: Query,
+    library: saved_searches::LogLibrary,
     search: Option<Pending>,
     matches: Option<Matches>,
     results: results::List,
@@ -477,6 +484,7 @@ impl Document {
             event: None,
             visit: Arc::new(()),
             query: Query::default(),
+            library: saved_searches::LogLibrary::default(),
             search: None,
             matches: None,
             results: results::List::default(),
@@ -597,34 +605,32 @@ impl Document {
         }
     }
 
-    pub(super) fn poll_follow(&mut self, ctx: &ComponentContext<TerminalApp>) {
+    // A successful one-shot pause returns the same one-based line number
+    // displayed by the sidebar. A redraw or a manual pause returns nothing.
+    pub(super) fn poll_follow(&mut self, ctx: &ComponentContext<TerminalApp>) -> Option<usize> {
         if self.scroll_to_end && self.end.request_bring_into_view() {
             self.scroll_to_end = false;
         }
-        let Some(follow) = &mut self.follow else {
-            return;
-        };
+        let follow = self.follow.as_mut()?;
         let update = follow.poll();
         // Observe a final match even if the remote process exited before
         // the next tick. Dropping Follow retires only its tool channels.
         if let Some((capture, byte)) = follow.stream.take_pause() {
             let line = capture.lines.len() - 1;
-            self.follow_status = Some(format!(
-                "Paused on match · line {}",
-                capture.first + line + 1
-            ));
+            let number = capture.first + line + 1;
+            self.follow_status = Some(format!("Paused on match · line {number}"));
             self.install_tail(capture);
             self.follow = None;
             self.first = line.saturating_sub(log_text::LINE_CONTEXT);
             self.selected_line = Some(line);
             self.paused_hit = Some(Hit { line, byte });
             self.scroll_to_end = false;
-            return;
+            return Some(number);
         }
         let Some(update) = update else {
             // A sibling may need to finish a canceled scan even on a quiet log.
             self.scan_live_tail(ctx);
-            return;
+            return None;
         };
         self.follow_sources = update.sources;
         if let Some(snapshot) = update.snapshot
@@ -648,6 +654,7 @@ impl Document {
             }
         });
         self.scan_live_tail(ctx);
+        None
     }
 
     pub(super) fn follow_sources(&self) -> Option<(&[LogFollowState], bool)> {
@@ -871,6 +878,23 @@ impl Document {
         if !self.matches_visit(visit) {
             return;
         }
+        if let Action::Library(action) = action {
+            let target = visit.clone();
+            let selected = self.library.update(action, &self.query, ctx, move |a| {
+                message(super::Action::Document(target.clone(), Action::Library(a)))
+            });
+            if let Some(query) = selected
+                && query != self.query
+            {
+                self.query = query;
+                self.invalidate_search();
+                // Never stop an ongoing tail just to load a saved pattern.
+                if self.follow.is_none() && self.can_search() {
+                    self.update(visit, Action::Find { previous: false }, ctx);
+                }
+            }
+            return;
+        }
         if let Action::PopOut(name) = action {
             self.open_snapshot(name, ctx);
             return;
@@ -945,6 +969,7 @@ impl Document {
                     Action::Query(_)
                         | Action::Regex(_)
                         | Action::MatchCase(_)
+                        | Action::WholeWord(_)
                         | Action::LocalTimestamps(_)
                 ))
         {
@@ -976,6 +1001,10 @@ impl Document {
             }
             Action::MatchCase(value) if value != self.query.match_case => {
                 self.query.match_case = value;
+                self.invalidate_search();
+            }
+            Action::WholeWord(value) if value != self.query.whole_word => {
+                self.query.whole_word = value;
                 self.invalidate_search();
             }
             Action::LineInput(text) if text != self.line_input => {
@@ -1282,7 +1311,7 @@ impl Document {
         empty: &str,
         save_allowed: bool,
         live_tools: Option<&TerminalApp>,
-        times: Option<LogTimes>,
+        times: Option<Anchors>,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let dispatch = || {
@@ -1369,12 +1398,14 @@ impl Document {
         let edit_query = dispatch();
         let edit_regex = dispatch();
         let edit_case = dispatch();
+        let edit_word = dispatch();
         let edit_timestamp_format = dispatch();
         let search_name = format!("Find in {}", name.to_lowercase());
         let mut search = vec![KeyedView::new(
             "query",
             TextBox::new()
                 .automation_name(&search_name)
+                .min_width(0.0)
                 .automation_id(crate::input::HEALTH_LOG_QUERY_TAG)
                 .placeholder_text(search_name)
                 .text(&self.query.text)
@@ -1421,6 +1452,28 @@ impl Document {
                     ),
             ));
         }
+        let find = dispatch();
+        let library = dispatch();
+        search.push(KeyedView::new(
+            "star",
+            self.library
+                .button(4, ctx, move |a| library(Action::Library(a)))
+                .tooltip_with(title_tools::below("Saved searches")),
+        ));
+        search.push(KeyedView::new(
+            "find",
+            title_tools::button("Find")
+                .grid_column(3)
+                .is_enabled(
+                    self.can_search() && self.search.is_none() && !self.query.text.is_empty(),
+                )
+                .on_click(ctx.callback(move |_| find(Action::Find { previous: false })))
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e721}")
+                        .tooltip_with(title_tools::below("Find · Enter")),
+                ),
+        ));
         let last = (self.first + PAGE_LINES).min(self.snapshot.len());
         body.extend([
             KeyedView::new(
@@ -1436,7 +1489,13 @@ impl Document {
             KeyedView::new(
                 "log-search",
                 Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                    .columns([
+                        GridLength::STAR,
+                        GridLength::Auto,
+                        GridLength::Auto,
+                        GridLength::Auto,
+                        GridLength::Auto,
+                    ])
                     .column_spacing(4.0)
                     .keyed_children(search),
             ),
@@ -1460,16 +1519,22 @@ impl Document {
                                 ctx.callback(move |v| edit_case(Action::MatchCase(v))),
                             )
                             .content("Match case"),
-                        button(
-                            "Find",
-                            self.can_search()
-                                && self.search.is_none()
-                                && !self.query.text.is_empty(),
-                            Action::Find { previous: false },
-                        ),
+                        CheckBox::new()
+                            .min_width(0.0)
+                            .is_checked(self.query.whole_word)
+                            .on_is_checked_changed(
+                                ctx.callback(move |v| edit_word(Action::WholeWord(v))),
+                            )
+                            .content("Whole word"),
                     )),
             ),
         ]);
+        let target = self.visit.clone();
+        if let Some(panel) = self.library.panel(&self.query, ctx, move |a| {
+            message(super::Action::Document(target.clone(), Action::Library(a)))
+        }) {
+            body.push(KeyedView::new("saved-searches", panel));
+        }
         if let Some(matches) = &self.matches
             && let Some(selected) = matches.selected
         {
@@ -1670,7 +1735,7 @@ impl Document {
             ctx.callback(move |_| jump_time(Action::GoToTime)),
         );
         let navigation = match times {
-            Some(times) => self.with_sample_times(navigation, times, ctx),
+            Some(times) => self.with_anchors(navigation, times, ctx),
             None => navigation,
         };
         body.push(KeyedView::new("log-time", navigation));
@@ -1686,7 +1751,7 @@ impl Document {
                 caption(&format!("Showing line {}", self.snapshot.first + line + 1)),
             ));
             if let Some(offset) = times
-                .and_then(|times| self.sample_offset(line, times))
+                .and_then(|times| self.anchor_offset(line, times))
                 .or_else(|| self.event_offset(line))
             {
                 body.push(KeyedView::new("log-sample-offset", caption(&offset)));
@@ -1709,7 +1774,7 @@ impl Document {
             if let Some(app) = live_tools
                 && let Some(line) = NonZeroUsize::new(self.snapshot.first + line + 1)
             {
-                row.extend(app.interval_log_attachment_button(ctx));
+                row.extend(app.health_log_attachment_button(ctx));
                 row.push(KeyedView::new(
                     "bookmark",
                     page_button(

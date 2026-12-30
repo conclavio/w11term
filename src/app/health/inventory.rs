@@ -23,6 +23,7 @@ use w11term::ssh::health::{
 use w11term::ssh::health::{ContainerFilesystemChange, ContainerFilterState, FilesystemChangeKind};
 
 mod boots;
+mod changes;
 mod compose_configuration;
 mod compose_dependencies;
 mod compose_projects;
@@ -46,11 +47,13 @@ mod history;
 mod inspection;
 mod log;
 mod related;
+mod service_changes;
 mod service_dependencies;
 mod service_details;
 mod service_events;
 mod service_runs;
 mod shared;
+pub(in crate::app) mod snapshot;
 mod timers;
 pub(super) use history::{range_caption, range_label};
 pub(super) use log::SftpReview;
@@ -1006,6 +1009,7 @@ pub enum Action {
     OpenComposeActivity(Arc<()>),
     DockerActivity(Arc<()>, docker_activity::Edit),
     FollowDockerActivity(Arc<()>),
+    OpenActivityLog(docker_activity::Row, Option<HostJournal>),
     OpenComposeLogs(Arc<()>, String),
     Log(Arc<()>, InventoryTarget),
     Inspect(Arc<()>, InventoryTarget),
@@ -1027,12 +1031,16 @@ pub enum Action {
     InspectMainProcess(Arc<()>, ServiceMainProcess),
     BrowseMainProcessDirectory(Arc<()>),
     MonitorContainerUsage(Arc<()>, bool),
+    ToggleInspectionBaseline(Arc<()>),
+    OpenInspectionLogs(Arc<()>, Arc<()>),
     OpenContainerUsageLogs(Arc<()>, container_details::UsageMetric),
     OpenContainerHealthChecks(Arc<()>),
-    SelectContainerHealthCheck(Arc<()>, usize),
-    OpenContainerEvents(Arc<()>),
+    SelectContainerHealthCheck(container_events::Choice),
+    OpenContainerEvents(Arc<()>, Arc<()>),
     OpenContainerShell(Arc<()>),
-    ContainerEventsWindow(Arc<()>, ContainerEventsWindow),
+    ContainerEventsWindow(Arc<()>, container_events::Query),
+    ChooseContainerEvent(container_events::Choice),
+    OpenContainerEventLog(container_events::Choice, Option<HostJournal>),
     OpenContainerFilesystemChanges(Arc<()>),
     SaveContainerFile(Arc<()>, String),
     ContainerFilesystemChanges(Arc<()>, container_filesystem_changes::Edit),
@@ -1048,11 +1056,14 @@ pub enum Action {
     EditContainerRestartPolicy(Arc<()>, container_restart::Edit),
     ServiceListing(Arc<()>, bool),
     ServiceStatus(Arc<()>, ServiceStatus),
+    ServiceComparison(Arc<()>, Arc<()>, service_changes::Edit),
+    ServiceInterval(Arc<()>, Arc<()>, ServiceUnit),
     ServiceOrder(Arc<()>, ServiceOrder),
     HostJournal(Arc<()>, HostJournal),
     OpenTimers(Arc<()>),
     OpenServiceTimers(Arc<()>),
     ReviewChecks(Arc<()>, clipboard_paste::Origin, CheckSubject),
+    ReviewSnapshot(snapshot::Source, snapshot::Route, bool),
     OpenTimerUnitJournal(Arc<()>),
     TimerList(Arc<()>, timers::Action),
     TimerCalendar(Arc<()>, timers::CalendarAction),
@@ -1159,6 +1170,7 @@ struct ListPosition {
 // Reopening either list starts a fresh read with new callbacks.
 #[derive(Default)]
 pub(super) struct Preferences {
+    comparison: service_changes::Settings,
     status: ServiceStatus,
     order: ServiceOrder,
     services: ListPosition,
@@ -1172,6 +1184,7 @@ impl Preferences {
             Kind::Systemd => {
                 browser.service_status = self.status;
                 browser.service_order = self.order;
+                browser.service_diff.settings = self.comparison.clone();
                 &self.services
             }
             Kind::Docker => &self.containers,
@@ -1184,6 +1197,7 @@ impl Preferences {
 }
 
 pub struct Row {
+    service: Option<Arc<Service>>,
     container_state: ContainerFilterState,
     service_status: ServiceStatus,
     started_us: Option<u64>,
@@ -1421,6 +1435,12 @@ impl Request {
 
 impl From<Service> for Row {
     fn from(service: Service) -> Self {
+        Self::from(Arc::new(service))
+    }
+}
+
+impl From<Arc<Service>> for Row {
+    fn from(service: Arc<Service>) -> Self {
         let started_us = service.runtime.as_ref().and_then(|s| s.started_us);
         let service_status = match service
             .runtime
@@ -1434,25 +1454,26 @@ impl From<Service> for Row {
             None => ServiceStatus::NotLoaded,
             _ => ServiceStatus::Other,
         };
-        let (mut status, description) = service.runtime.map_or_else(
+        let (mut status, description) = service.runtime.as_ref().map_or_else(
             || ("Not loaded".into(), String::new()),
             |state| {
                 (
                     format!("{} · {} ({})", state.active, state.sub, state.load),
-                    state.description,
+                    state.description.clone(),
                 )
             },
         );
-        if let Some(installed) = service.installed {
+        if let Some(installed) = &service.installed {
             status.push_str(" · ");
-            status.push_str(&installed);
+            status.push_str(installed);
         }
         Self {
             container_state: Default::default(),
             service_status,
             started_us,
             name: service.unit.name().into(),
-            target: InventoryTarget::Service(service.unit),
+            target: InventoryTarget::Service(service.unit.clone()),
+            service: Some(service),
             status,
             description,
             compose: None,
@@ -1477,6 +1498,7 @@ impl From<Container> for Row {
             });
         Self {
             container_state,
+            service: None,
             service_status: ServiceStatus::default(),
             started_us: None,
             name: container.name,
@@ -1517,6 +1539,7 @@ struct JournalReturn {
 }
 
 pub(super) struct Browser {
+    service_diff: Box<service_changes::Comparison>,
     service_status: ServiceStatus,
     service_order: ServiceOrder,
     kind: Kind,
@@ -1541,6 +1564,7 @@ pub(super) struct Browser {
     resume_follow_on_load: bool,
     deferred_follow: Option<Arc<()>>,
     start_range: Option<LogRange>,
+    comparison_ticket: Option<Arc<()>>,
     start_event: Option<chrono::DateTime<chrono::Utc>>,
     start_boot: Option<JournalBootId>,
     interval_services: Option<IntervalServices>,
@@ -1723,6 +1747,7 @@ impl Browser {
 
     pub(super) fn new(kind: Kind) -> Self {
         Self {
+            service_diff: Box::default(),
             service_status: ServiceStatus::default(),
             service_order: ServiceOrder::default(),
             kind,
@@ -1747,6 +1772,7 @@ impl Browser {
             resume_follow_on_load: false,
             deferred_follow: None,
             start_range: None,
+            comparison_ticket: None,
             start_event: None,
             start_boot: None,
             interval_services: None,
@@ -1899,6 +1925,11 @@ impl Browser {
     }
 
     fn set_rows(&mut self, rows: Vec<Row>) {
+        // Service actions can refresh the underlying inventory while its
+        // journal is still open. Keep the comparison on the same reading.
+        if self.kind == Kind::Systemd && self.interval_services.is_none() && !self.direct {
+            self.service_diff.loaded(&rows);
+        }
         self.rows = rows;
         self.list_loaded = true;
         self.update_matches();
@@ -2001,6 +2032,7 @@ impl Browser {
         // from the previous search must not overwrite the new selection.
         self.filter_ticket = Arc::new(());
         self.service_status = ServiceStatus::All;
+        self.service_diff.settings.changes_only = false;
         self.page = 0;
         self.query = query;
         self.update_matches();
@@ -2034,7 +2066,9 @@ impl Browser {
                     && self.query == list.query
                     && (!services
                         || (self.service_status == preferences.status
-                            && self.service_order == preferences.order))
+                            && self.service_order == preferences.order
+                            && self.service_diff.settings.changes_only
+                                == preferences.comparison.changes_only))
                 {
                     list.page = self.page;
                 }
@@ -2067,6 +2101,12 @@ impl Browser {
                     preferences.order = order;
                 }
             }
+            Action::ServiceComparison(visit, ticket, edit) => {
+                if !self.edit_comparison(&visit, &ticket, edit) {
+                    return;
+                }
+                preferences.comparison = self.service_diff.settings.clone();
+            }
             _ => return,
         }
         if let Some(list) = position {
@@ -2082,14 +2122,20 @@ impl Browser {
         self.matches = self
             .rows
             .iter()
+            .chain(&self.service_diff.missing)
             .enumerate()
             .filter(|(_, row)| self.includes_row(row) && filter.matches(row))
             .filter(|(_, row)| !current || self.service_status.includes(row.service_status))
+            .filter(|(index, row)| {
+                !self.service_diff.settings.changes_only
+                    || *index >= self.rows.len()
+                    || self.service_diff.note(row).is_some()
+            })
             .map(|(index, _)| index)
             .collect();
         if current && self.service_order != ServiceOrder::Failures {
             self.matches.sort_unstable_by_key(|&index| {
-                let row = &self.rows[index];
+                let row = self.service_diff.display_row(&self.rows, index);
                 let stamp = if self.service_order == ServiceOrder::Recent {
                     row.started_us
                 } else {
@@ -2405,6 +2451,17 @@ impl Browser {
         let Some((LogSource::Target(InventoryTarget::Service(unit), _), _)) = &self.selected else {
             return false;
         };
+        if self.comparison_ticket.is_some()
+            && self.return_browser.as_ref().is_some_and(|parent| {
+                parent
+                    .service_diff
+                    .missing
+                    .iter()
+                    .any(|row| row.target.id() == unit.name())
+            })
+        {
+            return true;
+        }
         self.return_browser
             .as_ref()
             .and_then(|parent| parent.inspection.as_ref())
@@ -2415,6 +2472,16 @@ impl Browser {
 
     fn offers_recent_journal(&self) -> bool {
         self.kind == Kind::Systemd && self.selected.is_none() && self.return_browser.is_none()
+    }
+
+    fn can_open_inspection_logs(&self) -> bool {
+        self.action_review.is_none()
+            && self.return_browser.is_none()
+            && !self.invocation_journal()
+            && self
+                .pending
+                .as_ref()
+                .is_none_or(|p| matches!(p.request, Request::ContainerUsage(_)))
     }
 
     fn showing_historical_events(&self) -> bool {
@@ -3048,7 +3115,7 @@ impl Browser {
                     empty,
                     can_save,
                     Some(app),
-                    app.interval_log_times(),
+                    app.log_anchors(),
                     ctx,
                 ));
             }
@@ -3605,18 +3672,25 @@ impl Browser {
                 .text(&self.query),
         ));
         let pages = self.matches.len().div_ceil(PAGE).max(1);
-        body.push(KeyedView::new(
-            "count",
-            caption(&format!(
-                "{} of {} {}",
-                self.matches.len(),
-                self.rows
-                    .iter()
-                    .filter(|row| self.includes_row(row))
-                    .count(),
-                labels.plural
-            )),
+        let count = caption(&format!(
+            "{} of {} {}",
+            self.matches.len(),
+            self.rows
+                .iter()
+                .chain(&self.service_diff.missing)
+                .filter(|row| self.includes_row(row))
+                .count(),
+            labels.plural
         ));
+        if self.live_services() && self.list_loaded {
+            body.push(KeyedView::new(
+                "service-count",
+                self.service_count(count, ctx),
+            ));
+            body.extend(self.service_summary());
+        } else {
+            body.push(KeyedView::new("count", count));
+        }
         if pages > 1 {
             let button = |name, enabled, page| {
                 let visit = self.visit.clone();
@@ -3651,7 +3725,8 @@ impl Browser {
                 .skip(self.page * PAGE)
                 .take(PAGE)
                 .map(|&index| {
-                    let row = &self.rows[index];
+                    let row = self.service_diff.display_row(&self.rows, index);
+                    let available = index < self.rows.len() && row.target.available();
                     let name = diagnostics::safe_text(&row.name);
                     let status = diagnostics::safe_text(&row.status);
                     let description = diagnostics::safe_text(&row.description);
@@ -3660,12 +3735,16 @@ impl Browser {
                     } else {
                         detail(&name, &status)
                     };
-                    let fields = std::iter::once(KeyedView::new("state", state)).chain(
-                        (!description.is_empty())
-                            .then(|| KeyedView::new("description", caption(&description))),
-                    );
+                    let fields = std::iter::once(KeyedView::new("state", state))
+                        .chain(self.service_diff.note(row).map(|note| {
+                            KeyedView::new("change", caption(&diagnostics::safe_text(note)))
+                        }))
+                        .chain(
+                            (!description.is_empty())
+                                .then(|| KeyedView::new("description", caption(&description))),
+                        );
                     let content = StackPanel::new().spacing(2.0).keyed_children(fields);
-                    let item = if row.target.available() {
+                    let item = if available {
                         let target = row.target.clone();
                         let visit = self.visit.clone();
                         Button::new()
@@ -3682,7 +3761,7 @@ impl Browser {
                     } else {
                         content
                     };
-                    let item = if row.target.available() && !self.lists_journal_services() {
+                    let item = if available && !self.lists_journal_services() {
                         Grid::new()
                             .columns([GridLength::Star(1.0), GridLength::Auto])
                             .column_spacing(4.0)
@@ -3690,6 +3769,7 @@ impl Browser {
                     } else {
                         item
                     };
+                    let item = self.with_service_interval(item, row, &name, ctx);
                     KeyedView::new(row.target.id(), item)
                 }),
         );
@@ -4018,11 +4098,51 @@ impl TerminalApp {
         if let Action::FollowDockerActivity(visit) = &action {
             return self.follow_docker_activity(visit, ctx);
         }
+        if let Action::OpenActivityLog(row, scope) = &action {
+            if let Some(browser) = self.health.inventory.as_mut()
+                && browser.can_open_inspection_logs()
+                && browser.inspection.is_none()
+                && browser.docker_catalog.is_none()
+                && let Some(activity) = &mut browser.docker_activity
+                && let Some(log) = activity.open_log(row, *scope)
+            {
+                self.open_log_from_inspection(log);
+            }
+            return;
+        }
         if let Action::OpenContainerShell(visit) = &action {
             return self.open_container_shell(visit, ctx);
         }
         if let Action::OpenContainerUsageLogs(visit, metric) = &action {
             return self.open_container_usage_logs(visit, *metric);
+        }
+        if let Action::OpenContainerEventLog(choice, scope) = &action {
+            if let Some(browser) = self.health.inventory.as_ref()
+                && browser.can_open_inspection_logs()
+                && let Some(inspection) = &browser.inspection
+                && let Some(log) = inspection.event_log(choice, *scope)
+            {
+                self.open_log_from_inspection(log);
+            }
+            return;
+        }
+        if let Action::ServiceInterval(visit, ticket, unit) = &action {
+            if let Some(parent) = self.health.inventory.as_ref()
+                && let Some(log) = parent.service_interval(visit, ticket, unit)
+            {
+                self.open_log_from_inspection(log);
+            }
+            return;
+        }
+        if let Action::OpenInspectionLogs(visit, ticket) = &action {
+            if let Some(browser) = self.health.inventory.as_ref()
+                && browser.can_open_inspection_logs()
+                && let Some(inspection) = &browser.inspection
+                && let Some(log) = inspection.comparison_log(visit, ticket)
+            {
+                self.open_log_from_inspection(log);
+            }
+            return;
         }
         if let Action::SaveContainerFile(visit, path) = &action {
             return self.save_container_file(visit, path, ctx);
@@ -4079,6 +4199,9 @@ impl TerminalApp {
         } = action
         {
             return self.open_timer_journal(&visit, &timer, unit, trigger);
+        }
+        if let Action::ReviewSnapshot(source, route, new) = &action {
+            return source.activate(self, *route, *new, ctx);
         }
         if let Action::ReviewChecks(visit, origin, subject) = &action {
             let current = self
@@ -4164,16 +4287,21 @@ impl TerminalApp {
                     inspection.open_container_health_checks(&visit);
                 }
             }
-            Action::SelectContainerHealthCheck(visit, index) if !browser.pending() => {
+            Action::SelectContainerHealthCheck(choice) if !browser.pending() => {
                 if let Some(inspection) = &mut browser.inspection {
-                    inspection.select_container_health_check(&visit, index);
+                    inspection.select_container_health_check(&choice);
                 }
             }
-            Action::OpenContainerEvents(visit)
+            Action::OpenContainerEvents(visit, ticket)
                 if !browser.pending() && browser.action_review.is_none() =>
             {
                 if let Some(inspection) = &mut browser.inspection {
-                    inspection.open_container_events(&visit);
+                    inspection.open_container_events(&visit, &ticket);
+                }
+            }
+            Action::ChooseContainerEvent(choice) if browser.can_open_inspection_logs() => {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.choose_container_event(&choice);
                 }
             }
             Action::ContainerEventsWindow(visit, window) if !browser.pending() => {
@@ -4354,6 +4482,7 @@ impl TerminalApp {
             }
             Action::Filter(..)
             | Action::ServiceStatus(..)
+            | Action::ServiceComparison(..)
             | Action::ServiceOrder(..)
             | Action::Page(..) => {
                 browser.edit_listing(action, &mut self.health.inventory_preferences);
@@ -4584,6 +4713,12 @@ impl TerminalApp {
                     browser.inspection = Some(inspection);
                 }
             }
+            Action::ToggleInspectionBaseline(ticket)
+                if !matches!(&browser.pending, Some(p) if matches!(p.request, Request::Inspect(_)))
+                    && let Some(inspection) = &mut browser.inspection =>
+            {
+                inspection.toggle_baseline(&ticket);
+            }
             Action::MonitorContainerUsage(visit, enabled)
                 if let Some(inspection) = &mut browser.inspection
                     && Arc::ptr_eq(&inspection.visit, &visit) =>
@@ -4809,6 +4944,7 @@ impl TerminalApp {
                                 .units
                                 .into_iter()
                                 .map(|unit| Row {
+                                    service: None,
                                     container_state: Default::default(),
                                     service_status: ServiceStatus::default(),
                                     started_us: None,
@@ -4990,26 +5126,12 @@ impl TerminalApp {
                 (source, name, Some(event))
             }
         };
-        let mut parent = self
-            .health
-            .inventory
-            .take()
-            .expect("service inspection is open");
-        let return_label = if parent
-            .inspection
-            .as_ref()
-            .is_some_and(inspection::Inspection::showing_service_runs)
-        {
+        let return_label = if inspection.showing_service_runs() {
             "Back to service runs"
         } else {
             "Back to service details"
         };
-        if let Some(log) = &mut parent.log {
-            log.pause_follow();
-        }
-        let mut browser = Browser::direct_journal(source, name, return_label, event);
-        browser.return_browser = Some(Box::new(parent));
-        self.health.inventory = Some(browser);
+        self.open_log_from_inspection(Browser::direct_journal(source, name, return_label, event));
     }
 
     fn open_container_usage_logs(
@@ -5017,37 +5139,36 @@ impl TerminalApp {
         visit: &Arc<()>,
         metric: container_details::UsageMetric,
     ) {
-        let Some((id, name, event)) =
-            self.health
-                .inventory
-                .as_ref()
-                .filter(|browser| {
-                    browser.action_review.is_none()
-                        && browser.return_browser.is_none()
-                        && browser.pending.as_ref().is_none_or(|pending| {
-                            matches!(pending.request, Request::ContainerUsage(_))
-                        })
-                })
-                .and_then(|browser| {
-                    browser
-                        .inspection
-                        .as_ref()?
-                        .container_usage_log_target(visit, metric)
-                })
+        let Some((id, name, event)) = self
+            .health
+            .inventory
+            .as_ref()
+            .filter(|browser| browser.can_open_inspection_logs())
+            .and_then(|browser| {
+                browser
+                    .inspection
+                    .as_ref()?
+                    .container_usage_log_target(visit, metric)
+            })
         else {
             return;
         };
-        let mut parent = self
-            .health
-            .inventory
-            .take()
-            .expect("container inspection is open");
+        self.open_log_from_inspection(Browser::historical_container_log(
+            id,
+            name,
+            event,
+            "Back to container details",
+        ));
+    }
+
+    fn open_log_from_inspection(&mut self, mut browser: Browser) {
+        let Some(mut parent) = self.health.inventory.take() else {
+            return;
+        };
         parent.pending = None;
         if let Some(log) = &mut parent.log {
             log.pause_follow();
         }
-        let mut browser =
-            Browser::historical_container_log(id, name, event, "Back to container details");
         browser.return_browser = Some(Box::new(parent));
         self.health.inventory = Some(browser);
     }
@@ -5220,13 +5341,31 @@ impl TerminalApp {
         let Some(browser) = &mut self.health.inventory else {
             return;
         };
-        if let Some(log) = &mut browser.log {
-            log.poll_follow(ctx);
+        let matched_line = browser.log.as_mut().and_then(|log| log.poll_follow(ctx));
+        let matched_activity = browser
+            .docker_activity
+            .as_mut()
+            .is_some_and(docker_activity::History::poll_follow);
+        let request = browser.next_request();
+        if (matched_line.is_some() || matched_activity)
+            && let Some(session) = self.health_log_session()
+            && session.pane_id == connection.pane
+            && session.health_connection_generation() == Some(connection.generation)
+        {
+            if let Some(line) = matched_line {
+                session.events.record_log_match(
+                    connection.generation,
+                    w11term::events::LogMatchSource::Health,
+                    line,
+                );
+            }
+            if matched_activity {
+                session
+                    .events
+                    .record_docker_activity_match(connection.generation);
+            }
         }
-        if let Some(activity) = &mut browser.docker_activity {
-            activity.poll_follow();
-        }
-        let Some(request) = browser.next_request() else {
+        let Some(request) = request else {
             return;
         };
         let target = match &request {

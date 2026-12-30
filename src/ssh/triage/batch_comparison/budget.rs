@@ -72,6 +72,15 @@ impl<'a> TriageFleetBudgetRow<'a> {
         self.outcome
     }
 
+    /// Bind a later drill-down to these exact, ordered reports without saving
+    /// the fingerprint to disk or keeping the fleet's raw captures in memory.
+    pub fn report_fingerprint(&self) -> Option<[u8; 32]> {
+        match &self.evidence {
+            Evidence::Checked { fingerprint, .. } => Some(*fingerprint),
+            Evidence::Unavailable { .. } => None,
+        }
+    }
+
     pub fn issues(&self) -> &[TriageFleetBudgetIssue<'a>] {
         match &self.evidence {
             Evidence::Unavailable { issues } => issues,
@@ -105,6 +114,8 @@ pub struct TriageFleetBudgetLimit {
 enum Evidence<'a> {
     Checked {
         check: Value,
+        #[serde(skip)]
+        fingerprint: [u8; 32],
         #[serde(skip)]
         nonpassing_limits: Vec<TriageFleetBudgetLimit>,
     },
@@ -202,6 +213,7 @@ impl TriageBatchComparison {
         Ok((
             check.outcome,
             Evidence::Checked {
+                fingerprint: comparison.report_fingerprint()?,
                 check: serde_json::to_value(check)?,
                 nonpassing_limits,
             },

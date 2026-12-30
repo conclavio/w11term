@@ -147,7 +147,7 @@ if command -v timeout >/dev/null 2>&1 && command -v df >/dev/null 2>&1 &&
     # Bound raw input even when df returns a huge table or one oversized line.
     (
         status=0
-        timeout -k 1 1 df --local --block-size=1 --output=size,used,avail,target 2>/dev/null || status=$?
+        timeout -k 1 1 df --local --block-size=1 --output=size,used,avail,itotal,iavail,target 2>/dev/null || status=$?
         printf '\t%s\t%s\tend\n' w11term-df-exit "$status"
     ) | head -c 262144 | awk -v max_bytes="$filesystem_data_bytes" -v max_rows="$filesystem_rows" '
         function fits_u64(value) {
@@ -155,17 +155,22 @@ if command -v timeout >/dev/null 2>&1 && command -v df >/dev/null 2>&1 &&
             return length(value) < 20 ||
                 (length(value) == 20 && "x" value <= "x18446744073709551615")
         }
-        function space(line,    total, used, available, entry, size, values) {
-            if (line !~ /^[[:blank:]]*[0-9]+[[:blank:]]+[0-9]+[[:blank:]]+[0-9]+[[:blank:]]+\//) {
+        function space(line,    total, used, available, entry, size, values, counts) {
+            sub(/^[[:blank:]]+/, "", line)
+            split(line, values, /[[:blank:]]+/)
+            if (!sub(/^[0-9]+[[:blank:]]+[0-9]+[[:blank:]]+[0-9]+[[:blank:]]+[-0-9]+[[:blank:]]+[-0-9]+[[:blank:]]+/, "", line) || line !~ /^\//) {
                 partial = 1
                 return
             }
-            sub(/^[[:blank:]]+/, "", line)
-            split(line, values, /[[:blank:]]+/)
             total = values[1]; used = values[2]; available = values[3]
             if (!fits_u64(total) || !fits_u64(used) || !fits_u64(available)) { partial = 1; return }
-            sub(/^[0-9]+[[:blank:]]+[0-9]+[[:blank:]]+[0-9]+[[:blank:]]+/, "", line)
-            entry = "space\t" total "\t" used "\t" available "\t" line
+            counts = total "\t" used "\t" available
+            # Filesystems without a usable inode count still have valid byte data.
+            if (values[4] ~ /^[0-9]+$/ && values[5] ~ /^[0-9]+$/ &&
+                fits_u64(values[4]) && fits_u64(values[5]))
+                entry = "space-inodes\t" counts "\t" values[4] "\t" values[5] "\t" line
+            else
+                entry = "space\t" counts "\t" line
             size = length(entry) + 1
             if (rows >= max_rows || bytes + size > max_bytes) { partial = 1; return }
             print entry

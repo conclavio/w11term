@@ -35,6 +35,40 @@ pub(super) fn guide(metric: TriageMetric, fields: &[(&str, &str)]) -> Option<Gui
             &["available", "total"],
         ),
         DeviceBusy => ("%util = time with I/O in progress", &["%util"]),
+        DiskReadIops => ("r/s = read operations per second", &["r/s"]),
+        DiskWriteIops => ("w/s = write operations per second", &["w/s"]),
+        DiskIops => ("Disk IOPS = r/s + w/s", &["r/s", "w/s"]),
+        DiskRead | DiskWrite | DiskThroughput => {
+            let mut inputs = Vec::new();
+            let mut terms = Vec::new();
+            for (direction, kib, mib) in
+                [(DiskRead, "rkB/s", "rMB/s"), (DiskWrite, "wkB/s", "wMB/s")]
+            {
+                if metric != direction && metric != DiskThroughput {
+                    continue;
+                }
+                match (has(kib), has(mib)) {
+                    (true, false) => {
+                        inputs.push(kib);
+                        terms.push(kib.to_string());
+                    }
+                    (false, true) => {
+                        inputs.push(mib);
+                        terms.push(format!("{mib} × 1024"));
+                    }
+                    _ => return None,
+                }
+            }
+            let label = match metric {
+                DiskRead => "Disk read rate",
+                DiskWrite => "Disk write rate",
+                _ => "Disk throughput",
+            };
+            return Some(Guide {
+                note: format!("{label} (KiB/s) = {}", terms.join(" + ")),
+                inputs,
+            });
+        }
         DiskQueue if has("aqu-sz") => ("aqu-sz = average queue length", &["aqu-sz"]),
         DiskQueue => ("avgqu-sz = average queue length", &["avgqu-sz"]),
         IoLatency => {

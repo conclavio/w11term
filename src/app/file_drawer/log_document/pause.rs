@@ -61,7 +61,9 @@ impl Watch {
                 .unwrap_or("Read-only · Find searches the captured text")
         }
     }
+}
 
+impl Document {
     pub(super) fn query_view(
         &self,
         query: &str,
@@ -74,6 +76,7 @@ impl Watch {
             "text",
             TextBox::new()
                 .automation_name("Find in log snapshot")
+                .min_width(0.0)
                 .automation_id(crate::input::FILE_LOG_QUERY_TAG)
                 .placeholder_text("Find in log snapshot")
                 .text(query)
@@ -81,13 +84,13 @@ impl Watch {
         )];
         if following {
             // The modal dialog cannot host a Reactor tooltip attachment.
-            let armed = self.rule.is_some();
+            let armed = self.pause.rule.is_some();
             let label = if armed {
                 "Cancel pause on match"
             } else {
                 "Pause on next match"
             };
-            let ticket = self.ticket.clone();
+            let ticket = self.pause.ticket.clone();
             controls.push(KeyedView::new(
                 "pause",
                 Button::new()
@@ -99,8 +102,26 @@ impl Watch {
                     .content(label),
             ));
         }
+        controls.push(KeyedView::new(
+            "find",
+            Button::new()
+                .grid_column(2)
+                .is_enabled(ready && !query.is_empty())
+                .on_click(context.callback(move |_| dispatch(Action::Find { previous: false })))
+                .content("Find"),
+        ));
+        controls.push(KeyedView::new(
+            "star",
+            self.library
+                .button(3, context, move |a| dispatch(Action::Library(a))),
+        ));
         Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
+            .columns([
+                GridLength::STAR,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+            ])
             .column_spacing(4.0)
             .keyed_children(controls)
     }
@@ -124,7 +145,7 @@ impl Rule {
 }
 
 impl Document {
-    pub(super) fn apply_pause(&mut self, outcome: &Outcome) {
+    pub(super) fn apply_pause(&mut self, outcome: &Outcome) -> Option<usize> {
         if !self.following
             || !self
                 .pause
@@ -132,7 +153,7 @@ impl Document {
                 .as_ref()
                 .is_some_and(|rule| Arc::ptr_eq(rule, &outcome.rule))
         {
-            return;
+            return None;
         }
         // Accepting an append still advances the snapshot even if the
         // separate watch failed. Never re-append a committed suffix.
@@ -142,13 +163,14 @@ impl Document {
                 self.page = Some(page.clone());
                 self.selected_line = None;
                 self.active_query = Some(self.query.clone());
-                self.status = page
-                    .matched
-                    .map(|line| format!("Paused on match · line {}", line + 1));
+                let number = page.matched.map(|line| line + 1);
+                self.status = number.map(|line| format!("Paused on match · line {line}"));
+                number
             }
             Err(error) => {
                 self.pause.clear();
                 self.pause.error = Some(format!("Could not check for a match. {error}"));
+                None
             }
         }
     }
@@ -180,10 +202,11 @@ mod tests {
         arm(&mut doc);
         assert!(first.cancel.is_cancelled());
         arm(&mut doc);
-        doc.apply_pause(&stale);
+        assert_eq!(doc.apply_pause(&stale), None);
         assert!(doc.following);
         let outcome = doc.pause.rule.clone().unwrap().check(&index, 1).unwrap();
-        doc.apply_pause(&outcome);
+        assert_eq!(doc.apply_pause(&outcome), Some(3));
+        assert_eq!(doc.apply_pause(&outcome), None);
         assert!(!doc.following);
         assert!(doc.has_current_match());
         let (number, text) = doc.copyable_entry().unwrap();

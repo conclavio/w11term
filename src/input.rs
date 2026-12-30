@@ -38,6 +38,8 @@ enum LocalMode {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PickerStage {
     TextSearch,
+    SavedFind,
+    MatchCounts,
     PaneSearch,
     PaneDestination,
     Palette,
@@ -350,6 +352,7 @@ pub enum Shortcut {
     MoveTabToPosition,
     NewTab,
     DuplicateTabLayout,
+    DuplicateTabLayoutInCurrentFolders,
     DuplicateTabLayoutInNewWindow,
     ReopenClosedTab,
     ReopenClosedPane,
@@ -381,6 +384,7 @@ pub enum Shortcut {
     Select(usize),
     Copy,
     CopyOneLine,
+    CopySelectionMarkdown,
     Paste,
     PasteOneLine,
     PasteRaw,
@@ -410,10 +414,13 @@ pub enum Shortcut {
     FindPaneActivity,
     FindWaitingPanes,
     FindUnreadPanes,
+    ManageLineAlerts,
     FindRecentPanes,
     FindSshConnections,
     FindOfflineSsh,
     FindSshPrompts,
+    SshHealth,
+    SftpFiles,
     FindTab,
     FindTabActivity,
     RenameTab,
@@ -435,10 +442,13 @@ pub enum Shortcut {
     FindClosedPane,
     FindCommandHistory,
     FindAllPanes,
+    ToggleSelectionHighlight,
+    ClearPaneHighlights,
     PickerMove(isize),
     PickerPage(isize),
     PickerAccept,
     PickerAcceptMatch,
+    PickerHighlightSearch,
     PickerFillSavedCommand,
     PickerReviewSavedCommand,
     PickerNameBookmark,
@@ -467,6 +477,7 @@ pub enum Shortcut {
     PickerResumeFile,
     PickerFolderShell(Option<Axis>),
     PickerReopenSeparately,
+    PickerReopenInFolders,
     PickerForgetClosedItem,
     PickerCancel,
     PickerHistoryOption(HistoryPickerOption),
@@ -476,6 +487,7 @@ pub enum Shortcut {
     PickerTextContextSize,
     PickerTextRefresh,
     PickerCopyMatch,
+    PickerCopyValue,
     PickerCopyAlert,
     PickerToggleAlertRead,
     PickerAlertOutput,
@@ -2324,19 +2336,24 @@ impl State {
                             if !repeat {
                                 (self.shortcut)(Shortcut::from(action));
                             }
-                        } else if action == Some(Action::SelectAll) {
+                        } else if let Some(step @ (Action::FindNext | Action::FindPrevious)) =
+                            action
+                        {
+                            (self.shortcut)(Shortcut::CopyKey(
+                                w11term::copy_mode::CopyKey::FindMatch {
+                                    previous: step == Action::FindPrevious,
+                                },
+                            ));
+                        } else if let Some(
+                            action @ (Action::SelectAll
+                            | Action::ToggleSelectionHighlight
+                            | Action::ClearPaneHighlights),
+                        ) = action
+                        {
                             if !repeat {
-                                (self.shortcut)(Shortcut::SelectAll);
+                                (self.shortcut)(Shortcut::from(action));
                             }
-                        } else if action == Some(Action::CopyOneLine) {
-                            // Select All can still be reading retained rows. Queue
-                            // this behind it just like the local copy-mode key.
-                            if !repeat {
-                                (self.shortcut)(Shortcut::CopyKey(
-                                    w11term::copy_mode::CopyKey::CopyOneLine,
-                                ));
-                            }
-                        } else if let Some(key) = w11term::copy_mode::CopyKey::from_vk(vk, mods)
+                        } else if let Some(key) = copy_mode_key(action, vk, mods)
                             && (!repeat || key.repeats())
                         {
                             if key == w11term::copy_mode::CopyKey::Cancel {
@@ -2467,6 +2484,9 @@ impl State {
                     (PickerStage::WindowsOrTabs, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerAcceptMatch
                     }
+                    (PickerStage::SavedFind, 0x0d) if modifiers() == KeyModifiers::CTRL => {
+                        Shortcut::PickerHighlightSearch
+                    }
                     (PickerStage::PaneSearch, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerComparePane
                     }
@@ -2500,6 +2520,11 @@ impl State {
                     }
                     (PickerStage::Profiles, 0x72) if modifiers().is_empty() => {
                         Shortcut::PickerMatchingProfiles
+                    }
+                    (PickerStage::MatchCounts, 0x43)
+                        if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
+                    {
+                        Shortcut::PickerCopyValue
                     }
                     (PickerStage::TextSearch, 0x43)
                         if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
@@ -2537,6 +2562,9 @@ impl State {
                     (PickerStage::ClosedHistory, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerReopenSeparately
                     }
+                    (PickerStage::ClosedHistory, 0x0d) if modifiers() == KeyModifiers::SHIFT => {
+                        Shortcut::PickerReopenInFolders
+                    }
                     (PickerStage::ClosedHistory, 0x2e)
                         if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
                     {
@@ -2554,6 +2582,7 @@ impl State {
                         | PickerStage::RecentSftpFiles
                         | PickerStage::RecentSftpLogs
                         | PickerStage::Commands
+                        | PickerStage::SavedFind
                         | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
                         | PickerStage::RunningCommands
@@ -2566,6 +2595,7 @@ impl State {
                     }),
                     (
                         PickerStage::TextSearch
+                        | PickerStage::MatchCounts
                         | PickerStage::PaneSearch
                         | PickerStage::PaneDestination
                         | PickerStage::Palette
@@ -2579,6 +2609,7 @@ impl State {
                         | PickerStage::RecentSftpFiles
                         | PickerStage::RecentSftpLogs
                         | PickerStage::Commands
+                        | PickerStage::SavedFind
                         | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
                         | PickerStage::RunningCommands
@@ -2587,6 +2618,7 @@ impl State {
                     ) => Shortcut::PickerAccept,
                     (
                         PickerStage::TextSearch
+                        | PickerStage::MatchCounts
                         | PickerStage::PaneSearch
                         | PickerStage::PaneDestination
                         | PickerStage::Palette
@@ -2600,6 +2632,7 @@ impl State {
                         | PickerStage::RecentSftpFiles
                         | PickerStage::RecentSftpLogs
                         | PickerStage::Commands
+                        | PickerStage::SavedFind
                         | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
                         | PickerStage::RunningCommands
@@ -2608,6 +2641,7 @@ impl State {
                     ) => Shortcut::PickerMove(-1),
                     (
                         PickerStage::TextSearch
+                        | PickerStage::MatchCounts
                         | PickerStage::PaneSearch
                         | PickerStage::PaneDestination
                         | PickerStage::Palette
@@ -2621,6 +2655,7 @@ impl State {
                         | PickerStage::RecentSftpFiles
                         | PickerStage::RecentSftpLogs
                         | PickerStage::Commands
+                        | PickerStage::SavedFind
                         | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
                         | PickerStage::RunningCommands
@@ -2948,6 +2983,7 @@ impl State {
                             | Shortcut::FindPaneActivity
                             | Shortcut::FindWaitingPanes
                             | Shortcut::FindUnreadPanes
+                            | Shortcut::ManageLineAlerts
                             | Shortcut::FindRecentPanes
                             | Shortcut::FindSshConnections
                             | Shortcut::FindOfflineSsh
@@ -2986,6 +3022,7 @@ impl State {
                             | Shortcut::FindPaneActivity
                             | Shortcut::FindWaitingPanes
                             | Shortcut::FindUnreadPanes
+                            | Shortcut::ManageLineAlerts
                             | Shortcut::FindRecentPanes
                             | Shortcut::FindSshConnections
                             | Shortcut::FindOfflineSsh
@@ -3065,7 +3102,15 @@ impl State {
                 {
                     return false;
                 }
-                let local = if mods.contains(KeyModifiers::CTRL | KeyModifiers::ALT)
+                // Once the terminal owns V, changing modifiers while it repeats
+                // must never turn the held key into a clipboard read.
+                let terminal_v = vk == 0x56
+                    && (self.pressed.contains_key(&slot)
+                        || (self.preferences.send_ctrl_v_to_terminal
+                            && (mods == KeyModifiers::CTRL || message.lParam.0 & (1 << 30) != 0)));
+                let local = if terminal_v {
+                    None
+                } else if mods.contains(KeyModifiers::CTRL | KeyModifiers::ALT)
                     && vk == 0x56
                     && unsafe { GetKeyState(VK_RMENU.0 as i32) >= 0 }
                 {
@@ -3336,6 +3381,29 @@ impl State {
         true
     }
 }
+fn copy_mode_key(
+    action: Option<Action>,
+    vk: u32,
+    mods: KeyModifiers,
+) -> Option<w11term::copy_mode::CopyKey> {
+    use w11term::copy_mode::{CopyKey, Mark};
+    let (mark, previous) = match action {
+        // Queue formatted copies behind a pending Select All or movement,
+        // just like their local copy-mode keys.
+        Some(Action::CopyOneLine) => return Some(CopyKey::CopyOneLine),
+        Some(Action::CopySelectionMarkdown) => return Some(CopyKey::CopyMarkdown),
+        Some(Action::ToggleBookmark) => return Some(CopyKey::ToggleBookmark),
+        Some(Action::PreviousBookmark) => (Mark::Bookmark, true),
+        Some(Action::NextBookmark) => (Mark::Bookmark, false),
+        Some(Action::PreviousCommandOutput) => (Mark::Output, true),
+        Some(Action::NextCommandOutput) => (Mark::Output, false),
+        Some(Action::PreviousFailedCommand) => (Mark::Failure, true),
+        Some(Action::NextFailedCommand) => (Mark::Failure, false),
+        _ => return CopyKey::from_vk(vk, mods),
+    };
+    Some(CopyKey::Jump { mark, previous })
+}
+
 impl From<Action> for Shortcut {
     fn from(action: Action) -> Self {
         match action {
@@ -3397,10 +3465,13 @@ impl From<Action> for Shortcut {
             Action::FindPaneActivity => Self::FindPaneActivity,
             Action::FindWaitingPanes => Self::FindWaitingPanes,
             Action::FindUnreadPanes => Self::FindUnreadPanes,
+            Action::ManageLineAlerts => Self::ManageLineAlerts,
             Action::FindRecentPanes => Self::FindRecentPanes,
             Action::FindSshConnections => Self::FindSshConnections,
             Action::FindOfflineSsh => Self::FindOfflineSsh,
             Action::FindSshPrompts => Self::FindSshPrompts,
+            Action::SshHealth => Self::SshHealth,
+            Action::SftpFiles => Self::SftpFiles,
             Action::FindTab => Self::FindTab,
             Action::FindTabActivity => Self::FindTabActivity,
             Action::RenameTab => Self::RenameTab,
@@ -3443,10 +3514,13 @@ impl From<Action> for Shortcut {
             Action::FindNext => Self::FindNext,
             Action::FindPrevious => Self::FindPrevious,
             Action::FindAllPanes => Self::FindAllPanes,
+            Action::ToggleSelectionHighlight => Self::ToggleSelectionHighlight,
+            Action::ClearPaneHighlights => Self::ClearPaneHighlights,
             Action::KeyboardHints => Self::KeyboardHints,
             Action::CopyMode => Self::CopyMode,
             Action::SelectAll => Self::SelectAll,
             Action::CopyOneLine => Self::CopyOneLine,
+            Action::CopySelectionMarkdown => Self::CopySelectionMarkdown,
             Action::PasteOneLine => Self::PasteOneLine,
             Action::ClearScrollback => Self::ClearScrollback,
             Action::NextTab => Self::NextTab,
@@ -3456,6 +3530,7 @@ impl From<Action> for Shortcut {
             Action::MoveTabToPosition => Self::MoveTabToPosition,
             Action::NewTab => Self::NewTab,
             Action::DuplicateTabLayout => Self::DuplicateTabLayout,
+            Action::DuplicateTabLayoutInCurrentFolders => Self::DuplicateTabLayoutInCurrentFolders,
             Action::DuplicateTabLayoutInNewWindow => Self::DuplicateTabLayoutInNewWindow,
             Action::ReopenClosedTab => Self::ReopenClosedTab,
             Action::ReopenClosedPane => Self::ReopenClosedPane,
@@ -3703,6 +3778,59 @@ mod tests {
         state.modal = false;
         assert!(!state.app_command(button));
         assert_eq!(*actions.borrow(), [action]);
+    }
+
+    #[test]
+    fn copy_mode_resolves_mark_bindings_at_the_copy_cursor() {
+        use w11term::copy_mode::{CopyKey, Mark};
+        assert_eq!(
+            copy_mode_key(Some(Action::ToggleBookmark), 0x71, KeyModifiers::NONE),
+            Some(CopyKey::ToggleBookmark)
+        );
+        for (action, mark, previous) in [
+            (Action::PreviousBookmark, Mark::Bookmark, true),
+            (Action::NextBookmark, Mark::Bookmark, false),
+            (Action::PreviousCommandOutput, Mark::Output, true),
+            (Action::NextCommandOutput, Mark::Output, false),
+            (Action::PreviousFailedCommand, Mark::Failure, true),
+            (Action::NextFailedCommand, Mark::Failure, false),
+        ] {
+            assert_eq!(
+                copy_mode_key(Some(action), 0x71, KeyModifiers::NONE),
+                Some(CopyKey::Jump { mark, previous })
+            );
+        }
+    }
+
+    #[test]
+    fn copy_mode_honors_remapped_find_steps_without_reopening_find() {
+        let _keys = unmodified_keyboard();
+        let _scope = WindowScope::default().enter();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut bindings = Shortcuts::default();
+        bindings
+            .set(Action::FindNext, Some("F2".parse().unwrap()))
+            .unwrap();
+        bindings
+            .set(Action::FindPrevious, Some("F10".parse().unwrap()))
+            .unwrap();
+        let mut state = State {
+            local_mode: Some(LocalMode::Copy),
+            keymap: bindings.keymap().unwrap(),
+            ..State::new(move |action| seen.borrow_mut().push(action))
+        };
+        for (vk, scan) in [(0x71, 0x3c), (0x79, 0x44)] {
+            assert!(state.handle(&find_key(WM_KEYDOWN, vk, scan, false)));
+            assert!(state.handle(&find_key(WM_KEYUP, vk, scan, false)));
+        }
+        assert!(!state.search);
+        assert_eq!(
+            *actions.borrow(),
+            [false, true].map(|previous| {
+                Shortcut::CopyKey(w11term::copy_mode::CopyKey::FindMatch { previous })
+            })
+        );
     }
 
     #[test]
@@ -4165,6 +4293,7 @@ mod tests {
             Action::FindTabActivity,
             Action::FindWaitingPanes,
             Action::FindUnreadPanes,
+            Action::ManageLineAlerts,
             Action::FindRecentPanes,
             Action::FindSshConnections,
             Action::FindOfflineSsh,
@@ -4205,6 +4334,7 @@ mod tests {
                 Action::FindPaneActivity
                 | Action::FindWaitingPanes
                 | Action::FindUnreadPanes
+                | Action::ManageLineAlerts
                 | Action::FindRecentPanes
                 | Action::FindSshConnections
                 | Action::FindOfflineSsh
@@ -4248,8 +4378,13 @@ mod tests {
     }
 
     #[test]
-    fn closed_history_ctrl_enter_reopens_separately_and_suppresses_held_enter() {
+    fn closed_history_modified_enter_suppresses_held_enter() {
         assert_picker_ctrl_enter(PickerStage::ClosedHistory, Shortcut::PickerReopenSeparately);
+        assert_picker_modified_enter(
+            PickerStage::ClosedHistory,
+            VK_SHIFT.0,
+            Shortcut::PickerReopenInFolders,
+        );
     }
 
     #[test]
@@ -4608,6 +4743,11 @@ mod tests {
             VK_SHIFT.0,
             Shortcut::PickerResumeFile,
         );
+    }
+
+    #[test]
+    fn find_saved_ctrl_enter_toggles_highlights_once_and_enter_still_applies() {
+        assert_picker_ctrl_enter(PickerStage::SavedFind, Shortcut::PickerHighlightSearch);
     }
 
     #[test]
@@ -5108,7 +5248,112 @@ mod tests {
     }
 
     #[test]
-    fn one_line_shortcuts_keep_repeats_and_copy_mode_keys_off_the_wire() {
+    fn ctrl_v_uses_the_negotiated_keyboard_only_when_enabled_in_a_terminal() {
+        use w11term::terminal::{self, TransportInput};
+        let _keys = unmodified_keyboard();
+        let _scope = WindowScope::default().enter();
+        let lab = Session::start(Source::Demo);
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let observed = actions.clone();
+        let mut state = State {
+            target: Some(Target {
+                sender,
+                frames: lab.frames.clone(),
+            }),
+            ..State::new(move |action| observed.borrow_mut().push(action))
+        };
+        let modifiers = |keys: &[VIRTUAL_KEY]| {
+            let mut keyboard = [0; 256];
+            for key in keys {
+                keyboard[key.0 as usize] = 0x80;
+            }
+            unsafe { SetKeyboardState(&keyboard).unwrap() };
+        };
+        let v = |message, repeat| find_key(message, 0x56, 0x2f, repeat);
+        modifiers(&[VK_CONTROL]);
+        assert!(state.handle(&v(WM_KEYDOWN, false)));
+        assert!(state.handle(&v(WM_KEYUP, false)));
+        assert_eq!(actions.take(), [Shortcut::Paste]);
+        state.preferences.send_ctrl_v_to_terminal = true;
+        state.search = true;
+        assert!(!state.handle(&v(WM_KEYDOWN, false)));
+        assert!(!state.handle(&v(WM_KEYUP, false)));
+        state.search = false;
+        state.read_only = Some(std::rc::Rc::new(std::cell::Cell::new(true)));
+        assert!(state.handle(&v(WM_KEYDOWN, false)));
+        assert!(state.handle(&v(WM_KEYUP, false)));
+        state.read_only = None;
+        assert!(actions.borrow().is_empty());
+        assert!(input.try_recv().is_err());
+
+        for (flags, expected) in [(0, &b"\x16"[..]), (3, &b"\x1b[118;5u"[..])] {
+            let (writer, mut output) = mpsc::unbounded_channel();
+            let mut term = terminal::create(Default::default(), writer.clone());
+            if flags != 0 {
+                term.advance_bytes(format!("\x1b[>{flags}u"));
+            }
+            assert!(state.handle(&v(WM_KEYDOWN, false)));
+            let Command::DetailedKey {
+                key,
+                details,
+                modifiers: mods,
+                down,
+                repeat,
+            } = input.try_recv().unwrap()
+            else {
+                panic!("expected terminal key");
+            };
+            assert!(down && !repeat);
+            terminal::send_key_event_detailed(
+                &mut term, &writer, key, mods, down, repeat, &details,
+            )
+            .unwrap();
+            assert!(
+                matches!(output.try_recv(), Ok(TransportInput::Data(bytes)) if bytes == expected)
+            );
+            modifiers(&[VK_CONTROL, VK_SHIFT]);
+            assert!(state.handle(&v(WM_KEYDOWN, true)));
+            assert!(matches!(
+                input.try_recv(),
+                Ok(Command::DetailedKey {
+                    down: true,
+                    repeat: true,
+                    ..
+                })
+            ));
+            modifiers(&[VK_CONTROL]);
+            assert!(state.handle(&v(WM_KEYUP, false)));
+            assert!(matches!(
+                input.try_recv(),
+                Ok(Command::DetailedKey { down: false, .. })
+            ));
+            assert_eq!(actions.take(), [Shortcut::ClearSelection]);
+        }
+        for (keys, vk, scan, expected) in [
+            (&[VK_CONTROL, VK_SHIFT][..], 0x56, 0x2f, Shortcut::Paste),
+            (&[VK_CONTROL, VK_MENU][..], 0x56, 0x2f, Shortcut::PasteRaw),
+            (&[VK_SHIFT][..], 0x2d, 0x52, Shortcut::Paste),
+        ] {
+            modifiers(keys);
+            for message in [WM_KEYDOWN, WM_KEYUP] {
+                assert!(state.handle(&find_key(message, vk, scan, false)));
+            }
+            assert_eq!(actions.take(), [expected]);
+        }
+        modifiers(&[VK_CONTROL]);
+        state.local_mode = Some(LocalMode::Copy);
+        assert!(state.handle(&v(WM_KEYDOWN, false)));
+        assert!(state.handle(&v(WM_KEYUP, false)));
+        assert_eq!(
+            actions.take(),
+            [Shortcut::CopyKey(w11term::copy_mode::CopyKey::Block)]
+        );
+        assert!(input.try_recv().is_err());
+    }
+
+    #[test]
+    fn formatted_copy_shortcuts_keep_repeats_and_copy_mode_keys_off_the_wire() {
         let _keys = unmodified_keyboard();
         let _scope = WindowScope::default().enter();
         let lab = Session::start(Source::Demo);
@@ -5119,7 +5364,10 @@ mod tests {
         for (action, chord) in [
             (Action::SelectAll, "F10"),
             (Action::CopyOneLine, "F6"),
+            (Action::CopySelectionMarkdown, "F7"),
             (Action::PasteOneLine, "F8"),
+            (Action::ToggleSelectionHighlight, "F14"),
+            (Action::ClearPaneHighlights, "F15"),
         ] {
             bindings.set(action, Some(chord.parse().unwrap())).unwrap();
         }
@@ -5131,7 +5379,9 @@ mod tests {
             }),
             ..State::new(move |action| observed.borrow_mut().push(action))
         };
-        for vk in [0x75, 0x77, 0x79, 0x75, 0x77] {
+        for vk in [
+            0x75, 0x76, 0x77, 0x7d, 0x7e, 0x79, 0x75, 0x76, 0x77, 0x7d, 0x7e,
+        ] {
             for (message, repeat) in [(WM_KEYDOWN, false), (WM_KEYDOWN, true), (WM_KEYUP, false)] {
                 assert!(state.handle(&MSG {
                     message,
@@ -5145,11 +5395,69 @@ mod tests {
             *actions.borrow(),
             [
                 Shortcut::CopyOneLine,
+                Shortcut::CopySelectionMarkdown,
                 Shortcut::PasteOneLine,
+                Shortcut::ToggleSelectionHighlight,
+                Shortcut::ClearPaneHighlights,
                 Shortcut::SelectAll,
-                Shortcut::CopyKey(w11term::copy_mode::CopyKey::CopyOneLine)
+                Shortcut::CopyKey(w11term::copy_mode::CopyKey::CopyOneLine),
+                Shortcut::CopyKey(w11term::copy_mode::CopyKey::CopyMarkdown),
+                Shortcut::ToggleSelectionHighlight,
+                Shortcut::ClearPaneHighlights,
             ]
         );
+        assert!(input.try_recv().is_err());
+    }
+
+    #[test]
+    fn health_shortcut_runs_once_in_the_terminal_and_leaves_editors_alone() {
+        assert_ssh_drawer_shortcut(Action::SshHealth, Shortcut::SshHealth);
+    }
+
+    #[test]
+    fn sftp_shortcut_runs_once_in_the_terminal_and_leaves_editors_alone() {
+        assert_ssh_drawer_shortcut(Action::SftpFiles, Shortcut::SftpFiles);
+    }
+
+    fn assert_ssh_drawer_shortcut(action: Action, expected: Shortcut) {
+        let _keys = unmodified_keyboard();
+        let _scope = WindowScope::default().enter();
+        let lab = Session::start(Source::Demo);
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let observed = actions.clone();
+        let mut bindings = Shortcuts::default();
+        bindings.set(action, Some("F13".parse().unwrap())).unwrap();
+        let mut state = State {
+            keymap: bindings.keymap().unwrap(),
+            target: Some(Target {
+                sender,
+                frames: lab.frames.clone(),
+            }),
+            ..State::new(move |action| observed.borrow_mut().push(action))
+        };
+        let key = |message, repeat| MSG {
+            message,
+            wParam: WPARAM(0x7c),
+            lParam: LPARAM(if repeat { 1 << 30 } else { 0 }),
+            ..Default::default()
+        };
+        for (search, drawer, modal) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            state.search = search;
+            state.drawer_focused = drawer;
+            state.modal = modal;
+            assert!(!state.handle(&key(WM_KEYDOWN, false)));
+            assert!(!state.handle(&key(WM_KEYUP, false)));
+        }
+        state.modal = false;
+        assert!(state.handle(&key(WM_KEYDOWN, false)));
+        assert!(state.handle(&key(WM_KEYDOWN, true)));
+        assert!(state.handle(&key(WM_KEYUP, false)));
+        assert_eq!(*actions.borrow(), [expected]);
         assert!(input.try_recv().is_err());
     }
 

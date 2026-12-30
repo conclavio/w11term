@@ -652,6 +652,8 @@ pub struct Snapshot {
     pub rows: Vec<Arc<Line>>,
     /// Whether the last visible cell continues onto the following physical row.
     row_wraps: Vec<bool>,
+    /// The first row is a continuation of text above this viewport.
+    pub(crate) starts_inside_line: bool,
     pub palette: ColorPalette,
     pub selection_colors: SelectionColors,
     pub visual_bell_color: Option<SrgbaTuple>,
@@ -668,6 +670,7 @@ pub struct Snapshot {
     command_output_spans: Arc<[wezterm_term::CommandOutput]>,
     pub failed_command_rows: Arc<[isize]>,
     pub scrollback_bookmarks: Arc<[isize]>,
+    bookmark_keys: Arc<[BookmarkKey]>,
     pub command_context: Option<CommandContext>,
     pub reported_directory: Option<Arc<str>>,
     pub status: String,
@@ -734,26 +737,49 @@ impl Snapshot {
             .find(|command| command.id == link.id)
     }
 
-    /// Resolve an earlier run by the original command and directory reports,
-    /// independent of any display truncation, history filters or sort order.
+    /// Retained runs through the selected capture, oldest first. Use the raw
+    /// command and directory, independent of display truncation and filters.
+    pub fn command_runs(
+        &self,
+        selected: crate::events::CommandLink,
+    ) -> impl DoubleEndedIterator<Item = &Arc<wezterm_term::CompletedCommand>> {
+        let current = self.command_for_link(selected).filter(|entry| {
+            entry
+                .command
+                .as_deref()
+                .is_some_and(|command| !command.trim().is_empty())
+        });
+        self.command_history.iter().filter(move |entry| {
+            current.is_some_and(|chosen| {
+                entry.id <= chosen.id
+                    && entry.reported_directory == chosen.reported_directory
+                    && entry.command == chosen.command
+            })
+        })
+    }
+
+    pub fn command_run_baseline(
+        &self,
+        selected: crate::events::CommandLink,
+    ) -> Option<crate::command_timing::RunBaseline> {
+        crate::command_timing::RunBaseline::from_earlier(
+            self.command_runs(selected)
+                .filter(|entry| entry.id < selected.id)
+                .map(|entry| (entry.id, entry.exit_code, entry.timing.duration_ms)),
+        )
+    }
+
+    /// Resolve an earlier run using the same identity as the timing history.
     pub fn previous_command_run(
         &self,
         selected: crate::events::CommandLink,
         successful: bool,
     ) -> Option<&Arc<wezterm_term::CompletedCommand>> {
-        let current = self.command_for_link(selected)?;
-        let command = current
-            .command
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())?;
         // Resolve the run before checking output availability. An unavailable
         // previous capture must never silently advance to an older baseline.
-        self.command_history.iter().rev().find(|entry| {
-            entry.id < current.id
-                && (!successful || entry.exit_code == Some(0))
-                && entry.reported_directory == current.reported_directory
-                && entry.command.as_deref() == Some(command)
-        })
+        self.command_runs(selected)
+            .rev()
+            .find(|entry| entry.id < selected.id && (!successful || entry.exit_code == Some(0)))
     }
 
     /// Summarize the newest completed command and identify its retained history entry.
@@ -843,6 +869,10 @@ impl Snapshot {
         };
         let start = screen.phys_row(0).saturating_sub(offset);
         let first_stable_row = screen.phys_to_stable_row_index(start);
+        let starts_inside_line = start
+            .checked_sub(1)
+            .and_then(|prev| screen.physical_lines().nth(prev))
+            .is_some_and(Line::last_cell_was_wrapped);
         let alternate = terminal.is_alt_screen_active();
         let mut lines = screen.lines_in_phys_range(start..start + screen.physical_rows);
         terminal.project_kitty_placements(&mut lines, start);
@@ -933,10 +963,13 @@ impl Snapshot {
         }
         let cursor = terminal.cursor_pos();
         let command_rows = scrollback_view::command_rows(terminal, previous);
+        let (scrollback_bookmarks, bookmark_keys) =
+            scrollback_view::bookmark_rows(screen, previous);
         Self {
             generation,
             rows,
             row_wraps,
+            starts_inside_line,
             palette,
             selection_colors: terminal.selection_color_overrides(),
             visual_bell_color: terminal.visual_bell_color(),
@@ -964,7 +997,8 @@ impl Snapshot {
             latest_command_id: terminal.latest_command_id(),
             command_output_spans: command_rows.spans,
             failed_command_rows: command_rows.failed,
-            scrollback_bookmarks: scrollback_view::bookmark_rows(screen, previous),
+            scrollback_bookmarks,
+            bookmark_keys,
             command_context: scrollback_view::command_context(
                 terminal,
                 first_stable_row,
@@ -1042,6 +1076,7 @@ impl Snapshot {
             && self.row_epoch == old.row_epoch
             && self.history_clear_count == old.history_clear_count
             && self.first_stable_row == old.first_stable_row
+            && self.starts_inside_line == old.starts_inside_line
             && self.oldest_stable_row == old.oldest_stable_row
             && self.scrollback_clear_generation == old.scrollback_clear_generation
             && self.scroll_offset == old.scroll_offset
@@ -1071,7 +1106,7 @@ impl Snapshot {
             && Arc::ptr_eq(&self.command_history, &old.command_history)
             && self.command_output_spans == old.command_output_spans
             && self.failed_command_rows == old.failed_command_rows
-            && self.scrollback_bookmarks == old.scrollback_bookmarks
+            && self.bookmark_keys == old.bookmark_keys
             && self.command_context == old.command_context
             && self.reported_directory == old.reported_directory
             && self.status == old.status

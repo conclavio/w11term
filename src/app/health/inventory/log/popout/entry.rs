@@ -66,6 +66,68 @@ impl Source {
 }
 
 impl Reader {
+    pub(super) fn review_entry(
+        &mut self,
+        token: std::sync::Weak<()>,
+        target: Option<review::Target>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let (Some(owner), Some(entry)) = (&self.owner, &self.detail) else {
+            return;
+        };
+        if self.pending.is_some() || !token.ptr_eq(&Arc::downgrade(&entry.token)) {
+            return;
+        }
+        let link = if let Some(target) = target {
+            let Some(link) = self
+                .reviews
+                .iter()
+                .find(|link| link.follow_up() == Some(target))
+            else {
+                return;
+            };
+            link.clone()
+        } else {
+            let sender = ctx.sender();
+            let refresh = sender.clone();
+            review::Link::register(
+                self.keys.navigation.as_ref(),
+                move |token, status| {
+                    sender.send(Edit::ReviewStatus(token, status));
+                },
+                move || {
+                    refresh.send(Edit::RefreshReview);
+                },
+            )
+        };
+        let location = self.location();
+        let recall = ctx.sender();
+        let status = link.request(
+            owner,
+            token,
+            target,
+            (entry.line + 1, &entry.original.text),
+            (self.source.timestamps, self.source.snapshot.shortened),
+            move |view| recall.send(Edit::Recall(view, Box::new(location.clone()))),
+        );
+        if target.is_none() && status.is_ok() {
+            // Each analysis gets its own marker, even when two point to
+            // different matches or parts of the same original entry.
+            self.reviews.push_back(link);
+            if self.reviews.len() > 16 {
+                self.reviews.pop_front();
+            }
+        }
+        if let Some(entry) = &mut self.detail {
+            entry.status(
+                status
+                    .err()
+                    .unwrap_or("Opening an editable analysis…")
+                    .into(),
+            );
+        }
+    }
+
     pub(super) fn active_line(&self) -> Option<usize> {
         let line = self
             .page
@@ -173,6 +235,9 @@ impl Reader {
             }
         }
         match edit {
+            Edit::ReviewStatus(token, status) if token.ptr_eq(&Arc::downgrade(&entry.token)) => {
+                entry.notice = Some(status.into());
+            }
             Edit::Detail(Action::Measure) => {
                 if let Some(at) = timing::stamp(&entry.original.text) {
                     self.reference = Some(timing::Reference {
@@ -238,6 +303,7 @@ impl Reader {
 const PART: usize = 8192;
 
 pub(super) struct Entry {
+    token: Arc<()>,
     line: usize,
     original: Content,
     formatted: Option<Content>,
@@ -322,6 +388,7 @@ impl Entry {
         find.searchable().then(|| Query {
             text: find.query.clone(),
             match_case: true,
+            whole_word: false,
             regex: false,
         })
     }
@@ -332,6 +399,7 @@ impl Entry {
 
     fn new(line: usize, text: String, hit: Option<Range<usize>>) -> Self {
         Self {
+            token: Arc::default(),
             line,
             original: Content::new(text, hit),
             formatted: None,
@@ -364,6 +432,7 @@ impl Entry {
         &self,
         keys: &keys::Bindings,
         reference: Option<timing::Reference>,
+        target: Option<review::Target>,
         ctx: &ViewContext<Reader>,
     ) -> View {
         let content = self.content();
@@ -458,15 +527,39 @@ impl Entry {
         } else {
             "Click an underlined ID to find it in the log"
         };
+        let entry = Arc::downgrade(&self.token);
         let footer = Grid::new()
             .grid_row(3)
-            .columns([GridLength::STAR, GridLength::Auto])
+            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
             .column_spacing(8.0)
             .children((
-                caption(self.notice.as_deref().unwrap_or(hint)).text_wrapping(TextWrapping::Wrap),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .children((
+                        title_tools::toolbar_button(
+                            "Explain full log entry…",
+                            "\u{e8f2}",
+                            true,
+                            ctx.callback({
+                                let entry = entry.clone();
+                                move |_| Edit::Review(entry.clone(), None)
+                            }),
+                        ),
+                        target.map_or_else(View::empty, |target| {
+                            title_tools::toolbar_button(
+                                "Attach full log entry to follow-up",
+                                "\u{e723}",
+                                true,
+                                ctx.callback(move |_| Edit::Review(entry.clone(), Some(target))),
+                            )
+                        }),
+                    )),
+                caption(self.notice.as_deref().unwrap_or(hint))
+                    .grid_column(1)
+                    .text_wrapping(TextWrapping::Wrap),
                 if total > 1 {
                     StackPanel::new()
-                        .grid_column(1)
+                        .grid_column(2)
                         .orientation(Orientation::Horizontal)
                         .spacing(8.0)
                         .children((

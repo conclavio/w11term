@@ -158,6 +158,10 @@ Choose **More → Tabs → Duplicate tab layout** to open a fresh copy near the 
 
 Choose **Duplicate tab layout in new window** from **More**, the tab’s context menu, or the command palette to open the same fresh copy in a separate window. The source tab stays in place. This action has its own optional shortcut in **Settings → Keyboard**.
 
+After changing directories in several splits, run **Duplicate tab layout in current folders** from the command palette. Each new shell starts in the folder its original pane last reported, including panes hidden by zoom. The action also accepts a shortcut in **Settings → Keyboard**. It leaves your profiles and running shells untouched.
+
+Every pane needs a current [shell integration](integration.md) folder from an ordinary SSH shell, PowerShell, or a named WSL distribution. If a report is missing, the palette identifies the pane. Use **Duplicate tab layout** to start from the configured folders instead. Windows checks local launch paths before starting any copies. Remote and WSL folders are checked by the new shells at startup. SSH uses a fresh login with a directory-only startup, which skips login-time dotfile and tool sync.
+
 If you close a terminal tab by accident, choose **More → Tabs → Reopen last closed tab layout** in the same window. The tab returns to its former position with its name, splits, focus, zoom and input locks. SSH panes log in again and local shells start new processes with empty scrollback. Each window remembers up to ten eligible layouts. Repeat the action to reopen them from newest to oldest. Closing Settings or a tab that runs a startup command, durable session or game attachment leaves that history intact. The action also appears in the command palette and can be assigned a shortcut in **Settings → Keyboard**.
 
 Choose **More → Find → Recently closed tabs…** to reopen a specific layout from that history. Search by tab title, pane name, profile, SSH address, or former tab position. Names accept abbreviations and the command palette's search operators. For example, `^tab\ 1$ oprtns !scratch` finds an Operations layout that was in the first tab and excludes Scratch. Press **F1** or choose **?** for syntax help. Equally ranked results appear newest first and show the former tab position and pane count. Enter reopens the selected layout. Escape keeps your current tab. The picker is also available from the command palette and **Settings → Keyboard**.
@@ -172,7 +176,11 @@ To pick an older pane, run **Recently closed panes…** from the command palette
 
 Choose **Reopen in new tab** or press **Ctrl+Enter** to give the selected pane its own tab and leave the current splits alone. A **New tab** marker in the results means the original split is unavailable, so plain **Enter** will also open a new tab.
 
-In either **Recently closed panes…** or **Recently closed tabs…**, select an entry and choose **Remove from history** (trash icon) or press **Ctrl+Shift+Delete**. This removes just that entry from the window's reopen history. Live shells, saved profiles and workspaces stay unchanged. Plain **Delete** still edits the search text.
+In either history, search for part of a folder path and check the selected entry’s folder preview. Hover over the preview to see each pane. Choose the folder icon or press **Shift+Enter** to reopen in the last folders reported before closing. This starts fresh shells and requires a usable folder report from every pane. Plain **Enter** keeps the original launch settings.
+
+If a Windows folder is missing, the entry stays in history so you can retry. SSH and WSL check their folders during startup. SSH launches with an explicit directory skip login-time dotfile and tool sync.
+
+Folder reports stay in this window’s in-memory history. In either **Recently closed panes…** or **Recently closed tabs…**, select an entry and choose **Remove from history** (trash icon) or press **Ctrl+Shift+Delete**. This removes just that entry from the window's reopen history. Live shells, saved profiles and workspaces stay unchanged. Plain **Delete** still edits the search text.
 
 ## Move tabs and arrange panes
 

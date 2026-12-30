@@ -8,6 +8,7 @@ const NARROW: &str = "Narrow sidebar";
 const WIDEN: &str = "Widen sidebar";
 const RESET: &str = "Reset sidebar width";
 const TRIAGE: &str = "Review Linux performance triage…";
+const SPIKE: &str = "Pause on health spike…";
 
 #[derive(Clone, Copy)]
 pub enum Action {
@@ -67,6 +68,7 @@ impl Resize {
         window: f64,
         saved: Option<u16>,
         triage: Option<flame_graph::Connection>,
+        spike: Option<flame_graph::Connection>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let (min, max) = limits(window);
@@ -77,6 +79,7 @@ impl Resize {
             can_widen: max - width >= 1.0,
             can_reset: saved.is_some(),
             triage,
+            spike,
             sender: ctx.sender(),
         })
     }
@@ -91,6 +94,7 @@ struct WidthMenuInput {
     can_widen: bool,
     can_reset: bool,
     triage: Option<flame_graph::Connection>,
+    spike: Option<flame_graph::Connection>,
     sender: LocalSender<Message>,
 }
 
@@ -101,6 +105,7 @@ impl PartialEq for WidthMenuInput {
             && self.can_widen == other.can_widen
             && self.can_reset == other.can_reset
             && self.triage == other.triage
+            && self.spike == other.spike
     }
 }
 
@@ -116,9 +121,15 @@ impl Component for WidthMenu {
         let epoch = input.epoch;
         let label = "SSH Health options";
         let triage = input.triage;
+        let spike = input.spike;
         let mut items = Vec::new();
+        if spike.is_some() {
+            items.push(MenuItem::item("spike", SPIKE));
+        }
         if triage.is_some() {
             items.push(MenuItem::item("triage", TRIAGE));
+        }
+        if !items.is_empty() {
             items.push(MenuItem::separator("width"));
         }
         items.extend([
@@ -136,6 +147,9 @@ impl Component for WidthMenu {
             .menu(Menu::new(
                 items,
                 self.0.callback(move |label: String| match label.as_str() {
+                    SPIKE => spike.map_or(Message::ControlIdle, |source| {
+                        Message::Health(super::Action::Spike(source, spike::Edit::Open))
+                    }),
                     TRIAGE => triage.map_or(Message::ControlIdle, |source| {
                         Message::Health(super::Action::ReviewTriage(source))
                     }),

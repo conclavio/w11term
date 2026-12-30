@@ -42,6 +42,7 @@ mod passage;
 mod performance;
 mod processes;
 mod provider;
+pub(super) mod reader;
 mod recent;
 mod redaction;
 mod reply_export;
@@ -118,6 +119,8 @@ pub enum Section {
 }
 
 pub enum Action {
+    ReaderEntry(reader::Request),
+    ReturnReader(TabId, u64, u64),
     Jump(TabId, Arc<()>, String),
     RevealEarlier(TabId, Arc<()>, Arc<()>),
     ShowReport(TabId, u64, usize),
@@ -133,7 +136,7 @@ pub enum Action {
     AttachMemory(memory::Citation),
     InspectProcess(health_interval::ProcessCitation),
     AttachLog(logs::Target),
-    AttachFromIntervalLog(logs::Target),
+    AttachFromHealthLog(logs::Target),
     RelativeLogTime(logs::RelativeTime),
     TrimLog(TabId, logs::Trim),
     InspectLog(logs::Citation),
@@ -474,6 +477,7 @@ enum CapturedOutput {
     Interval(health_interval::Source),
     MemorySample(usize),
     HealthLog(logs::HealthLog),
+    ReaderLine(Arc<reader::Line>),
     Cpu(cpu::Rows),
     Syscall(syscalls::Source),
     LogChange(log_comparison::Source),
@@ -663,6 +667,7 @@ pub(super) struct PageState {
     packet_source: Option<packets::Source>,
     cpu_source: Option<cpu::Source>,
     log_source: Option<u64>,
+    reader_slot: reader::Slot,
     output_source: Option<output::Source>,
     alternates: Vec<source::Draft>,
     scrollback: Option<source::Scrollback>,
@@ -689,6 +694,11 @@ pub(super) struct PageState {
     loaded: bool,
     task: Option<Task>,
     source_tab: Option<TabId>,
+    inspection_review: Option<health::snapshot::Source>,
+    // The locally displayed pair can be newer than the one the provider
+    // actually answered. Staging, cancelling or removing a draft cannot
+    // authorize a log attachment to an earlier comparison.
+    reviewed_comparison: Option<health::snapshot::Source>,
     prefs: Preferences,
     web_model: Option<Box<provider::WebModel>>,
     default_provider: Arc<Option<openrouter::webui::Startup>>,
@@ -1181,6 +1191,76 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn snapshot_route(
+        &self,
+        source: &health::snapshot::Source,
+    ) -> health::snapshot::Route {
+        self.tabs
+            .entries()
+            .iter()
+            .find_map(|tab| {
+                let Page::OpenRouter(page) = &tab.value.page else {
+                    return None;
+                };
+                page.snapshot_route(tab.id, source)
+            })
+            .unwrap_or(health::snapshot::Route::New)
+    }
+
+    pub(super) fn review_health_snapshot(
+        &mut self,
+        source: &health::snapshot::Source,
+        route: health::snapshot::Route,
+        text: &str,
+        ctx: &ComponentContext<Self>,
+    ) {
+        use health::snapshot::Route;
+        let id = match route {
+            Route::New => {
+                if !self.review_detached_text(source.task(), text.to_owned(), ctx) {
+                    return;
+                }
+                let Some(id) = self.tabs.active_id() else {
+                    return;
+                };
+                id
+            }
+            Route::Resume(id, _) => {
+                self.show_follow_up(id, ctx);
+                id
+            }
+            Route::FollowUp(id, ..) => {
+                let Some(page) = self.openrouter_page(id) else {
+                    return;
+                };
+                page.stage_excerpt(match source.task() {
+                    Task::ServiceComparison | Task::ContainerComparison => {
+                        Attachment::InspectionComparison {
+                            inspection_comparison: text.to_owned(),
+                        }
+                    }
+                    _ => Attachment::Inspection {
+                        inspection: text.to_owned(),
+                    },
+                });
+                self.show_follow_up(id, ctx);
+                id
+            }
+        };
+        if let Some(page) = self.openrouter_page(id) {
+            // Only the local Back path sees the target. No shell is attached.
+            page.inspection_review = Some(source.clone());
+            self.preserve_health_for_capture(health::Capture::Inspection(id));
+        }
+    }
+
+    pub(super) fn live_inspection_return(&self, id: TabId, pane: u64, generation: u64) -> bool {
+        matches!(self.tabs.get(id).map(|t| &t.page),
+            Some(Page::OpenRouter(page)) if page.inspection_review.as_ref().is_some_and(|s|
+                s.live(pane, generation)))
+            && self.history_log_session(pane, generation).is_some()
+    }
+
     pub(super) fn review_detached_text(
         &mut self,
         task: Task,
@@ -1619,6 +1699,10 @@ impl TerminalApp {
     }
 
     pub(super) fn openrouter_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        if let Action::ReaderEntry(request) = action {
+            self.review_reader_entry(request, ctx);
+            return;
+        }
         if let Action::Scratchpad(id, edit) = action {
             self.scratchpad_action(id, edit, ctx);
             return;
@@ -1681,6 +1765,10 @@ impl TerminalApp {
             return;
         }
         let id = match &action {
+            Action::ReturnReader(id, sequence, view) => {
+                self.restore_reviewed_entry(*id, *sequence, *view, None);
+                return;
+            }
             Action::OpenDiagnosticText(id, target) => {
                 if self.tabs.active_id() == Some(*id)
                     && self.can_open_window_dialog()
@@ -1748,8 +1836,8 @@ impl TerminalApp {
                 self.attach_log_entry(*target);
                 return;
             }
-            Action::AttachFromIntervalLog(target) => {
-                self.attach_from_interval_log(*target, ctx);
+            Action::AttachFromHealthLog(target) => {
+                self.attach_from_health_log(*target, ctx);
                 return;
             }
             Action::RelativeLogTime(target) => {
@@ -1856,7 +1944,10 @@ impl TerminalApp {
                 self.triage_match(target, ctx);
                 return;
             }
-            Action::Suggestion(..) | Action::Find(..) | Action::Scratchpad(..) => unreachable!(),
+            Action::Suggestion(..)
+            | Action::Find(..)
+            | Action::Scratchpad(..)
+            | Action::ReaderEntry(_) => unreachable!(),
             Action::OpenSaved => {
                 self.show_openrouter(Task::Draft, Evidence::Saved, ctx);
                 return;
@@ -2563,6 +2654,26 @@ impl PageState {
         }
     }
 
+    fn snapshot_route(
+        &self,
+        id: TabId,
+        source: &health::snapshot::Source,
+    ) -> Option<health::snapshot::Route> {
+        use health::snapshot::Route;
+        let old = self.inspection_review.as_ref()?;
+        if self.task != Some(source.task()) || !old.same_inspection(source) {
+            return None;
+        }
+        if old == source {
+            return Some(Route::Resume(id, self.sequence));
+        }
+        (self.conversation_visible() && self.can_attach()).then_some(Route::FollowUp(
+            id,
+            self.sequence,
+            self.turns.len(),
+        ))
+    }
+
     fn can_attach(&self) -> bool {
         !self.turns.is_empty() && self.attachment.is_none() && !self.redaction_pending()
     }
@@ -2903,6 +3014,17 @@ impl PageState {
                 self.set_settings_visible(false);
                 self.expanded.remove(&Section::SyscallAliases);
                 let output = self.commit_output();
+                if matches!(
+                    self.task,
+                    Some(Task::ServiceComparison | Task::ContainerComparison)
+                ) && (self.turns.is_empty()
+                    || matches!(
+                        self.attachment,
+                        Some(Attachment::InspectionComparison { .. })
+                    ))
+                {
+                    self.reviewed_comparison = self.inspection_review.clone();
+                }
                 self.turns.push(Turn {
                     output,
                     attachment: self.attachment.take().map(Attachment::normalized),
@@ -3344,6 +3466,8 @@ impl PageState {
                 | Attachment::RecentReply { .. }
                 | Attachment::ManualExample { .. }
                 | Attachment::HealthInterval { .. }
+                | Attachment::Inspection { .. }
+                | Attachment::InspectionComparison { .. }
                 | Attachment::MemorySample { .. }
                 | Attachment::TriageSample { .. } => attachment.label(),
                 Attachment::Command(_) => "Explain completed command output",
@@ -3365,6 +3489,10 @@ impl PageState {
             Task::ProcessMemoryComparison => "Compare process memory",
             Task::ProcessMemoryHistory => "Review process memory recording",
             Task::ProcessPage => "Review process page",
+            Task::ServiceSnapshot => "Review systemd service snapshot",
+            Task::ContainerSnapshot => "Review Docker container snapshot",
+            Task::ServiceComparison => "Compare systemd service inspections",
+            Task::ContainerComparison => "Compare Docker container inspections",
             Task::ProcessStorage => "Review process storage I/O",
             Task::ProcessStorageComparison => "Compare process storage I/O",
             Task::CommandOutput => "Explain completed command output",
@@ -3407,6 +3535,8 @@ impl PageState {
                 Attachment::ManualExample { .. } => "Remove manual example",
                 Attachment::TriageSample { .. } => "Remove triage sample",
                 Attachment::HealthInterval { .. } => "Remove Health interval",
+                Attachment::Inspection { .. } => "Remove Health snapshot",
+                Attachment::InspectionComparison { .. } => "Remove Health comparison",
                 Attachment::MemorySample { .. } => "Remove memory sample",
                 Attachment::HealthLog { .. } => "Remove Health log excerpt",
                 Attachment::CpuProfile { .. } => "Remove CPU call path",
@@ -4110,6 +4240,9 @@ impl PageState {
                 .column_spacing(10.0)
                 .children((heading, source))
         };
+        if let Some(button) = self.reader_button(id, ctx) {
+            return with_source(heading, button);
+        }
         let link = self.link_heading(id, app, ctx);
         if let Some(restore) = self
             .reviewed_interval(id, app)

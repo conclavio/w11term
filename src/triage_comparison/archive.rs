@@ -1,7 +1,8 @@
-use super::{Change, Comparison, Filter, Kind, SIDES, Scope, TriageReport};
+use super::{Budget, Change, Comparison, Filter, Kind, SIDES, Scope, TriageReport};
 use crate::ssh::TriageMetric;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::value::RawValue;
 use std::{
     fs::File,
     io::{self, Read, Write},
@@ -25,7 +26,7 @@ struct Header {
 }
 
 #[derive(Deserialize, Serialize)]
-struct Bundle<R> {
+struct Bundle<'a, R> {
     kind: String,
     version: u8,
     scope: Scope,
@@ -36,7 +37,22 @@ struct Bundle<R> {
         skip_serializing_if = "Option::is_none"
     )]
     selection: Option<SavedSelection>,
+    #[serde(
+        default,
+        borrow,
+        deserialize_with = "present_settings",
+        skip_serializing_if = "Option::is_none"
+    )]
+    budget_settings: Option<&'a RawValue>,
     sources: [Source<R>; 2],
+}
+
+// Only a missing field means no budgets. Keep the original bytes so the settings
+// parser can reject explicit null, duplicate keys and oversized policies.
+fn present_settings<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<Option<&'de RawValue>, D::Error> {
+    <&RawValue>::deserialize(input).map(Some)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -168,6 +184,17 @@ impl Comparison {
         position: Option<BundlePosition>,
         output: impl Write,
     ) -> io::Result<()> {
+        self.write_bundle_with_budgets(filter, position, None, output)
+    }
+
+    /// Include only explicitly supplied limits, independent of the displayed filter.
+    pub fn write_bundle_with_budgets(
+        &self,
+        filter: &Filter,
+        position: Option<BundlePosition>,
+        budgets: Option<&[Budget]>,
+        output: impl Write,
+    ) -> io::Result<()> {
         if filter.query.len() > MAX_QUERY_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -177,12 +204,21 @@ impl Comparison {
         for report in &self.reports {
             report.validate_storage().map_err(io::Error::other)?;
         }
+        let settings = budgets
+            .map(Budget::settings_json)
+            .transpose()
+            .map_err(io::Error::other)?;
         let bundle = Bundle {
             kind: KIND.into(),
             version: VERSION,
             scope: self.scope(),
             filter: filter.clone(),
             selection: position.and_then(|p| SavedSelection::capture(self, filter, p)),
+            budget_settings: settings
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(io::Error::other)?,
             sources: [0, 1].map(|side| Source {
                 file_name: self.file_name(side).map(|name| name.into_owned()),
                 report: self.reports[side].as_ref(),
@@ -195,6 +231,12 @@ impl Comparison {
     }
 
     pub fn load_bundle(path: &Path) -> Result<(Self, Filter)> {
+        let (model, filter, _) = Self::load_bundle_with_budgets(path)?;
+        Ok((model, filter))
+    }
+
+    /// Keep validated limits separate so a plain re-export never includes them.
+    pub fn load_bundle_with_budgets(path: &Path) -> Result<(Self, Filter, Option<Vec<Budget>>)> {
         let file = File::open(path)?;
         let metadata = file.metadata()?;
         ensure!(
@@ -212,7 +254,12 @@ impl Comparison {
             header.kind == KIND && header.version == u64::from(VERSION),
             "Unsupported Linux triage comparison bundle"
         );
-        let mut bundle: Bundle<TriageReport> = serde_json::from_slice(json).context(reading)?;
+        let mut bundle: Bundle<'_, TriageReport> = serde_json::from_slice(json).context(reading)?;
+        let budgets = bundle
+            .budget_settings
+            .map(|raw| Budget::parse_settings(raw.get().as_bytes()))
+            .transpose()
+            .context("Invalid embedded Linux triage budget settings")?;
         // Earlier builds saved longer filters. Show every row rather than
         // refusing two valid reports or matching a filter cut inside a word.
         if bundle.filter.query.len() > MAX_QUERY_BYTES {
@@ -240,6 +287,6 @@ impl Comparison {
         comparison.bundle_position = bundle
             .selection
             .and_then(|s| s.resolve(&comparison, &bundle.filter));
-        Ok((comparison, bundle.filter))
+        Ok((comparison, bundle.filter, budgets))
     }
 }

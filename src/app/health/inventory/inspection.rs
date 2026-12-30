@@ -13,6 +13,10 @@ pub(super) struct Inspection {
     pub visit: Arc<()>,
     requested: bool,
     details: Option<Details>,
+    pub(super) changes: changes::History,
+    // The allocation identifies this exact reading, even when a later refresh
+    // returns the same values. It never holds edits made in the analysis tab.
+    snapshot: std::sync::OnceLock<Option<Arc<str>>>,
     error: Option<String>,
     usage: container_details::Usage,
     view: Section,
@@ -49,6 +53,8 @@ impl Inspection {
             visit: Arc::new(()),
             requested: true,
             details: None,
+            changes: Default::default(),
+            snapshot: Default::default(),
             error: None,
             usage: container_details::Usage::default(),
             view: Section::Details,
@@ -64,8 +70,7 @@ impl Inspection {
     }
 
     pub fn showing_historical_events(&self) -> bool {
-        matches!(&self.view, Section::ContainerEvents(history)
-            if matches!(history.query, container_events::Query::Historical(_)))
+        matches!(&self.view, Section::ContainerEvents(history) if history.is_recording())
     }
 
     pub fn title(&self) -> &'static str {
@@ -133,6 +138,50 @@ impl Inspection {
 
     pub fn showing_details(&self) -> bool {
         matches!(self.view, Section::Details)
+    }
+
+    pub(super) fn toggle_baseline(&mut self, ticket: &Arc<()>) {
+        if self.showing_details() && !self.requested && self.error.is_none() {
+            self.changes.toggle_pin(ticket);
+        }
+    }
+
+    fn comparison_target(&self) -> Option<InventoryTarget> {
+        if !self.showing_details() {
+            return None;
+        }
+        if let Some(service) = self.current_service() {
+            // A restart can span multiple invocations. Use the canonical unit
+            // that both readings resolved to, never the requested alias.
+            return service
+                .unit
+                .has_journal()
+                .then(|| InventoryTarget::Service(service.unit.clone()));
+        }
+        Some(InventoryTarget::Container(
+            self.current_container()?.0.clone(),
+        ))
+    }
+
+    pub(super) fn comparison_log(&self, visit: &Arc<()>, ticket: &Arc<()>) -> Option<Browser> {
+        if !Arc::ptr_eq(&self.visit, visit) {
+            return None;
+        }
+        let range = self.changes.log_range(ticket)?;
+        let target = self.comparison_target()?;
+        let (label, name) = match &target {
+            InventoryTarget::Service(unit) => ("Back to service details", unit.name().to_owned()),
+            InventoryTarget::Container(_) => ("Back to container details", self.name.clone()),
+        };
+        let mut log = Browser {
+            return_label: label,
+            start_range: Some(range),
+            comparison_ticket: Some(ticket.clone()),
+            direct: true,
+            ..Browser::new(target.kind())
+        };
+        log.select_target_log(target, name);
+        Some(log)
     }
 
     // Only completed read-only views can move. The panel checks a process
@@ -315,6 +364,36 @@ impl Inspection {
         Some(details)
     }
 
+    pub(super) fn analysis_comparison(&self) -> Option<(InventoryTarget, Arc<str>)> {
+        let text = self.changes.review()?;
+        let (target, _) = self.analysis_snapshot()?;
+        Some((target, text))
+    }
+
+    pub(super) fn analysis_snapshot(&self) -> Option<(InventoryTarget, Arc<str>)> {
+        if self.showing_details()
+            && let Some((id, details)) = self.current_container()
+        {
+            let text = self.snapshot.get_or_init(|| {
+                let mut text = details.analysis_excerpt()?;
+                if let Some(sample) = self.usage.paused_excerpt() {
+                    text.push_str("\n\n");
+                    text.push_str(&sample);
+                }
+                Some(text.into())
+            });
+            return Some((InventoryTarget::Container(id.clone()), text.clone()?));
+        }
+        let service = self.current_service()?;
+        let text = self
+            .snapshot
+            .get_or_init(|| service.analysis_excerpt().map(Arc::from));
+        Some((
+            InventoryTarget::Service(service.unit.clone()),
+            text.clone()?,
+        ))
+    }
+
     pub fn service_unit(&self, visit: &Arc<()>) -> Option<ServiceUnit> {
         if !Arc::ptr_eq(&self.visit, visit) {
             return None;
@@ -358,25 +437,28 @@ impl Inspection {
         }
     }
 
-    pub fn select_container_health_check(&mut self, visit: &Arc<()>, index: usize) {
+    pub fn select_container_health_check(&mut self, choice: &container_events::Choice) {
         if let Section::ContainerHealth(history) = &mut self.view {
-            history.select(visit, index);
+            history.select(choice);
         }
     }
 
-    pub fn open_container_events(&mut self, visit: &Arc<()>) {
+    pub fn open_container_events(&mut self, visit: &Arc<()>, ticket: &Arc<()>) {
         if Arc::ptr_eq(&self.visit, visit)
+            && Arc::ptr_eq(ticket, self.changes.ticket())
             && self.showing_details()
             && self.current_container().is_some()
         {
-            self.view = Section::ContainerEvents(container_events::History::new());
+            self.view = Section::ContainerEvents(container_events::History::for_inspection(
+                self.changes.event_window(),
+            ));
         }
     }
 
     pub fn select_container_events_window(
         &mut self,
         visit: &Arc<()>,
-        window: ContainerEventsWindow,
+        window: container_events::Query,
     ) {
         if let Section::ContainerEvents(history) = &mut self.view {
             history.select(visit, window);
@@ -717,7 +799,40 @@ impl Inspection {
     }
 
     pub fn monitor_usage(&mut self, enabled: bool) {
+        self.snapshot.take();
         self.usage.monitor(enabled);
+    }
+
+    pub fn choose_container_event(&mut self, choice: &container_events::Choice) {
+        if let Section::ContainerEvents(history) = &mut self.view {
+            history.choose(choice);
+        }
+    }
+
+    pub fn event_log(
+        &self,
+        choice: &container_events::Choice,
+        scope: Option<HostJournal>,
+    ) -> Option<Browser> {
+        let InventoryTarget::Container(id) = &self.target else {
+            return None;
+        };
+        let (event, back) = match &self.view {
+            Section::ContainerEvents(history) => {
+                (history.selected_event(choice)?, "Back to container events")
+            }
+            Section::ContainerHealth(history) => {
+                (history.selected_event(choice)?, "Back to health checks")
+            }
+            _ => return None,
+        };
+        Some(match scope {
+            Some(scope) => {
+                Browser::historical_host_journal(scope, event.range, back, JournalFilter::default())
+                    .with_event(Some(event.at))
+            }
+            None => Browser::historical_container_log(id.clone(), self.name.clone(), event, back),
+        })
     }
 
     pub fn container_usage_log_target(
@@ -745,8 +860,12 @@ impl Inspection {
     }
 
     pub fn finish(&mut self, request: &Request, result: Result<Data, String>) {
+        if matches!(request, Request::Inspect(_) | Request::ContainerUsage(_)) {
+            self.snapshot.take();
+        }
         match (request, result) {
             (Request::Inspect(_), Ok(Data::Details(details))) => {
+                self.changes.record(&details);
                 self.details = Some(details);
                 self.error = None;
             }
@@ -857,14 +976,45 @@ impl Inspection {
         app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
-        let mut fields = vec![KeyedView::new("identity", self.identity())];
+        let mut identity = self.identity();
+        if self.showing_details()
+            && self.details.is_some()
+            && self.error.is_none()
+            && !self.requested
+            && !matches!(pending, Some(Request::Inspect(_)))
+        {
+            let logs = app
+                .health
+                .inventory
+                .as_ref()
+                .filter(|browser| browser.can_open_inspection_logs())
+                .and_then(|_| self.comparison_target())
+                .map(|target| {
+                    let label = match target {
+                        InventoryTarget::Service(_) => "Service journal between inspections",
+                        InventoryTarget::Container(_) => "Container logs between inspections",
+                    };
+                    (&self.visit, label)
+                });
+            identity = self.changes.heading(identity, logs, ctx);
+        }
+        let mut fields = vec![KeyedView::new("identity", identity)];
+        let allow_logs = app
+            .health
+            .inventory
+            .as_ref()
+            .is_some_and(Browser::can_open_inspection_logs);
         let section = match &self.view {
             Section::Details => None,
             Section::ContainerRestart(draft) => self
                 .container_restart_policy()
                 .map(|(id, _, _)| draft.fields(id, change_allowed && pending.is_none(), ctx)),
-            Section::ContainerHealth(history) => Some(history.fields(pending.is_some(), ctx)),
-            Section::ContainerEvents(history) => Some(history.fields(pending.is_some(), ctx)),
+            Section::ContainerHealth(history) => {
+                Some(history.fields(pending.is_some(), allow_logs, ctx))
+            }
+            Section::ContainerEvents(history) => {
+                Some(history.fields(pending.is_some(), allow_logs, ctx))
+            }
             Section::ContainerFilesystemChanges(panel) => {
                 Some(panel.fields(pending.is_some(), app.export.pending.is_none(), ctx))
             }
@@ -902,6 +1052,13 @@ impl Inspection {
                 error
             };
             fields.push(KeyedView::new("error", caption(&text)));
+        } else if !self.requested
+            && !matches!(pending, Some(Request::Inspect(_)))
+            && let Some(changes) =
+                self.changes
+                    .view(self.comparison_input(app, pending.is_none(), ctx))
+        {
+            fields.push(changes);
         }
         match &self.details {
             Some(Details::Container(details)) => {
@@ -941,7 +1098,11 @@ impl Inspection {
                         StackPanel::new()
                             .orientation(Orientation::Horizontal)
                             .spacing(4.0)
-                            .children((shell, checks)),
+                            .children((
+                                shell,
+                                checks,
+                                self.snapshot_button(app, pending.is_none(), ctx),
+                            )),
                     ));
                 }
                 if self.can_open_container_health_checks() {
@@ -960,6 +1121,7 @@ impl Inspection {
                 }
                 if self.showing_details() && self.current_container().is_some() {
                     let events = self.visit.clone();
+                    let ticket = self.changes.ticket().clone();
                     let processes = self.visit.clone();
                     let filesystem = self.visit.clone();
                     fields.push(KeyedView::new(
@@ -973,7 +1135,10 @@ impl Inspection {
                                     .automation_name("Container events")
                                     .is_enabled(pending.is_none())
                                     .on_click(ctx.callback(move |_| {
-                                        message(Action::OpenContainerEvents(events.clone()))
+                                        message(Action::OpenContainerEvents(
+                                            events.clone(),
+                                            ticket.clone(),
+                                        ))
                                     }))
                                     .content("Events"),
                                 Button::new()
@@ -1133,7 +1298,12 @@ impl Inspection {
                         StackPanel::new()
                             .orientation(Orientation::Horizontal)
                             .spacing(4.0)
-                            .children((runs, logs, checks)),
+                            .children((
+                                runs,
+                                logs,
+                                checks,
+                                self.snapshot_button(app, pending.is_none(), ctx),
+                            )),
                     ));
                     let visit = self.visit.clone();
                     fields.push(KeyedView::new(

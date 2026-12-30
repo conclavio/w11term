@@ -369,6 +369,7 @@ fn invalid_filter_then_matching_pages_keep_the_unfiltered_position() {
             text: text.into(),
             regex: true,
             match_case: true,
+            whole_word: false,
         })
     };
     complete(&mut reader, search("["));

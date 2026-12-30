@@ -1,7 +1,9 @@
 pub mod appearance;
 pub mod assets;
+mod byte_count;
 pub mod clipboard;
 pub mod command_reference;
+pub mod command_timing;
 pub mod conpty;
 pub mod control;
 pub mod copy_mode;
@@ -27,6 +29,7 @@ pub mod palette_pins;
 pub mod pane_layout;
 pub mod profiles;
 pub mod prompts;
+mod protected_list;
 pub mod quick_connect_history;
 pub mod recorder;
 pub mod saved_check_sets;

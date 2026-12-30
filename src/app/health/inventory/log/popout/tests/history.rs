@@ -9,6 +9,34 @@ fn restore(reader: &mut Reader, travel: Travel) {
 }
 
 #[test]
+fn a_saved_search_visit_can_be_canceled_and_revisited_with_all_options() {
+    let mut reader = open(&document(0));
+    let original = reader.location();
+    let query = Query {
+        text: "^hit (2|4)".into(),
+        regex: true,
+        match_case: true,
+        whole_word: true,
+    };
+    let ticket = reader.begin(Some(Travel::Visit));
+    let late = run(&reader, Read::Search(query.clone()));
+    assert!(reader.shortcut(keys::Action::Escape).is_none());
+    reader.loaded(ticket, late);
+    assert!(reader.ready() && reader.location() == original);
+    assert!(!reader.history.can_back());
+    let ticket = reader.begin(Some(Travel::Visit));
+    let page = run(&reader, Read::Search(query.clone()));
+    reader.loaded(ticket, page);
+    assert_eq!(reader.total(), 2);
+    assert!(reader.query == query);
+    restore(&mut reader, Back);
+    assert!(reader.location() == original);
+    restore(&mut reader, Forward);
+    assert_eq!(reader.total(), 2);
+    assert!(reader.query == query);
+}
+
+#[test]
 fn matching_line_jumps_cross_index_anchors_and_reuse_the_search_during_travel() {
     use std::io::Write as _;
     let count = disk::MATCH_STRIDE + 3;
@@ -26,6 +54,7 @@ fn matching_line_jumps_cross_index_anchors_and_reuse_the_search_during_travel() 
             text: "^界 hit".into(),
             regex: true,
             match_case: true,
+            whole_word: false,
         };
         reader.query = query.clone();
         complete(&mut reader, Read::Search(query.clone()));
@@ -135,6 +164,7 @@ fn detached_search_keeps_the_selected_match_and_original_page_in_memory_and_on_d
             text: "^Worker [0-9]+$".into(),
             regex: true,
             match_case: true,
+            whole_word: false,
         };
         doc.query = query.clone();
         let cancel = TransferCancel::default();
@@ -221,6 +251,7 @@ fn back_rebuilds_the_filter_and_returns_to_the_exact_context_and_tail() {
         text: "^hit [0-9]+$".into(),
         regex: true,
         match_case: true,
+        whole_word: false,
     };
     reader.query = query.clone();
     complete(&mut reader, Read::Search(query.clone()));

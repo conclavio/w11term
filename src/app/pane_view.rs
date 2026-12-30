@@ -539,6 +539,7 @@ impl TerminalApp {
         let bell = surface.bell.clone();
         let bell_brush = RefCell::new(None);
         let hover = tab.hover.clone();
+        let highlights = tab.find.highlights.overlay.clone();
         let hints = self.hints.clone();
         let copy_mode = self.copy_mode.clone();
         let native_window = self.keyboard.scope();
@@ -570,6 +571,7 @@ impl TerminalApp {
                 renderer.draw_interaction(
                     ctx,
                     &frame,
+                    highlights.borrow().as_ref(),
                     visible_selection,
                     hover.borrow().as_ref(),
                 )?;
@@ -816,36 +818,26 @@ impl TerminalApp {
         } else {
             content
         };
-        let instructions = self
-            .copy_mode
-            .borrow()
-            .as_ref()
-            .filter(|m| m.pane == id)
-            .map(|m| m.instructions())
-            .or_else(|| {
-                self.hints
-                    .borrow()
-                    .as_ref()
-                    .filter(|h| h.pane == id)
-                    .map(|h| h.instructions())
-            });
-        let content = if let Some(instructions) = instructions {
-            Grid::new().children((
-                content,
+        let mut layers = vec![KeyedView::new("pane-content", content)];
+        if let Some(mode) = self.copy_mode.borrow().as_ref().filter(|m| m.pane == id) {
+            layers.push(KeyedView::new(
+                "copy-mode",
+                mode.overlay(&tab.session.frames.load()),
+            ));
+        } else if let Some(hints) = self.hints.borrow().as_ref().filter(|h| h.pane == id) {
+            layers.push(KeyedView::new(
+                "hints",
                 Border::new()
                     .background(Color::rgb(28, 34, 41))
                     .padding(4.0)
                     .vertical_alignment(VerticalAlignment::Bottom)
                     .content(
                         TextBlock::new()
-                            .text(instructions)
+                            .text(hints.instructions())
                             .text_wrapping(TextWrapping::Wrap),
                     ),
-            ))
-        } else {
-            content
-        };
-        let mut layers = vec![KeyedView::new("pane-content", content)];
+            ));
+        }
         if show_scrollbar
             && self
                 .appearance

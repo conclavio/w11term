@@ -33,7 +33,8 @@ pub(super) const COMPARE_HELP: &str = concat!(
     "w11term-cli compare-linux-triage BEFORE AFTER | BUNDLE\n",
     "  [--scope summary|overview|disks|interfaces|cpus|processes] [--query TEXT] [--changes-only | --all-rows]\n",
     "  [--columns [--row N] [--interval N]] [--format json|text|bundle] [--output-file PATH]\n",
-    "  --columns exports a single filtered row as JSON or text. Row and interval numbers start at 1."
+    "  --columns exports a single filtered row as JSON or text. Row and interval numbers start at 1.\n",
+    "  Add --settings-file PATH with --format bundle to include limits. A plain export omits them."
 );
 pub(super) const COMPARE_BATCHES_VERB: &str = "compare-linux-triage-batches";
 pub(super) const COMPARE_BATCHES_HELP: &str = concat!(
@@ -42,7 +43,8 @@ pub(super) const COMPARE_BATCHES_HELP: &str = concat!(
     "  [--scope summary|overview|disks|interfaces|cpus|processes] [--query TEXT] [--changes-only | --all-rows]\n",
     "  [--columns [--row N] [--interval N]]\n",
     "  Without --endpoint, report fleet collection status in Before order, followed by After-only hosts.\n",
-    "  Scope, filtering, column comparison and bundle export require --endpoint."
+    "  Scope, filtering, column comparison and bundle export require --endpoint.\n",
+    "  Add --settings-file PATH with --format bundle to include limits."
 );
 pub(super) const CHECK_VERB: &str = "check-linux-triage";
 pub(super) const CHECK_BATCHES_VERB: &str = "check-linux-triage-batches";
@@ -58,6 +60,13 @@ macro_rules! budget_help {
             "[--max-logical-cpu-busy-increase-pp CPU=N] [--max-logical-cpu-io-wait-increase-pp CPU=N]\n",
             "[--max-logical-cpu-steal-increase-pp CPU=N]\n",
             "[--max-device-busy-increase-pp [DEVICE=]N] [--max-io-latency-increase-ms [DEVICE=]N]\n",
+            "[--max-disk-queue-increase [DEVICE=]N]\n",
+            "[--max-disk-read-increase-kib-per-second [DEVICE=]N]\n",
+            "[--max-disk-write-increase-kib-per-second [DEVICE=]N]\n",
+            "[--max-disk-throughput-increase-kib-per-second [DEVICE=]N]\n",
+            "[--max-disk-read-iops-increase [DEVICE=]N]\n",
+            "[--max-disk-write-iops-increase [DEVICE=]N]\n",
+            "[--max-disk-iops-increase [DEVICE=]N]\n",
             "[--max-interface-receive-increase-kib-per-second INTERFACE=N]\n",
             "[--max-interface-transmit-increase-kib-per-second INTERFACE=N]\n",
             "[--max-interface-traffic-increase-kib-per-second INTERFACE=N]\n",
@@ -68,7 +77,7 @@ macro_rules! budget_help {
 }
 pub(super) const CHECK_HELP: &str = budget_help!(
     "w11term-cli check-linux-triage BEFORE AFTER | BUNDLE [--settings-file PATH] [--output-file PATH]",
-    "Supply a settings file or at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
+    "Supply a settings file or limits, or use a bundle with embedded limits. Explicit settings or flags replace embedded limits. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
 );
 pub(super) const CHECK_BATCHES_HELP: &str = budget_help!(
     "w11term-cli check-linux-triage-batches BEFORE_SUMMARY AFTER_SUMMARY [--settings-file PATH] [--output-file PATH]",
@@ -214,7 +223,7 @@ pub(super) fn search_file(args: &[String], stdout: &mut dyn Write) -> Result<()>
 pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     let (input, options) = CompareInput::split(args)?;
     let options = CompareOptions::parse(options, COMPARE_VERB)?;
-    let (comparison, filter) = input.load()?;
+    let (comparison, filter, _) = input.load()?;
     options.write_comparison(stdout, comparison, filter)
 }
 
@@ -253,6 +262,7 @@ pub(super) fn compare_batches(args: &[String], stdout: &mut dyn Write) -> Result
 #[derive(Default)]
 struct CompareOptions<'a> {
     endpoint: Option<&'a str>,
+    settings_file: Option<&'a str>,
     format: Option<&'a str>,
     scope: Option<Scope>,
     query: Option<&'a str>,
@@ -304,6 +314,7 @@ impl<'a> CompareOptions<'a> {
             }
             let target = match flag {
                 "--endpoint" if command == COMPARE_BATCHES_VERB => &mut parsed.endpoint,
+                "--settings-file" => &mut parsed.settings_file,
                 "--format" => &mut parsed.format,
                 "--scope" => &mut scope,
                 "--query" => &mut parsed.query,
@@ -327,6 +338,10 @@ impl<'a> CompareOptions<'a> {
         ensure!(
             !parsed.columns || parsed.format != Some("bundle"),
             "--columns supports JSON or text only"
+        );
+        ensure!(
+            parsed.settings_file.is_none() || parsed.format == Some("bundle"),
+            "--settings-file requires --format bundle"
         );
         parsed.scope = match scope {
             None => None,
@@ -361,9 +376,18 @@ impl<'a> CompareOptions<'a> {
         if self.columns {
             return self.write_columns(stdout, &comparison, &filter);
         }
+        let budgets = self
+            .settings_file
+            .map(|file| Budget::load_settings(Path::new(file)))
+            .transpose()?;
         offline::write_report(stdout, self.output_file, |dest| match self.format {
             Some("text") => comparison.write_filtered_report(&filter, dest),
-            Some("bundle") => comparison.write_bundle(&filter, dest),
+            Some("bundle") => comparison.write_bundle_with_budgets(
+                &filter,
+                comparison.bundle_position(),
+                budgets.as_deref(),
+                dest,
+            ),
             _ => comparison.write_filtered_json(&filter, dest),
         })
     }
@@ -442,8 +466,16 @@ pub(super) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
     let (input, options) = CompareInput::split(args)?;
     let options = BudgetOptions::parse(options)?;
     let output_file = options.output_file;
-    let budgets = options.load_budgets()?;
-    let (comparison, _) = input.load()?;
+    let use_embedded = matches!(input, CompareInput::Bundle(_))
+        && options.settings_file.is_none()
+        && options.budgets.is_empty();
+    let explicit = (!use_embedded)
+        .then(|| options.load_budgets())
+        .transpose()?;
+    let (comparison, _, embedded) = input.load()?;
+    let budgets = explicit.or(embedded).context(
+        "This bundle has no budget settings. Supply --settings-file or at least one triage comparison limit."
+    )?;
     let report = comparison.check(&budgets);
     offline::write_report(stdout, output_file, |dest| report.write(dest))?;
     Ok(check_exit_code(report.outcome))
@@ -572,12 +604,12 @@ impl<'a> CompareInput<'a> {
         }
     }
 
-    fn load(self) -> Result<(Comparison, Filter)> {
+    fn load(self) -> Result<(Comparison, Filter, Option<Vec<Budget>>)> {
         match self {
             Self::Reports(before, after) => {
-                Ok((load_comparison(before, after)?, Filter::default()))
+                Ok((load_comparison(before, after)?, Filter::default(), None))
             }
-            Self::Bundle(path) => Comparison::load_bundle(path)
+            Self::Bundle(path) => Comparison::load_bundle_with_budgets(path)
                 .with_context(|| format!("Opening comparison bundle {}", path.display())),
         }
     }

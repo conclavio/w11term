@@ -34,6 +34,20 @@ function Set-FindBinding([string]$Label, [string]$Before, [string]$After) {
 function Set-Query([string]$Query) {
     (Find-Field).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
 }
+function Use-HighlightTool([string]$Label) {
+    Invoke-Button (Wait-Until $Label {
+        $tool=Find-Element $Label ([System.Windows.Automation.ControlType]::Button) -Visible
+        if ($tool -and $tool.Current.IsEnabled) { $tool }
+    })
+}
+function Open-Highlights {
+    Use-HighlightTool 'Saved terminal searches'
+    $null = Wait-PickerEditor 'Filter saved searches' 'highlight controls'
+}
+function Close-Highlights {
+    Press-Key 27
+    $null = Wait-PickerEditor 'Find in scrollback' 'original search after choosing a color'
+}
 function Wait-Query([string]$Text, [bool]$Whole) {
     $null = Wait-Until "focused query $Text with Whole word = $Whole" {
         $edit = Find-Field
@@ -106,6 +120,10 @@ try {
     $null = Wait-Status '^No matches$'
     Set-Query 'CaseOne'
     $null = Wait-Status '^[1-3] / 3$'
+    Open-Highlights
+    Use-HighlightTool 'Keep mint highlights'
+    $null = Wait-Until 'mint is assigned' { Find-Element 'Clear mint highlights' }
+    Close-Highlights
     Close-Find $remote
     Open-Find
     Set-Option 'Whole word' $false
@@ -153,6 +171,12 @@ try {
     $null = Wait-Status '^[12] / 2$'
     Set-Query '('
     $null = Wait-Status '^Invalid regex'
+    Open-Highlights
+    $null = Wait-Until 'invalid regex cannot take another color' {
+        $button=Find-Element 'Keep coral highlights'
+        $button -and !$button.Current.IsEnabled -and (Find-Element 'Clear mint highlights')
+    }
+    Close-Highlights
     (Find-Field).SetFocus()
     Post-Key 0x102 ([uint32][char]'q')
     Press-Key 13
@@ -161,6 +185,12 @@ try {
     $null = Wait-Status '^Invalid regex.*4096'
     Set-Query $query
     $null = Wait-Status '^[12] / 2$'
+    Open-Highlights
+    Use-HighlightTool 'Keep coral highlights'
+    $null = Wait-Until 'two independent highlights' { (Find-Element 'Clear coral highlights') -and (Find-Element 'Clear mint highlights') }
+    Use-HighlightTool 'Clear mint highlights'
+    $null = Wait-Until 'only coral remains' { (Find-Element 'Clear coral highlights') -and (Find-Element 'Keep mint highlights') }
+    Close-Highlights
     Close-Find $remote
     # The terminal's UIA document returns when the search edit releases focus.
     $null = Wait-Until 'the SSH viewport at the historical match' {
@@ -197,6 +227,9 @@ try {
     Press-Key 13
     Wait-Focus $local
     Open-Find -Palette
+    Open-Highlights
+    $null = Wait-Until 'colors stay in the SSH pane' { (Find-Element 'Keep coral highlights') -and !(Find-Element 'Clear coral highlights') }
+    Close-Highlights
     Press-Key 0x26 # The SSH pane's queries stay private to that pane.
     $null = Wait-Status '^Find in scrollback$'
     Set-Query $query

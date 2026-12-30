@@ -11,6 +11,10 @@ pub(super) struct Peaks {
     memory_used_increase_bytes: Option<Measurement<u64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     load_one_minute_increase: Option<Measurement<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    root_available_drop_bytes: Option<Measurement<u64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    root_free_drop_inodes: Option<Measurement<u64>>,
 }
 
 #[derive(Default, Serialize)]
@@ -55,6 +59,18 @@ impl Peaks {
             location,
             completed_at,
         );
+        record(
+            &mut self.root_available_drop_bytes,
+            checks.observed_root_drop(),
+            location,
+            completed_at,
+        );
+        record(
+            &mut self.root_free_drop_inodes,
+            checks.observed_inode_drop(),
+            location,
+            completed_at,
+        );
     }
 
     pub(super) fn note_limits(&mut self, limits: Limits) {
@@ -66,6 +82,12 @@ impl Peaks {
         }
         if limits.load_increase_thousandths.is_some() {
             self.load_one_minute_increase.get_or_insert_default();
+        }
+        if limits.root_available_drop_bytes.is_some() {
+            self.root_available_drop_bytes.get_or_insert_default();
+        }
+        if limits.root_free_drop_inodes.is_some() {
+            self.root_free_drop_inodes.get_or_insert_default();
         }
     }
 
@@ -87,6 +109,17 @@ impl Peaks {
                 metric.line("1 min load", completed_rounds, include_time, |value| {
                     format!("{value:.3}")
                 })
+            }),
+            self.root_available_drop_bytes.as_ref().map(|metric| {
+                metric.line("Root (/) space drop", completed_rounds, include_time, bytes)
+            }),
+            self.root_free_drop_inodes.as_ref().map(|metric| {
+                metric.line(
+                    "Root (/) inode drop",
+                    completed_rounds,
+                    include_time,
+                    |value| value.to_string(),
+                )
             }),
         ]
         .into_iter()

@@ -21,7 +21,8 @@ pub(super) const COMPARE_HELP: &str = concat!(
 );
 pub(super) const CHECK_VERB: &str = "check-file-comparison";
 pub(super) const CHECK_HELP: &str = concat!(
-    "w11term-cli check-file-comparison PATH [--ignore-line-endings] [--ignore-timestamps] [--output-only] [--require-match]\n",
+    "w11term-cli check-file-comparison PATH [--ignore-line-endings] [--ignore-timestamps] [--output-only] [--require-match] [--max-duration-increase-ms N]\n",
+    "A command duration limit implies --require-match. Missing timing exits 1. Exceeding the limit exits 2.\n",
     "Recheck saved text and any recorded command exit codes. Use --output-only to ignore exit codes. With --require-match a difference exits 2."
 );
 
@@ -29,6 +30,7 @@ pub(super) const CHECK_HELP: &str = concat!(
 struct Options {
     comparison: TextComparison,
     require_match: bool,
+    max_duration_increase_ms: Option<u64>,
     output_only: bool,
     save: Option<PathBuf>,
 }
@@ -52,6 +54,15 @@ fn options(args: &[String], allow_save: bool) -> Result<Options> {
                 options.comparison.ignore_timestamps = true
             }
             "--require-match" if !options.require_match => options.require_match = true,
+            "--max-duration-increase-ms"
+                if !allow_save && options.max_duration_increase_ms.is_none() =>
+            {
+                let value = args
+                    .next()
+                    .context("--max-duration-increase-ms requires a value")?;
+                options.max_duration_increase_ms =
+                    Some(super::compare_command_output::duration_limit(value)?);
+            }
             "--output-only" if !allow_save && !options.output_only => options.output_only = true,
             "--save-comparison" if allow_save && options.save.is_none() => {
                 options.save = Some(file_path(
@@ -116,16 +127,29 @@ fn report(pair: ComparisonArchive, options: Options, out: &mut dyn Write) -> Res
         result["before"]["exit_code"] = json!(left);
         result["after"]["exit_code"] = json!(right);
     }
+    let times = pair.command_durations_ms().unwrap_or([None; 2]);
+    if codes.is_some()
+        || pair.command_durations_ms().is_some()
+        || options.max_duration_increase_ms.is_some()
+    {
+        result["before"]["duration_ms"] = json!(times[0]);
+        result["after"]["duration_ms"] = json!(times[1]);
+        result["duration_delta_ms"] = json!(w11term::command_timing::delta_ms(times));
+    }
     if let Some(path) = options.save {
         pair.save_new(&path)?;
         result["saved_comparison"] = json!(path);
     }
-    offline::write_reply(out, result)?;
-    Ok(if options.require_match && !matches {
+    let exit = if let Some(maximum) = options.max_duration_increase_ms {
+        w11term::command_timing::apply_limit(&mut result, times, maximum);
+        super::compare_command_output::timed_exit(&result)
+    } else if options.require_match && !matches {
         ExitCode::from(2)
     } else {
         ExitCode::SUCCESS
-    })
+    };
+    offline::write_reply(out, result)?;
+    Ok(exit)
 }
 
 #[cfg(test)]

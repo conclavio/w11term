@@ -33,6 +33,14 @@ async fn folder_contents_counts_every_file_within_the_scan_budget_without_readin
     assert_eq!(counts.links, 1);
     assert_eq!(counts.files_without_size, 0);
     assert!(!counts.truncated && !counts.cancelled);
+    // The nested file is measured after the first 205 files in the parent.
+    assert_eq!(counts.largest_files.len(), 10);
+    assert_eq!(counts.largest_files[0].path, "nested/extra");
+    assert_eq!(counts.largest_files[0].size, 5);
+    for (i, file) in counts.largest_files[1..].iter().enumerate() {
+        assert_eq!(file.path, format!("file-{i:03}"));
+        assert_eq!(file.size, 1);
+    }
 
     fs::write(root.join("tree-unknown-size"), []).unwrap();
     let reply = guarded_job(&pane, Some(generation), measure())
@@ -42,6 +50,7 @@ async fn folder_contents_counts_every_file_within_the_scan_budget_without_readin
     assert_eq!(counts.files, 206);
     assert_eq!(counts.files_without_size, 206);
     assert_eq!(counts.logical_bytes, "0");
+    assert!(counts.largest_files.is_empty());
     assert!(
         fs::read(trace).unwrap().is_empty(),
         "measurement read file data"

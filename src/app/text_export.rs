@@ -75,6 +75,12 @@ pub enum Subject {
     DockerUsageComparisonMarkdown,
     Scrollback(u64),
     MatchingLines(clipboard_paste::Origin, u64),
+    FindValues(clipboard_paste::Origin, u64, w11term::search::ValueSet),
+    CountTable {
+        pane: u64,
+        group: usize,
+        changes: bool,
+    },
     ScrollbackBookmarks,
     PaneImage(u64),
     PaneText(u64),
@@ -206,6 +212,9 @@ impl Subject {
             Self::DockerUsageComparisonMarkdown => "Docker usage comparison Markdown".into(),
             Self::Scrollback(pane) => format!("scrollback for pane {pane}"),
             Self::MatchingLines(origin, _) => format!("matching lines from pane {}", origin.pane),
+            Self::FindValues(origin, _, _) => format!("matching text from pane {}", origin.pane),
+            Self::CountTable { changes: true, .. } => "Find count changes".into(),
+            Self::CountTable { changes: false, .. } => "Find counts".into(),
             Self::ScrollbackBookmarks => "scrollback bookmarks".into(),
             Self::PaneImage(pane) => format!("image of pane {pane}"),
             Self::PaneText(pane) => format!("visible text from pane {pane}"),
@@ -353,6 +362,30 @@ impl Subject {
             Self::Scrollback(_) => file_picker::Purpose::Scrollback,
             Self::MatchingLines(origin, _) => {
                 file_picker::Purpose::MatchingLines(format!("pane-{}-matches.txt", origin.pane))
+            }
+            Self::FindValues(origin, _, set) => {
+                let name = match set {
+                    w11term::search::ValueSet::All(0) => "values".to_owned(),
+                    w11term::search::ValueSet::Unique(0) => "unique-values".to_owned(),
+                    w11term::search::ValueSet::All(group) => format!("group-{group}"),
+                    w11term::search::ValueSet::Unique(group) => format!("unique-group-{group}"),
+                    w11term::search::ValueSet::Counts(0) => "match-counts".to_owned(),
+                    w11term::search::ValueSet::Counts(group) => format!("group-{group}-counts"),
+                };
+                file_picker::Purpose::FindValues(format!("pane-{}-{name}.txt", origin.pane))
+            }
+            Self::CountTable {
+                pane,
+                group,
+                changes,
+            } => {
+                let scope = if group == 0 {
+                    "matches".to_owned()
+                } else {
+                    format!("group-{group}")
+                };
+                let suffix = if changes { "count-changes" } else { "counts" };
+                file_picker::Purpose::FindValues(format!("pane-{pane}-{scope}-{suffix}.txt"))
             }
             Self::ScrollbackBookmarks => file_picker::Purpose::ScrollbackBookmarks,
             Self::PaneImage(_) => file_picker::Purpose::PaneImage,
@@ -759,6 +792,14 @@ impl TerminalApp {
                     self.remember_diagnostic(kind, [saved.path.clone()], context);
                 }
                 self.restore_find_after_export(subject, context);
+                if matches!(subject, Subject::CountTable { .. }) {
+                    let notice = match &result {
+                        Ok(Some(_)) => "Listed rows saved",
+                        Ok(None) => "Save canceled",
+                        Err(_) => "Could not save listed rows",
+                    };
+                    self.finish_count_export(subject, notice, context);
+                }
                 if subject == Subject::ScrollbackBookmarks {
                     let message = match &result {
                         Ok(Some(_)) => "Bookmarks saved",
@@ -972,7 +1013,8 @@ impl TerminalApp {
     }
 
     fn restore_find_after_export(&self, subject: Subject, context: &ComponentContext<Self>) {
-        if let Subject::MatchingLines(origin, epoch) = subject
+        if let Subject::MatchingLines(origin, epoch) | Subject::FindValues(origin, epoch, _) =
+            subject
             && self.paste_origin() == Some(origin)
             && let Some(id) = self.tabs.active_id()
         {

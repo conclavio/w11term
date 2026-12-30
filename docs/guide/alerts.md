@@ -8,7 +8,13 @@
 
 ## Find and manage alerts
 
+When [a Health spike watch](health.md#pause-on-a-spike) pauses the overview, the SSH alert identifies the measured value and limit, the busiest core for a per-core watch, or the number of new OOM kills. Choose the alert to return to its pane. The reader keeps the paused sample while the connection remains in the overview’s recent history.
+
 If you choose **Pause on next process match** in [SSH Health](processes.md#find-linux-processes), the inbox gets one SSH alert when a new reading matches. Select it to acknowledge the alert and return to the source pane. The captured rows stay available while Health retains that result. Resuming sampling leaves the alert in the inbox and releases the paused rows.
+
+Use **Pause on next matching Docker event** while [following Docker or Compose activity](docker.md#container-details-and-activity). SSH Health pauses at the first new match and sends one SSH alert. The alert omits the event and filter text.
+
+Use **Pause on next match** in a [live SSH Health log](logs.md#timestamps-and-live-logs) or a [followed SFTP file](edit.md). A completed match sends one SSH alert with the reader and line number. The file path, search terms and matching text stay out of the alert.
 
 The **Inbox** button beside the tab menu shows how many bells and terminal notifications are unread across this window. The inbox keeps the newest 128 alerts, including alerts from background tabs and splits. Times use your Windows time zone. Hover over an alert to see its full date, milliseconds and UTC offset, including when the clocks change. Select a message to mark it read and focus its source pane. To stay in the inbox, right-click an active message and choose **Mark as read** or **Mark as unread**. Changing the read state updates the badges without responding to the remote application. With **Unread only** enabled, a message disappears when marked read. Turn off the filter to find it again. **Mark all read** acknowledges the remaining messages, and **Clear inbox** empties the list. Both leave the per-pane control event journals available to scripts.
 
@@ -57,6 +63,10 @@ For programs that report **OSC 7501** status, choose **Notify when a program nee
 The alert appears in the **Attention inbox** and leaves your active pane selected. Choosing another output watch replaces the current one. **Cancel output notification** or a disconnect clears it. Output watches are independent of command completion watches. Durable viewers and replays are excluded.
 
 To watch a busy log for a specific message, open **Find** (Ctrl+Shift+F), enter text or a regex and click the bell **Notify on next matching line**. Close Find or change your search without changing the watch. The first completed line with newly printed matching text alerts you once. Color changes and soft wraps are fine. Lines over 64 KiB and empty matches are skipped. To cancel, click the bell again or choose **Cancel matching line notification** from the command palette or **Panes → Notifications → Output notifications**. This watch is independent of the output timer and ends on disconnect.
+
+For an ongoing log, open the arrow beside the Find bell and choose a minimum interval of **10 seconds**, **1 minute** or **5 minutes**. The first match alerts immediately. Further matches during the interval are skipped. Only a fresh match after the interval can alert again. The interval appears beside the active bell. Click the bell to stop, or use **Cancel matching line notification**. A disconnect clears the watch.
+
+To see all pending one-shot and repeating line watches, run **Manage matching line alerts** from the command palette or assign `manage_line_alerts` under **Settings → Keyboard**. This opens Find Pane with `is:line-watch`. You can narrow it by profile, address, window or tab. Use the bell beside a pane to stop just its watch. With several results, the bell at the top lets you confirm stopping the displayed number of watches across all filtered pages. Other notifications and existing inbox entries stay in place.
 
 Choose **Matching terminal line** in the inbox to return to the matching row, even if the log has scrolled past it. If the row is already visible, was rewritten or discarded, or belongs to a previous connection, the pane keeps its current view. The inbox stores no search or log text for this alert.
 

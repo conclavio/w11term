@@ -11,7 +11,7 @@ impl Comparison {
         context: &ViewContext<TerminalApp>,
     ) -> View {
         let id = self.id;
-        let enabled = !picking && !self.saving && !self.refreshing;
+        let enabled = !picking && !self.saving && self.refresh.is_none();
         let button = |label: &'static str, available, event: FileAction| {
             Button::new()
                 .is_enabled(available)
@@ -19,11 +19,25 @@ impl Comparison {
                 .on_click(context.callback(move |_| Message::Files(event.clone())))
                 .content(label)
         };
-        let refresh = if self.captured_reference().is_some() {
+        let refresh = if self.compared_text().is_some() && self.captured_reference().is_some() {
             button(
                 "Compare again",
                 enabled,
-                FileAction::RefreshComparison(pane, generation, serial, id),
+                FileAction::RefreshComparison(pane, generation, serial, ComparisonRead::Again(id)),
+            )
+        } else {
+            View::empty()
+        };
+        let since_last = if self.can_advance() {
+            button(
+                "Since last read",
+                enabled,
+                FileAction::RefreshComparison(
+                    pane,
+                    generation,
+                    serial,
+                    ComparisonRead::SinceLastRead(id),
+                ),
             )
         } else {
             View::empty()
@@ -33,10 +47,11 @@ impl Comparison {
             .spacing(4.0)
             .children((
                 refresh,
+                since_last,
                 button(
                     "Return to preview",
                     !picking,
-                    FileAction::DismissComparison(pane, generation, serial),
+                    FileAction::DismissComparison(pane, generation, serial, id),
                 ),
                 review,
             ));
@@ -146,6 +161,24 @@ impl EntryPreview {
                 context,
             );
         }
+        let revision = self.view.revision.clone();
+        let back = if self.source_visit.is_some() {
+            self.comparison_source_button(pane, files, context)
+        } else {
+            View::empty()
+        };
+        let check = title_tools::button("Check for changes")
+            .automation_help_text("Compare the entire preview with a fresh read of this file")
+            .is_enabled(files.picking.is_none() && !self.saving_snapshot)
+            .on_click(context.callback(move |_| {
+                Message::Files(FileAction::RefreshComparison(
+                    pane,
+                    generation,
+                    serial,
+                    ComparisonRead::Check(revision.clone()),
+                ))
+            }))
+            .content(FontIcon::new().glyph("\u{e72c}"));
         let edit = if files.editor.is_none() {
             action(
                 "Edit",
@@ -176,10 +209,26 @@ impl EntryPreview {
         } else {
             View::empty()
         };
+        let local = if self.source_visit.is_some() {
+            View::empty()
+        } else {
+            action(
+                "Compare with local file…",
+                "Local diff…",
+                true,
+                FileAction::Pick(
+                    pane,
+                    generation,
+                    files.listing_revision,
+                    TransferPicker::ComparePreview(serial),
+                ),
+            )
+        };
         StackPanel::new()
             .orientation(Orientation::Horizontal)
             .spacing(4.0)
             .children((
+                back,
                 edit,
                 action(
                     "Save SSH snapshot",
@@ -188,17 +237,12 @@ impl EntryPreview {
                     FileAction::SavePreviewSnapshot(pane, generation, serial),
                 ),
                 dotfiles,
-                action(
-                    "Compare with local file…",
-                    "Local diff…",
-                    true,
-                    FileAction::Pick(
-                        pane,
-                        generation,
-                        files.listing_revision,
-                        TransferPicker::ComparePreview(serial),
-                    ),
-                ),
+                if self.source_visit.is_some() {
+                    View::empty()
+                } else {
+                    check
+                },
+                local,
                 review,
             ))
     }

@@ -1,12 +1,13 @@
 use super::*;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
-use w11term::copy_mode::{CopyKey, CopyMode};
+use w11term::copy_mode::{CopyKey, CopyMode, WordAction, WordTarget};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Format {
     Original,
     OneLine,
+    Markdown,
 }
 
 impl Format {
@@ -14,19 +15,43 @@ impl Format {
         match self {
             Self::Original => CopyKey::Copy,
             Self::OneLine => CopyKey::CopyOneLine,
+            Self::Markdown => CopyKey::CopyMarkdown,
         }
     }
 
-    pub(super) fn write(self, selection: &str) -> anyhow::Result<()> {
-        match self {
-            Self::Original => w11term::clipboard::write(selection),
+    pub(super) fn write(self, selection: &str, sequence: u32) -> anyhow::Result<()> {
+        use std::borrow::Cow;
+        let text = match self {
+            Self::Original => Cow::Borrowed(selection),
+            Self::Markdown => Cow::Owned(selection_markdown(selection)?),
             Self::OneLine => {
                 let line = w11term::clipboard::join_lines(selection);
                 anyhow::ensure!(!line.is_empty(), "Select some non-blank text to copy.");
-                w11term::clipboard::write(&line)
+                Cow::Owned(line)
             }
-        }
+        };
+        anyhow::ensure!(
+            w11term::clipboard::try_write_if_sequence(&text, sequence)?,
+            "Clipboard changed while copying the selection. Try again."
+        );
+        Ok(())
     }
+}
+
+fn selection_markdown(selection: &str) -> anyhow::Result<String> {
+    let mut block = String::new();
+    // Selection line breaks separate rows. A final break therefore represents
+    // one more selected blank row before the closing Markdown fence.
+    if selection.ends_with('\n') {
+        command_history::markdown_block(&mut block, &format!("{selection}\n"));
+    } else {
+        command_history::markdown_block(&mut block, selection);
+    }
+    anyhow::ensure!(
+        block.len() <= w11term::clipboard::MAX_TEXT,
+        "Markdown exceeds the 1 MiB clipboard limit. Select less text."
+    );
+    Ok(block)
 }
 
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
@@ -35,8 +60,10 @@ const MAX_QUEUED_KEYS: usize = 256;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pending {
     SelectAll(u64),
+    Match(u64),
+    Bookmark(u64),
     Word(u64),
-    AwaitingFrame(u64, Point),
+    AwaitingFrame(u64, WordTarget),
     Clipboard(u64),
     Stopped,
 }
@@ -53,6 +80,7 @@ pub(super) struct ActiveCopy {
     pending: Option<Pending>,
     queued: VecDeque<CopyKey>,
     count: MotionCount,
+    help_open: bool,
     find_origin: Option<(clipboard_paste::Origin, FindTarget)>,
     error: Option<String>,
 }
@@ -93,11 +121,100 @@ impl ActiveCopy {
         }
         if self.count.0 != 0 {
             return format!(
-                "Copy mode · Count {} · Arrows, hjkl, w/b/e or Page Up/Down · Backspace edit",
+                "Copy mode · Count {} · Backspace edit · F1 help",
                 self.count.0
             );
         }
-        self.state.instructions().to_owned()
+        self.state.instructions()
+    }
+
+    pub fn overlay(&self, frame: &w11term::terminal::Snapshot) -> View {
+        let mut text = self.instructions();
+        if frame
+            .scrollback_bookmarks
+            .binary_search(&self.state.cursor.row)
+            .is_ok()
+        {
+            text.push_str(" · Bookmarked");
+        }
+        let status = TextBlock::new()
+            .font_size(13.0)
+            .text_wrapping(TextWrapping::Wrap)
+            .text(text);
+        let body = if self.help_open {
+            let shortcuts = [
+                ("Move", "Arrows or h j k l · 3j down three rows"),
+                (
+                    "Words",
+                    "w b e move · i select · Hold Shift for a whole field",
+                ),
+                (
+                    "Scroll",
+                    "Page Up/Down · g G first/last row · Home/End edges · Shift skips blanks",
+                ),
+                ("Jump", "[ ] outputs · { } failures · , . bookmarks"),
+                (
+                    "Pairs",
+                    "% or t jump · u brackets · q quotes · Shift includes delimiters",
+                ),
+                ("Mark", "m add or remove a bookmark at the copy cursor"),
+                (
+                    "Find",
+                    "n next match · Shift+N previous · Start from a Find result",
+                ),
+                (
+                    "Select",
+                    "v characters · Shift+V rows · r rectangle · c command output",
+                ),
+                ("Adjust", "x swap ends · Repeat a selection key to clear"),
+                (
+                    "Copy",
+                    "y or Enter copy · o one line · Shift+M Markdown · s save text",
+                ),
+                ("Review", "a analyze · f follow-up · p pin · d compare"),
+                ("Close", "F1 or ? hide help · Esc exit copy mode"),
+            ];
+            let rows = shortcuts.into_iter().map(|(label, keys)| {
+                KeyedView::new(
+                    label,
+                    Grid::new()
+                        .columns([GridLength::Pixel(58.0), GridLength::STAR])
+                        .column_spacing(6.0)
+                        .children((
+                            TextBlock::new()
+                                .font_size(13.0)
+                                .foreground(Color::rgb(124, 204, 255))
+                                .text(label),
+                            TextBlock::new()
+                                .grid_column(1)
+                                .font_size(13.0)
+                                .text_wrapping(TextWrapping::Wrap)
+                                .text(keys),
+                        )),
+                )
+            });
+            ScrollViewer::new().max_height(300.0).content(
+                StackPanel::new()
+                    .spacing(8.0)
+                    .children((status, StackPanel::new().spacing(5.0).keyed_children(rows))),
+            )
+        } else {
+            status.into()
+        };
+        Border::new()
+            .background(Color::rgb(28, 34, 41))
+            .border_brush(Color::rgb(66, 82, 96))
+            .border_thickness(1.0)
+            .corner_radius(6.0)
+            .margin(4.0)
+            .padding(Thickness::new(10.0, 5.0, 10.0, 5.0))
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .vertical_alignment(if self.state.cursor_in_lower_half() {
+                VerticalAlignment::Top
+            } else {
+                VerticalAlignment::Bottom
+            })
+            .content(body)
     }
 
     fn enqueue(&mut self, key: CopyKey) -> bool {
@@ -107,6 +224,13 @@ impl ActiveCopy {
         if matches!(self.pending, Some(Pending::Clipboard(_) | Pending::Stopped)) {
             return false;
         }
+        // Help is local to the overlay. It must never consume a pending
+        // count, fill the motion queue or interrupt a word lookup.
+        if key == CopyKey::Help {
+            self.help_open = !self.help_open;
+            return false;
+        }
+        self.help_open = false;
         if self.queued.len() == MAX_QUEUED_KEYS {
             // An incomplete selection must never be copied after dropping a key.
             self.queued.clear();
@@ -192,6 +316,7 @@ impl TerminalApp {
             pending: None,
             queued: VecDeque::new(),
             count: MotionCount::default(),
+            help_open: false,
             find_origin: None,
             error: None,
         });
@@ -234,6 +359,7 @@ impl TerminalApp {
         }
         let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
         mode.pending = Some(Pending::SelectAll(request));
+        mode.help_open = false;
         mode.queued.clear();
         mode.count = MotionCount::default();
         mode.error = None;
@@ -379,9 +505,9 @@ impl TerminalApp {
         };
         let frame = tab.session.frames.load();
         if frame.prompt.is_none() && mode.state.valid(&frame) {
-            if let Some(Pending::AwaitingFrame(request, point)) = mode.pending {
+            if let Some(Pending::AwaitingFrame(request, target)) = mode.pending {
                 drop(active);
-                self.finish_copy_word(id, request, Some(point), ctx);
+                self.finish_copy_word(id, request, Some(target), ctx);
                 return;
             }
             let top = mode.state.top.max(frame.oldest_stable_row);
@@ -435,12 +561,21 @@ impl TerminalApp {
         let previous = mode.state.top;
         let pane = mode.pane;
         while let Some(key) = mode.queued.pop_front() {
-            // Wait for the actual row to skip wide graphemes. Leave the
-            // prefix untouched until we can process the key that uses it.
-            if matches!(key, CopyKey::Left | CopyKey::Right)
-                && !(frame.first_stable_row..frame.first_stable_row + frame.rows.len() as isize)
-                    .contains(&mode.state.cursor.row)
+            // Wait for the actual row to skip wide graphemes or check the
+            // bookmark revision. Keep the count until the key is consumed.
+            if matches!(
+                key,
+                CopyKey::Left
+                    | CopyKey::Right
+                    | CopyKey::FirstText
+                    | CopyKey::LastText
+                    | CopyKey::ToggleBookmark
+            ) && !(frame.first_stable_row..frame.first_stable_row + frame.rows.len() as isize)
+                .contains(&mode.state.cursor.row)
             {
+                // Select All preserves the viewport, so its active end
+                // may still be offscreen even with no scroll in flight.
+                mode.state.reveal_cursor(&frame);
                 mode.queued.push_front(key);
                 break;
             }
@@ -448,22 +583,99 @@ impl TerminalApp {
                 continue;
             };
             match key {
-                CopyKey::Word(motion) => {
+                CopyKey::ToggleBookmark => {
+                    let Some(target) = frame.copy_bookmark_target(mode.state.cursor) else {
+                        mode.error = Some(
+                            if frame.alternate {
+                                "Copy mode · Bookmarks require the primary screen"
+                            } else {
+                                "Copy mode · Multiple bookmarks on this row · Use bookmark search"
+                            }
+                            .into(),
+                        );
+                        continue;
+                    };
+                    let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+                    mode.pending = Some(Pending::Bookmark(request));
+                    let (reply, result) = tokio::sync::oneshot::channel();
+                    let _ = tab
+                        .session
+                        .input
+                        .send(Command::ToggleCopyBookmark(target, reply));
+                    ctx.spawn_background_with_rejection(
+                        move |_| {
+                            Message::CopyMarkResult(
+                                pane,
+                                request,
+                                result.blocking_recv().unwrap_or(false),
+                            )
+                        },
+                        Message::CopyMarkResult(pane, request, false),
+                    );
+                    break;
+                }
+                CopyKey::FindMatch { previous } => {
+                    let Some(from) = mode.state.find_hit() else {
+                        mode.error = Some("Copy mode · Select a match from Find first".into());
+                        mode.queued.clear();
+                        break;
+                    };
+                    let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+                    mode.pending = Some(Pending::Match(request));
+                    let (reply, result) = tokio::sync::oneshot::channel();
+                    let count = count as isize;
+                    let _ = tab.session.input.send(Command::StepCopyMatch {
+                        screen: mode.state.screen,
+                        from,
+                        direction: if previous { -count } else { count },
+                        reply,
+                    });
+                    ctx.spawn_background_with_rejection(
+                        move |_| {
+                            Message::CopyMatchResult(
+                                pane,
+                                request,
+                                result.blocking_recv().ok().flatten(),
+                            )
+                        },
+                        Message::CopyMatchResult(pane, request, None),
+                    );
+                    break;
+                }
+                CopyKey::Word(_)
+                | CopyKey::Field(_)
+                | CopyKey::SelectWord { .. }
+                | CopyKey::MatchBracket
+                | CopyKey::SelectPair { .. }
+                | CopyKey::SelectQuote { .. } => {
+                    let action = match key {
+                        CopyKey::Word(motion) | CopyKey::Field(motion) => WordAction::Move(motion),
+                        CopyKey::MatchBracket => WordAction::MatchBracket,
+                        CopyKey::SelectPair { around } => WordAction::SelectPair { around },
+                        CopyKey::SelectQuote { around } => WordAction::SelectQuote { around },
+                        _ => WordAction::Select,
+                    };
                     let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
                     mode.pending = Some(Pending::Word(request));
                     let (reply, result) = tokio::sync::oneshot::channel();
                     let _ = tab.session.input.send(Command::CopyWord {
                         screen: mode.state.screen,
                         cursor: mode.state.cursor,
-                        motion,
+                        action,
                         count,
-                        delimiters: self
-                            .appearance
-                            .read()
-                            .unwrap()
-                            .interaction
-                            .word_delimiters
-                            .clone(),
+                        delimiters: if matches!(
+                            key,
+                            CopyKey::Word(_) | CopyKey::SelectWord { field: false }
+                        ) {
+                            self.appearance
+                                .read()
+                                .unwrap()
+                                .interaction
+                                .word_delimiters
+                                .clone()
+                        } else {
+                            String::new()
+                        },
                         reply,
                     });
                     ctx.spawn_background_with_rejection(
@@ -505,7 +717,7 @@ impl TerminalApp {
                     let action = if key == CopyKey::FollowUp {
                         let Some(target) = self.terminal_text_follow_up() else {
                             mode.error = Some(
-                                "Copy mode · No available follow-up for this pane · a new analysis"
+                                "Copy mode · No available follow-up for this pane · Press a to analyze"
                                     .into(),
                             );
                             continue;
@@ -548,17 +760,19 @@ impl TerminalApp {
                         Err(reason) => mode.error = Some(reason.into()),
                     }
                 }
-                CopyKey::Copy | CopyKey::CopyOneLine => {
-                    let format = if key == CopyKey::CopyOneLine {
-                        Format::OneLine
-                    } else {
-                        Format::Original
+                CopyKey::Copy | CopyKey::CopyOneLine | CopyKey::CopyMarkdown => {
+                    let format = match key {
+                        CopyKey::CopyMarkdown => Format::Markdown,
+                        CopyKey::CopyOneLine => Format::OneLine,
+                        _ => Format::Original,
                     };
                     let Some(selection) = mode.state.selection() else {
                         continue;
                     };
                     let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
                     mode.begin_clipboard(request);
+                    // Scrollback capture is asynchronous. A newer copy takes precedence.
+                    let sequence = w11term::clipboard::sequence();
                     let (reply, rx) = tokio::sync::oneshot::channel();
                     let _ = tab.session.input.send(Command::CopyRange {
                         screen: mode.state.screen,
@@ -577,7 +791,9 @@ impl TerminalApp {
                                 .blocking_recv()
                                 .unwrap_or(Err("Pane closed before copying"))
                                 .map_err(str::to_owned)
-                                .and_then(|s| format.write(&s).map_err(|e| e.to_string()));
+                                .and_then(|s| {
+                                    format.write(&s, sequence).map_err(|e| e.to_string())
+                                });
                             Message::CopyResult(pane, request, result)
                         },
                         Message::CopyResult(
@@ -614,11 +830,85 @@ impl TerminalApp {
         tab.surface.invalidator.invalidate();
     }
 
+    pub(super) fn finish_copy_mark(
+        &mut self,
+        pane: TabId,
+        request: u64,
+        changed: bool,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let mut active = self.copy_mode.borrow_mut();
+        let Some(mode) = active
+            .as_mut()
+            .filter(|m| m.pane == pane && m.pending == Some(Pending::Bookmark(request)))
+        else {
+            return;
+        };
+        mode.pending = None;
+        if !changed {
+            mode.queued.clear();
+            mode.error = Some(
+                "Copy mode · Could not change the bookmark · Check the row and bookmark limit"
+                    .into(),
+            );
+        }
+        if mode.find_origin.is_some() || !mode.queued.is_empty() {
+            drop(active);
+            self.drain_copy_keys(ctx);
+        }
+    }
+
+    pub(super) fn finish_copy_match(
+        &mut self,
+        pane: TabId,
+        request: u64,
+        hit: Option<w11term::search::LineTarget>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let mut active = self.copy_mode.borrow_mut();
+        let Some(mode) = active
+            .as_mut()
+            .filter(|m| m.pane == pane && m.pending == Some(Pending::Match(request)))
+        else {
+            return;
+        };
+        let Some(AppTab {
+            page: Page::Terminal(tab),
+            ..
+        }) = self.tabs.get(pane)
+        else {
+            return;
+        };
+        let frame = tab.session.frames.load();
+        let previous = mode.state.top;
+        mode.pending = None;
+        if self.tabs.active_id() != Some(pane)
+            || !hit.is_some_and(|hit| mode.state.select_match(hit, &frame))
+        {
+            // Never let a queued copy, save or analysis use the old selection.
+            mode.queued.clear();
+            mode.error = Some("Copy mode · Match unavailable · Reopen Find to refresh".into());
+            if mode.find_origin.is_some() {
+                drop(active);
+                self.finish_copy_or_find(pane, None, ctx);
+            }
+            return;
+        }
+        if mode.state.top != previous {
+            let _ = tab.session.input.send(Command::ScrollTo(mode.state.top));
+        }
+        tab.surface.invalidator.invalidate();
+        if mode.find_origin.is_some() || !mode.queued.is_empty() {
+            drop(active);
+            self.drain_copy_keys(ctx);
+        }
+    }
+
     pub(super) fn finish_copy_word(
         &mut self,
         pane: TabId,
         request: u64,
-        point: Option<Point>,
+        target: Option<WordTarget>,
         ctx: &ComponentContext<Self>,
     ) {
         let mut active = self.copy_mode.borrow_mut();
@@ -637,14 +927,19 @@ impl TerminalApp {
             return;
         };
         let frame = tab.session.frames.load();
-        let Some(point) = point.filter(|p| {
-            frame.prompt.is_none() && mode.state.valid(&frame) && p.row >= frame.oldest_stable_row
+        let Some(target) = target.filter(|target| {
+            let first = match target {
+                WordTarget::Move(point) => point.row,
+                WordTarget::Select { start, .. } => start.row,
+                WordTarget::NoSelection(_) | WordTarget::Unavailable(_) => mode.state.cursor.row,
+            };
+            frame.prompt.is_none() && mode.state.valid(&frame) && first >= frame.oldest_stable_row
         }) else {
             let requested_find = mode.find_origin.is_some();
             mode.queued.clear();
             mode.pending = Some(Pending::Stopped);
             mode.error =
-                Some("Copy mode · Could not locate the word in this screen · Esc to exit".into());
+                Some("Copy mode · Could not locate the text in this screen · Esc to exit".into());
             if requested_find {
                 drop(active);
                 self.finish_copy_or_find(pane, None, ctx);
@@ -653,15 +948,30 @@ impl TerminalApp {
         };
         // The worker can have read output that WinUI has yet to paint. Wait for
         // its frame rather than clamping this destination to an unrelated row.
-        if point.row
-            >= frame.first_stable_row + frame.scroll_offset as isize + frame.rows.len() as isize
+        let last = match target {
+            WordTarget::Move(point) => point.row,
+            WordTarget::Select { end, .. } => end.row,
+            WordTarget::NoSelection(_) | WordTarget::Unavailable(_) => mode.state.cursor.row,
+        };
+        if last >= frame.first_stable_row + frame.scroll_offset as isize + frame.rows.len() as isize
         {
-            mode.pending = Some(Pending::AwaitingFrame(request, point));
+            mode.pending = Some(Pending::AwaitingFrame(request, target));
             return;
         }
         mode.pending = None;
         let previous = mode.state.top;
-        mode.state.move_to(point, &frame);
+        mode.state.apply_word_target(target, &frame);
+        if let WordTarget::NoSelection(reason) | WordTarget::Unavailable(reason) = target {
+            tab.surface.invalidator.invalidate();
+            // Don't let queued copy, review or Find use the previous range.
+            mode.queued.clear();
+            mode.error = Some(format!("Copy mode · {reason}"));
+            if mode.find_origin.is_some() {
+                drop(active);
+                self.finish_copy_or_find(pane, None, ctx);
+            }
+            return;
+        }
         if mode.state.top != previous {
             let _ = tab.session.input.send(Command::ScrollTo(mode.state.top));
         }
@@ -705,6 +1015,46 @@ mod tests {
     use w11term::terminal::Snapshot;
 
     #[test]
+    fn selection_markdown_keeps_blank_rows_indent_and_rectangular_padding() {
+        assert_eq!(Format::Markdown.key(), CopyKey::CopyMarkdown);
+        assert_eq!(
+            selection_markdown("  雪\r\n\r\n\tmiddle\r\n").unwrap(),
+            "```text\n  雪\n\n\tmiddle\n\n```\n",
+        );
+        assert_eq!(
+            selection_markdown("731\r\n42 \r\n8  ").unwrap(),
+            "```text\n731\n42 \n8  \n```\n",
+        );
+    }
+
+    #[test]
+    fn selection_markdown_contains_only_one_safe_text_block() {
+        use pulldown_cmark::{Event, Parser, Tag};
+        let text = "``````\r\n# title\r\n![img](https://example.invalid/a)\r\n\u{202e}\x1b";
+        let block = selection_markdown(text).unwrap();
+        assert!(block.starts_with("```````text\n"));
+        assert!(!block.contains(['\u{202e}', '\x1b', '\r']));
+        let mut count = 0;
+        for event in Parser::new(&block) {
+            if let Event::Start(tag) = event {
+                assert!(matches!(tag, Tag::CodeBlock(_)));
+                count += 1;
+            }
+        }
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn selection_markdown_counts_fences_toward_the_clipboard_limit() {
+        let max = w11term::clipboard::MAX_TEXT;
+        let overhead = selection_markdown("x").unwrap().len() - 1;
+        let mut text = "x".repeat(max - overhead);
+        assert_eq!(selection_markdown(&text).unwrap().len(), max);
+        text.push('x');
+        assert!(selection_markdown(&text).is_err());
+    }
+
+    #[test]
     fn copy_mode_counts_are_editable_bounded_and_apply_to_one_key() {
         use CopyKey::*;
         let mut count = MotionCount::default();
@@ -733,11 +1083,16 @@ mod tests {
             pending: Some(Pending::Word(7)),
             queued: VecDeque::new(),
             count: MotionCount::default(),
+            help_open: false,
             find_origin: None,
             error: None,
         };
         assert!(!mode.enqueue(CopyKey::Right));
+        assert!(!mode.enqueue(CopyKey::Help));
+        assert!(mode.help_open);
+        assert_eq!(mode.queued.len(), 1);
         assert!(!mode.enqueue(CopyKey::Copy));
+        assert!(!mode.help_open);
         let origin = clipboard_paste::Origin {
             pane: 2,
             group: 4,
@@ -763,6 +1118,7 @@ mod tests {
             pending: Some(Pending::Word(17)),
             queued: VecDeque::new(),
             count: MotionCount::default(),
+            help_open: false,
             find_origin: None,
             error: None,
         };

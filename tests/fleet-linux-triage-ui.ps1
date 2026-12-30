@@ -63,6 +63,7 @@ function Test-ComparedBatchRows([hashtable[]]$Expected) {
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),
     '--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 $oldNativePreference = $PSNativeCommandUseErrorActionPreference
+$savedLimits = $null
 try {
     $PSNativeCommandUseErrorActionPreference = $false
     $window = Wait-InputWindow
@@ -293,6 +294,9 @@ try {
         throw 'The saved Diagnostics fleet verdict differs from the CLI for the same settings and batch files'
     }
 
+    # Drilling into a checked host must use the limits that produced the verdict.
+    $savedLimits = [IO.File]::ReadAllBytes($budgetSettings)
+    [IO.File]::Delete($budgetSettings)
     Invoke-Button (Wait-Until 'the matched reports remain available after saving the verdict' {
         $action = Find-Element "Compare reports for $thirdEndpoint" $button
         if ($action -and $action.Current.IsEnabled) { $action }
@@ -311,9 +315,54 @@ try {
             (Test-TriageReading 'r b si so us sy id wa st' $beforeEvidence) -and
             (Test-TriageReading 'r b si so us sy id wa st' $afterEvidence)
     }
+    $hostVerdict = {
+        (Find-Element "Budget verdict${separator}Exceeded") -and
+            ((Get-NativeTextLabels) -like "Exceeded${separator}Peak CPU busy increase*32 pp${separator}limit 10 pp") -and
+            (Find-Element 'Inspect budget 1' $button).Current.IsEnabled -and
+            !(Find-Element 'Inspect budget 2' $button)
+    }
+    $null = Wait-Until 'the host retains the original 10 pp CPU limit without its settings file' $hostVerdict
+    $scroll = @{ scroll = $null }
+    $null = Wait-Until 'the checked host offers verdict review without contacting a provider' {
+        $review = Find-Element "Review budget verdict with OpenRouter$ellipsis" $button
+        if (!$review -or !$review.Current.IsEnabled) { return }
+        if ($review.Current.IsOffscreen) {
+            Move-NativeControlIntoView $review $scroll -HalfPage
+            return
+        }
+        return $true
+    }
+    Invoke-Button (Find-Element 'Inspect budget 1' $button)
+    $null = Wait-Until 'inspecting the host limit opens the matching vmstat readings' {
+        (Find-Element 'Back to budget results' $button) -and
+            (Find-Element 'Inspect Before vmstat stdout line 3' $button) -and
+            (Find-Element 'Inspect After vmstat stdout line 3' $button) -and
+            (Test-TriageReading 'r b si so us sy id wa st' $beforeEvidence) -and
+            (Test-TriageReading 'r b si so us sy id wa st' $afterEvidence)
+    }
+    Invoke-Button (Find-Element 'Back to budget results' $button)
+    $null = Wait-Until 'Back from limit inspection restores the checked host before leaving it' {
+        (Find-Element 'Back to batch comparison' $button) -and (& $hostVerdict)
+    }
     Invoke-Button (Find-Element 'Back to batch comparison' $button)
     $null = Wait-Until 'Back restores the normalized batch union and its budget verdict' {
         (& $compared) -and (Find-Element $verdictCaption)
+    }
+
+    # Change only a valid reading, keeping the same endpoint, file length and breach outcome.
+    $checkedPath = Join-Path $afterFolder 'host-01.json'
+    $checkedBytes = [IO.File]::ReadAllBytes($checkedPath)
+    $checkedText = [IO.File]::ReadAllText($checkedPath)
+    if (!$checkedText.Contains($afterEvidence)) { throw 'The checked report lost its CPU row' }
+    try {
+        [IO.File]::WriteAllText($checkedPath, $checkedText.Replace($afterEvidence, '3 0 0 8 71 14 13 1 1'))
+        Invoke-Button (Find-Element "Compare reports for $thirdEndpoint" $button)
+        $null = Wait-Until 'the fleet rejects a changed reading for the same host and keeps its checked summary' {
+            ((Get-NativeTextLabels) -like '*Reports changed since the fleet budget check*') -and
+                (& $verdictVisible) -and !(Find-Element 'Back to batch comparison' $button)
+        }
+    } finally {
+        [IO.File]::WriteAllBytes($checkedPath, $checkedBytes)
     }
     Invoke-Button (Find-Element "Compare reports for $($endpoints[0])" $button)
     $null = Wait-Until 'a rotated host key is refused without losing the fleet comparison' {
@@ -332,4 +381,5 @@ try {
 } finally {
     $PSNativeCommandUseErrorActionPreference = $oldNativePreference
     Close-FixtureApp $app
+    if ($null -ne $savedLimits) { [IO.File]::WriteAllBytes($budgetSettings, $savedLimits) }
 }

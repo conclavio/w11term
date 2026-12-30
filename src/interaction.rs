@@ -95,6 +95,7 @@ pub enum TabPlacement {
 #[serde(default, rename_all = "camelCase")]
 pub struct Interaction {
     pub copy_on_select: bool,
+    pub send_ctrl_v_to_terminal: bool,
     pub trim_block_selection: bool,
     pub trim_paste: bool,
     #[serde(deserialize_with = "multiline_setting")]
@@ -122,6 +123,7 @@ impl Default for Interaction {
     fn default() -> Self {
         Self {
             copy_on_select: true,
+            send_ctrl_v_to_terminal: false,
             trim_block_selection: true,
             trim_paste: true,
             multi_line_paste_warning: MultiLinePasteWarning::Automatic,

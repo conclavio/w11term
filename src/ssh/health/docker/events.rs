@@ -226,13 +226,15 @@ impl Target {
         window: ContainerEventsWindow,
         cancel: oneshot::Receiver<()>,
     ) -> Result<Vec<ContainerEvent>> {
-        let bytes = self.read_blocking(
-            "SSH Docker container events",
-            command(Filter::Container(&id), window, false),
-            DEADLINE,
-            MAX_OUTPUT,
-            cancel,
-        )?;
+        let bytes = self
+            .read_blocking(
+                "SSH Docker container events",
+                command(Filter::Container(&id), window, false),
+                DEADLINE,
+                MAX_OUTPUT,
+                cancel,
+            )
+            .map_err(super::explain_availability)?;
         parse(&id, &bytes, None)
     }
 
@@ -266,13 +268,15 @@ impl Target {
         scope: Option<&ComposeActivityScope>,
         cancel: oneshot::Receiver<()>,
     ) -> Result<Vec<DockerEvent>> {
-        let bytes = self.read_blocking(
-            "SSH Docker activity",
-            command(scope.map_or(Filter::Daemon, Filter::Compose), window, false),
-            DEADLINE,
-            MAX_OUTPUT,
-            cancel,
-        )?;
+        let bytes = self
+            .read_blocking(
+                "SSH Docker activity",
+                command(scope.map_or(Filter::Daemon, Filter::Compose), window, false),
+                DEADLINE,
+                MAX_OUTPUT,
+                cancel,
+            )
+            .map_err(super::explain_availability)?;
         parse_activity(&bytes, scope)
     }
 
@@ -285,7 +289,7 @@ impl Target {
         window: ContainerEventsWindow,
         scope: Option<&ComposeActivityScope>,
     ) -> LogFollow {
-        self.follow_json_lines(
+        self.follow_docker_events(
             "SSH Docker activity",
             command(scope.map_or(Filter::Daemon, Filter::Compose), window, true),
         )
@@ -301,6 +305,15 @@ enum Filter<'a> {
 fn quoted_projection() -> String {
     let format: String = FORMAT.lines().map(str::trim).collect();
     triage::quote(&format)
+}
+
+// Unlike the sidebar's follow, a script waiting for the next event must
+// never replay a retained time window. Filter the projection locally.
+pub(crate) fn new_events_command() -> String {
+    format!(
+        "exec env LC_ALL=C docker events --format {}",
+        quoted_projection()
+    )
 }
 
 fn command(filter: Filter<'_>, window: ContainerEventsWindow, follow: bool) -> String {

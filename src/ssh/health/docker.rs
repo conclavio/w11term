@@ -7,6 +7,7 @@ use serde::Deserialize;
 use std::{collections::HashSet, time::Duration};
 use tokio::sync::oneshot;
 
+mod activity_filter;
 mod build_cache_disk_usage;
 mod compose_configuration;
 mod compose_dependencies;
@@ -27,6 +28,7 @@ mod restart;
 mod usage;
 mod volume;
 mod volume_disk_usage;
+pub use activity_filter::DockerActivityFilter;
 pub use build_cache_disk_usage::DockerBuildCacheDiskUsage;
 pub use compose_configuration::{ComposeConfiguration, ComposeConfigurationSource};
 pub use compose_dependencies::{
@@ -39,6 +41,7 @@ pub use compose_logs::{
 pub use compose_resources::{ComposeResourceUse, ComposeResources};
 pub use container_disk_usage::{ContainerDiskRow, DockerContainerDiskUsage};
 pub use disk_usage::DockerDiskUsage;
+pub(super) use events::new_events_command;
 pub use events::{
     ComposeActivityScope, ContainerEvent, ContainerEventsWindow, DockerEvent, DockerEventResource,
 };
@@ -237,33 +240,38 @@ struct Record {
     compose_one_off: String,
 }
 
-fn inventory_hint(status: Option<u32>, diagnostic: &str) -> Option<&'static str> {
+pub(super) fn availability_hint(status: Option<u32>, diagnostic: &str) -> Option<&'static str> {
     match status {
         Some(127) => Some(
-            "Docker CLI unavailable. Check that docker is on the remote SSH command PATH, then refresh.",
+            "Docker CLI unavailable. Check that docker is installed and on the remote SSH command PATH.",
         ),
-        Some(126) => Some(
-            "Docker access denied. Check that this SSH account can run the Docker CLI, then refresh.",
-        ),
+        Some(126) => {
+            Some("Docker access denied. Check that this SSH account can run the Docker CLI.")
+        }
         Some(1) => {
             let message = diagnostic.to_ascii_lowercase();
             if message.contains("permission denied") || message.contains("access denied") {
-                Some(
-                    "Docker access denied. Check this SSH account’s access to Docker, then refresh.",
-                )
+                Some("Docker access denied. Check this SSH account’s access to Docker.")
             } else if message.contains("cannot connect to the docker daemon")
                 || message.contains("connection refused")
                 || message.contains("is the docker daemon running")
             {
-                Some(
-                    "Docker daemon unreachable. Check the remote daemon and Docker context, then refresh.",
-                )
+                Some("Docker daemon unreachable. Check the remote daemon and Docker context.")
             } else {
                 None
             }
         }
         _ => None,
     }
+}
+
+fn explain_availability(error: anyhow::Error) -> anyhow::Error {
+    if let Some(exit) = error.downcast_ref::<triage::RemoteDiagnosticExit>()
+        && let Some(hint) = availability_hint(exit.status, &exit.diagnostic)
+    {
+        return error.context(hint);
+    }
+    error
 }
 
 impl Target {
@@ -292,14 +300,7 @@ impl Target {
                 false,
             )
             .await
-            .map_err(|error| {
-                if let Some(exit) = error.downcast_ref::<triage::RemoteDiagnosticExit>()
-                    && let Some(hint) = inventory_hint(exit.status, &exit.diagnostic)
-                {
-                    return error.context(hint);
-                }
-                error
-            })?;
+            .map_err(explain_availability)?;
         parse(&bytes)
     }
 
@@ -410,7 +411,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn inventory_guidance_requires_a_known_exit_and_keeps_unknown_failures_distinct() {
+    fn availability_guidance_requires_a_known_exit_and_keeps_unknown_failures_distinct() {
         let denied = "permission denied while trying to connect to the Docker daemon socket";
         let down = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock";
         for (status, message, prefix) in [
@@ -425,14 +426,14 @@ mod tests {
             ),
         ] {
             assert!(
-                inventory_hint(Some(status), message)
+                availability_hint(Some(status), message)
                     .unwrap()
                     .starts_with(prefix)
             );
         }
-        assert!(inventory_hint(Some(1), "unknown flag").is_none());
-        assert!(inventory_hint(None, denied).is_none());
-        assert!(inventory_hint(Some(0), down).is_none());
+        assert!(availability_hint(Some(1), "unknown flag").is_none());
+        assert!(availability_hint(None, denied).is_none());
+        assert!(availability_hint(Some(0), down).is_none());
         assert!(parse(b"").unwrap().is_empty());
     }
 

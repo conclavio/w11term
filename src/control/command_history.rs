@@ -76,6 +76,62 @@ impl Registry {
         }))
     }
 
+    /// Return measurements only. In particular, never expose the text and
+    /// directory used to match earlier captures in this connection.
+    pub(super) async fn command_runs(
+        &self,
+        pane: u64,
+        connection_generation: u64,
+        id: u64,
+    ) -> Result<Value> {
+        let (frame, _) = Self::capture(&self.pane(pane)?).await?;
+        check_generation(&frame, pane, connection_generation)?;
+        let link = crate::events::CommandLink {
+            generation: connection_generation,
+            id,
+        };
+        let selected = frame
+            .command_for_link(link)
+            .with_context(|| format!("command {id} is not retained in pane {pane}"))?;
+        let runs: Vec<_> = frame
+            .command_runs(link)
+            .map(|entry| {
+                json!({
+                    "id": entry.id,
+                    "finished_unix_ms": entry.timing.finished_unix_ms,
+                    "duration_ms": entry.timing.duration_ms,
+                    "exit_code": entry.exit_code,
+                    "output_available": entry.output.is_ok(),
+                })
+            })
+            .collect();
+        ensure!(
+            !runs.is_empty(),
+            "The selected capture has no recorded command line"
+        );
+        let stats = frame.command_run_baseline(link);
+        // Preserve exact integer milliseconds for odd sample counts, and the
+        // half-millisecond midpoint when the two middle values differ by an odd amount.
+        let milliseconds = |twice: i128| {
+            if twice % 2 == 0 {
+                json!(twice / 2)
+            } else {
+                json!(twice as f64 / 2.0)
+            }
+        };
+        Ok(json!({
+            "pane": pane, "connection_generation": connection_generation, "id": id, "runs":runs,
+            "baseline": {
+                "count": stats.map_or(0, |b| b.count),
+                "median_ms": stats.map(|b| milliseconds(b.twice_median_ms as i128)),
+                "delta_ms": stats.zip(selected.timing.duration_ms).map(|(b,ms)| milliseconds(b.twice_delta_ms(ms))),
+                "nearest_id": stats.map(|b| b.nearest_id),
+                "fastest_id": stats.map(|b| b.fastest_id),
+                "slowest_id": stats.map(|b| b.slowest_id),
+            }
+        }))
+    }
+
     pub(super) async fn get_command(
         &self,
         pane: u64,
@@ -331,6 +387,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn command_runs_only_reports_measurements_through_the_requested_capture() {
+        let (registry, _session) = pane(concat!(
+            "\x1b]7;file://host/private\x07",
+            "\x1b]133;C;cmdline_url=private\x07secret\x1b]133;D;0\x07\r\n",
+            "\x1b]133;C;cmdline_url=private\x07secret\x1b]133;D;7\x07\r\n",
+            "\x1b]133;C;cmdline_url=PRIVATE\x07secret\x1b]133;D;0\x07\r\n",
+            "\x1b]133;C;cmdline_url=private\x07secret\x1b]133;D;3\x07\r\n",
+            "\x1b]133;C;cmdline_url=private\x07secret\x1b]133;D;0\x07\r\n",
+            "\x1b]133;D;9\x07",
+        ));
+        let list = execute(&registry, json!({"verb":"list-commands","pane":23}))
+            .await
+            .unwrap();
+        let generation = list["connection_generation"].as_u64().unwrap();
+        let request = |id: u64, generation: u64| json!({"verb":"command-runs","pane":23,"connection_generation":generation,"id":id});
+        let result = execute(&registry, request(4, generation)).await.unwrap();
+        let commands = list["commands"].as_array().unwrap();
+        let row = |id: u64| {
+            let entry = commands.iter().find(|entry| entry["id"] == id).unwrap();
+            json!({"id":id, "exit_code":entry["exit_code"], "duration_ms":entry["duration_ms"],
+                "finished_unix_ms":entry["finished_unix_ms"],"output_available":entry["output_available"]})
+        };
+        let end = row(4)["duration_ms"].as_i64().unwrap();
+        let start = row(1)["duration_ms"].as_i64().unwrap();
+        assert_eq!(
+            result,
+            json!({
+                "pane":23,"connection_generation":generation,"id":4,
+                "runs":[row(1),row(2),row(4)],
+                "baseline":{"count":1,"median_ms":start,"delta_ms":end-start,"nearest_id":1,"fastest_id":1,"slowest_id":1}
+            })
+        );
+        for (id, login, expected) in [
+            (6, generation, "no recorded command"),
+            (66, generation, "not retained"),
+            (4, generation + 1, "generation changed"),
+        ] {
+            let message = execute(&registry, request(id, login))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(message.contains(expected), "{message}");
+            assert!(!message.contains("private") && !message.contains("secret"));
+        }
+        for mut invalid in [request(0, generation), request(4, generation)] {
+            if invalid["id"] == 4 {
+                invalid
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("connection_generation");
+            }
+            assert!(serde_json::from_value::<Request>(invalid).is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn compares_frozen_commands_with_separate_exit_and_text_checks() {
         let (registry, _session) = pane(concat!(
             "\x1b]133;C;cmdline_url=build\x07same\x1b]133;D;0\x07\r\n",
@@ -458,7 +570,14 @@ mod tests {
         assert_eq!(result["matches"], false);
         assert_eq!(
             result["before"],
-            json!({"kind":"comparison","side":"before","exit_code":7,"bytes":4,"lines":1})
+            json!({"kind":"comparison","side":"before","exit_code":7,"bytes":4,"lines":1,
+                "duration_ms":history["commands"][1]["duration_ms"]})
+        );
+        assert!(result["before"]["duration_ms"].is_u64());
+        assert_eq!(
+            result["duration_delta_ms"],
+            history["commands"][0]["duration_ms"].as_i64().unwrap()
+                - history["commands"][1]["duration_ms"].as_i64().unwrap()
         );
         assert!(!result.to_string().contains("private"));
         assert!(!result.to_string().contains("same"));

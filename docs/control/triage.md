@@ -128,7 +128,7 @@ To inspect, trace or profile a process after switching panes, choose **Return to
 
 Choose **Compare reports** to use the displayed report as **Before** and open a saved JSON report as **After**. The offline view shows changes in check status, sampling commands, and reported observations. Choose a change to see the two values and their source output lines or excerpts. Numeric deltas require matching sampling commands and complete output on both sides. Disk and interface deltas also require the same recorded endpoint and device name. Returning to the original report restores its sample selection.
 
-The comparison toolbar stays visible as you scroll. Use **Back** to return to the report or batch comparison, or **Home** for the diagnostics overview. Clear **Local time** to see the original sample clocks. The four icons beside it swap the reports, export a text comparison, save a bundle and open the OpenRouter review. Hover over an icon for its name.
+The comparison toolbar stays visible as you scroll. Use **Back** to return to the report or batch comparison, or **Home** for the diagnostics overview. Clear **Local time** to see the original sample clocks. Use the toolbar to swap reports, check or edit limits, export a comparison, save a bundle or start an OpenRouter review. Hover over an icon for its name.
 
 When the SSH account, host, port and host key match, the comparison shows them once above both reports. Otherwise both identities stay visible with a warning. Comparison times share the date and UTC offset only when both are the same at the start and finish. Widen the panel to fit the view picker, search and **Changes only** on one row.
 
@@ -195,7 +195,15 @@ Use **Filter comparisons** to find rows by name, probe, PID, UID, status, or dis
 
 When more than 50 rows match, use the arrows above the list to page through them. Changing pages selects the first row on the new page. Following a citation opens the page containing its source. Search and export cover all matching rows. The analysis preview starts with the selected row and can include matches from other pages within the preview limit.
 
-Choose **Disk devices** in the comparison view selector to see peak busy time, average queue depth, and average latency for each device with recorded `iostat` measurements. Select a measurement to see its paired source rows. The view includes unchanged readings and devices observed on one side only. Numeric deltas require a matching device name, endpoint, sampling recipe, and complete probes. Exports use the active view. Use `compare-linux-triage BEFORE AFTER --scope disks` to produce the same text or JSON offline. JSON adds `scope: "disks"` and each row names its device, metric, and whether the readings could be compared.
+Choose **Disk devices** in the comparison view selector to see peak busy time, average queue depth, latency and throughput for each device with recorded `iostat` measurements. Select a measurement to see its paired source rows. The view includes unchanged readings and devices observed on one side only. Numeric deltas require a matching device name, endpoint, sampling recipe, and complete probes. Exports use the active view. Use `compare-linux-triage BEFORE AFTER --scope disks` to produce the same text or JSON offline. JSON adds `scope: "disks"` and each row names its device, metric, and whether the readings could be compared.
+
+For example, select **Peak disk throughput** under **Disk** and expand **Peaks by device**. Inspect a device to see when it transferred the most data. The chart adds read and write rates from one row, so a read spike and a later write spike stay separate. The read and write findings have their own peak times. A missing direction leaves a gap in the combined rate, while a measured zero remains visible.
+
+The JSON metrics `disk_read`, `disk_write` and `disk_throughput` use KiB/s. The viewer reads `rkB/s` and `wkB/s` directly and multiplies `rMB/s` and `wMB/s` by 1024. The evidence keeps the original units. Discards, sector counts and unrecognized columns do not contribute. Reopen an existing report to use these readings without another SSH connection.
+
+Choose **Peak disk IOPS** to see when a device completed the most read and write operations per second. Compare this with throughput to distinguish many small requests from fewer large transfers. Select **Peak read IOPS** or **Peak write IOPS** for one direction. A device can peak at a different interval on each chart.
+
+The JSON metrics `disk_read_iops`, `disk_write_iops` and `disk_iops` use operations per second. The combined rate adds `r/s` and `w/s` from the same device row. It excludes merged requests, discards and flushes. A row with just one direction contributes only to that direction’s chart.
 
 Choose **Network interfaces** to compare peak receive, transmit, and combined traffic for each interface in `sar -n DEV`. Combined traffic uses receive and transmit from the same interval. The comparison uses interval rows and skips the summary averages. Unchanged and one-sided interface measurements remain available with their original rows. Numeric deltas require the same recorded endpoint, interface name, sampling recipe, and complete probes. Use `compare-linux-triage BEFORE AFTER --scope interfaces` for the same report offline. Each JSON row has an `interface` object with the name, metric, and comparability.
 
@@ -215,6 +223,19 @@ Choose **Save bundle…** to share or reopen a comparison as one `.w11triage` fi
 
 Open it from **Open saved diagnostic…**, Recent files, or `w11term --open-triage-comparison PATH`. To create one from two files, run `w11term-cli compare-linux-triage BEFORE AFTER --format bundle --output-file comparison.w11triage`. Both `compare-linux-triage` and `check-linux-triage` also accept a single bundle path. The comparison command uses the saved view unless you override it with `--scope`, `--query`, `--all-rows`, or `--changes-only`. Budget checks use the embedded reports regardless of the saved filter.
 
+To keep the current limits with the reports, choose **Save bundle with limits…** beside the verdict. This includes edits you have applied, even before you save a new settings file. Reopening the bundle validates the limits and repeats the check locally. **Save bundle…** always leaves out the limits, even if you opened a bundle that included them.
+
+Both versions contain complete reports. The optional `budget_settings` field can also identify devices, interfaces, processes and user IDs. The bundle omits the settings file path, computed verdict and analysis conversations.
+
+From the CLI, add `--settings-file` when exporting a bundle. The same option works for a single host selected with `compare-linux-triage-batches --endpoint`.
+
+```powershell
+& $ctl compare-linux-triage before.json after.json --format bundle --settings-file limits.json --output-file checked.w11triage
+& $ctl check-linux-triage checked.w11triage
+```
+
+Supplying a different settings file or limit flags to `check-linux-triage` replaces the complete embedded set for that check. Older bundles still need explicit limits. An invalid embedded policy fails validation even if you supply an override.
+
 Run `compare-linux-triage` with the before and after report paths to compare offline from a script. The default schema-version-1 JSON includes coverage, check and observation changes, signed numeric deltas with units when the inputs support them, and both source outputs for each changed check. Use `--format text` for the same report the viewer exports.
 
 For findings calculated from two kernel readings, `changes[].before.evidence_pairs` and `changes[].after.evidence_pairs` each list the matching rows available on that side. Each pair has `first` and `second` objects with `stdout_line` (one-based) and `text`. The array is omitted when there are no pairs. The existing single-line `evidence` field retains its original meaning. Text exports cite the paired line numbers above the numbered output.
@@ -229,6 +250,26 @@ With `--output-file`, the command saves a new file and returns its path at `resu
 
 ## Check regression budgets
 
+To build a budget in Windows, select a measurement and choose **Set budget for selected measurement** (+). Enter the maximum allowed change in the displayed units and choose **Apply limit**. Equality passes. For example, if peak CPU busy rises from 20% to 32%, a 12 percentage point limit passes and 11.99 fails. The back arrow cancels an edit.
+
+**Use observed change** fills in the smallest passing limit for this pair, using the same hundredths as the check. A change in the opposite direction counts as zero. Use this with two captures you consider acceptable. The editor previews whether this one limit would pass. You can still adjust it or cancel before applying anything. If a reading is missing or the reports cannot be compared, the editor explains why and leaves manual entry available.
+
+Select another measurement to add a limit or return to the same target to change its limit. A summary disk peak covers the busiest device for that metric. Use **Disk devices** to pin a named disk. CPU, interface and process rules follow the indicated CPU number, interface name or UID and command. The button is disabled for unsupported measurements or ambiguous targets.
+
+**Save budget settings…** creates a reusable JSON file for this window or the CLI. Applying changes only updates the current comparison. Save before dismissing results, opening other settings, swapping reports or leaving the comparison. Existing files are never overwritten.
+
+In a Linux triage comparison, choose **Check comparison budgets…** and open a saved settings JSON file. The check covers both reports in their displayed order, including measurements hidden by the current filter or **Changes only**. It works offline with two reports or a saved comparison bundle.
+
+The verdict shows each measured change and its limit in settings order. **Inconclusive** explains which evidence is missing. Use the document icon on a limit to inspect its source readings. For example, a throughput limit for `sda` opens **Disk devices** at that disk’s peak on each side. The two peaks can be in different intervals. **Back to budget results** restores your previous view, filter and selection.
+
+Choose **Review budget verdict with OpenRouter…** to preview the entire check, including limits on other pages and outside the current filter. Each row includes the available before and after measurements, direction, observed change or coverage gap, limit and local result. Numbered aliases replace resource names and IDs. Host details, file paths and raw output stay local. You can edit the evidence and question before sending.
+
+Choose **Inspect budget limit** on a cited result to open its readings. Only unchanged, uniquely numbered rows with local evidence can open. Replacing or dismissing the verdict, swapping reports or leaving the comparison retires those links.
+
+Use the pencil on a verdict row to edit its limit, even if the current filter hides it or the device has disappeared. **Remove limit** rechecks the remaining rules in their original order. Removing the last rule clears the verdict. Edits and removals leave the original settings file intact. Save a new settings file to keep your changes.
+
+Choose **Save budget verdict…** for the JSON report produced by `check-linux-triage`. It includes the original evidence rows, which may contain host-specific names. **Swap reports** clears the verdict because the direction of each change reverses. Run the check again to compare in the new order.
+
 Run `check-linux-triage BEFORE AFTER` to set inclusive limits for a baseline and a new saved report from the same SSH endpoint. Use one or more of the following flags.
 
 - `--max-cpu-busy-increase-pp` measures peak user plus system CPU busy time, in percentage points.
@@ -238,6 +279,9 @@ Run `check-linux-triage BEFORE AFTER` to set inclusive limits for a baseline and
 - `--max-available-memory-drop-mib` measures a drop in available memory, in MiB.
 - `--max-device-busy-increase-pp` measures peak device busy time, in percentage points.
 - `--max-io-latency-increase-ms` measures peak average device I/O latency, in milliseconds.
+- `--max-disk-queue-increase` limits the increase in peak average queue depth, in requests.
+- `--max-disk-read-increase-kib-per-second`, `--max-disk-write-increase-kib-per-second` and `--max-disk-throughput-increase-kib-per-second` limit increases in peak read, write and combined throughput, in KiB/s.
+- `--max-disk-read-iops-increase`, `--max-disk-write-iops-increase` and `--max-disk-iops-increase` apply to the corresponding operation rates, in operations per second.
 - `--max-interface-receive-increase-kib-per-second INTERFACE=N`, `--max-interface-transmit-increase-kib-per-second INTERFACE=N`, and `--max-interface-traffic-increase-kib-per-second INTERFACE=N` limit increases in peak receive, transmit, and combined traffic for a named interface, in KiB/s.
 - `--max-tcp-retransmits-increase-per-second` measures the peak TCP retransmission rate, in events per second.
 
@@ -249,7 +293,13 @@ Limits accept up to two decimal places. The check rounds readings to hundredths 
 
 The selected probe must finish successfully on both sides with the same sampling recipe and complete output. A stopped or failed collection, a different endpoint, or an unavailable measurement makes the affected result inconclusive. Disk limits also require both peaks to come from the same device. An unrelated missing or denied probe can coexist with a passing limit. Exit code `2` means at least one qualified limit was exceeded. Otherwise exit code `1` means a limit was inconclusive or an error occurred, and `0` means every limit passed. Use `--output-file` to save the check report to a new file for any outcome.
 
-For the two disk limits, use `DEVICE=N` to compare the peaks for one exact `iostat` device name. For example, `--max-device-busy-increase-pp sda=10 --max-io-latency-increase-ms nvme0n1=2.5` checks two separate disks. You can repeat a limit for different devices and include an overall peak limit in the same run. If `iostat` omits the selected device on either side, the result is inconclusive and reports `device_not_observed`. Each named result includes the requested device and its source rows.
+For any disk limit, use `DEVICE=N` to compare the peaks for one exact `iostat` device name. For example, `--max-device-busy-increase-pp sda=10 --max-io-latency-increase-ms nvme0n1=2.5` checks two separate disks. You can repeat a limit for different devices and include an overall peak limit in the same run. If `iostat` omits the selected device on either side, the result is inconclusive and reports `device_not_observed`. Each named result includes the requested device and its source rows.
+
+For example, check whether a deployment added more than 20 MiB/s of peak throughput or 100 read and write operations per second on `sda`. The two peaks can occur in different intervals. Each uses only rows that report both directions. An increase can reflect a change in workload, so check latency and queue depth alongside these rates.
+
+```powershell
+& $ctl check-linux-triage before.json after.json --max-disk-throughput-increase-kib-per-second sda=20480 --max-disk-iops-increase sda=100
+```
 
 For example, `--max-logical-cpu-busy-increase-pp 2=10 --max-logical-cpu-io-wait-increase-pp 2=2.5` checks CPU 2 using the same `mpstat` peaks as the **Logical CPUs** view. Repeat a flag to check another CPU. If a complete probe omits a selected CPU on either side, the result is inconclusive with `cpu_not_observed`. Each result includes the numeric `cpu` and the available source rows.
 
@@ -264,7 +314,7 @@ Use `save-linux-triage-budget-settings` to save the same limit flags as JSON for
 & $ctl check-linux-triage '.\before.json' '.\after.json' --settings-file '.\triage-budgets.json' --output-file '.\triage-check.json'
 ```
 
-The settings file uses `schema_version: 1` and an `options.limits` array. Each entry has a `metric` and a decimal `maximum` string in the units of its limit flag. A `process_cpu` entry requires a `process` object with `uid` and `command`. The `logical_cpu_busy`, `logical_cpu_io_wait`, and `logical_cpu_steal` entries require a numeric `cpu` ID. The `interface_receive`, `interface_transmit`, and `interface_traffic` entries require an `interface` string. The `device_busy` and `io_latency` entries can include a `device` string. The remaining metrics are `load_1m`, `load_5m`, `load_15m`, `cpu_busy`, `available_memory`, and `tcp_retransmits`. Set each metric once per target. Loading the file preserves the order, limits, JSON results, and exit codes of the equivalent flags.
+The settings file uses `schema_version: 1` and an `options.limits` array. Each entry has a `metric` and a decimal `maximum` string in the units of its limit flag. A `process_cpu` entry requires a `process` object with `uid` and `command`. The `logical_cpu_busy`, `logical_cpu_io_wait`, and `logical_cpu_steal` entries require a numeric `cpu` ID. The `interface_receive`, `interface_transmit`, and `interface_traffic` entries require an `interface` string. The disk metrics `device_busy`, `io_latency`, `disk_queue`, `disk_read`, `disk_write`, `disk_throughput`, `disk_read_iops`, `disk_write_iops` and `disk_iops` can include a `device` string. The remaining metrics are `load_1m`, `load_5m`, `load_15m`, `cpu_busy`, `available_memory`, and `tcp_retransmits`. Set each metric once per target. Loading the file preserves the order, limits, JSON results, and exit codes of the equivalent flags.
 
 Review the verified SSH endpoint, fixed sample commands and limits, then pass the reviewed connection generation when collecting. Choose a new Windows file for the report.
 
@@ -407,7 +457,9 @@ Valid summaries produce a matrix and exit `0` even when collection failed. An am
 
 `check-linux-triage-batches` applies the same limits and settings files as `check-linux-triage` to every endpoint in either saved batch. Supply inline limit flags or a file from `save-linux-triage-budget-settings`. [Linux triage limits and settings](#collect-linux-performance-triage)
 
-In a saved batch comparison in Diagnostics, use **Batch budget actions → Check budgets…** and choose the settings JSON. The comparison shows the fleet verdict and the result for each endpoint. **Compare reports** still opens the original evidence for a host. Use **Batch budget actions → Save verdict…** to save the completed check as the same JSON report the CLI writes.
+In a saved batch comparison in Diagnostics, use **Batch budget actions → Check budgets…** and choose the settings JSON. The comparison shows the fleet verdict and the result for each endpoint. Use **Batch budget actions → Save verdict…** to save the completed check as the same JSON report the CLI writes.
+
+Choose **Compare reports** on a checked host to see all its limits, including the ones that passed. Inspect any measured limit to compare the original readings. The host view uses the limits from the fleet check even if the settings file has changed. If either report has changed, run **Check budgets…** again before opening that host. **Back to batch comparison** restores the original fleet verdict. Changes to limits in a host view apply only to that view.
 
 ```powershell
 & $ctl check-linux-triage-batches '.\before\summary.json' '.\after\summary.json' `

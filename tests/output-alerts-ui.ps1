@@ -194,6 +194,43 @@ try {
         }
     }
 
+    # A burst is one alert. The watch stays attached to this SSH connection.
+    Run-Palette 'Find in scrollback    Ctrl+Shift+F'
+    $field = Wait-PickerEditor 'Find in scrollback' 'set repeating line alert'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('fresh-alert-')
+    $null = Wait-Until 'new query with no hits' { Find-Element 'No matches' }
+    Invoke-NativeMenuAction 'Repeat matching line notifications' 'At most once every 10 seconds'
+    $null = Wait-Until 'repeat watch armed' { Find-Element 'Cancel matching line notification' $button }
+    Invoke-Button (Find-Element 'Close find (Escape)' $button)
+    $null = Wait-Until 'closed repeating Find' { !(Find-Element 'Find in scrollback' $edit) }
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    $wire = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("notification-fixture:" + ("fresh-alert-hit`r`n" * 30)))
+    $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$wire)
+    $null = Wait-Until 'one alert from the burst' { Find-Element 'Attention inbox, 1 unread' $button }
+    Open-PickerQuery 'notify:match'
+    $null = Wait-Until 'repeat stays visible without disclosing the pattern' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0].Contains('palette-ssh') -and
+            $rows[0].Contains('Matching line') -and $rows[0].Contains('10s') -and $rows[0] -notmatch 'fresh-alert'
+    }
+    Press-Key 27
+    $null = Wait-Until 'repeat picker dismissed' { !(Find-Element 'Find pane' $edit) }
+    Visit-Alert 'Matching terminal line'
+    $report = Control @('inspect','--pane',"$remote")
+    if ($report.notifications.automatic.matching_line_seconds -ne 10 -or $report.notifications.one_shot -or
+        ($report.notifications | ConvertTo-Json -Depth 5 -Compress) -match 'fresh-alert') {
+        throw 'Expected an automatic, query-free 10 second match rule'
+    }
+    Run-Palette 'Cancel matching line notification'
+    $null = Wait-Until 'recurring rule removed' {
+        !(Control @('inspect','--pane',"$remote")).notifications.automatic.matching_line_seconds
+    }
+    $entries = @((Control @('events','--pane',"$remote",'--since','0','--timeout','0')).journal.events | Where-Object kind -ceq 'pane-match')
+    if ($entries.Count -ne 2 -or ($entries[-1].data.PSObject.Properties.Name -join ',') -cne 'connection') {
+        throw 'Expected the earlier one-shot and exactly one query-free alert for the burst'
+    }
+
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
     Run-Palette $arm
@@ -204,6 +241,87 @@ try {
     if (@($localEvents | Where-Object kind -ceq 'pane-output').Count -ne 1 -or @(Read-Alerts).Count -ne 2) {
         throw 'PowerShell output did not stay with its own watch'
     }
+
+    # Scope alerts include panes that do not have a match yet.
+    Run-Palette ('Find in all panes' + [char]0x2026)
+    $all = Wait-PickerEditor 'Find in all panes' 'watch all terminal panes'
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $all.GetCurrentPattern($value).SetValue('ticket-438')
+    $null = Wait-Until 'no existing ticket hits' { Find-Element 'No matching panes' }
+    Invoke-NativeMenuAction 'Watch matching lines in search scope' 'Notify once in each of 2 panes'
+    $null = Wait-Until 'two confirmations even without search hits' {
+        Find-Element ('Line alerts set in 2 panes' + $dot + 'No matching panes')
+    }
+    Wait-Focus $local
+    $all = Wait-PickerEditor 'Find in all panes' 'keep scoped Find open'
+    if ($all.GetCurrentPattern($value).Current.Value -cne 'ticket-438') { throw 'Changed the query after arming' }
+    $all.GetCurrentPattern($value).SetValue('new-pattern')
+    $null = Wait-Until 'another search cannot replace an armed pattern' {
+        (Find-Element 'No matching panes') -and !(Find-Element 'Watch matching lines in search scope' $button).Current.IsEnabled
+    }
+    Press-Key 27
+    $null = Wait-Until 'back to PowerShell' { !(Find-Element 'Find in all panes' $edit) }
+    Write-RemoteLine 'ticket-438-on-ssh'
+    $null = Wait-Until 'one-shot consumed on SSH only' {
+        $rows = (Control @('list')).sessions
+        !($rows | Where-Object id -eq $remote).notifications.one_shot.matching_line -and
+            ($rows | Where-Object id -eq $local).notifications.one_shot.matching_line
+    }
+    Wait-Focus $local
+    $wire = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("Write-Output ('ticket-' + '438-local')`r"))
+    $null = Control @('send-text','--pane',"$local",'--no-paste','--base64',$wire)
+    $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','ticket-438-local')
+    $hits = @((Control @('events','--pane',"$local",'--since','0','--timeout','0')).journal.events | Where-Object kind -ceq 'pane-match')
+    if ($hits.Count -ne 1 -or (Control @('inspect','--pane',"$local")).notifications.one_shot.matching_line) {
+        throw 'Expected independent one-shot watches on both shells'
+    }
+
+    # Stop a background watch through a filtered row without visiting the pane.
+    function Arm-Both {
+        Run-Palette ('Find in all panes' + [char]0x2026)
+        $field = Wait-PickerEditor 'Find in all panes' 'arm both shells'
+        $field.GetCurrentPattern($value).SetValue('unprinted-incident')
+        $null = Wait-Until 'empty pattern results' { Find-Element 'No matching panes' }
+        Invoke-NativeMenuAction 'Watch matching lines in search scope' 'At most once a minute' 'Repeat in 2 panes'
+        $null = Wait-Until 'two repeating alerts' { Find-Element ('Line alerts set in 2 panes' + $dot + 'No matching panes') }
+        Press-Key 27
+        $null = Wait-Until 'closed search' { !(Find-Element 'Find in all panes' $edit) }
+    }
+    Arm-Both
+    Run-Palette 'Manage matching line alerts'
+    $field = Wait-PickerEditor 'Find pane' 'manage line alerts'
+    $null = Wait-Until 'both line watches listed' { @(Get-PickerRows).Count -eq 2 }
+    $field.GetCurrentPattern($value).SetValue('is:line-watch palette-ssh')
+    $null = Wait-Until 'one filtered line watch' {
+        @(Get-PickerRows).Count -eq 1 -and !(Find-Element 'Manage filtered line alerts' $button)
+    }
+    Invoke-Button (Wait-Until 'stop background SSH alert' {
+        Find-Element "Stop matching line alerts in pane $remote" $button -Visible
+    })
+    $null = Wait-Until 'background line watch cleared' { Find-Element 'No matching line alerts' }
+    Wait-Focus $local
+    if ((Control @('inspect','--pane',"$local")).notifications.automatic.matching_line_seconds -ne 60) {
+        throw 'Filtered action affected a different pane'
+    }
+    Press-Key 27
+    $null = Wait-Until 'close line-watch filter' { !(Find-Element 'Find pane' $edit) }
+    Run-Palette 'Cancel matching line notification'
+    $null = Wait-Until 'PowerShell alert cleared' { !(Control @('inspect','--pane',"$local")).notifications.automatic.matching_line_seconds }
+
+    Run-Palette 'Notify after 5 minutes without output'
+    Arm-Both
+    Run-Palette 'Manage matching line alerts'
+    $null = Wait-PickerEditor 'Find pane' 'stop filtered watches'
+    Invoke-NativeMenuAction 'Manage filtered line alerts' 'Stop line alerts in 2 panes'
+    $null = Wait-Until 'all line watches cleared' { Find-Element 'No matching line alerts' }
+    Wait-Focus $local
+    $current = (Control @('inspect','--pane',"$local")).notifications
+    if ($current.automatic.matching_line_seconds -or $current.one_shot.quiet_seconds -ne 300) {
+        throw 'Stopping line alerts changed an unrelated quiet timer'
+    }
+    Press-Key 27
+    $null = Wait-Until 'closed alert picker' { !(Find-Element 'Find pane' $edit) }
+    Run-Palette 'Cancel output notification'
 } finally {
     Close-FixtureApp $app
 }

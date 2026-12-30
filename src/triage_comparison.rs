@@ -15,7 +15,7 @@ mod archive;
 pub use archive::BundlePosition;
 mod budget_settings;
 mod budgets;
-pub use budgets::{Budget, BudgetMetric, ProcessTarget};
+pub use budgets::{Budget, BudgetMetric, ProcessTarget, VerdictRow};
 mod columns;
 pub use columns::{ColumnChange, ColumnComparison};
 mod export;

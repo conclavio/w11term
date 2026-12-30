@@ -125,7 +125,12 @@ impl Report {
                 } else {
                     "case-insensitive"
                 };
-                writeln!(output, "- {kind} · {case}")?;
+                let boundary = if search.whole_word {
+                    " · whole word"
+                } else {
+                    ""
+                };
+                writeln!(output, "- {kind} · {case}{boundary}")?;
                 if let Some(from) = &search.from {
                     writeln!(
                         output,

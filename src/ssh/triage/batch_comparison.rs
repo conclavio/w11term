@@ -511,6 +511,24 @@ mod tests {
         );
         let rows = json["rows"].as_array().unwrap();
         assert_eq!(rows[0]["before"]["error"], "exec refused");
+        assert!(rows.iter().all(|row| row.get("fingerprint").is_none()));
+        assert!(report.rows()[0].report_fingerprint().is_none());
+        assert!(report.rows()[3].report_fingerprint().is_none());
+        let stamp = report.rows()[2].report_fingerprint().unwrap();
+        let (mut reports, _) = comparison.load_reports(2)?;
+        let fingerprint = |reports: [Report; 2]| {
+            crate::triage_comparison::Comparison::new(reports.map(Arc::new), [None, None])
+                .report_fingerprint()
+        };
+        assert_eq!(stamp, fingerprint(comparison.load_reports(2)?.0)?);
+        reports.swap(0, 1);
+        assert_ne!(stamp, fingerprint(reports)?);
+        let (mut reports, _) = comparison.load_reports(2)?;
+        reports[0].collection.samples[0]
+            .stdout
+            .text
+            .push_str("changed");
+        assert_ne!(stamp, fingerprint(reports)?);
         assert_eq!(
             rows[0]["issues"],
             json!([

@@ -178,7 +178,7 @@ try {
     $null = Wait-Until 'the device chart keeps its own gaps and measurements' {
         (Find-Element "Interval 2${dot}iostat${dot}stdout line 6") -and
             (Find-Element "iostat interval 3${dot}No valid reading") -and
-            (Test-TriageReading 'Device %util' 'sdb 60')
+            (Test-TriageReading 'Device %util wMB/s rMB/s w/s r/s' 'sdb 60 0.75 0.25 12 8')
     }
     Set-NativeExpansion 'Devices at this interval' $true
     $null = Wait-Until 'the unobserved device is absent from interval 2' {
@@ -196,6 +196,27 @@ try {
             (Find-Element 'Pin interval as baseline' $button) -and
             !(Find-Element 'Largest changes first' ([System.Windows.Automation.ControlType]::CheckBox)) -and
             !(Find-Element 'Copy column comparison' $button)
+    }
+    Click 'Back to triage finding'
+    Click 'Show evidence for Peak disk throughput'
+    Set-NativeExpansion 'Peaks by device' $true
+    Click "Inspect Device sdb${dot}Peak 1024.00 KiB/s${dot}Interval 2${dot}2 of 3 observed"
+    $null = Wait-Until 'throughput exposes the contributing row in original units' {
+        (Find-Element "Interval 2${dot}iostat${dot}stdout line 6") -and
+            (Find-Element "iostat interval 3${dot}No valid reading") -and
+            (Test-TriageReading 'Device %util wMB/s rMB/s w/s r/s' 'sdb 60 0.75 0.25 12 8')
+    }
+    Click 'Previous reading'
+    $null = Wait-Until 'earlier interval retains its own header and unit order' {
+        Test-TriageReading 'Device %util rkB/s wkB/s r/s w/s' 'sdb 75 800 2 100 2'
+    }
+    Click 'Back to triage finding'
+    Click 'Show evidence for Peak disk IOPS'
+    Set-NativeExpansion 'Peaks by device' $true
+    Click "Inspect Device sdb${dot}Peak 102.00 IOPS${dot}Interval 1${dot}2 of 3 observed"
+    $null = Wait-Until 'the operation peak opens a different row than the throughput peak' {
+        (Find-Element "Interval 1${dot}iostat${dot}stdout line 3") -and
+            (Test-TriageReading 'Device %util rkB/s wkB/s r/s w/s' 'sdb 75 800 2 100 2')
     }
     Click 'Back to triage finding'
     $null = Select-NativeComboItem 'Triage resources' 'Network' -Close

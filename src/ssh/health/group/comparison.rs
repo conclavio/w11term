@@ -53,6 +53,8 @@ pub struct HostDeltas {
     pub cpu_percent_points: Option<i16>,
     pub memory_used_bytes: i128,
     pub load_one_minute: f64,
+    pub root_available_bytes: Option<i128>,
+    pub root_free_inodes: Option<i128>,
 }
 
 #[derive(Clone, Serialize)]
@@ -62,6 +64,10 @@ enum Outcome {
         cpu_delta_percent_points: Option<i16>,
         memory_used_delta_bytes: i128,
         load_one_minute_delta: f64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        root_available_delta_bytes: Option<i128>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        root_free_delta_inodes: Option<i128>,
     },
     ReadingUnavailable {
         baseline_error: Option<String>,
@@ -237,16 +243,25 @@ impl HostChange {
                 cpu_delta_percent_points,
                 memory_used_delta_bytes,
                 load_one_minute_delta,
+                root_available_delta_bytes,
+                root_free_delta_inodes,
             } => {
                 let cpu = cpu_delta_percent_points
                     .map_or_else(|| "unavailable".into(), |value| format!("{value:+} pp"));
-                let sign = match memory_used_delta_bytes.cmp(&0) {
-                    std::cmp::Ordering::Less => "−",
-                    std::cmp::Ordering::Equal => "",
-                    std::cmp::Ordering::Greater => "+",
+                let ram = signed_bytes(*memory_used_delta_bytes);
+                let disk = match root_available_delta_bytes {
+                    Some(0) => " · Root (/) available space unchanged".into(),
+                    Some(delta) => format!(" · Root (/) available space {}", signed_bytes(*delta)),
+                    None => String::new(),
                 };
-                let ram = bytes(memory_used_delta_bytes.unsigned_abs() as u64);
-                format!("CPU {cpu} · RAM {sign}{ram} used · 1 min load {load_one_minute_delta:+.2}")
+                let inodes = match root_free_delta_inodes {
+                    Some(0) => " · Root (/) free inodes unchanged".into(),
+                    Some(delta) => format!(" · Root (/) free inodes {}", signed_count(*delta)),
+                    None => String::new(),
+                };
+                format!(
+                    "CPU {cpu} · RAM {ram} used · 1 min load {load_one_minute_delta:+.2}{disk}{inodes}"
+                )
             }
             Outcome::ReadingUnavailable {
                 baseline_error,
@@ -276,6 +291,22 @@ impl HostChange {
     }
 }
 
+fn sign(delta: i128) -> &'static str {
+    match delta.cmp(&0) {
+        std::cmp::Ordering::Less => "−",
+        std::cmp::Ordering::Equal => "",
+        std::cmp::Ordering::Greater => "+",
+    }
+}
+
+fn signed_bytes(delta: i128) -> String {
+    format!("{}{}", sign(delta), bytes(delta.unsigned_abs() as u64))
+}
+
+fn signed_count(delta: i128) -> String {
+    format!("{}{}", sign(delta), delta.unsigned_abs())
+}
+
 fn unmatched(label: &str, error: Option<&str>) -> String {
     match error {
         Some(error) => format!("{label}\n{}", safe_text(error)),
@@ -298,6 +329,14 @@ fn compare_readings(before: &Host, after: &Host) -> Outcome {
         memory_used_delta_bytes: i128::from(new.memory_used_bytes)
             - i128::from(old.memory_used_bytes),
         load_one_minute_delta: new.load_one_minute - old.load_one_minute,
+        root_available_delta_bytes: old
+            .root_space
+            .zip(new.root_space)
+            .map(|(old, new)| i128::from(new.available) - i128::from(old.available)),
+        root_free_delta_inodes: old
+            .root_inodes
+            .zip(new.root_inodes)
+            .map(|(old, new)| i128::from(new.free()) - i128::from(old.free())),
     }
 }
 
@@ -338,6 +377,150 @@ mod tests {
 
     fn parse(document: &Value) -> Result<Report> {
         Report::parse(&serde_json::to_vec(document)?)
+    }
+
+    fn with_root_space(available: u64) -> Value {
+        let mut row = host("Web", "pilot@host:22");
+        row["reading"]["root_space"] = json!({
+            "total_bytes": 8192,
+            "used_bytes": 6144 - available,
+            "available_bytes": available,
+        });
+        document(vec![row])
+    }
+
+    fn with_root_inodes(total: u64, free: u64) -> Value {
+        let mut saved = with_root_space(2048);
+        saved["sort"] = json!("root_free_inodes");
+        saved["hosts"][0]["reading"]["root_inodes"] = json!({ "total": total, "free": free });
+        saved
+    }
+
+    #[test]
+    fn root_inodes_are_optional_and_validated_when_reopening_a_report() {
+        let saved = with_root_inodes(10, 7);
+        let measured = parse(&saved).unwrap();
+        assert_eq!(serde_json::to_value(&measured).unwrap(), saved);
+        assert!(
+            measured.hosts()[0]
+                .detail()
+                .contains("Root (/) inodes · 7 of 10 free (30% used)")
+        );
+        let legacy = parse(&with_root_space(2048)).unwrap();
+        assert!(!legacy.hosts()[0].detail().contains("inode"));
+        for (before, after) in [(&legacy, &measured), (&measured, &legacy)] {
+            let diff = Comparison::new(before, after).unwrap();
+            let row = serde_json::to_value(&diff.hosts()[0]).unwrap();
+            assert_eq!(row["root_available_delta_bytes"], 0);
+            assert!(row.get("root_free_delta_inodes").is_none());
+            assert!(!diff.hosts()[0].detail().contains("inode"));
+        }
+        for (total, free) in [(0, 0), (10, 11), (u64::MAX, 0)] {
+            let error = parse(&with_root_inodes(total, free)).err().unwrap();
+            assert!(format!("{error:#}").contains("inode counts"));
+        }
+    }
+
+    #[test]
+    fn root_inode_delta_is_exact_in_markdown_and_rechecked_verdicts() {
+        let total = u64::MAX - 1;
+        let empty = parse(&with_root_inodes(total, total)).unwrap();
+        let full = parse(&with_root_inodes(total, 0)).unwrap();
+        assert!(
+            full.hosts()[0]
+                .detail()
+                .contains("Root (/) inodes exhausted · 0 of")
+        );
+        let limits = Limits {
+            root_available_drop_bytes: Some(0),
+            ..Limits::default()
+        };
+        for (baseline, current, delta, caption) in [
+            (&empty, &full, -i128::from(total), "−18446744073709551614"),
+            (&full, &empty, i128::from(total), "+18446744073709551614"),
+            (&full, &full, 0, "unchanged"),
+        ] {
+            let diff = Comparison::new(baseline, current).unwrap();
+            let mut markdown = Vec::new();
+            diff.write_markdown(&mut markdown).unwrap();
+            assert!(
+                String::from_utf8(markdown)
+                    .unwrap()
+                    .contains(&format!("Root (/) free inodes {caption}"))
+            );
+            let mut bytes = Vec::new();
+            diff.check(&limits).unwrap().write(&mut bytes).unwrap();
+            let reopened = SavedCheck::parse(&bytes).unwrap();
+            assert_eq!(
+                reopened.hosts()[0].deltas().unwrap().root_free_inodes,
+                Some(delta)
+            );
+            assert_eq!(reopened.outcome.label(), "Passed");
+            assert_eq!(reopened.check(&limits).unwrap().outcome.label(), "Passed");
+        }
+    }
+
+    #[test]
+    fn root_availability_is_optional_and_excludes_reserved_space() {
+        let legacy = document(vec![host("Web", "pilot@host:22")]);
+        let old = parse(&legacy).unwrap();
+        assert_eq!(serde_json::to_value(&old).unwrap(), legacy);
+        assert!(old.hosts()[0].detail().contains("Root (/) unavailable"));
+        let saved = with_root_space(2048);
+        let measured = parse(&saved).unwrap();
+        assert_eq!(serde_json::to_value(&measured).unwrap(), saved);
+        assert!(
+            measured.hosts()[0]
+                .detail()
+                .contains("Root (/) 2.0 KiB available (67% used)")
+        );
+        for (before, after) in [(&old, &measured), (&measured, &old)] {
+            let diff = Comparison::new(before, after).unwrap();
+            let row = serde_json::to_value(&diff.hosts()[0]).unwrap();
+            assert_eq!(row["status"], "compared");
+            assert!(row.get("root_available_delta_bytes").is_none());
+        }
+        let mut invalid = saved;
+        invalid["hosts"][0]["reading"]["root_space"]["available_bytes"] = json!(u64::MAX);
+        assert!(format!("{:#}", parse(&invalid).err().unwrap()).contains("root filesystem"));
+    }
+
+    #[test]
+    fn root_availability_changes_round_trip_without_affecting_policy_results() {
+        let before = parse(&with_root_space(2048)).unwrap();
+        let full = parse(&with_root_space(0)).unwrap();
+        for (baseline, current, delta, caption) in [
+            (&before, &full, -2048, "−2.0 KiB"),
+            (&full, &before, 2048, "+2.0 KiB"),
+            (&full, &full, 0, "unchanged"),
+        ] {
+            let diff = Comparison::new(baseline, current).unwrap();
+            let row = serde_json::to_value(&diff.hosts()[0]).unwrap();
+            assert_eq!(row["root_available_delta_bytes"], delta);
+            let mut markdown = Vec::new();
+            diff.write_markdown(&mut markdown).unwrap();
+            assert!(
+                String::from_utf8(markdown)
+                    .unwrap()
+                    .contains(&format!("Root (/) available space {caption}"))
+            );
+            let check = diff
+                .check(&Limits {
+                    memory_used_increase_bytes: Some(0),
+                    ..Limits::default()
+                })
+                .unwrap();
+            let mut bytes = Vec::new();
+            check.write(&mut bytes).unwrap();
+            let reopened = SavedCheck::parse(&bytes).unwrap();
+            assert_eq!(reopened.outcome.label(), "Passed");
+            assert_eq!(reopened.hosts()[0].deltas().unwrap().root_free_inodes, None);
+            assert_eq!(
+                reopened.check(&reopened.limits()).unwrap().outcome.label(),
+                "Passed"
+            );
+            assert_eq!(reopened.hosts()[0].detail(), diff.hosts()[0].detail());
+        }
     }
 
     #[test]

@@ -42,15 +42,24 @@ try {
     Wait-Row 'used' '2 GiB (2147483648 bytes)'
     Wait-Row 'capacity' '4 GiB (4294967296 bytes)'
     Wait-Row 'reserved' '1 GiB (1073741824 bytes)'
+    Wait-Row 'inodes' 'Inodes available to unprivileged users 20'
+    Wait-Row 'inodes' '70 used'
+    Wait-Row 'inodes' '100 total'
+    Wait-Row 'inodes' '10 reserved'
     if (Find-Element 'Read-only filesystem') { throw 'Unexpected read-only report' }
 
     $stats = [IO.File]::ReadAllText($statsPath) | ConvertFrom-Json
     $stats.blocks_avail = 131072
+    $stats.inodes_free = 0
+    $stats.inodes_avail = 0
     $stats.flags = 1
     [IO.File]::WriteAllText($statsPath, ($stats | ConvertTo-Json -Compress))
     Click 'Refresh space'
     Wait-Row 'available' '512 MiB (536870912 bytes)'
     Wait-Row 'reserved' '1.5 GiB (1610612736 bytes)'
+    Wait-Row 'inodes' 'Inodes available to unprivileged users 0'
+    Wait-Row 'inodes' '100 used'
+    Wait-Row 'inodes' 'Creating files may fail even with free disk space.'
     $null = Wait-Until 'the refreshed filesystem is read-only' { Find-Element 'Read-only filesystem' }
     Click 'Close space report'
     $null = Wait-Until 'the selected file remains active' {
@@ -61,9 +70,12 @@ try {
     Click 'child/'
     Click 'Open folder'
     $null = Wait-Until 'child is the displayed folder' { Find-Element '/shell directory/child' }
+    $stats.inodes = 0
+    [IO.File]::WriteAllText($statsPath, ($stats | ConvertTo-Json -Compress))
     Invoke-SftpFolderAction $space
     Wait-Row 'folder' '/shell directory/child'
     Wait-Row 'available' '512 MiB (536870912 bytes)'
+    Wait-Row 'inodes' 'Inode counts unavailable'
     [IO.File]::Delete($statsPath)
     Click 'Refresh space'
     Wait-Row 'error' 'Could not read filesystem space.'

@@ -70,6 +70,7 @@ impl Entry {
             text: content.text[token].to_owned(),
             regex: false,
             match_case: true,
+            whole_word: false,
         })
     }
 }

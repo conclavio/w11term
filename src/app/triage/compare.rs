@@ -12,6 +12,7 @@ use w11term::triage_comparison::{
     compact_local_window, coverage_summary,
 };
 
+pub(super) mod budget;
 pub(super) mod column_table;
 pub use column_table::ColumnTarget;
 pub(super) mod interval_chart;
@@ -38,6 +39,12 @@ fn interval_title(metric: TriageMetric) -> &'static str {
         TriageMetric::DeviceBusy => "Device busy time by interval",
         TriageMetric::DiskQueue => "Disk queue by interval",
         TriageMetric::IoLatency => "I/O latency by interval",
+        TriageMetric::DiskRead => "Disk read rate by interval",
+        TriageMetric::DiskWrite => "Disk write rate by interval",
+        TriageMetric::DiskThroughput => "Disk throughput by interval",
+        TriageMetric::DiskReadIops => "Read IOPS by interval",
+        TriageMetric::DiskWriteIops => "Write IOPS by interval",
+        TriageMetric::DiskIops => "Disk IOPS by interval",
         TriageMetric::InterfaceReceive => "Receive rate by interval",
         TriageMetric::InterfaceTransmit => "Transmit rate by interval",
         TriageMetric::InterfaceTraffic => "Interface traffic by interval",
@@ -72,6 +79,8 @@ pub struct Comparison {
     column_feedback: Option<(ColumnTarget, &'static str)>,
     selected_interval: Option<usize>,
     pub(super) inspection: Option<Inspection>,
+    budgets: Option<budget::Review>,
+    editor: Option<budget::Editor>,
 }
 
 #[derive(Clone)]
@@ -146,7 +155,7 @@ impl Panel {
             return None;
         }
         let view = self.comparison.as_ref()?;
-        if view.inspection.is_some() {
+        if view.inspection.is_some() || view.editing_budget() {
             return None;
         }
         let index = view.selected?;
@@ -188,10 +197,14 @@ impl Panel {
 
     pub(in crate::app) fn matches_pair(&self, source: &Source) -> bool {
         self.pending.is_none()
-            && self
-                .comparison
-                .as_ref()
-                .is_some_and(|view| source.matches(&view.visit, view.swapped))
+            && self.comparison.as_ref().is_some_and(|view| {
+                !view.editing_budget()
+                    && if source.is_budget() {
+                        view.matches_budget(source)
+                    } else {
+                        source.matches(&view.visit, view.swapped)
+                    }
+            })
     }
 
     pub(in crate::app) fn focus_change(
@@ -246,6 +259,8 @@ impl Comparison {
             column_feedback: None,
             selected_interval: saved.and_then(|p| p.interval),
             inspection: None,
+            budgets: None,
+            editor: None,
         }
     }
 
@@ -382,6 +397,8 @@ impl Comparison {
             return;
         }
         let comparison = self.model.swapped();
+        self.budgets = None;
+        self.editor = None;
         self.selected = self
             .selected
             .and_then(|index| self.model.changes().get(index))
@@ -683,6 +700,9 @@ impl Comparison {
     ) -> View {
         use title_tools::toolbar_button;
 
+        if self.editing_budget() {
+            return View::empty();
+        }
         let swap_revision = self.model.clone();
         Grid::new()
             .columns([GridLength::STAR, GridLength::Auto])
@@ -701,6 +721,13 @@ impl Comparison {
                             }),
                         ),
                         toolbar_button(
+                            "Check comparison budgets…",
+                            "\u{e9d5}",
+                            idle,
+                            budget::check(self.model.clone(), ctx),
+                        ),
+                        self.edit_limit_button(idle, ctx),
+                        toolbar_button(
                             "Export comparison…",
                             "\u{e72d}",
                             idle && export_idle,
@@ -710,7 +737,7 @@ impl Comparison {
                             "Save bundle…",
                             "\u{e74e}",
                             idle && export_idle,
-                            ctx.callback(|_| message(Action::SaveComparisonBundle)),
+                            ctx.callback(|_| message(Action::SaveComparisonBundle(None))),
                         ),
                         toolbar_button(
                             "Review comparison with OpenRouter…",
@@ -797,6 +824,9 @@ impl Comparison {
         width: f64,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
+        if let Some(editor) = &self.editor {
+            return editor.fields(idle, ctx);
+        }
         let shared = self.model.same_endpoint();
         let target = if shared {
             let plan = &self.model.reports()[0].target;
@@ -814,8 +844,14 @@ impl Comparison {
                 "compare-sources",
                 columns(self.source(0, shared), self.source(1, shared)),
             ),
-            KeyedView::new("compare-filter", self.filters(idle, width, ctx)),
         ];
+        if let Some(review) = &self.budgets {
+            fields.extend(review.fields(idle, app.export.pending.is_none(), ctx));
+        }
+        fields.push(KeyedView::new(
+            "compare-filter",
+            self.filters(idle, width, ctx),
+        ));
         if self.filtered.is_empty() {
             fields.push(detail("compare-empty", self.model.empty_result_message()));
             return fields;

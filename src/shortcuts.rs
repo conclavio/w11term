@@ -69,10 +69,13 @@ pub enum Action {
     FindPaneActivity,
     FindWaitingPanes,
     FindUnreadPanes,
+    ManageLineAlerts,
     FindRecentPanes,
     FindSshConnections,
     FindOfflineSsh,
     FindSshPrompts,
+    SshHealth,
+    SftpFiles,
     RenameTab,
     RenamePane,
     RenameWindow,
@@ -115,10 +118,13 @@ pub enum Action {
     FindNext,
     FindPrevious,
     FindAllPanes,
+    ToggleSelectionHighlight,
+    ClearPaneHighlights,
     KeyboardHints,
     CopyMode,
     SelectAll,
     CopyOneLine,
+    CopySelectionMarkdown,
     PasteOneLine,
     ClearScrollback,
     NextTab,
@@ -128,6 +134,7 @@ pub enum Action {
     MoveTabToPosition,
     NewTab,
     DuplicateTabLayout,
+    DuplicateTabLayoutInCurrentFolders,
     DuplicateTabLayoutInNewWindow,
     ReopenClosedTab,
     ReopenClosedPane,
@@ -463,6 +470,13 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        ManageLineAlerts,
+        "manage_line_alerts",
+        "Manage matching line alerts",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         FindRecentPanes,
         "find_recent_panes",
         "Recently used panes…",
@@ -490,6 +504,8 @@ pub const BINDINGS: &[Binding] = &[
         0,
         Mods::NONE,
     ),
+    Binding::new(SshHealth, "ssh_health", "SSH Health", 0, Mods::NONE),
+    Binding::new(SftpFiles, "sftp_files", "SFTP files", 0, Mods::NONE),
     Binding::new(RenameTab, "rename_tab", "Rename tab…", 0, Mods::NONE),
     Binding::new(
         RenamePane,
@@ -737,6 +753,20 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        ToggleSelectionHighlight,
+        "toggle_selection_highlight",
+        "Toggle selected text highlight",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        ClearPaneHighlights,
+        "clear_pane_highlights",
+        "Clear pane highlights",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         KeyboardHints,
         "keyboard_hints",
         "Keyboard hints",
@@ -761,6 +791,13 @@ pub const BINDINGS: &[Binding] = &[
         CopyOneLine,
         "copy_selection_one_line",
         "Copy selection as one line",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        CopySelectionMarkdown,
+        "copy_selection_markdown",
+        "Copy selection as Markdown",
         0,
         Mods::NONE,
     ),
@@ -807,6 +844,13 @@ pub const BINDINGS: &[Binding] = &[
         DuplicateTabLayout,
         "duplicate_tab_layout",
         "Duplicate tab layout",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        DuplicateTabLayoutInCurrentFolders,
+        "duplicate_tab_layout_in_current_folders",
+        "Duplicate tab layout in current folders",
         0,
         Mods::NONE,
     ),
@@ -875,6 +919,8 @@ impl Action {
                 | NewTabOnSshConnection
                 | SplitRightOnSshConnection
                 | SplitBelowOnSshConnection
+                | SshHealth
+                | SftpFiles
                 | CopyCurrentDirectory
                 | RenameTab
                 | ShowPaneAlerts
@@ -895,12 +941,16 @@ impl Action {
                 | Find
                 | FindNext
                 | FindPrevious
+                | ToggleSelectionHighlight
+                | ClearPaneHighlights
                 | DuplicateTabLayout
+                | DuplicateTabLayoutInCurrentFolders
                 | DuplicateTabLayoutInNewWindow
                 | KeyboardHints
                 | CopyMode
                 | SelectAll
                 | CopyOneLine
+                | CopySelectionMarkdown
                 | PasteOneLine
                 | ClearScrollback
                 | ToggleBookmark
@@ -1318,16 +1368,24 @@ mod tests {
     }
 
     #[test]
-    fn one_line_clipboard_keys_are_opt_in_and_terminal_only() {
+    fn formatted_clipboard_keys_are_opt_in_and_terminal_only() {
         let mut keys = Shortcuts::default();
-        for (action, chord) in [(CopyOneLine, "F6"), (PasteOneLine, "F8")] {
+        for (action, chord) in [
+            (CopyOneLine, "F6"),
+            (CopySelectionMarkdown, "F7"),
+            (PasteOneLine, "F8"),
+        ] {
             assert_eq!(keys.get(action.binding()), None);
             keys.set(action, Some(chord.parse().unwrap())).unwrap();
         }
         let mut keys: Shortcuts =
             serde_json::from_str(&serde_json::to_string(&keys).unwrap()).unwrap();
         assert!(keys.set(PasteOneLine, Some("F6".parse().unwrap())).is_err());
-        for (action, vk) in [(CopyOneLine, 0x75), (PasteOneLine, 0x77)] {
+        for (action, vk) in [
+            (CopyOneLine, 0x75),
+            (CopySelectionMarkdown, 0x76),
+            (PasteOneLine, 0x77),
+        ] {
             let map = keys.keymap().unwrap();
             assert_eq!(map.resolve(vk, Mods::NONE, true, false), Some(action));
             assert_eq!(map.resolve(vk, Mods::NONE, false, false), None);
@@ -1422,6 +1480,25 @@ mod tests {
     }
 
     #[test]
+    fn find_highlight_keys_are_opt_in_and_terminal_only() {
+        let json = r#"{"toggle_selection_highlight":"F14","clear_pane_highlights":"F15"}"#;
+        let keys: Shortcuts = serde_json::from_str(json).unwrap();
+        let restored: Shortcuts =
+            serde_json::from_str(&serde_json::to_string(&keys).unwrap()).unwrap();
+        let map = restored.keymap().unwrap();
+        for (action, vk) in [
+            (ToggleSelectionHighlight, 0x7d),
+            (ClearPaneHighlights, 0x7e),
+        ] {
+            assert_eq!(Shortcuts::default().get(action.binding()), None);
+            assert_eq!(map.resolve(vk, Mods::NONE, true, false), Some(action));
+            assert_eq!(map.resolve(vk, Mods::NONE, false, false), None);
+            assert_eq!(map.resolve_in_find(vk, Mods::NONE, false), None);
+            assert_eq!(map.resolve_in_profile(vk, Mods::NONE, false), None);
+        }
+    }
+
+    #[test]
     fn find_all_panes_can_be_bound_from_a_terminal_or_a_utility_tab() {
         let mut shortcuts = Shortcuts::default();
         assert_eq!(shortcuts.get(FindAllPanes.binding()), None);
@@ -1509,6 +1586,7 @@ mod tests {
             (FindTabActivity, r#"{"find_tab_activity":"F8"}"#),
             (FindWaitingPanes, r#"{"find_waiting_panes":"F8"}"#),
             (FindUnreadPanes, r#"{"find_unread_panes":"F8"}"#),
+            (ManageLineAlerts, r#"{"manage_line_alerts":"F8"}"#),
             (FindRecentPanes, r#"{"find_recent_panes":"F8"}"#),
             (FindSshConnections, r#"{"find_ssh_connections":"F8"}"#),
             (FindOfflineSsh, r#"{"find_offline_ssh":"F8"}"#),
@@ -1560,6 +1638,7 @@ mod tests {
     #[test]
     fn pane_and_ssh_launch_actions_are_individually_remappable_and_require_a_terminal() {
         let actions = [
+            DuplicateTabLayoutInCurrentFolders,
             SwapPaneLeft,
             SwapPaneRight,
             SwapPaneUp,
@@ -1579,6 +1658,8 @@ mod tests {
             NewTabOnSshConnection,
             SplitRightOnSshConnection,
             SplitBelowOnSshConnection,
+            SshHealth,
+            SftpFiles,
         ];
         let mut shortcuts = Shortcuts::default();
         let chord: Chord = "F8".parse().unwrap();

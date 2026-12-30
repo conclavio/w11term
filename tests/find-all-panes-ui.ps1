@@ -421,6 +421,69 @@ try {
     }
     $contextMenu = 'With context (2 lines each side)'
     $crlf = [string][char]13 + [char]10
+    $valuesMenu = 'Only matching text'
+    $values = 'Fleet.Target north' + $crlf + 'FLEET.TARGET south'
+    $groupMenu = @($valuesMenu, 'Group 1')
+    Invoke-NativeFlyoutAction 'Find copy options' 'Copy group 1' -Anchor $copyAnchor -Submenu $groupMenu -VisibleItem
+    Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Captures copied')
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne ('north' + $crlf + 'south')) {
+        throw 'Find should extract only the matching compass directions from both SSH lines'
+    }
+    Invoke-NativeFlyoutAction 'Find copy options' 'Copy counts for group 1' -Anchor $copyAnchor -Submenu $groupMenu -VisibleItem
+    Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Counts copied')
+    $counts = "Count`tValue", "1`tnorth", "1`tsouth" -join $crlf
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $counts) {
+        throw 'Direction counts should contain a header and maintain first-seen order for ties'
+    }
+    Invoke-NativeFlyoutAction 'Find copy options' ('Browse counts for group 1' + [char]0x2026) -Anchor $copyAnchor -Submenu $groupMenu -VisibleItem
+    $filter = Find-Edit 'Filter counted values'
+    $southCount = '1 ' + [char]0xb7 + ' south'
+    $northCount = '1 ' + [char]0xb7 + ' north'
+    $null = Wait-Until 'ranked capture rows' {
+        (Find-Element $northCount $buttonType -Visible) -and (Find-Element $southCount $buttonType -Visible)
+    }
+    $filter.GetCurrentPattern($valuePattern).SetValue('OU')
+    $null = Wait-Until 'filtered capture rows' {
+        (Find-Element $southCount $buttonType -Visible) -and !(Find-Element $northCount $buttonType -Visible)
+    }
+    Invoke-FindButton 'Copy counted value'
+    $null = Wait-Until 'copy one capture without its count' {
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq 'south'
+    }
+    Invoke-NativeFlyoutAction 'Export counted values' 'Copy listed counts' -Anchor 'Copy listed counts'
+    $null = Wait-Until 'only the filtered count and header reach the clipboard' {
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq ("Count`tValue" + $crlf + "1`tsouth")
+    }
+    $null = Find-Edit 'Filter counted values'
+    Invoke-FindButton 'Pin counts as reference'
+    $null = Wait-Until 'counts pinned' { Find-Element 'Clear pinned counts' $buttonType -Visible }
+    $null = Find-Edit 'Filter counted values'
+    Press-Key 27
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Wait-LocalStatus '2 / 2'
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Invoke-NativeFlyoutAction 'Find copy options' 'Copy each match' -Anchor $copyAnchor -Submenu $valuesMenu -VisibleItem
+    Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Matches copied')
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $values) {
+        throw 'Expected just the two highlighted values in their original order and spelling'
+    }
+    Invoke-NativeFlyoutAction 'Find copy options' 'Copy unique matches' -Anchor $copyAnchor -Submenu $valuesMenu -VisibleItem
+    Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Unique matches copied')
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $values) { throw 'Wrong unique matches' }
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'save values sentinel')
+    Invoke-NativeFlyoutAction 'Find copy options' ('Save unique matches' + [char]0x2026) -Anchor $copyAnchor -Submenu $valuesMenu -VisibleItem
+    $dialog = Wait-OwnedDialog 'Save matching text'
+    $valuesName = "pane-$remote-unique-values.txt"
+    Set-ExportFixtureName $dialog $valuesName
+    $null = Wait-Until 'save the unique matches' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $valuesPath = Join-Path $State $valuesName
+    $null = Wait-Until 'unique values file' { [IO.File]::Exists($valuesPath) }
+    if ([IO.File]::ReadAllText($valuesPath) -cne $values -or
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'save values sentinel') {
+        throw 'Saving unique matches changed the clipboard or wrote different text'
+    }
+    Wait-Focus $remote
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
     $north = 'SSH history row 10','SSH history row 11','ssh-first Fleet.Target north','SSH history row 13','SSH history row 14' -join $crlf
     $south = 'SSH history row 103','SSH history row 104','ssh-second FLEET.TARGET south','SSH history row 106','SSH history row 107' -join $crlf
     $both = $north + $crlf + '--' + $crlf + $south
@@ -541,6 +604,147 @@ try {
     Press-Key 27
     Assert-Query (Find-Edit 'Find in scrollback') $regex
     Wait-Focus $remote
+
+    # A named query survives the picker and pane switch, including all three options.
+    Invoke-FindButton 'Saved terminal searches'
+    $null = Find-Edit 'Filter saved searches'
+    Invoke-FindButton ('Save current' + [char]0x2026)
+    $name = Find-Edit 'Saved search name'
+    $name.GetCurrentPattern($valuePattern).SetValue('Fleet errors')
+    Press-Key 13
+    $null = Wait-Until 'saved query is available' { Find-Element 'Use saved search Fleet errors' $buttonType }
+    Press-Key 27
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+
+    # Reuse the same library from a narrower pane search without changing the local Find bar.
+    Press-Key 0x75
+    $null = Find-Edit 'Find in all panes'
+    $null = Wait-Results 1
+    Select-NativeComboItem 'Pane search scope' 'This tab' -Close
+    $null = Wait-Until 'SSH tab only' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like "Pane $remote *Fleet.Target north*"
+    }
+    Invoke-FindButton 'Show newest matches first'
+    (Wait-CheckBox 'Regular expression in all panes' ([System.Windows.Automation.ToggleState]::On)).Toggle()
+    $all = Find-Edit 'Find in all panes'
+    $all.GetCurrentPattern($valuePattern).SetValue('no-such-query')
+    $null = Wait-Until 'unmatched pane search' { Find-Element ('No matching panes ' + [char]0xb7 + ' Newest first') }
+    Invoke-FindButton 'Saved searches for pane search'
+    Invoke-FindButton ('Save current' + [char]0x2026)
+    $name = Find-Edit 'Saved search name'
+    $name.GetCurrentPattern($valuePattern).SetValue('Future event')
+    Invoke-FindButton 'Save search'
+    $null = Wait-Until 'saved despite no matches' { Find-Element 'Use saved search Future event' $buttonType }
+    if (Find-Element 'Highlight saved search Future event' $buttonType) { throw 'Pane highlights appeared in a window-wide search' }
+    Press-Key 27
+    Assert-Query (Find-Edit 'Find in all panes') 'no-such-query'
+    Invoke-FindButton 'Saved searches for pane search'
+    Invoke-FindButton 'Use saved search Fleet errors'
+    Assert-Query (Find-Edit 'Find in all panes') $regex
+    $null = Wait-CheckBox 'Regular expression in all panes' ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-Until 'restored regex stays newest first and scoped to the SSH tab' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like "Pane $remote *Fleet.Target north*" -and
+            (Find-Element 'Show oldest matches first' $buttonType -Visible)
+    }
+    Press-Key 27
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+
+    # Compare against a different pane. The pin includes north even though
+    # the list was filtered down to south when the user pinned it.
+    Close-LocalFind
+    Press-Key 0x78
+    Wait-Focus $local
+    $field = Open-LocalFind
+    $null = Wait-CheckBox 'Regular expression' ([System.Windows.Automation.ToggleState]::Off)
+    Invoke-FindButton 'Saved terminal searches'
+    $filter = Find-Edit 'Filter saved searches'
+    $filter.GetCurrentPattern($valuePattern).SetValue('nothing-matches')
+    $null = Wait-Until 'empty library filter' { Find-Element 'No searches match this filter.' }
+    $filter.GetCurrentPattern($valuePattern).SetValue('SOUTH')
+    $null = Wait-Until 'found query by regex source' { Find-Element 'Use saved search Fleet errors' $buttonType }
+    Invoke-FindButton 'Highlight saved search Fleet errors'
+    $null = Wait-Until 'saved regex assigned without closing the search library' {
+        (Find-Element 'Stop highlighting saved search Fleet errors' $buttonType) -and
+            (Find-Element 'Clear coral highlights' $buttonType)
+    }
+    Assert-Query (Find-Edit 'Filter saved searches') 'SOUTH'
+    Press-Key 27
+    $null = Find-Edit 'Find in scrollback'
+    $null = Wait-CheckBox 'Regular expression' ([System.Windows.Automation.ToggleState]::Off)
+    Invoke-FindButton 'Saved terminal searches'
+    $filter = Find-Edit 'Filter saved searches'
+    $filter.GetCurrentPattern($valuePattern).SetValue('SOUTH')
+    Invoke-FindButton 'Stop highlighting saved search Fleet errors'
+    $null = Wait-Until 'saved pattern unmarked' {
+        (Find-Element 'Highlight saved search Fleet errors' $buttonType) -and
+            (Find-Element 'Keep coral highlights' $buttonType)
+    }
+    Assert-Query (Find-Edit 'Filter saved searches') 'SOUTH'
+    Press-Key 13
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    $null = Wait-CheckBox 'Regular expression' ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-CheckBox 'Match case' ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-CheckBox 'Whole word' ([System.Windows.Automation.ToggleState]::On)
+    Wait-LocalStatus '1 / 1'
+    Invoke-FindButton 'Saved terminal searches'
+    # Rename without replacing the pattern, then explicitly replace a different query.
+    Invoke-FindButton 'Edit saved search Future event'
+    $name = Find-Edit 'Saved search name'
+    Assert-Query $name 'Future event'
+    $name.GetCurrentPattern($valuePattern).SetValue('Later')
+    Invoke-FindButton 'Save changes'
+    $null = Wait-Until 'renamed saved search' { Find-Element 'Use saved search Later' $buttonType }
+    Invoke-FindButton 'Edit saved search Later'
+    $null = Find-Edit 'Saved search name'
+    (Wait-CheckBox 'Use current Find query and options' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    Invoke-FindButton 'Save changes'
+    $filter = Find-Edit 'Filter saved searches'
+    $filter.GetCurrentPattern($valuePattern).SetValue('south')
+    $null = Wait-Until 'updated query now matches the pattern filter' { Find-Element 'Use saved search Later' $buttonType }
+    Invoke-FindButton 'Remove saved search Fleet errors'
+    $null = Wait-Until 'confirm search removal' { Find-Element 'Confirm removal' $buttonType }
+    Press-Key 27
+    Invoke-FindButton 'Remove saved search Fleet errors'
+    Invoke-FindButton 'Confirm removal'
+    $null = Wait-Until 'only the chosen search was removed' {
+        (Find-Element 'Use saved search Later' $buttonType) -and !(Find-Element 'Use saved search Fleet errors' $buttonType)
+    }
+    Press-Key 27
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Invoke-NativeFlyoutAction 'Find copy options' ('Browse counts for group 1' + [char]0x2026) -Anchor $copyAnchor -Submenu $groupMenu -VisibleItem
+    $null = Find-Edit 'Filter counted values'
+    Invoke-FindButton 'Compare with pinned counts'
+    $deltaUp = ' ' + [char]0xb7 + ' 0 ' + [char]0x2192 + ' 1 ' + [char]0xb7 + ' +1'
+    $deltaDown = ' ' + [char]0xb7 + ' 1 ' + [char]0x2192 + ' 0 ' + [char]0xb7 + ' -1'
+    $null = Wait-Until 'new and removed directions in the PowerShell and SSH count comparison' {
+        (Find-Element ('east' + $deltaUp) $buttonType -Visible) -and
+        (Find-Element ('north' + $deltaDown) $buttonType -Visible) -and
+        (Find-Element ('south' + $deltaDown) $buttonType -Visible)
+    }
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE,'save counts sentinel')
+    Invoke-NativeFlyoutAction 'Export counted values' ('Save listed changes' + [char]0x2026) -Anchor 'Copy listed changes'
+    $dialog = Wait-OwnedDialog 'Save matching text'
+    $compareName = "pane-$local-group-1-count-changes.txt"
+    Set-ExportFixtureName $dialog $compareName
+    $null = Wait-Until 'save the comparison' { [FixtureDialog]::ClickButton($dialog,1) }
+    $comparePath = Join-Path $State $compareName
+    $null = Wait-Until 'saved count comparison' { [IO.File]::Exists($comparePath) }
+    $expectedChanges = "Before`tNow`tChange`tValue","0`t1`t+1`teast","1`t0`t-1`tnorth","1`t0`t-1`tsouth" -join $crlf
+    if ([IO.File]::ReadAllText($comparePath) -cne $expectedChanges -or
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'save counts sentinel') {
+        throw 'Expected signed changes in display order with no clipboard writes'
+    }
+    $null = Find-Edit 'Filter counted values'
+    Invoke-FindButton 'Show current counts'
+    $null = Wait-Until 'return to current counts' { Find-Element ('1 ' + [char]0xb7 + ' east') $buttonType -Visible }
+    Invoke-FindButton 'Clear pinned counts'
+    $null = Wait-Until 'release reference' { Find-Element 'Pin counts as reference' $buttonType -Visible }
+    $null = Find-Edit 'Filter counted values'
+    Press-Key 27
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Wait-Focus $local
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

@@ -2,21 +2,25 @@ use super::*;
 use std::cell::OnceCell;
 use w11term::workspace::WorkspaceEntry;
 
+mod folders;
+
 pub enum Action {
     Create(String),
     Review(String),
+    ReviewFolders { name: String, existing: bool },
     ExpandSaved(bool),
     ExpandReplacement(bool),
-    Replace,
-    Cancel,
+    Confirm(Arc<()>),
+    Cancel(Arc<()>),
 }
 
 pub(super) struct Replacement {
+    token: Arc<()>,
     name: String,
-    saved: WorkspaceEntry,
+    saved: Option<(WorkspaceEntry, LayoutDetails)>,
     proposed: Workspace,
     changes: String,
-    saved_details: LayoutDetails,
+    folders: Option<folders::Review>,
     proposed_details: LayoutDetails,
 }
 
@@ -39,73 +43,114 @@ impl LayoutDetails {
 impl TerminalApp {
     pub(super) fn save_workspace(&mut self, id: TabId, action: Action) {
         match action {
-            Action::Create(name) => self.prepare_workspace_save(id, name, false),
-            Action::Review(name) => self.prepare_workspace_save(id, name, true),
+            Action::Create(name) => self.prepare_workspace_save(id, name, false, false),
+            Action::Review(name) => self.prepare_workspace_save(id, name, true, false),
+            Action::ReviewFolders { name, existing } => {
+                self.prepare_workspace_save(id, name, existing, true)
+            }
             Action::ExpandSaved(expanded) | Action::ExpandReplacement(expanded) => {
                 if let Some(replacement) = self
                     .workspace_page_mut(id)
                     .and_then(|page| page.replacement.as_mut())
                 {
                     let details = if matches!(action, Action::ExpandSaved(_)) {
-                        &mut replacement.saved_details
+                        let Some((_, details)) = &mut replacement.saved else {
+                            return;
+                        };
+                        details
                     } else {
                         &mut replacement.proposed_details
                     };
                     details.expanded = expanded;
                 }
             }
-            Action::Replace => {
-                if let Some(replacement) = self
-                    .workspace_page_mut(id)
-                    .and_then(|page| page.replacement.take())
-                {
+            Action::Confirm(ref token) | Action::Cancel(ref token) => {
+                if self.tabs.active_id() != Some(id) {
+                    return;
+                }
+                if let Some(review) = self.workspace_page_mut(id).and_then(|page| {
+                    page.replacement
+                        .take_if(|review| Arc::ptr_eq(&review.token, token))
+                }) {
+                    if matches!(action, Action::Cancel(_)) {
+                        return;
+                    }
+                    // Recheck the frozen launch recipes against the current profile catalog.
+                    // Never sample the live panes a second time on confirmation.
+                    if let Some(folders) = &review.folders
+                        && let Err(error) = folders.validate(&review.proposed, &self.store)
+                    {
+                        if let Some(page) = self.workspace_page_mut(id) {
+                            page.status = format!("Workspace not saved. {error:#}");
+                        }
+                        return;
+                    }
                     self.persist_workspace(
                         id,
-                        &replacement.name,
-                        &replacement.proposed,
-                        Some(&replacement.saved),
+                        &review.name,
+                        &review.proposed,
+                        review.saved.as_ref().map(|(entry, _)| entry),
                     );
-                }
-            }
-            Action::Cancel => {
-                if let Some(page) = self.workspace_page_mut(id) {
-                    page.replacement = None;
                 }
             }
         }
     }
 
-    fn prepare_workspace_save(&mut self, id: TabId, name: String, review_existing: bool) {
-        if !self.workspace_page_mut(id).is_some_and(|page| {
-            !page.switching
-                && page.startup.is_none()
-                && page.editor.is_none()
-                && page.replacement.is_none()
-                && page.name.trim() == name
-        }) {
+    fn prepare_workspace_save(
+        &mut self,
+        id: TabId,
+        name: String,
+        review_existing: bool,
+        current_folders: bool,
+    ) {
+        if self.tabs.active_id() != Some(id)
+            || name.is_empty()
+            || !self.workspace_page_mut(id).is_some_and(|page| {
+                !page.switching
+                    && !page.transfer.pending()
+                    && page.transfer.review.is_none()
+                    && page.startup.is_none()
+                    && page.editor.is_none()
+                    && page.replacement.is_none()
+                    && page.name.trim() == name
+            })
+        {
             return;
         }
-        let result = self.capture_workspace().and_then(|layout| {
+        let capture = if current_folders {
+            self.capture_workspace_folders()
+                .map(|(layout, notes)| (layout, Some(notes)))
+        } else {
+            self.capture_workspace().map(|layout| (layout, None))
+        };
+        let result = capture.and_then(|(layout, folders)| {
             let saved = review_existing
                 .then(|| WorkspaceStore::open()?.entry(&name))
                 .transpose()?;
-            Ok((layout, saved))
+            Ok((layout, saved, folders))
         });
         match result {
-            Ok((proposed, Some(saved))) => {
+            Ok((layout, None, None)) => self.persist_workspace(id, &name, &layout, None),
+            Ok((proposed, saved, folders)) => {
                 if let Some(page) = self.workspace_page_mut(id) {
                     page.status.clear();
                     page.replacement = Some(Replacement {
-                        changes: review::changes(&saved.layout, &proposed),
-                        saved_details: LayoutDetails::new(&saved.layout),
+                        token: Arc::new(()),
+                        changes: saved.as_ref().map_or_else(
+                            || "New workspace".to_owned(),
+                            |entry| review::changes(&entry.layout, &proposed),
+                        ),
+                        folders,
                         proposed_details: LayoutDetails::new(&proposed),
                         name,
-                        saved,
+                        saved: saved.map(|entry| {
+                            let details = LayoutDetails::new(&entry.layout);
+                            (entry, details)
+                        }),
                         proposed,
                     });
                 }
             }
-            Ok((layout, None)) => self.persist_workspace(id, &name, &layout, None),
             Err(error) => {
                 if let Some(page) = self.workspace_page_mut(id) {
                     page.reload_workspaces();
@@ -166,6 +211,19 @@ pub(super) fn view(
             })
             .clone()
     };
+    let cancel = replacement.token.clone();
+    let confirm = replacement.token.clone();
+    let updating = replacement.saved.is_some();
+    let heading = if updating {
+        "Replace saved workspace"
+    } else {
+        "Save workspace"
+    };
+    let caption = if replacement.folders.is_some() {
+        "Review the folders reported by your shells. Saving stores these paths in the workspace file. Live sessions keep running."
+    } else {
+        "This updates the layout used on the next open. Live sessions keep running."
+    };
     ScrollViewer::new().content(
         StackPanel::new()
             .margin(24.0)
@@ -174,23 +232,42 @@ pub(super) fn view(
             .horizontal_alignment(HorizontalAlignment::Left)
             .children((
                 TextBlock::new()
-                    .text(format!("Replace saved workspace {}?", replacement.name))
+                    .text(format!("{heading} {}?", replacement.name))
                     .font_size(24.0)
                     .text_wrapping(TextWrapping::Wrap),
                 TextBlock::new()
-                    .text("This updates the layout used on the next open. Live sessions keep running.")
+                    .text(caption)
                     .text_wrapping(TextWrapping::Wrap),
                 TextBlock::new()
                     .text(&replacement.changes)
                     .text_wrapping(TextWrapping::Wrap),
+                replacement
+                    .folders
+                    .as_ref()
+                    .map_or_else(View::empty, |folders| {
+                        TextBlock::new()
+                            .text(&folders.summary)
+                            .is_text_selection_enabled(true)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .into()
+                    }),
+                replacement
+                    .saved
+                    .as_ref()
+                    .map_or_else(View::empty, |(entry, details)| {
+                        layout_summary(
+                            "Saved layout",
+                            &entry.layout,
+                            details,
+                            expansion(details, Action::ExpandSaved),
+                        )
+                    }),
                 layout_summary(
-                    "Saved layout",
-                    &replacement.saved.layout,
-                    &replacement.saved_details,
-                    expansion(&replacement.saved_details, Action::ExpandSaved),
-                ),
-                layout_summary(
-                    "Replacement layout",
+                    if updating {
+                        "Replacement layout"
+                    } else {
+                        "New layout"
+                    },
                     &replacement.proposed,
                     &replacement.proposed_details,
                     expansion(&replacement.proposed_details, Action::ExpandReplacement),
@@ -201,14 +278,24 @@ pub(super) fn view(
                     .children((
                         Button::new()
                             .on_click(context.callback(move |_| {
-                                Message::Workspace(WorkspaceAction::Save(id, Action::Cancel))
+                                Message::Workspace(WorkspaceAction::Save(
+                                    id,
+                                    Action::Cancel(cancel.clone()),
+                                ))
                             }))
                             .content("Cancel"),
                         Button::new()
                             .on_click(context.callback(move |_| {
-                                Message::Workspace(WorkspaceAction::Save(id, Action::Replace))
+                                Message::Workspace(WorkspaceAction::Save(
+                                    id,
+                                    Action::Confirm(confirm.clone()),
+                                ))
                             }))
-                            .content("Replace saved workspace"),
+                            .content(if updating {
+                                "Replace saved workspace"
+                            } else {
+                                "Save reviewed workspace"
+                            }),
                     )),
             )),
     )

@@ -10,6 +10,19 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
 $dot = ' ' + [char]0xb7 + ' '
+function Wait-CopySummary([string]$Pattern, [switch]$Top) {
+    $null = Wait-Until "copy summary '$Pattern' on the edge opposite the cursor" {
+        $name = Get-NativeTextLabels | Where-Object { $_ -like "Copy mode${dot}*$Pattern*" } | Select-Object -First 1
+        if (!$name) { return }
+        $label = Find-Element $name
+        if (!$label) { return }
+        $box = $label.Current.BoundingRectangle
+        $appBox = [System.Windows.Automation.AutomationElement]::FromHandle($window).Current.BoundingRectangle
+        if ($box.IsEmpty -or $appBox.IsEmpty) { return }
+        $middle = $appBox.Top + $appBox.Height / 2
+        if ($Top) { $box.Bottom -lt $middle } else { $box.Top -gt $middle }
+    }
+}
 function Read-SelectionRows {
     $document = Find-Element ("Terminal${dot}copy-fixture")
     if (!$document) { return }
@@ -43,6 +56,7 @@ try {
     }
     Press-Key 0x77 # F8, remapped in this profile's settings
     $null = Wait-Until 'copy mode' { Copy-ModeOpen }
+    Wait-CopySummary 'F1 help' -Top
     Press-Key 0x21 # PageUp
     Press-Key 0x47 # g, oldest retained row
     Press-Key 0x24 # Home
@@ -51,6 +65,7 @@ try {
     Press-Key 0x27 # Right
     Post-Key 0x102 0x71 # unrelated WM_CHAR stays local
     Wait-Selection 'his'
+    Wait-CopySummary "Character selection${dot}1 row"
     Press-Key 0x58 # x, move the active end to the first h
     Press-Key 0x4c # l, leave the final s in place
     Wait-Selection 'is' 'trim from the start'
@@ -70,6 +85,13 @@ try {
     $null = Wait-Until 'copy mode for a count' { Copy-ModeOpen }
     foreach ($key in 0x47,0x30,0x31,0x32) { Press-Key $key } # g 0 12
     $null = Wait-Until 'show the pending count' { (Get-NativeTextLabels) -like "Copy mode*Count 12 *" }
+    Press-Key 0x70 # F1
+    $null = Wait-Until 'show grouped shortcuts without consuming the count' {
+        ((Get-NativeTextLabels) -like 'F1 or ? hide help*') -and
+            ((Get-NativeTextLabels) -like 'Copy mode*Count 12 *')
+    }
+    Press-Key 0x70
+    $null = Wait-Until 'F1 hides shortcuts' { !((Get-NativeTextLabels) -like 'F1 or ? hide help*') }
     Press-Key 0x08 # 12 becomes 1
     Press-Key 0x30 # 10
     Press-Key 0x4a # j
@@ -85,11 +107,61 @@ try {
     $null = Wait-Until 'counted movement closed' { !(Copy-ModeOpen) }
 
     Press-Key 0x77
+    $null = Wait-Until 'copy mode for matching brackets' { Copy-ModeOpen }
+    foreach ($key in 0x47,0x30,0x36,0x4a,0x56) { Press-Key $key } # g 0 6j v
+    Wait-Selection '(' 'anchor on the outer opening bracket'
+    Press-Key 0x54 # t is the unmodified alias for %.
+    Wait-Selection '({x:[a,(b)]})' 'jump over nested brackets without selecting the trailer'
+    Press-Key 0x54
+    Wait-Selection '(' 'jump back without moving the anchor'
+    Press-Key 0x55 # u on the opening parenthesis
+    Wait-Selection '{x:[a,(b)]}' 'exclude both outer delimiters'
+    foreach ($key in 0x30,0x38,0x4c,0x55) { Press-Key $key } # 0 8l u
+    Wait-Selection 'b' 'select the innermost contents from inside the pair'
+    foreach ($key in 0x32,0x55) { Press-Key $key } # 2u
+    Wait-Selection 'a,(b)' 'select one enclosing level farther out'
+    Press-Key 0x55 # The active end is now on the closing parenthesis of (b).
+    Wait-Selection 'b' 'select the contents from the closing delimiter'
+    if ($verifyClipboard -and $env:W11TERM_VERIFY_HOSTED_PASTE -ceq '1') {
+        Add-Type -AssemblyName System.Windows.Forms
+        if ([FixtureMessages]::GetForegroundWindow() -ne $window) { throw 'Fixture lost keyboard input' }
+        [Windows.Forms.SendKeys]::SendWait('+u')
+        Wait-Selection '(b)' 'include the delimiters with Shift+U'
+    }
+    foreach ($key in 0x39,0x55) { Press-Key $key } # 9u
+    Wait-Selection '' 'an unavailable enclosing level clears the old selection'
+    if (!(Copy-ModeOpen)) { throw 'An unavailable enclosing level closed copy mode' }
+    # Home 30l q starts on the space inside the quoted path.
+    foreach ($key in 0x24,0x33,0x30,0x4c,0x51) { Press-Key $key }
+    Wait-Selection '/srv/my app' 'select a complete quoted path without the quotes'
+    if ($verifyClipboard -and $env:W11TERM_VERIFY_HOSTED_PASTE -ceq '1') {
+        if ([FixtureMessages]::GetForegroundWindow() -ne $window) { throw 'Fixture lost keyboard input' }
+        [Windows.Forms.SendKeys]::SendWait('+q')
+        Wait-Selection '"/srv/my app"' 'include both quotes with Shift+Q'
+    }
+    Press-Key 0x1b
+    $null = Wait-Until 'bracket and quote selection closed' { !(Copy-ModeOpen) }
+
+    Press-Key 0x77
     $null = Wait-Until 'copy mode for command jumps' { Copy-ModeOpen }
-    foreach ($key in 0x32,0xdb,0x56,0x45) { Press-Key $key } # 2[ v e
-    Wait-Selection 'marker85' 'two outputs back from the live cursor'
+    # 2[ m ] , v e. Mark the offscreen command, move on and jump back in
+    # a single burst. The jump depends on publication of the new mark.
+    foreach ($key in 0x32,0xdb,0x4d,0xdd,0xbc,0x56,0x45) { Press-Key $key }
+    Wait-Selection 'marker85' 'return to the marked copy cursor'
+    $null = Wait-Until 'the active row is bookmarked' { (Get-NativeTextLabels) -like 'Copy mode*Bookmarked' }
+    Press-Key 0x4d
+    $null = Wait-Until 'bookmark removed without changing selection' {
+        ((Get-NativeTextLabels) -like 'Copy mode*Character selection*') -and
+            !((Get-NativeTextLabels) -like 'Copy mode*Bookmarked')
+    }
+    Wait-Selection 'marker85' 'toggle keeps both endpoints'
     foreach ($key in 0x56,0xdd,0x56,0x45) { Press-Key $key } # v ] v e
     Wait-Selection 'marker150' 'next output from the copy cursor'
+    Press-Key 0xbc
+    $null = Wait-Until 'the removed bookmark is no longer a jump target' {
+        (Get-NativeTextLabels) -like 'Copy mode*No earlier bookmark*'
+    }
+    Wait-Selection 'marker150' 'no other earlier mark'
     Press-Key 0xdd
     $null = Wait-Until 'last output boundary' { (Get-NativeTextLabels) -like 'Copy mode*No later command output*' }
     Wait-Selection 'marker150' 'boundary leaves selection untouched'
@@ -120,6 +192,55 @@ try {
     Press-Key 0x1b
     $null = Wait-Until 'return from Escape' { !(Copy-ModeOpen) }
 
+    Press-Key 0x77
+    $null = Wait-Until 'copy mode for selecting the current word' { Copy-ModeOpen }
+    foreach ($key in 0x47,0x24,0x57,0x4c,0x49) { Press-Key $key } # g Home w l i
+    Wait-Selection '/srv/game/zone' 'select within a delimited path'
+    Press-Key 0x58
+    Press-Key 0x4c
+    Wait-Selection 'srv/game/zone' 'adjust the selected start'
+    foreach ($key in 0x24,0x57,0x48,0x49) { Press-Key $key }
+    $null = Wait-Until 'a gap cannot copy the previous selection' {
+        (Copy-ModeOpen) -and ((Get-NativeTextLabels) -like 'Copy mode*No word here*')
+    }
+    Wait-Selection '' 'gap cleared selection'
+    Press-Key 0x59
+    Press-Key 0x4c
+    Press-Key 0x49
+    Wait-Selection '/srv/game/zone' 'selection resumes after an empty copy'
+    foreach ($key in 0x24,0x57,0x48,0x49,0x59) { Press-Key $key }
+    Wait-Selection '' 'queued copy on a gap clears the old selection'
+    $null = Wait-Until 'the copy cursor is still usable after the queued copy' { Copy-ModeOpen }
+    Press-Key 0x1b
+    $null = Wait-Until 'word selection closed' { !(Copy-ModeOpen) }
+
+    if ($verifyClipboard -and $env:W11TERM_VERIFY_HOSTED_PASTE -ceq '1') {
+        Press-Key 0x77
+        $null = Wait-Until 'copy mode for field navigation' { Copy-ModeOpen }
+        Add-Type -AssemblyName System.Windows.Forms
+        if ([FixtureMessages]::GetForegroundWindow() -ne $window) { throw 'Fixture lost keyboard input' }
+        # g 0 2W B v E. The configured colon still divides ordinary words.
+        [Windows.Forms.SendKeys]::SendWait('g02+w+bv+e')
+        Wait-Selection '/srv/game/zone:pilot' 'counted field motion across punctuation'
+        if ([FixtureMessages]::GetForegroundWindow() -ne $window) { throw 'Fixture lost keyboard input' }
+        [Windows.Forms.SendKeys]::SendWait('0wwi')
+        Wait-Selection ':' 'ordinary selection on the configured delimiter'
+        if ([FixtureMessages]::GetForegroundWindow() -ne $window) { throw 'Fixture lost keyboard input' }
+        [Windows.Forms.SendKeys]::SendWait('+i')
+        Wait-Selection '/srv/game/zone:pilot' 'select a field with the cursor on a delimiter'
+        Press-Key 0x1b
+        $null = Wait-Until 'field navigation closed' { !(Copy-ModeOpen) }
+
+        Press-Key 0x77
+        $null = Wait-Until 'copy mode for nonblank edges' { Copy-ModeOpen }
+        if ([FixtureMessages]::GetForegroundWindow() -ne $window) { throw 'Fixture lost keyboard input' }
+        # The target line is in scrollback when the edge commands are queued.
+        [Windows.Forms.SendKeys]::SendWait('g5j+{HOME}v+{END}')
+        Wait-Selection 'first  and last' 'nonblank edges of an offscreen row'
+        Press-Key 0x1b
+        $null = Wait-Until 'text edge selection closed' { !(Copy-ModeOpen) }
+    }
+
     # From the first retained line move into the numeric column of the table.
     # The inline blanks are significant: the fixture requests padded block copies.
     $column = '731','42 ','8  '
@@ -130,9 +251,15 @@ try {
     Wait-Selection '7' 'r anchor'
     foreach ($key in 0x4a,0x4a,0x4c,0x4c) { Press-Key $key } # j j l l
     Wait-Selection $column 'forward r selection'
+    Wait-CopySummary ('Rectangular selection' + $dot + '3 ' + [char]0xd7 + ' 3')
+    Press-Key 0x70
+    $null = Wait-Until 'review keys in shortcut help' { (Get-NativeTextLabels) -like 'a analyze*f follow-up*' }
+    Wait-Selection $column 'opening help preserves the rectangle'
     Press-Key 0x58
     Press-Key 0x4a
     Wait-Selection @('42 ','8  ') 'trim the top of a padded rectangle'
+    $null = Wait-Until 'moving the active end dismisses help' { !((Get-NativeTextLabels) -like 'a analyze*f follow-up*') }
+    Wait-CopySummary ('Rectangular selection' + $dot + '3 ' + [char]0xd7 + ' 2')
     Press-Key 0x4b
     Press-Key 0x58
     Wait-Selection $column 'restore the rectangle before copying'
@@ -173,6 +300,24 @@ try {
         return (Read-ClipboardFixture) -ceq '731 42 8'
     }
     $null = Wait-Until 'one-line copy mode closed' { !(Copy-ModeOpen) }
+
+    Press-Key 0x77
+    $null = Wait-Until 'copy mode for a Markdown column' { Copy-ModeOpen }
+    foreach ($key in 0x47,0x24,0x4a,0x4c,0x4c,0x4c,0x4c,0x52,0x4a,0x4a,0x4c,0x4c) { Press-Key $key }
+    Wait-Selection $column 'column before copying as Markdown'
+    $markdown = @('```text', ($column -join "`n"), '```', '') -join "`n"
+    if ($verifyClipboard) { $before = [FixtureClipboard]::GetClipboardSequenceNumber() }
+    if ($verifyClipboard -and $env:W11TERM_VERIFY_HOSTED_PASTE -ceq '1') {
+        if ([FixtureMessages]::GetForegroundWindow() -ne $window) { throw 'Fixture lost keyboard input' }
+        [Windows.Forms.SendKeys]::SendWait('+m')
+    } else {
+        Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Copy selection as Markdown' -Submenu 'Clipboard' -VisibleItem)
+    }
+    $null = Wait-Until 'Markdown preserves every padded column' {
+        if ($verifyClipboard) { return [FixtureClipboard]::ContainsNewText($before, $markdown) }
+        return (Read-ClipboardFixture) -ceq $markdown
+    }
+    $null = Wait-Until 'Markdown copy mode closed' { !(Copy-ModeOpen) }
     Post-Key 0x102 0x21 # explicit WM_CHAR proves that normal shell input resumed
     $null = Wait-Until 'SSH peer received following input' { (Get-Item -LiteralPath $Trace).Length -gt 0 }
 } finally {

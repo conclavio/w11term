@@ -43,6 +43,14 @@ pub struct FolderEntry {
 }
 
 impl FolderEntry {
+    pub fn measured_file(size: u64) -> Self {
+        Self {
+            kind: REGULAR,
+            size: Some(size),
+            mtime: None,
+        }
+    }
+
     pub fn is_file(self) -> bool {
         self.kind == REGULAR
     }
@@ -211,23 +219,23 @@ impl Engine {
     ) -> Result<Value> {
         ensure!(
             !cancel.is_some_and(TransferCancel::is_cancelled),
-            "Compared entry lookup cancelled"
+            "Remote entry lookup cancelled"
         );
         ensure!(
             path.len() <= find::MAX_PATH_BYTES,
-            "The compared entry path is too long"
+            "The remote entry path is too long"
         );
         let (parent, name) = self.checked_source_folder(path).await?;
         let live = self
             .raw
             .lstat(path)
             .await
-            .context("The remote entry is no longer available. Compare again")?;
+            .context("The remote entry is no longer available. Run the scan again")?;
         ensure!(
             live.attrs
                 .permissions
                 .is_some_and(|mode| mode & TYPE_MASK == expected.kind),
-            "The remote entry type changed or could not be verified. Compare again"
+            "The remote entry type changed or could not be verified. Run the scan again"
         );
         let entries = self.read_directory(parent, cancel, true).await?;
         let mut matches = entries.iter().filter(|entry| entry.filename == name);
@@ -238,11 +246,11 @@ impl Engine {
                     kind == 0 || kind == expected.kind
                 })
             }) && matches.next().is_none(),
-            "The remote entry changed while listing its folder. Compare again"
+            "The remote entry changed while listing its folder. Run the scan again"
         );
         ensure!(
             self.canonical_remote_path(parent).await? == parent,
-            "The containing folder changed. Compare again"
+            "The containing folder changed. Run the scan again"
         );
         Ok(json!({"directory": parent, "selected": name, "entries": entries}))
     }

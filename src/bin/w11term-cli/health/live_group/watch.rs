@@ -53,7 +53,7 @@ pub(crate) const HELP: &str = concat!(
     "If the watch stores only a baseline digest, provide the original report with --baseline.\n",
     "Take 2 to 60 snapshots, waiting 5 seconds by default after each round. ",
     "Stop at the first breach.\n",
-    "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N.\n",
+    "LIMITS: --max-cpu-increase-pp N, --max-ram-increase-mib N, --max-load-increase N, --max-root-space-drop-mib N, --max-root-inode-drop N.\n",
     "Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error. ",
     "With --evidence-file or --comparison-file, collection failures and Ctrl+C save completed rounds. ",
     "Ctrl+C exits 130 when the requested outputs are saved. ",
@@ -697,6 +697,8 @@ mod tests {
             memory_used: 25,
             memory_total: 100,
             load_one_minute: 0.25,
+            root_space: None,
+            root_inodes: None,
             sampled_at: timestamp,
         };
         let baseline = Report::new(

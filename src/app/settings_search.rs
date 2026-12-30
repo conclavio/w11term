@@ -433,6 +433,14 @@ fn interaction<'a>(
             options.copy_on_select,
         ),
         (
+            ctx.callback(|value| {
+                Message::Interaction(InteractionField::SendCtrlVToTerminal, value)
+            }),
+            "Send Ctrl+V to the terminal",
+            "keyboard paste clipboard vim neovim visual block editor literal ctrl v sendCtrlVToTerminal",
+            options.send_ctrl_v_to_terminal,
+        ),
+        (
             ctx.callback(|value| Message::Interaction(InteractionField::TrimBlock, value)),
             "Remove trailing whitespace in block selections",
             "copy trim trailing space rectangular selection",

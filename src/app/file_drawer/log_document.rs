@@ -25,9 +25,11 @@ use navigation::{History, Location};
 
 #[derive(Clone)]
 pub enum Action {
+    Library(saved_searches::Action),
     Query(String),
     Regex(bool),
     MatchCase(bool),
+    WholeWord(bool),
     LocalTimestamps(bool),
     Submit(crate::input::LogNavigation),
     Find { previous: bool },
@@ -123,6 +125,7 @@ pub(super) struct Document {
     time_input: String,
     selected_line: Option<usize>,
     query: Query,
+    library: saved_searches::LogLibrary,
     active_query: Option<Query>,
     match_list: Option<Arc<ListedMatches>>,
     show_match_list: bool,
@@ -176,6 +179,7 @@ impl Document {
                 time_input: String::new(),
                 selected_line: None,
                 query: Query::default(),
+                library: saved_searches::LogLibrary::default(),
                 active_query: None,
                 match_list: None,
                 show_match_list: false,
@@ -358,7 +362,7 @@ impl Document {
         );
     }
 
-    fn accept(&mut self, loaded: &Loaded, request: &Request<'_>) {
+    fn accept(&mut self, loaded: &Loaded, request: &Request<'_>, events: &w11term::events::Events) {
         let initial = self.snapshot.is_none();
         let replaced = matches!(loaded.change, LogChange::Replaced | LogChange::Truncated);
         if replaced && !self.following {
@@ -396,8 +400,14 @@ impl Document {
                 }
                 Err(error) => self.status = Some(error.clone()),
             }
-            if let Some(outcome) = &loaded.pause {
-                self.apply_pause(outcome);
+            if let Some(outcome) = &loaded.pause
+                && let Some(line) = self.apply_pause(outcome)
+            {
+                events.record_log_match(
+                    request.generation,
+                    w11term::events::LogMatchSource::Sftp,
+                    line,
+                );
             }
         }
         if initial {
@@ -428,9 +438,38 @@ impl Document {
             }
         }
     }
-    pub(super) fn act(&mut self, action: Action, request: Request<'_>) {
+    pub(super) fn act(
+        &mut self,
+        action: Action,
+        events: &w11term::events::Events,
+        request: Request<'_>,
+    ) {
         use crate::input::LogNavigation;
         let action = match action {
+            Action::Library(action) => {
+                let (pane, generation, serial) = (request.pane, request.generation, request.serial);
+                let selection =
+                    self.library
+                        .update(action, &self.query, request.context, move |a| {
+                            Message::Files(FileAction::Log(
+                                pane,
+                                generation,
+                                serial,
+                                Action::Library(a),
+                            ))
+                        });
+                self.view.take();
+                let Some(query) = selection.filter(|query| query != &self.query) else {
+                    return;
+                };
+                self.pause.clear();
+                self.clear_match_list();
+                self.query = query;
+                if self.following || self.working || self.jump_pending {
+                    return;
+                }
+                Action::Find { previous: false }
+            }
             Action::Submit(navigation) if !self.working && self.snapshot.is_some() => {
                 match navigation {
                     LogNavigation::Back => Action::Back,
@@ -490,7 +529,14 @@ impl Document {
                 self.clear_match_list();
                 self.query.match_case = value;
             }
-            Action::Query(_) | Action::Regex(_) | Action::MatchCase(_) => return,
+            Action::WholeWord(value) if value != self.query.whole_word => {
+                self.pause.clear();
+                self.clear_match_list();
+                self.query.whole_word = value;
+            }
+            Action::Query(_) | Action::Regex(_) | Action::MatchCase(_) | Action::WholeWord(_) => {
+                return;
+            }
             Action::LineInput(text) if text != self.line_input => self.line_input = text,
             Action::LineInput(_) => return,
             Action::TimeInput(text) if text != self.time_input => {
@@ -551,7 +597,7 @@ impl Document {
             Action::Loaded(result) => {
                 self.working = false;
                 match result {
-                    Ok(loaded) => self.accept(&loaded, &request),
+                    Ok(loaded) => self.accept(&loaded, &request, events),
                     Err(error) => self.status = Some(error),
                 }
             }
@@ -1066,7 +1112,7 @@ impl Document {
                         ),
                         KeyedView::new(
                             "query",
-                            self.pause.query_view(
+                            self.query_view(
                                 &self.query.text,
                                 self.following,
                                 ready && !self.jump_pending,
@@ -1081,6 +1127,7 @@ impl Document {
                                 .spacing(6.0)
                                 .children((
                                     CheckBox::new()
+                                        .min_width(0.0)
                                         .is_checked(self.query.regex)
                                         .on_is_checked_changed(
                                             context.callback(move |value| {
@@ -1089,20 +1136,29 @@ impl Document {
                                         )
                                         .content("Regex"),
                                     CheckBox::new()
+                                        .min_width(0.0)
                                         .is_checked(self.query.match_case)
                                         .on_is_checked_changed(context.callback(move |value| {
                                             dispatch(Action::MatchCase(value))
                                         }))
                                         .content("Match case"),
-                                    button(
-                                        "Find",
-                                        ready && !self.query.text.is_empty(),
-                                        Action::Find { previous: false },
-                                    ),
+                                    CheckBox::new()
+                                        .min_width(0.0)
+                                        .is_checked(self.query.whole_word)
+                                        .on_is_checked_changed(context.callback(move |value| {
+                                            dispatch(Action::WholeWord(value))
+                                        }))
+                                        .content("Whole word"),
                                     save(LogSaveKind::Matches),
                                 )),
                         ),
                     ]);
+                    if let Some(panel) = self
+                        .library
+                        .panel(&self.query, context, move |a| dispatch(Action::Library(a)))
+                    {
+                        fields.push(KeyedView::new("saved-searches", panel));
+                    }
                     if self.show_match_list {
                         fields.push(KeyedView::new(
                             "back-to-log",

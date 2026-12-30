@@ -58,7 +58,12 @@ use folder_picker::FolderSource;
 pub(super) use folder_report::window::WindowFolderReference;
 use history::{FolderHistory, HistoryDirection};
 pub use preview::PreviewKind;
-pub(super) use preview::WindowReference;
+pub(super) use preview::{BytePin, WindowReference};
+
+pub(super) struct PreviewReferences<'a> {
+    pub text: Option<&'a Arc<WindowReference>>,
+    pub bytes: Option<&'a BytePin>,
+}
 pub(super) use properties::timestamp as file_timestamp;
 pub use sort::SortOrder;
 use transfer_queue::TransferQueue;
@@ -254,6 +259,8 @@ pub enum FileAction {
     CopyMarkedArguments(u64, u64, u64, u64),
     Preview(u64, u64, FileTarget, PreviewKind),
     RefreshTail(u64, u64, u64),
+    BytePreview(u64, u64, u64, preview::ByteAction),
+    BytePinEdit(u64, u64, u64, Weak<()>, preview::BytePinEdit),
     SetTailFollow(u64, u64, u64, bool),
     SetTailLocalTimestamps(u64, u64, u64, bool),
     PollTail(u64, u64, u64),
@@ -284,8 +291,9 @@ pub enum FileAction {
         u64,
         Result<preview::ComparisonOutput, String>,
     ),
-    DismissComparison(u64, u64, u64),
-    RefreshComparison(u64, u64, u64, u64),
+    DismissComparison(u64, u64, u64, u64),
+    ComparisonSource(u64, u64, u64, Arc<()>),
+    RefreshComparison(u64, u64, u64, preview::ComparisonRead),
     ReviewComparison(u64, u64, u64, u64, comparison_view::Action),
     PreviewComparisonExport(u64, u64, u64, preview::ExportAction),
     TextReference(u64, u64, preview::ReferenceAction),
@@ -1605,7 +1613,10 @@ impl FileDrawer {
         if let Some(serial) = self.log_preview_serial() {
             return Some(SearchField::FileLog(pane, self.generation, serial));
         }
-        if let Some(serial) = self.text_preview_serial() {
+        if let Some(serial) = self
+            .text_preview_serial()
+            .or_else(|| self.byte_preview_serial())
+        {
             return Some(SearchField::FilePreview(pane, self.generation, serial));
         }
         self.search_serial()
@@ -2271,7 +2282,7 @@ impl FileDrawer {
         ssh: &SshOptions,
         named_profile: bool,
         export: &text_export::Export,
-        window_reference: Option<&Arc<WindowReference>>,
+        references: PreviewReferences<'_>,
         context: &ViewContext<TerminalApp>,
     ) -> Option<View> {
         if let Some(editor) = self.editor.as_ref().filter(|e| e.is_open()) {
@@ -2281,7 +2292,7 @@ impl FileDrawer {
             return Some(recent.dialog(recent_copies::connected(pane, self.generation), context));
         }
         if let Some(preview) = &self.preview {
-            return Some(preview.dialog(pane, self, ssh, named_profile, window_reference, context));
+            return Some(preview.dialog(pane, self, ssh, named_profile, references, context));
         }
         if let Some(space) = &self.folder_report {
             let progress = self
@@ -2490,7 +2501,7 @@ impl FileDrawer {
                 },
                 |folder| format!("Enter an absolute path or a path relative to {folder}"),
             );
-            let source = match view.reference(window_reference) {
+            let source = match view.reference(references.text) {
                 Ok(Some(reference)) => {
                     let display = w11term::diagnostic_text::approval_text;
                     let target = format!("{}@{}:{}", ssh.user, ssh.host, ssh.port);
@@ -4364,6 +4375,8 @@ impl TerminalApp {
             | CopyMarkedArguments(id, ..)
             | Preview(id, ..)
             | RefreshTail(id, ..)
+            | BytePreview(id, ..)
+            | BytePinEdit(id, ..)
             | SetTailFollow(id, ..)
             | SetTailLocalTimestamps(id, ..)
             | PollTail(id, ..)
@@ -4383,6 +4396,7 @@ impl TerminalApp {
             | VerifyChecksum(id, ..)
             | ComparisonReady(id, ..)
             | DismissComparison(id, ..)
+            | ComparisonSource(id, ..)
             | RefreshComparison(id, ..)
             | ReviewComparison(id, ..)
             | PreviewComparisonExport(id, ..)
@@ -4546,7 +4560,7 @@ impl TerminalApp {
                         | recent_copies::Action::LocalReady(..)
                         | recent_copies::Action::SshReviewReady(..)
                 )
-                | Markdown(_, _, _, markdown::Action::Parsed(_))
+                | Markdown(_, _, _, markdown::Action::Parsed(..))
                 | Log(
                     _,
                     _,
@@ -4621,6 +4635,8 @@ impl TerminalApp {
                     | OptionsExpanded(..)
                     | Log(..)
                     | SetTailLocalTimestamps(..)
+                    | BytePreview(..)
+                    | BytePinEdit(..)
                     | Markdown(..)
                     | ShowTransfer(..)
             );
@@ -5026,7 +5042,7 @@ impl TerminalApp {
                             files.poll_log(pane, session, serial, context);
                         }
                     } else {
-                        files.log_action(pane, serial, action, context);
+                        files.log_action(session, serial, action, context);
                     }
                 }
                 Log(..) => {}
@@ -5129,6 +5145,39 @@ impl TerminalApp {
                 }
                 ShowFullPreview(_, _, serial, full) => files.show_full_preview(serial, full),
                 FindInPreview(_, _, serial, query) => files.find_in_preview(serial, query),
+                BytePinEdit(_, generation, serial, revision, edit) => {
+                    if may_open_dialog
+                        && generation == files.generation
+                        && let Some(connection) = session.ssh_connection_at(generation)
+                    {
+                        files.edit_byte_pin(
+                            serial,
+                            &revision,
+                            edit,
+                            &BookmarkPeer::from_connection(&connection),
+                            &mut self.window_byte_pin,
+                        );
+                    }
+                }
+                action @ (BytePreview(_, generation, serial, _)
+                | MovePreviewMatch(_, generation, serial, _))
+                    if files.byte_preview_serial() == Some(serial) =>
+                {
+                    let request = match action {
+                        BytePreview(_, _, _, request) => request,
+                        MovePreviewMatch(_, _, _, forward) => preview::ByteAction::Submit(forward),
+                        _ => unreachable!(),
+                    };
+                    if may_open_dialog
+                        && generation == files.generation
+                        && let Some(operation) = files.byte_action(serial, request)
+                        && let Err(error) =
+                            files.job(pane, session, operation, Step::Preview(serial), context)
+                    {
+                        files.finish_preview(serial, Err(format!("{error:#}")));
+                    }
+                }
+                BytePreview(..) => {}
                 MovePreviewMatch(_, _, serial, forward) => {
                     files.move_preview_match(serial, forward)
                 }
@@ -5530,17 +5579,22 @@ impl TerminalApp {
                         }
                     }
                 }
+                ComparisonSource(_, generation, serial, revision) => {
+                    if may_open_dialog && generation == files.generation {
+                        files.toggle_comparison_source(serial, &revision);
+                    }
+                }
                 ReviewComparison(_, generation, serial, id, action) => {
                     if may_open_dialog && generation == files.generation {
                         files.review_comparison(serial, id, action);
                     }
                 }
-                RefreshComparison(_, generation, serial, id) => {
+                RefreshComparison(_, generation, serial, read) => {
                     if may_open_dialog
                         && generation == files.generation
                         && session.ssh_connection_at(generation).is_some()
                         && let Some((attempt, operation)) =
-                            files.begin_comparison_refresh(serial, id)
+                            files.begin_comparison_refresh(serial, read)
                         && let Err(error) = files.job(
                             pane,
                             session,
@@ -5552,9 +5606,9 @@ impl TerminalApp {
                         files.finish_comparison(serial, attempt, Err(format!("{error:#}")));
                     }
                 }
-                DismissComparison(_, generation, serial) => {
+                DismissComparison(_, generation, serial, id) => {
                     if may_open_dialog && generation == files.generation {
-                        files.dismiss_comparison(serial);
+                        files.dismiss_comparison(serial, id);
                     }
                 }
                 Listed(_, _, path, direction, result) if files.parsing => {

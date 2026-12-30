@@ -273,9 +273,21 @@ Completion uses `done` or `error`. These reflect the pane's OSC 7501 status.
 The event omits application names, titles and messages.
 
 The bell in **Find** records one `pane-match` event with `{"connection":1}`
-when a completed line matches. The event omits the query and terminal text.
+when a completed line matches. A repeating watch records the same event for
+the first hit and then at most once per configured interval. Skipped hits
+are never replayed. The event omits the query and terminal text.
 
 **Pause on next process match** and **Pause on next earlier process match** in [SSH Health](../guide/processes.md#find-linux-processes) record one `ssh-process-match` event when the list pauses. The data contains only the SSH connection generation and the number of matching processes, for example `{"connection":1,"count":2}`. The count covers the watched list only. Parent rows shown for context are excluded. A manual pause, viewing a retained result or resuming does not emit another event.
+
+[**Pause on health spike…**](../guide/health.md#pause-on-a-spike) emits one `ssh-health-spike` per hit. For example, `{"connection":1,"metric":"core","core":12,"percent":97,"limit":95}` reports CPU 12. The other percentage metrics are `cpu` (whole host), `ram`, `swap`, `root` (space used on `/`) and `root-inodes` (inodes used on `/`). The `mount` and `mount-inodes` metrics also include a numeric `mount_id` without a filesystem path. For example, `{"connection":1,"metric":"mount-inodes","mount_id":22,"percent":100,"limit":95}` means mount 22 ran out of inodes. Only `core` includes the logical CPU number. An OOM event reports the increase as `{"connection":1,"metric":"oom","count":2}`. No process names, host addresses or sampled history are included.
+
+For available space, `{"connection":1,"metric":"mount-free","mount_id":22,"available_bytes":1024,"limit_bytes":2048}` reports the reading and limit in bytes. For free inodes, `{"connection":1,"metric":"mount-free-inodes","mount_id":22,"free_inodes":0,"limit_inodes":0}` reports counts. Both fire at or below the specified limit and omit the mount path.
+
+For [pressure stalls](../guide/health.md#inspect-linux-pressure-stalls), the same event reports the 10-second average in hundredths of a percent. For example, `{"connection":1,"metric":"pressure","series":"io_full","basis_points":51,"limit_basis_points":50}` means 0.51% reached a 0.50% limit. Valid series are `cpu_some`, `memory_some`, `memory_full`, `io_some` and `io_full`.
+
+**Pause on next matching Docker event** in [Docker or Compose activity](../guide/docker.md#container-details-and-activity) emits one `ssh-docker-activity-match` when the live list stops at a match. Its data contains only the current SSH generation, for example `{"connection":1}`. Event contents and the filter stay out of the journal.
+
+**Pause on next match** in a live SSH Health log or SFTP file emits one `ssh-log-match` event when the reader pauses. For example, `{"connection":1,"source":"health","line":5}` identifies the fifth line since this follow began. The `sftp` source counts from the beginning of the current file and restarts at line 1 after rotation. This event omits the query, line text, unit and path. A manual pause, ordinary search or cancelled watch emits no match event.
 
 ```powershell
 w11term-cli --pid 12345 events --pane 3 --kind ssh-process-match --since 0 --timeout 30

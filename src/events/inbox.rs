@@ -1,6 +1,7 @@
 use super::{
     CommandLink, Event, GroupTranscriptLine, PendingSshAttempt, SavedDownload, SshAttemptOutcome,
 };
+use serde::Deserialize;
 use std::{
     collections::VecDeque,
     fmt,
@@ -233,6 +234,33 @@ impl Inbox {
         let mut exit_code = None;
         let (category, message) = match event.kind.as_str() {
             "bell" => (NoticeCategory::Bell, "Bell".to_owned()),
+            "ssh-health-spike" => {
+                let Ok(spike) = super::HealthSpike::deserialize(&event.data) else {
+                    return;
+                };
+                (
+                    NoticeCategory::Ssh,
+                    format!("SSH Health paused · {}", spike.description()),
+                )
+            }
+            "ssh-log-match" => {
+                let Some(line) = event.data["line"].as_u64().filter(|&n| n != 0) else {
+                    return;
+                };
+                let reader = match event.data["source"].as_str() {
+                    Some("health") => "SSH Health",
+                    Some("sftp") => "SFTP",
+                    _ => return,
+                };
+                (
+                    NoticeCategory::Ssh,
+                    format!("{reader} log paused · Match on line {line}"),
+                )
+            }
+            "ssh-docker-activity-match" => (
+                NoticeCategory::Ssh,
+                "SSH Health paused · Matching Docker event".to_owned(),
+            ),
             "ssh-process-match" => {
                 let Some(count) = event.data["count"].as_u64().filter(|&n| n != 0) else {
                     return;
@@ -353,8 +381,15 @@ impl Inbox {
                 match (live, event.kind.as_str()) {
                     (
                         true,
-                        "command-finished" | "pane-output" | "pane-quiet" | "pane-match"
-                        | "pane-program" | "ssh-process-match",
+                        "command-finished"
+                        | "pane-output"
+                        | "pane-quiet"
+                        | "pane-match"
+                        | "pane-program"
+                        | "ssh-process-match"
+                        | "ssh-health-spike"
+                        | "ssh-log-match"
+                        | "ssh-docker-activity-match",
                     ) => Effect::FlashTaskbar,
                     (true, "notification") if event.data["protocol"] == "kitty" => {
                         Effect::FlashTaskbar

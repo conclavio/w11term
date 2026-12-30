@@ -504,6 +504,7 @@ mod tests {
             text: "^WARNING .*雪$".into(),
             regex: true,
             match_case: true,
+            whole_word: false,
         };
         let matches = snapshot.find(&query, TimestampFormat::Windows, &cancel)?;
         assert_eq!(matches.lines.len(), 4);

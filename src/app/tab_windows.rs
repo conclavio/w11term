@@ -2186,6 +2186,7 @@ fn last_input_time() -> Option<u32> {
 pub(super) struct ChildActivation {
     source: u64,
     bound_at: Option<Instant>,
+    input_at_bind: Option<u32>,
     idle_since: Option<u32>,
     verifying: bool,
 }
@@ -2195,6 +2196,7 @@ impl ChildActivation {
         Self {
             source,
             bound_at: None,
+            input_at_bind: None,
             idle_since: None,
             verifying: false,
         }
@@ -2212,12 +2214,29 @@ impl ChildActivation {
         let source = source?;
         // WindowTick runs both immediately and on a timer. The first two
         // observations can be adjacent, before XAML finishes its focus work.
-        // Bound the whole handoff in wall time, including visibility waits.
         let binding = self.bound_at.is_none();
-        let bound_at = self.bound_at.get_or_insert_with(Instant::now);
-        if bound_at.elapsed() >= Duration::from_millis(600)
-            || (self.idle_since.is_some() && self.idle_since != last_input)
-        {
+        if binding {
+            self.input_at_bind = last_input;
+        }
+        let age = self.bound_at.get_or_insert_with(Instant::now).elapsed();
+        if self.idle_since.is_some() && self.idle_since != last_input {
+            return None;
+        }
+        if age >= Duration::from_millis(600) {
+            // A busy UI thread can spend the entire retry interval presenting
+            // the first frame. Allow just the first attempt, and only if the
+            // original window still owns input and the desktop stayed idle.
+            if !self.verifying
+                && age < Duration::from_secs(2)
+                && current == Some(source)
+                && self.input_at_bind.is_some()
+                && self.input_at_bind == last_input
+            {
+                if !ready {
+                    return Some(self);
+                }
+                activate();
+            }
             return None;
         }
         if current == Some(child) {
@@ -2421,6 +2440,65 @@ mod tests {
                     .is_none()
             );
         }
+    }
+
+    #[test]
+    fn child_focus_allows_one_late_first_frame_only_for_an_idle_opener() {
+        let source = Some(HWND(std::ptr::without_provenance_mut(1)));
+        let child = HWND(std::ptr::without_provenance_mut(2));
+        let other = Some(HWND(std::ptr::without_provenance_mut(3)));
+        let unexpected = || panic!("unexpected activation");
+        let after_binding = |input, age| {
+            let mut request = ChildActivation::new(1)
+                .advance(false, source, child, source, input, unexpected)
+                .unwrap();
+            request.bound_at = Some(Instant::now() - age);
+            request
+        };
+        let late = Duration::from_millis(800);
+        let mut attempts = 0;
+        let waiting = after_binding(Some(10), late)
+            .advance(false, source, child, source, Some(10), unexpected)
+            .expect("still waiting on first presentation");
+        assert!(
+            waiting
+                .advance(true, source, child, source, Some(10), || attempts += 1)
+                .is_none()
+        );
+        assert_eq!(attempts, 1);
+
+        for (at_bind, current, input) in [
+            (Some(10), source, Some(11)),
+            (Some(10), source, None),
+            (None, source, Some(10)),
+            (None, source, None),
+            (Some(10), None, Some(10)),
+            (Some(10), other, Some(10)),
+            (Some(10), Some(child), Some(10)),
+        ] {
+            assert!(
+                after_binding(at_bind, late)
+                    .advance(true, source, child, current, input, unexpected)
+                    .is_none()
+            );
+        }
+        assert!(
+            after_binding(Some(10), Duration::from_secs(3))
+                .advance(true, source, child, source, Some(10), unexpected)
+                .is_none()
+        );
+        let mut attempted = ChildActivation::new(1)
+            .advance(false, source, child, source, Some(10), unexpected)
+            .unwrap()
+            .advance(true, source, child, source, Some(10), || attempts += 1)
+            .unwrap();
+        attempted.bound_at = Some(Instant::now() - late);
+        assert!(
+            attempted
+                .advance(true, source, child, source, Some(10), unexpected)
+                .is_none()
+        );
+        assert_eq!(attempts, 2);
     }
 
     #[test]
