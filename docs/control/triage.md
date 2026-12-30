@@ -239,6 +239,8 @@ With `--output-file`, the command saves a new file and returns its path at `resu
 
 To build a budget in Windows, select a measurement and choose **Set budget for selected measurement** (+). Enter the maximum allowed change in the displayed units and choose **Apply limit**. Equality passes. For example, if peak CPU busy rises from 20% to 32%, a 12 percentage point limit passes and 11.99 fails. The back arrow cancels an edit.
 
+**Use observed change** fills in the smallest passing limit for this pair, using the same hundredths as the check. A change in the opposite direction counts as zero. Use this with two captures you consider acceptable. The editor previews whether this one limit would pass. You can still adjust it or cancel before applying anything. If a reading is missing or the reports cannot be compared, the editor explains why and leaves manual entry available.
+
 Select another measurement to add a limit or return to the same target to change its limit. A summary disk peak covers the busiest device for that metric. Use **Disk devices** to pin a named disk. CPU, interface and process rules follow the indicated CPU number, interface name or UID and command. The button is disabled for unsupported measurements or ambiguous targets.
 
 **Save budget settings…** creates a reusable JSON file for this window or the CLI. Applying changes only updates the current comparison. Save before dismissing results, opening other settings, swapping reports or leaving the comparison. Existing files are never overwritten.

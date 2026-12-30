@@ -49,6 +49,8 @@ pub struct VerdictRow {
     pub label: String,
     pub unit: &'static str,
     pub observed: Option<f64>,
+    /// Smallest inclusive maximum accepted by the editor for these readings.
+    pub observed_limit: Result<String, &'static str>,
     pub maximum: f64,
     pub outcome: Outcome,
     pub reason: Option<&'static str>,
@@ -74,6 +76,10 @@ pub(crate) struct Limit<'a> {
     after: Option<Reading<'a>>,
     delta: Option<f64>,
     pub(crate) observed: Option<f64>,
+    // Preserve the actual comparison operand. At the high end of the range
+    // the display value can no longer distinguish consecutive hundredths.
+    #[serde(skip)]
+    observed_hundredths: Option<u64>,
     pub(crate) outcome: Outcome,
     reason: Option<CoverageIssue>,
 }
@@ -205,6 +211,11 @@ struct ProbeRows<'a> {
 }
 
 impl Comparison {
+    /// Evaluate one target without building the lists used by verdict navigation.
+    pub fn observed_limit(&self, target: &Budget) -> Result<String, &'static str> {
+        self.check(std::slice::from_ref(target)).limits[0].observed_limit()
+    }
+
     pub fn check<'a>(&'a self, budgets: &'a [Budget]) -> BudgetReport<'a> {
         let same_endpoint = self.same_endpoint();
         let reports = self.reports.each_ref().map(|report| report.as_ref());
@@ -270,6 +281,7 @@ impl Comparison {
                 label: limit.evidence_label(),
                 unit: limit.unit_label(),
                 observed: limit.observed,
+                observed_limit: limit.observed_limit(),
                 maximum: limit.maximum,
                 outcome: limit.outcome,
                 reason: limit.coverage_reason(),
@@ -393,6 +405,30 @@ impl<'a> Limit<'a> {
         self.reason.as_ref().map(CoverageIssue::label)
     }
 
+    fn observed_limit(&self) -> Result<String, &'static str> {
+        let Some(maximum_hundredths) = self.observed_hundredths else {
+            return Err(self
+                .coverage_reason()
+                .unwrap_or("No comparable readings were recorded"));
+        };
+        let threshold = Budget {
+            metric: self.metric,
+            maximum_hundredths,
+            device: self.device.map(str::to_owned),
+            cpu: self.cpu,
+            interface: self.interface.map(str::to_owned),
+            process: self.process.cloned(),
+        };
+        Budget::validate_limits(std::slice::from_ref(&threshold)).map_err(|_| {
+            if self.unit == Unit::Percent && maximum_hundredths > 10_000 {
+                "The observed increase exceeds the maximum limit of 100 percentage points"
+            } else {
+                "The observed change cannot be used as a limit for this measurement"
+            }
+        })?;
+        Ok(threshold.maximum_text())
+    }
+
     fn evaluate(
         reports: [&'a TriageReport; 2],
         rows: [&ProbeRows<'a>; 2],
@@ -482,7 +518,7 @@ impl<'a> Limit<'a> {
             target_issue,
             [before.as_ref(), after.as_ref()],
         );
-        let (delta, observed, outcome, reason) = match qualified {
+        let (delta, observed_hundredths, outcome, reason) = match qualified {
             Ok([before, after]) => {
                 let delta = i128::from(after) - i128::from(before);
                 let observed = match direction {
@@ -495,12 +531,7 @@ impl<'a> Limit<'a> {
                 } else {
                     Outcome::Passed
                 };
-                (
-                    Some(delta as f64 / 100.0),
-                    Some(decimal(observed)),
-                    outcome,
-                    None,
-                )
+                (Some(delta as f64 / 100.0), Some(observed), outcome, None)
             }
             Err(reason) => (None, None, Outcome::Inconclusive, Some(reason)),
         };
@@ -517,7 +548,8 @@ impl<'a> Limit<'a> {
             before,
             after,
             delta,
-            observed,
+            observed: observed_hundredths.map(decimal),
+            observed_hundredths,
             outcome,
             reason,
         }
@@ -651,6 +683,73 @@ mod tests {
         }))
         .unwrap();
         Arc::new(report.validate_loaded().unwrap())
+    }
+
+    #[test]
+    fn observed_limits_reuse_exact_checked_hundredths_and_coverage_reasons() {
+        let reports = [false, true].map(|after| {
+            let mut report = Arc::into_inner(report(after)).unwrap();
+            report.collection.samples[5].stdout.text = if after {
+                "Device %util await\nsda 32.04 90071992547409.91\nsdb 100.01 2\n"
+            } else {
+                "Device %util await\nsda 20 0.01\nsdb 0 1\n"
+            }
+            .into();
+            Arc::new(report.validate_loaded().unwrap())
+        });
+        let model = Comparison::new(reports, [None, None]);
+        let limits = [
+            ("--max-device-busy-increase-pp", "sda=80"),
+            ("--max-available-memory-drop-mib", "0"),
+            ("--max-io-latency-increase-ms", "sda=0"),
+            ("--max-device-busy-increase-pp", "missing=0"),
+            ("--max-device-busy-increase-pp", "sdb=100"),
+        ]
+        .map(|(flag, value)| Budget::from_flag(flag, value).unwrap());
+        let report = model.check(&limits);
+        let rows = model.verdict_rows(&report);
+        let swapped = model.swapped();
+        // The third result rounds to 90071992547409.91 when converted through f64.
+        for (i, (exact, lower)) in [
+            ("12.04", "12.03"),
+            ("32.00", "31.99"),
+            ("90071992547409.90", "90071992547409.89"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let limit = &limits[i];
+            assert_eq!(model.observed_limit(limit).as_deref(), Ok(exact));
+            assert_eq!(rows[i].observed_limit.as_deref(), Ok(exact));
+            assert_eq!(
+                model.check(&[limit.with_maximum(exact).unwrap()]).outcome,
+                Outcome::Passed
+            );
+            assert_eq!(
+                model.check(&[limit.with_maximum(lower).unwrap()]).outcome,
+                Outcome::Exceeded
+            );
+            assert_eq!(swapped.observed_limit(limit).as_deref(), Ok("0.00"));
+        }
+        assert_eq!(rows[3].outcome, Outcome::Inconclusive);
+        assert_eq!(rows[3].observed_limit, Err(rows[3].reason.unwrap()));
+        assert_eq!(model.observed_limit(&limits[3]), rows[3].observed_limit);
+        assert_eq!(rows[4].outcome, Outcome::Exceeded);
+        assert!(
+            rows[4]
+                .observed_limit
+                .as_ref()
+                .unwrap_err()
+                .contains("100 percentage points")
+        );
+        assert_eq!(model.observed_limit(&limits[4]), rows[4].observed_limit);
+        let mut json = Vec::new();
+        report.write(&mut json).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        let first = &saved["limits"][0];
+        assert_eq!(first["observed"], 12.04);
+        assert!(first.get("observed_hundredths").is_none());
+        assert!(first.get("observed_limit").is_none());
     }
 
     #[test]

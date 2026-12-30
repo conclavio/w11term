@@ -100,6 +100,7 @@ pub enum Request {
     Edit(Arc<[usize]>, usize),
     Revise(Arc<Verdict>, usize),
     Type(Arc<()>, String),
+    UseObserved(Arc<()>),
     Apply(Arc<()>),
     Remove(Arc<()>),
     Show(Arc<Verdict>, usize),
@@ -135,6 +136,9 @@ impl Panel {
         if let Some(edit) = &mut view.editor {
             match request {
                 Request::Type(token, text) if Arc::ptr_eq(&token, &edit.token) => edit.text = text,
+                Request::UseObserved(token) if Arc::ptr_eq(&token, &edit.token) => {
+                    edit.use_observed()
+                }
                 Request::Apply(token) if Arc::ptr_eq(&token, &edit.token) => {
                     if let Ok(limits) = edit.updated() {
                         let model = view.model.clone();
@@ -162,7 +166,7 @@ impl Panel {
                 return;
             }
             Request::Edit(page, index) => {
-                view.start_edit(&page, index);
+                view.start_edit(&page, index, ctx);
                 return;
             }
             _ => {}

@@ -33,6 +33,15 @@ function Test-CpuView {
         (Test-TriageReading 'r b us sy id' '1 0 20 4 76')
 }
 
+function Use-ObservedLimit([string]$Expected) {
+    Click 'Use observed change'
+    $null = Wait-Until "observed change fills $Expected without applying and previews a pass" {
+        $field = Find-Element $maximum $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq $Expected -and
+            ((Get-NativeTextLabels) -like 'This limit would pass.*')
+    }
+}
+
 function Open-BudgetEditor([int]$Index, [string]$Expected) {
     Click "Edit budget $Index"
     $null = Wait-Until "budget $Index opens with its saved limit $Expected and a removal action" {
@@ -65,6 +74,10 @@ try {
     }
     Click $setBudget
     Set-Field $maximum '11.99'
+    $null = Wait-Until 'the background reading leaves the draft intact and previews the breach' {
+        (Find-Element "Observed change$($dot)12.00 pp") -and
+            ((Get-NativeTextLabels) -like 'This limit would be exceeded.*')
+    }
     Click 'Apply limit'
     $null = Wait-Until 'the 12 point increase breaches an 11.99 point budget' {
         (Find-Element $verdict) -and (Test-CpuView)
@@ -74,7 +87,7 @@ try {
         $field = Find-Element $maximum $edit
         $field -and $field.GetCurrentPattern($value).Current.Value -ceq '11.99'
     }
-    Set-Field $maximum '12'
+    Use-ObservedLimit '12.00'
     Click 'Apply limit'
     $null = Wait-Until 'the inclusive limit replaces the breach without adding another row' {
         (Find-Element $passed) -and (Find-Element 'Inspect budget 1' $button) -and
@@ -180,6 +193,10 @@ try {
         $missing -and !$missing.Current.IsEnabled -and (Find-Element 'Edit budget 5' $button)
     }
     Open-BudgetEditor 5 '1.00'
+    $null = Wait-Until 'missing evidence cannot be used as a zero limit' {
+        $use = Find-Element 'Use observed change' $button
+        $use -and !$use.Current.IsEnabled -and ((Get-NativeTextLabels) -like 'Observed change unavailable*')
+    }
     Set-Field $maximum '2.50'
     Click 'Apply limit'
     $null = Wait-Until 'editing the missing device stays on the second page' {
@@ -198,7 +215,7 @@ try {
             !(Find-Element 'Edit budget 5' $button) -and (Test-CpuView)
     }
     Open-BudgetEditor 1 '1.00'
-    Set-Field $maximum '4'
+    Use-ObservedLimit '4.00'
     Click 'Apply limit'
     $inconclusive = "Budget verdict$($dot)Inconclusive"
     $null = Wait-Until 'allowing the sda increase leaves only the missing sdc reading inconclusive' {
@@ -228,12 +245,12 @@ try {
             !(Find-Element $inconclusive) -and !(Find-Element 'Inspect budget 1' $button) -and (!$saveButton -or !$saveButton.Current.IsEnabled)
     }
     Click $setBudget
-    Set-Field $maximum '12'
+    Use-ObservedLimit '0.00'
     Click 'Apply limit'
     $null = Wait-Until 'the swapped pair has one new CPU budget' {
         (Find-Element $passed) -and (Find-Element 'Edit budget 1' $button) -and !(Find-Element 'Edit budget 2' $button)
     }
-    Open-BudgetEditor 1 '12.00'
+    Open-BudgetEditor 1 '0.00'
     Click 'Remove limit'
     $null = Wait-Until 'removing the final limit clears the verdict and leaves the comparison open' {
         (Test-CpuView) -and !(Find-Element $maximum $edit) -and !(Find-Element $passed) -and
