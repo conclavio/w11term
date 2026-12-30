@@ -37,9 +37,38 @@ impl Verdict {
 
 pub(super) struct Review {
     verdict: Arc<Verdict>,
-    settings: Option<PathBuf>,
+    settings: Settings,
     start: usize,
     original: Option<Position>,
+}
+
+pub(in crate::app::triage) enum Settings {
+    Unsaved,
+    File(PathBuf),
+    Embedded,
+}
+
+impl From<Option<PathBuf>> for Settings {
+    fn from(path: Option<PathBuf>) -> Self {
+        path.map_or(Self::Unsaved, Self::File)
+    }
+}
+
+impl Settings {
+    fn path(&self) -> Option<PathBuf> {
+        match self {
+            Self::File(path) => Some(path.clone()),
+            _ => None,
+        }
+    }
+
+    fn label(&self) -> String {
+        match self {
+            Self::Unsaved => "Unsaved budget settings · Save settings to reuse these limits".into(),
+            Self::File(path) => display_output(&format!("Budget settings · {}", path.display())),
+            Self::Embedded => "Budget settings · Included in bundle".into(),
+        }
+    }
 }
 
 // Keep the original model so going Back does not need a second parse of a
@@ -55,6 +84,31 @@ struct Position {
 }
 
 impl Comparison {
+    pub(in crate::app::triage) fn open_bundle(path: &std::path::Path) -> anyhow::Result<Self> {
+        let (model, filter, limits) = TriageComparison::load_bundle_with_budgets(path)?;
+        let mut view = Self::restore(model, filter);
+        if let Some(limits) = limits {
+            // A bundle contains inputs only. Always evaluate against the loaded pair.
+            let verdict = Verdict::evaluate(&view.model, limits)?;
+            view.set_budgets(Arc::new(verdict), Settings::Embedded);
+        }
+        Ok(view)
+    }
+
+    fn current_verdict(&self, verdict: &Arc<Verdict>) -> bool {
+        self.budgets.as_ref().is_some_and(|review| {
+            review.original.is_none() && Arc::ptr_eq(verdict, &review.verdict)
+        })
+    }
+
+    pub(in crate::app::triage) fn bundle_limits(
+        &self,
+        verdict: &Arc<Verdict>,
+    ) -> Option<Vec<Budget>> {
+        self.current_verdict(verdict)
+            .then(|| verdict.limits.clone())
+    }
+
     pub(super) fn matches_budget(&self, source: &Source) -> bool {
         self.budgets
             .as_ref()
@@ -65,8 +119,7 @@ impl Comparison {
         &self,
         verdict: &Arc<Verdict>,
     ) -> Option<(String, Source)> {
-        let review = self.budgets.as_ref()?;
-        if review.original.is_some() || !Arc::ptr_eq(verdict, &review.verdict) {
+        if !self.current_verdict(verdict) {
             return None;
         }
         let mut preview = format!(
@@ -84,7 +137,7 @@ impl Comparison {
     pub(in crate::app::triage) fn set_budgets(
         &mut self,
         verdict: Arc<Verdict>,
-        settings: Option<PathBuf>,
+        settings: Settings,
     ) {
         let index = self.editor.take().map_or(0, |edit| edit.index);
         self.budgets = Some(Review {
@@ -99,7 +152,7 @@ impl Comparison {
         if let Some(review) = &mut self.budgets
             && Arc::ptr_eq(&review.verdict, result)
         {
-            review.settings = Some(path);
+            review.settings = Settings::File(path);
         }
     }
 
@@ -239,12 +292,12 @@ impl Panel {
         match request {
             Request::Save(result) if Arc::ptr_eq(&result, &review.verdict) => {
                 let model = view.model.clone();
-                let task = Task::SaveVerdict(result, review.settings.clone());
+                let task = Task::SaveVerdict(result, review.settings.path());
                 self.run_budget_task(owner, model, task, ctx);
             }
             Request::SaveSettings(result) if Arc::ptr_eq(&result, &review.verdict) => {
                 let model = view.model.clone();
-                let task = Task::SaveSettings(result, review.settings.clone());
+                let task = Task::SaveSettings(result, review.settings.path());
                 self.run_budget_task(owner, model, task, ctx);
             }
             Request::Show(result, start)
@@ -347,12 +400,18 @@ impl Panel {
 }
 
 impl Review {
-    pub(super) fn fields(&self, idle: bool, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+    pub(super) fn fields(
+        &self,
+        idle: bool,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
         if self.original.is_some() {
             return vec![];
         }
         let verdict = &self.verdict;
         let reviewed = verdict.clone();
+        let included = verdict.clone();
         let tool = |name: &str, glyph: &str, command: fn(Arc<Verdict>) -> Request| {
             let result = verdict.clone();
             title_tools::toolbar_button(
@@ -385,18 +444,22 @@ impl Review {
                                     }),
                                 ),
                                 tool("Save budget settings…", "\u{e792}", Request::SaveSettings),
+                                title_tools::toolbar_button(
+                                    "Save bundle with limits…",
+                                    "\u{e7b8}",
+                                    idle && export_idle,
+                                    ctx.callback(move |_| {
+                                        message(Action::SaveComparisonBundle(Some(
+                                            included.clone(),
+                                        )))
+                                    }),
+                                ),
                                 tool("Save budget verdict…", "\u{e74e}", Request::Save),
                                 tool("Dismiss budget results", "\u{e711}", Request::Dismiss),
                             )),
                     )),
             ),
-            detail(
-                "budget-source",
-                self.settings.as_ref().map_or_else(
-                    || "Unsaved budget settings · Save settings to reuse these limits".into(),
-                    |path| display_output(&format!("Budget settings · {}", path.display())),
-                ),
-            ),
+            detail("budget-source", self.settings.label()),
         ];
         let end = (self.start + PAGE).min(verdict.rows.len());
         for index in self.start..end {

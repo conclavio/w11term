@@ -84,7 +84,7 @@ pub enum Action {
     SwapComparison(Arc<TriageComparison>),
     BackFromComparison,
     ExportComparison,
-    SaveComparisonBundle,
+    SaveComparisonBundle(Option<Arc<compare::budget::Verdict>>),
     ComparisonChange(Arc<[usize]>, usize),
     InspectComparison(compare::Inspect),
     ComparisonPage(Arc<[usize]>, usize),
@@ -1488,7 +1488,7 @@ impl TerminalApp {
                 }
                 Action::ComparisonChange(..)
                 | Action::InspectComparison(_)
-                | Action::SaveComparisonBundle
+                | Action::SaveComparisonBundle(_)
                 | Action::ExportComparison
                 | Action::ComparisonPage(..)
                 | Action::ComparisonScope(..)
@@ -1873,14 +1873,29 @@ impl TerminalApp {
                     );
                 }
             }
-            Action::SaveComparisonBundle if panel.pending.is_none() => {
+            Action::SaveComparisonBundle(requested) if panel.pending.is_none() && panel.open => {
                 if let Some(view) = panel.comparison.as_ref() {
+                    let limits = if let Some(verdict) = requested {
+                        let Some(limits) = view.bundle_limits(&verdict) else {
+                            return;
+                        };
+                        Some(limits)
+                    } else {
+                        None
+                    };
                     let comparison = view.model.clone();
                     let filter = view.filter.clone();
                     let position = view.bundle_position();
                     self.begin_text_export(
                         text_export::Subject::TriageComparisonBundle,
-                        move |output| comparison.write_bundle_at(&filter, position, output),
+                        move |output| {
+                            comparison.write_bundle_with_budgets(
+                                &filter,
+                                position,
+                                limits.as_deref(),
+                                output,
+                            )
+                        },
                         ctx,
                     );
                 }
@@ -2081,11 +2096,9 @@ impl TerminalApp {
                                     Outcome::Saved(file)
                                 }
                                 None if bundle => {
-                                    let (model, filter) = TriageComparison::load_bundle(&file)?;
+                                    let comparison = compare::Comparison::open_bundle(&file)?;
                                     Outcome::OpenedBundle {
-                                        comparison: Box::new(compare::Comparison::restore(
-                                            model, filter,
-                                        )),
+                                        comparison: Box::new(comparison),
                                         path: file,
                                     }
                                 }
@@ -2195,7 +2208,7 @@ impl TerminalApp {
                         if let Some(view) = &mut panel.comparison
                             && Arc::ptr_eq(&model, &view.model)
                         {
-                            view.set_budgets(result, settings);
+                            view.set_budgets(result, settings.into());
                         }
                     }
                     Ok(Some(Outcome::SavedBudgetSettings(result, path))) => {

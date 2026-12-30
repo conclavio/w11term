@@ -10,6 +10,7 @@ $dot = ' ' + [char]0xb7 + ' '
 $ellipsis = [char]0x2026
 $verdict = "Budget verdict$($dot)Exceeded"
 $save = "Save budget verdict$ellipsis"
+$saveChecked = "Save bundle with limits$ellipsis"
 $filter = 'Peak CPU busy'
 $bundle = Join-Path $State 'cpu view.w11triage'
 $before = Join-Path $State 'before.json'
@@ -150,13 +151,14 @@ try {
     }
     Click 'Previous budgets'
     Click 'Inspect budget 1'
-    $null = Wait-Until 'the breach opens both original iostat peaks from different intervals' {
+    $sdaPeaks = {
         (Find-Element 'Back to budget results' $button) -and
             (Find-Element 'Inspect Before iostat stdout line 6' $button) -and
             (Find-Element 'Inspect After iostat stdout line 3' $button) -and
             (Test-TriageReading 'Device rkB/s wkB/s' 'sda 10 4') -and
             (Test-TriageReading 'Device rkB/s wkB/s' 'sda 16 2')
     }
+    $null = Wait-Until 'the breach opens both original iostat peaks from different intervals' $sdaPeaks
     Click 'Back to budget results'
     $null = Wait-Until 'Back restores the summary filter, original readings and budget verdict' {
         (Find-Element $verdict) -and (Find-Element 'Inspect budget 1' $button) -and (Test-CpuView)
@@ -223,6 +225,18 @@ try {
         (Find-Element $inconclusive) -and ($labels -like "Passed$($dot)Peak disk throughput increase$($dot)sda*") -and
             ($labels -like "Inconclusive$($dot)Peak disk throughput increase$($dot)sdc*") -and (Test-CpuView)
     }
+    # Save both variants while the revised limits exist only in memory.
+    $checked = Join-Path $State 'checked cpu view.w11triage'
+    Click $saveChecked
+    Save-ComparisonDialog 'Save Linux triage bundle' $checked
+    $null = Wait-Until 'the bundle with edited limits is published' { [IO.File]::Exists($checked) }
+    $plain = Join-Path $State 'plain cpu view.w11triage'
+    Click "Save bundle$ellipsis"
+    Save-ComparisonDialog 'Save Linux triage bundle' $plain
+    $null = Wait-Until 'the ordinary bundle is published' { [IO.File]::Exists($plain) }
+    if (([IO.File]::ReadAllText($plain) | ConvertFrom-Json).PSObject.Properties.Name -contains 'budget_settings') {
+        throw 'Ordinary Save bundle included budget settings'
+    }
     $revised = Join-Path $State 'revised disk settings.json'
     Click "Save budget settings$ellipsis"
     Save-ComparisonDialog 'Save triage budget settings' $revised
@@ -237,12 +251,23 @@ try {
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($settings)) -cne $originalSettings) {
         throw 'Editing the verdict modified the original settings file'
     }
+    $checkedText = [IO.File]::ReadAllText($checked)
+    $embedded = ($checkedText | ConvertFrom-Json).budget_settings
+    $saved = [IO.File]::ReadAllText($revised) | ConvertFrom-Json
+    # Compare this fixture's disk limits in settings order, ignoring JSON field order.
+    if ($embedded.schema_version -ne $saved.schema_version -or $embedded.options.limits.Count -ne 4 -or
+        ($embedded.options.limits | Select-Object metric,device,maximum | ConvertTo-Json -Compress) -cne
+        ($saved.options.limits | Select-Object metric,device,maximum | ConvertTo-Json -Compress) -or
+        $checkedText -match 'disk limits\.json|[a-z]:[\\/]|"[^"]*path"\s*:') {
+        throw 'The bundle lost the edited limits or retained a local path'
+    }
 
     Click 'Swap reports'
     $null = Wait-Until 'swapping reverses the CPU readings and invalidates the directional verdict' {
         $saveButton = Find-Element $save $button
         (Find-Element "Before$($dot)24% user + system") -and (Find-Element "After$($dot)12% user + system") -and
-            !(Find-Element $inconclusive) -and !(Find-Element 'Inspect budget 1' $button) -and (!$saveButton -or !$saveButton.Current.IsEnabled)
+            !(Find-Element $inconclusive) -and !(Find-Element 'Inspect budget 1' $button) -and
+            !(Find-Element $saveChecked $button) -and (!$saveButton -or !$saveButton.Current.IsEnabled)
     }
     Click $setBudget
     Use-ObservedLimit '0.00'
@@ -255,7 +280,28 @@ try {
     $null = Wait-Until 'removing the final limit clears the verdict and leaves the comparison open' {
         (Test-CpuView) -and !(Find-Element $maximum $edit) -and !(Find-Element $passed) -and
             !(Find-Element 'Dismiss budget results' $button) -and !(Find-Element 'Edit budget 1' $button) -and
-            !(Find-Element "Save budget settings$ellipsis" $button)
+            !(Find-Element "Save budget settings$ellipsis" $button) -and !(Find-Element $saveChecked $button)
+    }
+
+    $restored = {
+        $labels = Get-NativeTextLabels
+        (Find-Element "Budget settings$($dot)Included in bundle") -and (Find-Element $inconclusive) -and
+            ($labels -like "Passed$($dot)Peak disk throughput increase$($dot)sda*4 KiB/s$($dot)limit 4 KiB/s") -and
+            ($labels -like "Passed$($dot)Peak disk throughput increase$($dot)sdb*1 KiB/s$($dot)limit 1 KiB/s") -and
+            ($labels -like "Inconclusive$($dot)Peak disk throughput increase$($dot)sdc*") -and
+            ($labels -like "Passed$($dot)Peak disk write rate increase$($dot)sda*12 KiB/s$($dot)limit 100 KiB/s") -and
+            (Find-Element 'Inspect budget 4' $button) -and !(Find-Element 'Next budgets' $button) -and (Test-CpuView)
+    }
+    [IO.File]::Move($settings, "$settings.moved")
+    try {
+        $null = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-comparison-bundle','--file',$checked)
+        $null = Wait-Until 'the bundle restores the CPU filter and reevaluates all four embedded limits' $restored
+        Click 'Inspect budget 1'
+        $null = Wait-Until 'the passing bundled limit still points to both original iostat peaks' $sdaPeaks
+        Click 'Back to budget results'
+        $null = Wait-Until 'Back restores the bundled limits and original CPU filter' $restored
+    } finally {
+        [IO.File]::Move("$settings.moved", $settings)
     }
 } finally {
     Close-FixtureApp $app

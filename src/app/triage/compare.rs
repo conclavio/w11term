@@ -737,7 +737,7 @@ impl Comparison {
                             "Save bundle…",
                             "\u{e74e}",
                             idle && export_idle,
-                            ctx.callback(|_| message(Action::SaveComparisonBundle)),
+                            ctx.callback(|_| message(Action::SaveComparisonBundle(None))),
                         ),
                         toolbar_button(
                             "Review comparison with OpenRouter…",
@@ -846,7 +846,7 @@ impl Comparison {
             ),
         ];
         if let Some(review) = &self.budgets {
-            fields.extend(review.fields(idle, ctx));
+            fields.extend(review.fields(idle, app.export.pending.is_none(), ctx));
         }
         fields.push(KeyedView::new(
             "compare-filter",
