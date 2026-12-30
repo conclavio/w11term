@@ -10,7 +10,7 @@ pub use bookmarks::{BookmarkCopy, BookmarkLabel, BookmarkReport, Reveal};
 mod compare;
 pub use compare::Pair;
 mod find_counts;
-pub use find_counts::Action as CountAction;
+pub use find_counts::{Action as CountAction, CountSnapshot};
 mod recovery;
 pub use recovery::Recovery;
 mod reconnect;
