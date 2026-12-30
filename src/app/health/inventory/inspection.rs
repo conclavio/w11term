@@ -315,6 +315,43 @@ impl Inspection {
         Some(details)
     }
 
+    pub(super) fn analysis_snapshot(&self) -> Option<(InventoryTarget, String)> {
+        let service = self.current_service()?;
+        Some((
+            InventoryTarget::Service(service.unit.clone()),
+            service.analysis_excerpt()?,
+        ))
+    }
+
+    fn snapshot_button(
+        &self,
+        app: &TerminalApp,
+        enabled: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let Some((origin, (target, text))) =
+            app.inspection_checks_origin().zip(self.analysis_snapshot())
+        else {
+            return View::empty();
+        };
+        let visit = self.visit.clone();
+        let expected: Arc<str> = text.into();
+        title_tools::button("Review service snapshot with OpenRouter…")
+            .is_enabled(enabled && app.can_start_analysis())
+            .on_click(ctx.callback(move |_| {
+                message(Action::ReviewSnapshot(
+                    visit.clone(),
+                    origin,
+                    target.clone(),
+                    expected.clone(),
+                ))
+            }))
+            .content(FontIcon::new().glyph("\u{e8f2}"))
+            .tooltip_with(title_tools::below(
+                "Review this snapshot · Unit name, paths and status text stay local",
+            ))
+    }
+
     pub fn service_unit(&self, visit: &Arc<()>) -> Option<ServiceUnit> {
         if !Arc::ptr_eq(&self.visit, visit) {
             return None;
@@ -1133,7 +1170,12 @@ impl Inspection {
                         StackPanel::new()
                             .orientation(Orientation::Horizontal)
                             .spacing(4.0)
-                            .children((runs, logs, checks)),
+                            .children((
+                                runs,
+                                logs,
+                                checks,
+                                self.snapshot_button(app, pending.is_none(), ctx),
+                            )),
                     ));
                     let visit = self.visit.clone();
                     fields.push(KeyedView::new(

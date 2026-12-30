@@ -62,6 +62,25 @@ try {
     $null = Wait-Until 'the worker alias resolves to its canonical unit' { Find-Element $canonical }
     $before = @(Read-LiveLogTrace $services).Count
     $checks = 'Review service checks in SSH scratchpad'
+    Click ('Review service snapshot with OpenRouter' + [char]0x2026)
+    $draft = Read-AnalysisField 'OpenRouter request preview'
+    if (!$draft.Contains('LoadState=loaded') -or !$draft.Contains('ActiveState=active') -or
+            $draft -match 'worker|canonical|MainPID|InvocationID|0123456789|palette-ssh' -or
+            (Find-Element 'Attach latest command output' $button) -or (Find-Element 'Scratchpad command' $edit)) {
+        throw 'The service review omitted state or inherited private identifiers or a shell'
+    }
+    Set-Field 'OpenRouter request preview' 'Edited service snapshot'
+    $null = Wait-Until 'the snapshot is an editable draft' {
+        (Read-AnalysisField 'OpenRouter request preview') -ceq 'Edited service snapshot'
+    }
+    Click 'Go back in active view'
+    Wait-Focus $first
+    $null = Wait-Until 'Back from a snapshot restores the same inspection' {
+        (Find-Element $canonical) -and (Find-Element $checks $button).Current.IsEnabled
+    }
+    if (@(Read-LiveLogTrace $services).Count -ne $before) {
+        throw 'Reviewing an existing snapshot repeated the service lookup'
+    }
     Click $checks
     $null = Wait-Until 'the canonical service has two editable checks before model setup' {
         $stateCheck = Read-AnalysisField 'Scratchpad command'
