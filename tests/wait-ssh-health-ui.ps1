@@ -4,7 +4,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 
-function Set-Reading([int]$Tick, [int]$Kills) {
+function Set-Reading([int]$Tick, [int]$Kills, [string]$Pressure = '0.50') {
     $data = @(
         'w11term-health-v1',
         "boot-id`t9bad41f7-3825-4cc5-b7e9-28eba53a1615",
@@ -15,7 +15,7 @@ function Set-Reading([int]$Tick, [int]$Kills) {
         "memory`tMemAvailable`t6144",
         "memory`tMemFree`t6144",
         "oom-kill`t$Kills",
-        "pressure`tio`tfull avg10=0.50 avg60=3.00 avg300=2.00 total=550",
+        "pressure`tio`tfull avg10=$Pressure avg60=3.00 avg300=2.00 total=550",
         'end'
     )
     [IO.File]::WriteAllText((Join-Path $fixture 'health-sample'), (($data -join [char]10) + [char]10))
@@ -102,6 +102,24 @@ try {
         $reader.storage_io.read_bytes_per_second -ne 1024 -or $reader.cpu_tenths_percent -ne 10 -or
         !$reused -or $null -ne $reused.storage_io -or $null -ne $reused.cpu_tenths_percent) {
         throw 'Expected process rates for the interval ending at the hit, excluding a reused PID'
+    }
+    # Reuse the fixture gate. Both readings qualify, only the second can be saved.
+    Remove-Item -LiteralPath (Join-Path $fixture 'health-ready'), (Join-Path $fixture 'health-release')
+    $log = Join-Path $State 'consecutive.json'
+    $path = Join-Path $State 'last pressure.json'
+    $argsList = @('--pid',"$($app.Id)") + $wait + @('--metric','io-full','--at-least','0.50','--consecutive','2','--timeout','18','--output-file',('"' + $path + '"'))
+    $job = Start-Process -FilePath $Cli -ArgumentList $argsList -WindowStyle Hidden -RedirectStandardOutput $log -PassThru
+    $null = Wait-Until 'first matching PSI reading' { Test-Path (Join-Path $fixture 'health-ready') }
+    Set-Reading 110 6 '0.75'
+    [IO.File]::WriteAllText((Join-Path $fixture 'health-release'), '')
+    if (!$job.WaitForExit(21000)) { throw 'Consecutive wait never completed' }
+    $job.WaitForExit()
+    $reply = [IO.File]::ReadAllText($log) | ConvertFrom-Json
+    $report = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+    if (!$reply.ok -or $reply.result.samples -ne 2 -or $reply.result.consecutive -ne 2 -or
+        $reply.result.hit.basis_points -ne 75 -or $report.pressure.io_full_percent[0] -ne 0.75 -or
+        $report.sampled_at -ne $reply.result.sampled_at) {
+        throw 'Expected the snapshot from the second consecutive matching observation'
     }
     Wait-Focus $local
     $events = Control @('events','--pane',"$remote",'--kind','ssh-health-spike','--timeout','0')

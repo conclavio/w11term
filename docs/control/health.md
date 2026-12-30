@@ -39,7 +39,7 @@ With either process flag, each process entry also includes `major_millifaults_pe
 
 ## Wait for an SSH Health threshold
 
-`w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] --metric METRIC [--at-least PERCENT] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]`
+`w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] --metric METRIC [--at-least PERCENT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]`
 
 Wait for Linux to report that all non-idle tasks stalled on I/O for at least 0.50% of the last ten seconds. Save the first matching sample for comparison with a healthy snapshot.
 
@@ -57,6 +57,16 @@ if ($reply.ok) { $reply.result.hit }
 | `oom` | Omit `--at-least`. Wait for an increase in the kill count on the same boot |
 
 The command uses the [Health watch rules](../guide/health.md#pause-on-a-spike) on its own SSH tool channel. It samples immediately and then about every five seconds without opening Health, changing focus, pausing graphs or creating inbox alerts. A matching first reading counts. CPU and OOM require two comparable readings. Missing data never matches. A short spike can fall between samples.
+
+To ignore isolated spikes, use `--consecutive` with a positive whole number of readings. For example, wait for three high RAM readings in a row and capture the processes present at the third.
+
+```powershell
+w11term-cli wait-for-ssh-health --pane 4 --metric ram --at-least 90 --consecutive 3 --timeout 120 --processes --output-file high-ram.json
+```
+
+The default is one. For longer runs, a missing or low reading, changed boot ID, repeated or decreasing uptime, or a gap of at least ten seconds in server uptime breaks the run. CPU metrics need a fresh baseline after a gap. For `core`, any core may meet the threshold on each reading. A new OOM kill always matches immediately. Usage between samples can vary.
+
+The pipe accepts the optional integer `consecutive`. When greater than one, the result includes `consecutive` for the matching run and `samples` for all probes including baseline and misses. Allow more than five seconds per interval, including the initial CPU interval. For example, three RAM readings need a timeout above ten seconds and three CPU readings need more than fifteen.
 
 The timeout defaults to 30 seconds and accepts 1–3600. The wait fails on timeout, probe error or a changed SSH connection. Supply `--connection-generation` from `wait-ssh-connected` to reject a reconnect that occurred before the wait started.
 

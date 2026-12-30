@@ -5,7 +5,8 @@ use w11term::control::{Request, WaitForSshHealth};
 pub(super) const VERB: &str = "wait-for-ssh-health";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] ",
-    "--metric METRIC [--at-least PERCENT] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]\n",
+    "--metric METRIC [--at-least PERCENT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]\n",
+    "  --consecutive N requires N matching samples in a row, about 5 s apart (default 1). Omit for oom.\n",
     "  With a file, --processes samples processes on every probe. --process-io also collects storage counters.\n",
     "  cpu, core, ram, swap, root require whole percentages (1-100).\n",
     "  cpu-some, memory-some, memory-full, io-some, io-full use 10 s PSI (0.01-100).\n",
@@ -36,6 +37,7 @@ pub(super) fn parse(
     let mut connection_generation = None;
     let mut metric = None;
     let mut limit_basis_points = None;
+    let mut consecutive = None;
     let mut processes = false;
     let mut process_io = false;
     let mut timeout_seconds = 30;
@@ -60,6 +62,13 @@ pub(super) fn parse(
             "--processes" => processes = true,
             "--process-io" => process_io = true,
             "--at-least" => limit_basis_points = Some(basis_points(&value()?)?),
+            "--consecutive" => {
+                consecutive = Some(
+                    value()?
+                        .parse()
+                        .context("--consecutive requires a positive integer")?,
+                )
+            }
             "--timeout" => {
                 timeout_seconds = value()?.parse().context("--timeout requires seconds")?
             }
@@ -72,6 +81,7 @@ pub(super) fn parse(
         connection_generation,
         metric: metric.context("Provide --metric")?,
         limit_basis_points,
+        consecutive,
         processes,
         process_io,
         timeout_seconds,
@@ -120,6 +130,32 @@ mod tests {
             "-1", "NaN", "1e2", "0.001", "1.", ".5", "10%%", "1. 0", "99999",
         ] {
             assert!(basis_points(bad).is_err(), "{bad}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn consecutive_waits_allow_time_for_the_baseline_and_validate_pipe_requests() -> Result<()> {
+        let wait = |args: &str| parse(args.split_whitespace().map(String::from), Some(1));
+        let request = wait("--metric ram --at-least 1 --consecutive 3 --timeout 11")?;
+        assert_eq!(serde_json::to_value(request)?["consecutive"], 3);
+        for invalid in [
+            "--metric ram --at-least 1 --consecutive 3 --timeout 10",
+            "--metric core --at-least 1 --consecutive 3 --timeout 15",
+            "--metric oom --consecutive 2",
+            "--metric ram --at-least 25 --consecutive 0",
+            "--metric ram --at-least 25 --consecutive 2 --consecutive 2",
+            "--metric ram --at-least 25 --consecutive 1.5",
+        ] {
+            assert!(wait(invalid).is_err(), "{invalid}");
+        }
+        let mut pipe: WaitForSshHealth = serde_json::from_value(json!({
+            "pane": 1, "metric": "cpu", "limit_basis_points": 5000, "consecutive": 3, "timeout_seconds": 16
+        }))?;
+        pipe.validate()?;
+        for count in [0, 4, u16::MAX] {
+            pipe.consecutive = Some(count);
+            assert!(pipe.validate().is_err());
         }
         Ok(())
     }
