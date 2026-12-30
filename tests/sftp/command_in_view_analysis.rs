@@ -108,20 +108,23 @@ async fn native_command_comparison_rebuilds_only_untouched_changes() {
         json!({"profiles":{"palette-ssh":ssh}}).to_string(),
     )
     .unwrap();
+    let directory = dir.to_path_buf();
     drive_approved_reviews(
         dir,
         "command-comparison-budget-ui.ps1",
         ["Final comparison [reference:102] [selected:102] [selected:1]"],
-        |_, request| {
+        move |_, request| {
             let messages = request["messages"].as_array().unwrap();
             let text = messages[1]["content"].as_str().unwrap();
             assert!(text.len() > 16 * 1024);
-            assert!(text.contains("Leading timestamps ignored for comparison."));
+            let changes = reviewed_command_changes(&directory, text);
+            assert!(changes.starts_with("Leading timestamps ignored for comparison."));
             assert!(text.contains("Reference line 102 · before-end"));
             assert!(text.contains("Selected line 102 · [redacted]"));
             assert_eq!(messages[2]["content"], "What changed?");
             for hidden in [
                 "--private",
+                "palette-ssh",
                 "shared data",
                 "after-end",
                 "comparison-ready",

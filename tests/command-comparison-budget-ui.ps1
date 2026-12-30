@@ -34,10 +34,15 @@ try {
         $labels = (Get-NativeTextLabels) -join ' '
         $labels.Contains('before-1 ') -and $labels.Contains('after-1 ') -and !$labels.Contains('shared data')
     }
+    $timing = Wait-Until 'one elapsed line for the reference and retry' {
+        $labels = @((Get-NativeTextLabels) -clike "Elapsed $([char]0xb7) * $([char]0x2192) *")
+        if ($labels.Count -eq 1) { $labels[0] }
+    }
     Click ('Review command differences with OpenRouter' + [char]0x2026)
-    $original = Wait-Until 'both final changes fit in the default review' {
+    $original = Wait-Until 'timing and both final changes fit in the default review' {
         $text = Read-AnalysisField $preview
-        if ($text.Contains('before-end') -and $text.Contains('after-end') -and $text -notmatch 'shared data|--private') { $text }
+        if ($text.Contains($timing) -and $text.Contains('before-end') -and $text.Contains('after-end') -and
+            $text -notmatch 'shared data|--private') { $text }
     }
     Set-MaskedKey
     Click 'Save OpenRouter key'
@@ -45,9 +50,10 @@ try {
     Set-Field 'OpenRouter model ID' 'fixture/model'
     Set-Field 'Question or context (optional)' 'What changed?'
     $null = Select-NativeComboItem $limit '16 KiB' -Close
-    $null = Wait-Until 'both sides retain complete rows and mark omissions' {
+    $null = Wait-Until 'shorter review keeps timing and marks omissions on both sides' {
         $text = Read-AnalysisField $preview
-        $text.Contains('Further Reference changes omitted') -and $text.Contains('Further Selected changes omitted') -and
+        $text.Contains($timing) -and $text.Contains('Further Reference changes omitted') -and
+            $text.Contains('Further Selected changes omitted') -and
             $text.Contains('before-1 ') -and $text.Contains('after-1 ') -and $text -notmatch 'before-end|after-end' -and
             [Text.Encoding]::UTF8.GetByteCount(($text -replace '\r\n?', [char]10)) -le 16KB
     }
@@ -66,10 +72,11 @@ try {
     $null = Select-NativeComboItem $limit '512 KiB' -Close
     $null = Wait-Until 'changed limit preserves the edited preview' {
         ((Get-NativeTextLabels) -contains 'Kept your comparison edits and redactions.') -and
-            (Read-AnalysisField $preview) -ceq $masked
+            $masked.Contains($timing) -and (Read-AnalysisField $preview) -ceq $masked
     }
     Click $review
     $null = Wait-Until 'only the edited comparison is ready' { Find-Element $send $button }
+    [IO.File]::WriteAllText((Join-Path $State 'approved-command-timing'), $timing)
     [IO.File]::WriteAllText((Join-Path $State 'approved-0'), 'yes')
     Click $send
     $null = Wait-Until 'reply contains citations' { Find-Element 'Cited evidence' }
