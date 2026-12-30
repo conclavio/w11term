@@ -3,6 +3,7 @@
 [CLI reference](../../CONTROL.md) · [Guides](../README.md) · [w11term](../../README.md)
 
 - [Collect an SSH Health snapshot](#collect-an-ssh-health-snapshot)
+- [Wait for an SSH Health threshold](#wait-for-an-ssh-health-threshold)
 - [Check saved SSH Health snapshot budgets](#check-saved-ssh-health-snapshot-budgets)
 - [Save retained SSH Health history](#save-retained-ssh-health-history)
   - [Capture the kernel journal for a saved OOM increase](#capture-the-kernel-journal-for-a-saved-oom-increase)
@@ -35,6 +36,31 @@ The `memory` object includes `oom_kills_since_boot` and `oom_kills_since_previou
 The direct request uses `verb: "ssh-health-snapshot"` with `pane`, optional `connection_generation`, optional booleans `processes` and `process_io` (both default false), and optional absolute `output_file`. When collected, `snapshot.processes.storage_io` includes `readable_processes`, `interval_seconds`, and `baseline_partial`. Each process entry then has a `storage_io` object with `read_bytes_per_second` and `write_bytes_per_second`, or `null` if its rate is unavailable. The interval and baseline coverage are `null` when the samples cannot be compared.
 
 With either process flag, each process entry also includes `major_millifaults_per_second`. Divide by 1,000 for major page faults per second. A rate requires two comparable samples for the same PID and process start time. An unavailable rate is `null`.
+
+## Wait for an SSH Health threshold
+
+`w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] --metric METRIC [--at-least PERCENT] [--timeout SECONDS] [--output-file PATH]`
+
+Wait for Linux to report that all non-idle tasks stalled on I/O for at least 0.50% of the last ten seconds. Save the first matching sample for comparison with a healthy snapshot.
+
+```powershell
+$file = "io-stall-$(Get-Date -Format yyMMdd_HHmmss).json"
+$reply = w11term-cli wait-for-ssh-health --pane 4 --metric io-full --at-least 0.50 --timeout 120 --output-file $file | ConvertFrom-Json
+if ($reply.ok) { $reply.result.hit }
+```
+
+| Metric | Threshold |
+| --- | --- |
+| `cpu`, `core` | Total CPU or any single logical CPU, 1–100 whole percent |
+| `ram`, `swap`, `root` | Used RAM, swap or root filesystem, 1–100 whole percent |
+| `cpu-some`, `memory-some`, `memory-full`, `io-some`, `io-full` | Linux pressure stall average over 10 seconds, 0.01–100 percent with up to two decimal places |
+| `oom` | Omit `--at-least`. Wait for an increase in the kill count on the same boot |
+
+The command uses the [Health watch rules](../guide/health.md#pause-on-a-spike) on its own SSH tool channel. It samples immediately and then about every five seconds without opening Health, changing focus, pausing graphs or creating inbox alerts. A matching first reading counts. CPU and OOM require two comparable readings. Missing data never matches. A short spike can fall between samples.
+
+The timeout defaults to 30 seconds and accepts 1–3600. The wait fails on timeout, probe error or a changed SSH connection. Supply `--connection-generation` from `wait-ssh-connected` to reject a reconnect that occurred before the wait started.
+
+The pipe verb is `wait-for-ssh-health`. Send `pane`, `metric`, and (except for `oom`) `limit_basis_points` in hundredths of a percent. Optional fields are `connection_generation`, `timeout_seconds` and an absolute `output_file`. For example, 75% RAM is `7500` and 0.50% I/O pressure is `50`. The result includes `pane`, `connection_generation`, `sampled_at`, `samples` and a `hit` with the [health spike fields](events.md) for the metric. A successful file save adds `snapshot_path`. The new file holds the exact SSH Health snapshot without process details. On a first-sample hit, interval measurements are unavailable. A timeout creates no file and existing files are never replaced.
 
 ## Check saved SSH Health snapshot budgets
 

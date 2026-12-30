@@ -2460,7 +2460,7 @@ fn health_resources(
         )
     };
     let memory = &snapshot.memory;
-    let mut disk = reading.root_used_percent().map_or_else(
+    let mut disk = reading.snapshot.root_used_percent().map_or_else(
         || format!("{} mountpoints", snapshot.mounts.len()),
         |used| format!("/ · {used}% used"),
     );

@@ -1,0 +1,242 @@
+//! Thresholds shared by the SSH Health sidebar and control clients.
+use super::{
+    HISTORY_INTERVAL, Memory, PressureSeries, PressureStalls, ProcessScope, Report, ReportSample,
+    Snapshot, Target,
+};
+use crate::events::HealthSpike as Hit;
+use anyhow::{Result, bail};
+use chrono::{DateTime, FixedOffset, Local};
+use std::time::Duration;
+use tokio::time::{self, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Metric {
+    Cpu,
+    Core,
+    Ram,
+    Swap,
+    Root,
+    Oom,
+    Pressure(PressureSeries),
+}
+
+#[derive(Clone, Copy)]
+pub struct Rule {
+    pub metric: Metric,
+    pub limit_bp: u16,
+}
+
+impl Rule {
+    pub fn check(
+        self,
+        current: &Snapshot,
+        previous: Option<&Snapshot>,
+        total: Option<u8>,
+        cores: &[(u32, Option<u8>)],
+    ) -> Option<Hit> {
+        let memory = &current.memory;
+        let percentage = match self.metric {
+            Metric::Cpu => total,
+            Metric::Core => return self.busiest(cores),
+            Metric::Ram => MemoryUsage::new(memory).ram,
+            Metric::Swap => MemoryUsage::new(memory).swap,
+            Metric::Root => current.root_used_percent(),
+            Metric::Pressure(series) => return self.pressure(series, &current.pressure),
+            // The history and the journal link retain older incidents. Only a
+            // change between these two comparable probes should stop sampling.
+            Metric::Oom => {
+                let before = previous?;
+                let kills = current.oom_kill_delta(before)?;
+                return (kills > 0).then_some(Hit::Oom { count: kills });
+            }
+        };
+        self.percentage(percentage, None)
+    }
+
+    fn pressure(self, series: PressureSeries, data: &PressureStalls) -> Option<Hit> {
+        let basis_points = series.ten_second_basis_points(data)?;
+        (basis_points >= self.limit_bp).then_some(Hit::Pressure {
+            series,
+            basis_points,
+            limit_basis_points: self.limit_bp,
+        })
+    }
+
+    fn busiest(self, cores: &[(u32, Option<u8>)]) -> Option<Hit> {
+        let (id, usage) = cores
+            .iter()
+            .filter_map(|&(id, value)| Some((id, value?)))
+            .max_by_key(|&(id, usage)| (usage, std::cmp::Reverse(id)))?;
+        self.percentage(Some(usage), Some(id))
+    }
+
+    fn percentage(self, percentage: Option<u8>, core: Option<u32>) -> Option<Hit> {
+        let limit = (self.limit_bp / 100) as u8;
+        let percent = percentage.filter(|&value| value >= limit)?;
+        Some(match self.metric {
+            Metric::Cpu => Hit::Cpu { percent, limit },
+            Metric::Core => Hit::Core {
+                core: core?,
+                percent,
+                limit,
+            },
+            Metric::Ram => Hit::Ram { percent, limit },
+            Metric::Swap => Hit::Swap { percent, limit },
+            Metric::Root => Hit::Root { percent, limit },
+            Metric::Oom | Metric::Pressure(_) => return None,
+        })
+    }
+}
+
+impl Snapshot {
+    pub fn root_used_percent(&self) -> Option<u8> {
+        self.mounts
+            .iter()
+            .rev()
+            .find(|item| item.path.is_root())
+            .and_then(|item| item.space.as_ref())
+            .and_then(|space| space.used_percent())
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct MemoryUsage {
+    pub ram: Option<u8>,
+    pub swap: Option<u8>,
+}
+
+impl MemoryUsage {
+    pub fn new(memory: &Memory) -> Self {
+        Self {
+            ram: used_percentage(memory.used(), memory.total),
+            swap: used_percentage(
+                memory.swap_total.saturating_sub(memory.swap_free),
+                memory.swap_total,
+            ),
+        }
+    }
+}
+
+fn used_percentage(used: u64, total: u64) -> Option<u8> {
+    let used = u128::from(used.min(total));
+    let total = u128::from(total);
+    (total != 0).then(|| ((used * 100 + total / 2) / total) as u8)
+}
+
+pub(crate) struct Match {
+    pub hit: Hit,
+    pub samples: u32,
+    pub sampled_at: DateTime<FixedOffset>,
+    pub report: Report,
+}
+
+impl Target {
+    pub(crate) async fn wait_for_spike(&self, rule: Rule, timeout: Duration) -> Result<Match> {
+        let mut lease = self.lease.clone();
+        let observe = async {
+            let mut previous: Option<ReportSample> = None;
+            let mut samples = 0;
+            loop {
+                let next = Instant::now() + HISTORY_INTERVAL;
+                let current = ReportSample {
+                    snapshot: self.sample(ProcessScope::None).await?.into(),
+                    timestamp: Local::now().fixed_offset(),
+                };
+                samples += 1;
+                let before = previous.as_ref().map(|s| s.snapshot.as_ref());
+                let cpu = current.snapshot.cpu_usage(before);
+                if let Some(hit) = rule.check(&current.snapshot, before, cpu.total, &cpu.cores) {
+                    return Ok(Match {
+                        hit,
+                        samples,
+                        sampled_at: current.timestamp,
+                        report: Report::new(self.endpoint(), current, previous, cpu, false),
+                    });
+                }
+                previous = Some(current);
+                // The probe releases the SSH Health queue before we sleep.
+                // Start a fresh interval after a slow sample, with no burst of missed ticks.
+                time::sleep_until(next).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
+            _ = time::sleep(timeout) => bail!("Timed out waiting for a matching SSH Health reading"),
+            result = observe => result,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_memory_does_not_overflow() {
+        assert_eq!(used_percentage(u64::MAX, u64::MAX), Some(100));
+    }
+
+    #[test]
+    fn pressure_uses_only_the_selected_ten_second_series_at_full_precision() {
+        use crate::ssh::health::ResourceStalls;
+        let data = PressureStalls {
+            cpu_some: Some([0.49, 80., 90.]),
+            memory: ResourceStalls {
+                some: Some([0.5, 0., 0.]),
+                full: None,
+            },
+            io: ResourceStalls {
+                some: Some([9.75, 0., 0.]),
+                full: Some([0., 100., 100.]),
+            },
+        };
+        for (series, expected) in
+            PressureSeries::ALL
+                .into_iter()
+                .zip([None, Some(50), None, Some(975), None])
+        {
+            let rule = Rule {
+                metric: Metric::Pressure(series),
+                limit_bp: 50,
+            };
+            assert_eq!(
+                rule.pressure(series, &data),
+                expected.map(|basis_points| Hit::Pressure {
+                    series,
+                    basis_points,
+                    limit_basis_points: 50,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn percent_limits_include_equality_but_never_missing_data() {
+        let rule = Rule {
+            metric: Metric::Ram,
+            limit_bp: 7500,
+        };
+        assert!(rule.percentage(None, None).is_none());
+        assert!(rule.percentage(Some(74), None).is_none());
+        assert_eq!(
+            rule.percentage(Some(75), None).unwrap().description(),
+            "RAM used 75% · Limit 75%"
+        );
+        assert!(rule.percentage(Some(100), None).is_some());
+    }
+
+    #[test]
+    fn a_single_hot_core_is_enough_and_ties_use_the_lowest_core_id() {
+        let rule = Rule {
+            metric: Metric::Core,
+            limit_bp: 9500,
+        };
+        assert!(rule.busiest(&[]).is_none());
+        assert!(rule.busiest(&[(0, None), (2, Some(94))]).is_none());
+        let hit = rule
+            .busiest(&[(12, Some(99)), (3, Some(99)), (1, None), (0, Some(5))])
+            .unwrap();
+        assert_eq!(hit.description(), "CPU 3 99% · Limit 95%");
+    }
+}

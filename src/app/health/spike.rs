@@ -2,18 +2,8 @@ use super::*;
 mod logs;
 pub use logs::Request;
 pub(super) use w11term::events::HealthSpike as Hit;
-use w11term::ssh::health::PressureSeries;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Metric {
-    Cpu,
-    Core,
-    Ram,
-    Swap,
-    Root,
-    Oom,
-    Pressure(PressureSeries),
-}
+pub use w11term::ssh::health::spike::Metric;
+use w11term::ssh::health::{PressureSeries, spike::Rule};
 
 const METRICS: [Metric; 11] = [
     Metric::Cpu,
@@ -37,127 +27,47 @@ const PRESSURE_LIMITS: &[u16] = &[
     10, 25, 50, 100, 200, 500, 1000, 1500, 2000, 2500, 5000, 7500, 9000, 10000,
 ];
 
-impl Metric {
-    fn limits(self) -> &'static [u16] {
-        match self {
-            Self::Oom => &[],
-            Self::Pressure(_) => PRESSURE_LIMITS,
-            _ => LIMITS,
-        }
-    }
-
-    fn label(self) -> String {
-        match self {
-            Self::Cpu => "Total CPU",
-            Self::Core => "Any CPU core",
-            Self::Ram => "RAM used",
-            Self::Swap => "Swap used",
-            Self::Root => "Root disk used",
-            Self::Oom => "New OOM kill",
-            Self::Pressure(series) => return format!("PSI · {}", series.label()),
-        }
-        .into()
+fn limits(metric: Metric) -> &'static [u16] {
+    match metric {
+        Metric::Oom => &[],
+        Metric::Pressure(_) => PRESSURE_LIMITS,
+        _ => LIMITS,
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Rule {
-    metric: Metric,
-    limit_bp: u16,
+fn label(metric: Metric) -> String {
+    match metric {
+        Metric::Cpu => "Total CPU",
+        Metric::Core => "Any CPU core",
+        Metric::Ram => "RAM used",
+        Metric::Swap => "Swap used",
+        Metric::Root => "Root disk used",
+        Metric::Oom => "New OOM kill",
+        Metric::Pressure(series) => return format!("PSI · {}", series.label()),
+    }
+    .into()
 }
 
-impl Rule {
-    fn waiting_label(self, reading: Option<&Reading>) -> String {
-        let mut label = format!("Watching · {}", self.description());
-        if let Metric::Pressure(series) = self.metric
-            && let Some(sample) = reading
-            && series.readings(&sample.snapshot.pressure).is_none()
-        {
-            label.push_str(" · No reading");
-        }
-        label
+fn waiting_label(rule: Rule, reading: Option<&Reading>) -> String {
+    let mut label = format!("Watching · {}", description(rule));
+    if let Metric::Pressure(series) = rule.metric
+        && let Some(sample) = reading
+        && series.readings(&sample.snapshot.pressure).is_none()
+    {
+        label.push_str(" · No reading");
     }
-
-    fn description(self) -> String {
-        match self.metric {
-            Metric::Oom => self.metric.label(),
-            Metric::Pressure(series) => format!(
-                "{} · 10 s ≥ {}%",
-                series.label(),
-                f64::from(self.limit_bp) / 100.
-            ),
-            _ => format!("{} ≥ {}%", self.metric.label(), self.limit_bp / 100),
-        }
-    }
-
-    fn check(self, reading: &Reading) -> Option<Hit> {
-        let memory = &reading.snapshot.memory;
-        let percentage = match self.metric {
-            Metric::Cpu => reading.cpu,
-            Metric::Core => return self.busiest(&reading.core_usage),
-            Metric::Ram => resource_history::MemoryUsage::new(memory).ram,
-            Metric::Swap => resource_history::MemoryUsage::new(memory).swap,
-            Metric::Root => reading.root_used_percent(),
-            Metric::Pressure(series) => return self.pressure(series, &reading.snapshot.pressure),
-            // The history and the journal link retain older incidents. Only a
-            // change between these two comparable probes should stop sampling.
-            Metric::Oom => {
-                let before = reading.previous_snapshot.as_ref()?;
-                let kills = reading.snapshot.oom_kill_delta(before)?;
-                return (kills > 0).then_some(Hit::Oom { count: kills });
-            }
-        };
-        self.percentage(percentage, None)
-    }
-
-    fn pressure(
-        self,
-        series: PressureSeries,
-        data: &w11term::ssh::health::PressureStalls,
-    ) -> Option<Hit> {
-        let basis_points = series.ten_second_basis_points(data)?;
-        (basis_points >= self.limit_bp).then_some(Hit::Pressure {
-            series,
-            basis_points,
-            limit_basis_points: self.limit_bp,
-        })
-    }
-
-    fn busiest(self, cores: &[(u32, Option<u8>)]) -> Option<Hit> {
-        let (id, usage) = cores
-            .iter()
-            .filter_map(|&(id, value)| Some((id, value?)))
-            .max_by_key(|&(id, usage)| (usage, std::cmp::Reverse(id)))?;
-        self.percentage(Some(usage), Some(id))
-    }
-
-    fn percentage(self, percentage: Option<u8>, core: Option<u32>) -> Option<Hit> {
-        let limit = (self.limit_bp / 100) as u8;
-        let percent = percentage.filter(|&value| value >= limit)?;
-        Some(match self.metric {
-            Metric::Cpu => Hit::Cpu { percent, limit },
-            Metric::Core => Hit::Core {
-                core: core?,
-                percent,
-                limit,
-            },
-            Metric::Ram => Hit::Ram { percent, limit },
-            Metric::Swap => Hit::Swap { percent, limit },
-            Metric::Root => Hit::Root { percent, limit },
-            Metric::Oom | Metric::Pressure(_) => return None,
-        })
-    }
+    label
 }
 
-impl Reading {
-    pub(super) fn root_used_percent(&self) -> Option<u8> {
-        self.snapshot
-            .mounts
-            .iter()
-            .rev()
-            .find(|item| item.path.is_root())
-            .and_then(|item| item.space.as_ref())
-            .and_then(|space| space.used_percent())
+fn description(rule: Rule) -> String {
+    match rule.metric {
+        Metric::Oom => label(rule.metric),
+        Metric::Pressure(series) => format!(
+            "{} · 10 s ≥ {}%",
+            series.label(),
+            f64::from(rule.limit_bp) / 100.
+        ),
+        _ => format!("{} ≥ {}%", label(rule.metric), rule.limit_bp / 100),
     }
 }
 
@@ -197,7 +107,7 @@ impl Watch {
                 rule.metric = metric;
             }
             (Self::Editing(rule), Edit::Limit(metric, value))
-                if rule.metric == metric && metric.limits().contains(&value) =>
+                if rule.metric == metric && limits(metric).contains(&value) =>
             {
                 rule.limit_bp = value
             }
@@ -223,7 +133,12 @@ impl Watch {
         let Self::Waiting(rule) = self else {
             return None;
         };
-        let hit = rule.check(reading)?;
+        let hit = rule.check(
+            &reading.snapshot,
+            reading.previous_snapshot.as_deref(),
+            reading.cpu,
+            &reading.core_usage,
+        )?;
         *self = Self::Held(hit);
         Some(hit)
     }
@@ -271,7 +186,7 @@ impl Panel {
                 Grid::new()
                     .columns([GridLength::STAR, GridLength::Auto])
                     .children((
-                        caption(&rule.waiting_label(self.reading.as_ref()))
+                        caption(&waiting_label(rule, self.reading.as_ref()))
                             .vertical_alignment(VerticalAlignment::Center),
                         cancel,
                     )),
@@ -280,7 +195,7 @@ impl Panel {
                 let metric = ComboBox::new()
                     .automation_name("Health watch metric")
                     .horizontal_alignment(HorizontalAlignment::Stretch)
-                    .items_source(METRICS.map(Metric::label))
+                    .items_source(METRICS.map(label))
                     .selected_index(METRICS.iter().position(|&m| m == rule.metric))
                     .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                         index
@@ -289,7 +204,7 @@ impl Panel {
                                 message(Edit::Choose(metric))
                             })
                     }));
-                let limits = rule.metric.limits();
+                let limits = limits(rule.metric);
                 let threshold: View = if limits.is_empty() {
                     View::empty()
                 } else {
@@ -352,40 +267,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pressure_uses_only_the_selected_ten_second_series_at_full_precision() {
-        use w11term::ssh::health::{PressureStalls, ResourceStalls};
-        let data = PressureStalls {
-            cpu_some: Some([0.49, 80., 90.]),
-            memory: ResourceStalls {
-                some: Some([0.5, 0., 0.]),
-                full: None,
-            },
-            io: ResourceStalls {
-                some: Some([9.75, 0., 0.]),
-                full: Some([0., 100., 100.]),
-            },
-        };
-        for (series, expected) in
-            PressureSeries::ALL
-                .into_iter()
-                .zip([None, Some(50), None, Some(975), None])
-        {
-            let rule = Rule {
-                metric: Metric::Pressure(series),
-                limit_bp: 50,
-            };
-            assert_eq!(
-                rule.pressure(series, &data),
-                expected.map(|basis_points| Hit::Pressure {
-                    series,
-                    basis_points,
-                    limit_basis_points: 50,
-                })
-            );
-        }
-    }
-
-    #[test]
     fn switching_scales_does_not_accept_callbacks_from_an_old_threshold_picker() {
         let mut watch = Watch::Off;
         let pressure = Metric::Pressure(PressureSeries::IoFull);
@@ -403,35 +284,6 @@ mod tests {
         watch.edit(Edit::Choose(Metric::Ram));
         watch.edit(Edit::Limit(pressure, 25));
         assert!(matches!(watch, Watch::Editing(Rule { limit_bp: 9000, .. })));
-    }
-
-    #[test]
-    fn percent_limits_include_equality_but_never_missing_data() {
-        let rule = Rule {
-            metric: Metric::Ram,
-            limit_bp: 7500,
-        };
-        assert!(rule.percentage(None, None).is_none());
-        assert!(rule.percentage(Some(74), None).is_none());
-        assert_eq!(
-            rule.percentage(Some(75), None).unwrap().description(),
-            "RAM used 75% · Limit 75%"
-        );
-        assert!(rule.percentage(Some(100), None).is_some());
-    }
-
-    #[test]
-    fn a_single_hot_core_is_enough_and_ties_use_the_lowest_core_id() {
-        let rule = Rule {
-            metric: Metric::Core,
-            limit_bp: 9500,
-        };
-        assert!(rule.busiest(&[]).is_none());
-        assert!(rule.busiest(&[(0, None), (2, Some(94))]).is_none());
-        let hit = rule
-            .busiest(&[(12, Some(99)), (3, Some(99)), (1, None), (0, Some(5))])
-            .unwrap();
-        assert_eq!(hit.description(), "CPU 3 99% · Limit 95%");
     }
 
     #[test]
