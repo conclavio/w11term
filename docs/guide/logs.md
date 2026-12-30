@@ -13,6 +13,10 @@
 
 ## Pop out a snapshot
 
+The **star** beside Find in SSH Health, saved logs and SFTP log previews opens the [same saved searches as terminal Find](search.md#find-text-in-one-pane). Use **Save current…** to name a pattern and its Regex, Match case and Whole word settings. Filter by name or text and select a search to use it. Removal requires confirmation and applies to the shared library. Use terminal Find to rename or update an entry.
+
+Selecting a different saved search scans a paused snapshot. In a live sidebar or SFTP log, it fills Find and clears any previous match filter or pending match pause, just like editing the text. Following continues until you choose what to do next. Closing the library or choosing the same query leaves the current position and live settings alone. Only the name, pattern and search options go into the Windows-protected library. The log text, connection and clock stay with the viewer.
+
 Choose **Pop out log snapshot** in a service log, the kernel journal or another Health log to open a resizable dark reader. The title identifies the service or container, including the PID when you opened the journal from a process. The reader opens at the exact lines you were reading and stays there by default. Turn **Wrap lines** on or off, select text, or choose **Copy page** for the displayed text without line numbers. Very long rows are previewed.
 
 If a search match is selected on the visible page, the reader opens on that match with the same query, case, regex and whole-word options. Press **F3** to continue the search or **Esc** to see the page of results containing that match. Press **Esc** again to clear the reader’s filter and return to the original lines. Searching in either window leaves the other window where it was.

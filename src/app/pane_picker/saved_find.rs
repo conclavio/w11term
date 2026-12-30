@@ -1,5 +1,6 @@
 //! Explicit local library, independent of the active pane's in-memory history.
 use super::*;
+use crate::app::saved_searches::{caption, filter};
 use w11term::search::highlights::Ink;
 mod highlights;
 use w11term::search::saved::{self, Change, Entry, Query};
@@ -52,36 +53,6 @@ pub(super) fn page_size(app: &TerminalApp) -> usize {
     ((app.window_height - 340.0) / 62.0)
         .floor()
         .clamp(1.0, 10.0) as usize
-}
-
-fn caption(search: &Query) -> String {
-    let mut label = if search.options.regex {
-        "Regex"
-    } else {
-        "Literal"
-    }
-    .to_owned();
-    if search.options.sensitive {
-        label.push_str(" · Match case");
-    }
-    if search.options.whole_word {
-        label.push_str(" · Whole word");
-    }
-    format!("{label}   {}", search.query)
-}
-
-fn filter(items: &[Entry], query: &str) -> Vec<usize> {
-    let needle = query.trim().to_lowercase();
-    items
-        .iter()
-        .enumerate()
-        .filter_map(|(i, e)| {
-            (needle.is_empty()
-                || e.name.to_lowercase().contains(&needle)
-                || e.search.query.to_lowercase().contains(&needle))
-            .then_some(i)
-        })
-        .collect()
 }
 
 impl State {

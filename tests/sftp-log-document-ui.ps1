@@ -294,6 +294,13 @@ try {
     Submit-LogField 'Find in log snapshot'
     $null = Wait-Until 'whole-file match on first line' { Find-Element 'Match on line 1' }
     Wait-Log 'early marker'
+    Click 'Saved searches'
+    Click ('Save current' + [char]0x2026)
+    $name = Wait-Until 'name the literal SFTP query' { Find-Element 'Saved search name' }
+    $name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Review markers')
+    Click 'Save search'
+    $null = Wait-Until 'SFTP query saved' { Find-Element 'Use saved search Review markers' $button }
+    Click 'Close saved searches'
     Submit-LogField 'Find in log snapshot'
     $null = Wait-Until 'next match on later page' { Find-Element 'Match on line 9999' }
     Wait-Log 'late marker'
@@ -624,6 +631,20 @@ try {
     $null = Wait-Until 'the named SFTP bookmark is visible offline' {
         (Find-Element 'Open bookmark line 9999' $button) -and (Find-Element "${bookmarkName}${dot}Line 9999")
     }
+    Click 'Saved searches'
+    $filter = Wait-Until 'filter the same saved queries offline' { Find-Element 'Filter saved searches' }
+    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('redacted')
+    Click 'Use saved search Review markers'
+    $null = Wait-Until 'saved literal searches the original capture without a connection' {
+        (Find-Element "Match 1 of 2${dot}line 1") -and !(Find-Element 'Filter saved searches')
+    }
+    Click 'Saved searches'
+    Click 'Remove saved search Review markers'
+    Click 'Confirm removal'
+    $null = Wait-Until 'explicit removal in offline viewer' {
+        (Find-Element 'Search removed.') -and !(Find-Element 'Use saved search Review markers' $button)
+    }
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Offline search started a connection' }
 } catch {
     $failure = $_
     $details = @($failure.Exception.Message, $failure.ScriptStackTrace)

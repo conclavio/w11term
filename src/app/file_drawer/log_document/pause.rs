@@ -61,7 +61,9 @@ impl Watch {
                 .unwrap_or("Read-only · Find searches the captured text")
         }
     }
+}
 
+impl Document {
     pub(super) fn query_view(
         &self,
         query: &str,
@@ -82,13 +84,13 @@ impl Watch {
         )];
         if following {
             // The modal dialog cannot host a Reactor tooltip attachment.
-            let armed = self.rule.is_some();
+            let armed = self.pause.rule.is_some();
             let label = if armed {
                 "Cancel pause on match"
             } else {
                 "Pause on next match"
             };
-            let ticket = self.ticket.clone();
+            let ticket = self.pause.ticket.clone();
             controls.push(KeyedView::new(
                 "pause",
                 Button::new()
@@ -108,8 +110,18 @@ impl Watch {
                 .on_click(context.callback(move |_| dispatch(Action::Find { previous: false })))
                 .content("Find"),
         ));
+        controls.push(KeyedView::new(
+            "star",
+            self.library
+                .button(3, context, move |a| dispatch(Action::Library(a))),
+        ));
         Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .columns([
+                GridLength::STAR,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+            ])
             .column_spacing(4.0)
             .keyed_children(controls)
     }

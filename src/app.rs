@@ -138,6 +138,7 @@ mod previous_pane;
 mod profile_query;
 mod quick_connect;
 mod recordings;
+mod saved_searches;
 mod scrollback_bar;
 mod session_browser;
 mod sftp_transfers;

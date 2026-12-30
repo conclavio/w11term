@@ -208,6 +208,7 @@ impl Lines {
 
 #[derive(Clone)]
 pub enum Action {
+    Library(saved_searches::Action),
     PopOut(String),
     StartFollow,
     Save(SaveKind),
@@ -444,6 +445,7 @@ pub(super) struct Document {
     event: Option<EventPosition>,
     visit: Arc<()>,
     query: Query,
+    library: saved_searches::LogLibrary,
     search: Option<Pending>,
     matches: Option<Matches>,
     results: results::List,
@@ -482,6 +484,7 @@ impl Document {
             event: None,
             visit: Arc::new(()),
             query: Query::default(),
+            library: saved_searches::LogLibrary::default(),
             search: None,
             matches: None,
             results: results::List::default(),
@@ -873,6 +876,23 @@ impl Document {
         ctx: &ComponentContext<TerminalApp>,
     ) {
         if !self.matches_visit(visit) {
+            return;
+        }
+        if let Action::Library(action) = action {
+            let target = visit.clone();
+            let selected = self.library.update(action, &self.query, ctx, move |a| {
+                message(super::Action::Document(target.clone(), Action::Library(a)))
+            });
+            if let Some(query) = selected
+                && query != self.query
+            {
+                self.query = query;
+                self.invalidate_search();
+                // Never stop an ongoing tail just to load a saved pattern.
+                if self.follow.is_none() && self.can_search() {
+                    self.update(visit, Action::Find { previous: false }, ctx);
+                }
+            }
             return;
         }
         if let Action::PopOut(name) = action {
@@ -1433,6 +1453,13 @@ impl Document {
             ));
         }
         let find = dispatch();
+        let library = dispatch();
+        search.push(KeyedView::new(
+            "star",
+            self.library
+                .button(4, ctx, move |a| library(Action::Library(a)))
+                .tooltip_with(title_tools::below("Saved searches")),
+        ));
         search.push(KeyedView::new(
             "find",
             title_tools::button("Find")
@@ -1464,6 +1491,7 @@ impl Document {
                 Grid::new()
                     .columns([
                         GridLength::STAR,
+                        GridLength::Auto,
                         GridLength::Auto,
                         GridLength::Auto,
                         GridLength::Auto,
@@ -1501,6 +1529,12 @@ impl Document {
                     )),
             ),
         ]);
+        let target = self.visit.clone();
+        if let Some(panel) = self.library.panel(&self.query, ctx, move |a| {
+            message(super::Action::Document(target.clone(), Action::Library(a)))
+        }) {
+            body.push(KeyedView::new("saved-searches", panel));
+        }
         if let Some(matches) = &self.matches
             && let Some(selected) = matches.selected
         {

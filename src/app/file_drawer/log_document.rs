@@ -25,6 +25,7 @@ use navigation::{History, Location};
 
 #[derive(Clone)]
 pub enum Action {
+    Library(saved_searches::Action),
     Query(String),
     Regex(bool),
     MatchCase(bool),
@@ -124,6 +125,7 @@ pub(super) struct Document {
     time_input: String,
     selected_line: Option<usize>,
     query: Query,
+    library: saved_searches::LogLibrary,
     active_query: Option<Query>,
     match_list: Option<Arc<ListedMatches>>,
     show_match_list: bool,
@@ -177,6 +179,7 @@ impl Document {
                 time_input: String::new(),
                 selected_line: None,
                 query: Query::default(),
+                library: saved_searches::LogLibrary::default(),
                 active_query: None,
                 match_list: None,
                 show_match_list: false,
@@ -443,6 +446,30 @@ impl Document {
     ) {
         use crate::input::LogNavigation;
         let action = match action {
+            Action::Library(action) => {
+                let (pane, generation, serial) = (request.pane, request.generation, request.serial);
+                let selection =
+                    self.library
+                        .update(action, &self.query, request.context, move |a| {
+                            Message::Files(FileAction::Log(
+                                pane,
+                                generation,
+                                serial,
+                                Action::Library(a),
+                            ))
+                        });
+                self.view.take();
+                let Some(query) = selection.filter(|query| query != &self.query) else {
+                    return;
+                };
+                self.pause.clear();
+                self.clear_match_list();
+                self.query = query;
+                if self.following || self.working || self.jump_pending {
+                    return;
+                }
+                Action::Find { previous: false }
+            }
             Action::Submit(navigation) if !self.working && self.snapshot.is_some() => {
                 match navigation {
                     LogNavigation::Back => Action::Back,
@@ -1085,7 +1112,7 @@ impl Document {
                         ),
                         KeyedView::new(
                             "query",
-                            self.pause.query_view(
+                            self.query_view(
                                 &self.query.text,
                                 self.following,
                                 ready && !self.jump_pending,
@@ -1126,6 +1153,12 @@ impl Document {
                                 )),
                         ),
                     ]);
+                    if let Some(panel) = self
+                        .library
+                        .panel(&self.query, context, move |a| dispatch(Action::Library(a)))
+                    {
+                        fields.push(KeyedView::new("saved-searches", panel));
+                    }
                     if self.show_match_list {
                         fields.push(KeyedView::new(
                             "back-to-log",
