@@ -721,7 +721,6 @@ impl server::Handler for Peer {
         {
             let docker = command.contains("docker container logs ");
             if self.root.join("wait-for-log").is_file() {
-                trace_live_log(&self.root, &format!("follow {c} {command}"))?;
                 let journal = "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=0 --follow --system";
                 if command.starts_with("exec env LC_ALL=C docker events ") {
                     let projection: String = include_str!("../src/ssh/health/docker/events.gotmpl")
@@ -734,6 +733,17 @@ impl server::Handler for Peer {
                         return Ok(());
                     }
                     s.channel_success(c)?;
+                    if self.root.join("docker-cli-missing").is_file() {
+                        s.extended_data(
+                            c,
+                            1,
+                            b"env: 'docker': No such file or directory\n".to_vec(),
+                        )?;
+                        s.exit_status_request(c, 127)?;
+                        s.eof(c)?;
+                        s.close(c)?;
+                        return Ok(());
+                    }
                     let event = |name: &str, service: &str, action: &str| {
                         format!(
                             "{}\n",
@@ -780,7 +790,10 @@ impl server::Handler for Peer {
                     )?;
                 } else {
                     s.channel_failure(c)?;
+                    return Ok(());
                 }
+                // Only streams left open need a client TERM and close.
+                trace_live_log(&self.root, &format!("follow {c} {command}"))?;
                 return Ok(());
             }
             let invocation = command

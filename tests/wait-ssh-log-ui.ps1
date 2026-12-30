@@ -64,6 +64,10 @@ try {
     $activity = @('wait-for-docker-event','--pane',"$remote")
     Expect-WaitFailure ($activity + @('--connection-generation',"$($generation + 1)")) 'no longer has that authenticated SSH connection'
     $activity += @('--connection-generation',"$generation")
+    $missingCli = Join-Path $fixture 'docker-cli-missing'
+    [IO.File]::WriteAllText($missingCli, '')
+    Expect-WaitFailure ($activity + @('--timeout','5')) 'Docker CLI unavailable.*PATH.*exit 127'
+    [IO.File]::Delete($missingCli)
     $raw = & $Cli --pid $app.Id @activity --timeout 5 --filter 'project:demo service:api exit:137'
     if ($LASTEXITCODE -ne 0 -or ($raw -join '') -notmatch '"time"\s*:\s*"2026-07-01T00:05:10\.375Z"') {
         throw "Expected the first event with its precise UTC time. Received $raw"

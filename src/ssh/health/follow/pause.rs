@@ -117,7 +117,7 @@ impl Target {
         let (capture, _) = self
             .wait_for_match(
                 super::super::docker::new_events_command(),
-                FollowMode::JsonLines,
+                FollowMode::DockerEvents,
                 Matcher::Activity(filter, None),
                 timeout,
             )
