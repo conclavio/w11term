@@ -57,7 +57,9 @@ Review the filter, duration and size limit before choosing **Capture and save…
 
 ## Pause on a spike
 
-On the live **Overview**, open **SSH Health options → Pause on health spike…**. Choose a metric and a threshold, then **Watch**. For example, set **Any CPU core** to **≥ 95%** to catch a busy worker even when the host average is low. The first new reading that meets the limit freezes the graphs and identifies the busiest core. Expand **CPU** or **Memory** before arming the watch if you also want process rankings.
+On the live **Overview**, open **SSH Health options → Pause on health spike…**. Choose a metric and a threshold, then **Watch**. For example, set **Any CPU core** to **≥ 95%** to catch a busy worker even when the host average is low. With **First match**, the first new reading that meets the limit freezes the graphs and identifies the busiest core. Expand **CPU** or **Memory** before arming the watch if you also want process rankings.
+
+To ignore short spikes, change **First match** to **2**, **3**, **6** or **12 in a row**. Health normally checks every five seconds. The active and background rows show progress, such as **2/3 in a row**. A lower or missing reading, failed probe, reboot, repeated uptime or gap of ten seconds or more resets progress. For **Any CPU core**, different cores can meet the limit in successive readings. The last match freezes the graphs and triggers one alert. **New OOM kill** always fires on the first increase. The [CLI](../control/health.md#wait-for-an-ssh-health-threshold) has the same option.
 
 You can also watch total CPU, RAM, swap or root filesystem usage. The limits use the same whole percentages as the display. **New OOM kill** checks for an increase in the Linux counter on the same boot. Missing measurements and old peaks in history cannot trigger a watch. It uses regular Health samples, including manual refreshes, and can miss a spike between samples.
 

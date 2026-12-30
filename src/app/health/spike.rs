@@ -3,7 +3,12 @@ mod logs;
 pub use logs::Request;
 pub(super) use w11term::events::HealthSpike as Hit;
 pub use w11term::ssh::health::spike::Metric;
-use w11term::ssh::health::{PressureSeries, spike::Rule};
+use w11term::ssh::health::{
+    PressureSeries,
+    spike::{Rule, Streak},
+};
+
+const COUNTS: [u16; 5] = [1, 2, 3, 6, 12];
 
 const METRICS: [Metric; 11] = [
     Metric::Cpu,
@@ -48,8 +53,15 @@ fn label(metric: Metric) -> String {
     .into()
 }
 
-fn waiting_label(rule: Rule, reading: Option<&Reading>) -> String {
+fn waiting_label(rule: Rule, streak: Streak, reading: Option<&Reading>) -> String {
     let mut label = format!("Watching · {}", description(rule));
+    if streak.required() > 1 {
+        label.push_str(&format!(
+            " · {}/{} in a row",
+            streak.matched(),
+            streak.required()
+        ));
+    }
     if let Metric::Pressure(series) = rule.metric
         && let Some(sample) = reading
         && series.readings(&sample.snapshot.pressure).is_none()
@@ -75,6 +87,7 @@ fn description(rule: Rule) -> String {
 pub(super) struct WatchOptions {
     across_tabs: bool,
     processes: bool,
+    streak: Streak,
 }
 
 #[derive(Default)]
@@ -91,6 +104,7 @@ pub enum Edit {
     Open,
     Choose(Metric),
     Limit(Metric, u16),
+    Consecutive(Metric, u16),
     AcrossTabs(bool),
     Processes(bool),
     Arm,
@@ -114,13 +128,21 @@ impl Watch {
         let Self::Waiting(
             rule,
             WatchOptions {
-                across_tabs: true, ..
+                across_tabs: true,
+                streak,
+                ..
             },
         ) = *self
         else {
             return None;
         };
-        Some(waiting_label(rule, reading))
+        Some(waiting_label(rule, streak, reading))
+    }
+
+    pub(super) fn reset_progress(&mut self) {
+        if let Self::Waiting(_, options) = self {
+            options.streak.reset();
+        }
     }
 
     pub(super) fn edit(&mut self, edit: Edit) {
@@ -134,10 +156,16 @@ impl Watch {
                     WatchOptions::default(),
                 )
             }
-            (Self::Waiting(rule, options), Edit::Open) => *self = Self::Editing(*rule, *options),
+            (Self::Waiting(rule, options), Edit::Open) => {
+                options.streak.reset();
+                *self = Self::Editing(*rule, *options);
+            }
             (Self::Editing(_, options), Edit::AcrossTabs(value)) => options.across_tabs = value,
             (Self::Editing(_, options), Edit::Processes(value)) => options.processes = value,
-            (Self::Editing(rule, _), Edit::Choose(metric)) => {
+            (Self::Editing(rule, options), Edit::Choose(metric)) => {
+                if metric == Metric::Oom {
+                    options.streak = Streak::default();
+                }
                 let pressure = matches!(metric, Metric::Pressure(_));
                 if pressure != matches!(rule.metric, Metric::Pressure(_)) {
                     rule.limit_bp = if pressure { 500 } else { 9000 };
@@ -148,6 +176,11 @@ impl Watch {
                 if rule.metric == metric && limits(metric).contains(&value) =>
             {
                 rule.limit_bp = value
+            }
+            (Self::Editing(rule, options), Edit::Consecutive(metric, n))
+                if metric == rule.metric && metric != Metric::Oom && COUNTS.contains(&n) =>
+            {
+                options.streak = Streak::new(n).expect("positive reading count");
             }
             (Self::Editing(rule, options), Edit::Arm) => *self = Self::Waiting(*rule, *options),
             (_, Edit::Cancel) => self.cancel_wait(),
@@ -168,10 +201,11 @@ impl Watch {
     }
 
     pub(super) fn observe(&mut self, reading: &Reading) -> Option<Hit> {
-        let Self::Waiting(rule, _) = self else {
+        let Self::Waiting(rule, options) = self else {
             return None;
         };
-        let hit = rule.check(
+        let hit = options.streak.observe(
+            *rule,
             &reading.snapshot,
             reading.previous_snapshot.as_deref(),
             reading.cpu,
@@ -241,7 +275,7 @@ impl Panel {
                     .children((
                         caption(&format!(
                             "{}{}",
-                            waiting_label(rule, self.reading.as_ref()),
+                            waiting_label(rule, options.streak, self.reading.as_ref()),
                             if options.across_tabs {
                                 " · Across tabs"
                             } else {
@@ -287,6 +321,40 @@ impl Panel {
                         }))
                         .into()
                 };
+                let trigger: View = if rule.metric == Metric::Oom {
+                    caption("Pause on the next new OOM kill")
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .into()
+                } else {
+                    ComboBox::new()
+                        .automation_name("Health watch consecutive readings")
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .items_source(COUNTS.map(|n| {
+                            if n == 1 {
+                                "First match".to_owned()
+                            } else {
+                                format!("{n} in a row")
+                            }
+                        }))
+                        .selected_index(COUNTS.iter().position(|&n| n == options.streak.required()))
+                        .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                            index
+                                .and_then(|i| COUNTS.get(i))
+                                .map_or(Message::ControlIdle, |&n| {
+                                    message(Edit::Consecutive(rule.metric, n))
+                                })
+                        }))
+                        .into()
+                };
+                let hint: View = match rule.metric {
+                    Metric::Pressure(PressureSeries::MemoryFull | PressureSeries::IoFull) => {
+                        caption("10 s average · All active tasks stalled").into()
+                    }
+                    Metric::Pressure(_) => {
+                        caption("10 s average · At least one task stalled").into()
+                    }
+                    _ => View::empty(),
+                };
                 Some(KeyedView::new(
                     "edit-spike",
                     StackPanel::new().spacing(6.).children((
@@ -294,6 +362,7 @@ impl Panel {
                             .columns([GridLength::STAR, GridLength::Auto])
                             .column_spacing(6.)
                             .children((metric, threshold)),
+                        hint,
                         CheckBox::new()
                             .automation_name("Include process CPU, memory and I/O")
                             .is_checked(options.processes)
@@ -317,16 +386,7 @@ impl Panel {
                             .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                             .column_spacing(4.)
                             .children((
-                                caption(match rule.metric {
-                                    Metric::Pressure(
-                                        PressureSeries::MemoryFull | PressureSeries::IoFull,
-                                    ) => "10 s average · All active tasks stalled",
-                                    Metric::Pressure(_) => {
-                                        "10 s average · At least one task stalled"
-                                    }
-                                    _ => "Pause on the next matching sample",
-                                })
-                                .vertical_alignment(VerticalAlignment::Center),
+                                trigger,
                                 Button::new()
                                     .grid_column(1)
                                     .automation_name("Start health watch")
@@ -345,6 +405,35 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matching_count_is_bound_to_its_metric_and_never_delays_oom() {
+        let mut watch = Watch::Off;
+        for edit in [
+            Edit::Open,
+            Edit::Choose(Metric::Ram),
+            Edit::Consecutive(Metric::Ram, 3),
+            Edit::Consecutive(Metric::Ram, 0),
+            Edit::Consecutive(Metric::Cpu, 2),
+            Edit::AcrossTabs(true),
+            Edit::Arm,
+        ] {
+            watch.edit(edit);
+        }
+        assert_eq!(
+            watch.background_label(None).unwrap(),
+            "Watching · RAM used ≥ 90% · 0/3 in a row"
+        );
+        watch.edit(Edit::Open);
+        watch.edit(Edit::Choose(Metric::Oom));
+        watch.edit(Edit::Consecutive(Metric::Ram, 3));
+        watch.edit(Edit::Consecutive(Metric::Oom, 3));
+        watch.edit(Edit::Arm);
+        assert_eq!(
+            watch.background_label(None).unwrap(),
+            "Watching · New OOM kill"
+        );
+    }
 
     #[test]
     fn requesting_process_evidence_retires_a_light_probe_only_when_armed() {

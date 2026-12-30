@@ -153,6 +153,7 @@ impl TerminalApp {
                     ));
                 }
                 Err(error) => {
+                    watch.spike.reset_progress();
                     state.error = Some(error.to_string());
                     state.sampling.failed(Instant::now());
                 }
@@ -192,10 +193,12 @@ impl TerminalApp {
         let snapshot = match result {
             Ok(snapshot) => snapshot,
             Err(_) if pending.source != source => {
+                watch.spike.reset_progress();
                 state.sampling.refresh();
                 return;
             }
             Err(error) => {
+                watch.spike.reset_progress();
                 state.error = Some(error);
                 state.sampling.failed(now);
                 return;
