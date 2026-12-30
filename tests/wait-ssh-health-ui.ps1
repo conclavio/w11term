@@ -18,8 +18,11 @@ function Set-Reading([int]$Tick, [int]$Kills, [string]$Pressure = '0.50') {
         "mount`t1`t/`text4`t8:1",
         "mount`t21`t/data\040archive`text4`t8:2",
         "mount`t22`t/data\040archive`txfs`t259:0",
+        "mount`t23`t/db\040files`text4`t8:3",
         "space-inodes`t1000`t1`t999`t2000`t100`t/",
         "space-inodes`t1000`t850`t150`t2000`t400`t/data archive",
+        # Two MiB unused, but one MiB reserved.
+        "space-inodes`t8388608`t6291456`t1048576`t4096`t512`t/db files",
         "pressure`tio`tfull avg10=$Pressure avg60=3.00 avg300=2.00 total=550",
         'end'
     )
@@ -97,6 +100,28 @@ try {
     }
     # Both / and /data archive exceed this limit, neither matches /data.
     Expect-WaitFailure ($wait + @('--metric','mount-inodes','--mount','/data','--at-least','75','--timeout','1')) 'timed out'
+    $db = $wait + @('--metric','mount-free','--mount','/db files')
+    $dbPath = Join-Path $State 'db free snapshot.json'
+    $available = Control ($db + @('--at-most','1MiB','--timeout','8','--output-file',$dbPath))
+    $dbReport = [IO.File]::ReadAllText($dbPath) | ConvertFrom-Json
+    $dbSpace = ($dbReport.mounts | Where-Object id -eq 23).space
+    if ($available.samples -ne 1 -or $available.hit.metric -cne 'mount-free' -or $available.hit.mount_id -ne 23 -or
+        $available.hit.available_bytes -ne 1048576 -or $available.hit.limit_bytes -ne 1048576 -or
+        (($available.hit.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'available_bytes,limit_bytes,metric,mount_id' -or
+        $dbReport.sampled_at -ne $available.sampled_at -or $dbSpace.available_bytes -ne $available.hit.available_bytes -or
+        ($dbSpace.total_bytes - $dbSpace.used_bytes) -ne 2097152) {
+        throw 'The byte limit must match exactly the space available to users, excluding reserved blocks'
+    }
+    $free = $wait + @('--metric','mount-free-inodes','--mount','/data archive')
+    $remaining = Control ($free + @('--at-most','400','--timeout','8'))
+    if ($remaining.samples -ne 1 -or $remaining.hit.metric -cne 'mount-free-inodes' -or $remaining.hit.mount_id -ne 22 -or
+        $remaining.hit.free_inodes -ne $selected.inodes.free -or $remaining.hit.limit_inodes -ne 400 -or
+        (($remaining.hit.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'free_inodes,limit_inodes,metric,mount_id') {
+        throw 'The inode limit must include equality on the visible mount'
+    }
+    # One unit below each reading must miss even though root has fewer bytes and inodes free.
+    Expect-WaitFailure ($db + @('--at-most','1048575','--timeout','1')) 'timed out'
+    Expect-WaitFailure ($free + @('--at-most','399','--timeout','1')) 'timed out'
     Expect-WaitFailure ($base + @('--metric','oom','--connection-generation',"$($generation+1)")) 'connection|generation'
     $missing = Join-Path $State 'missing.json'
     Expect-WaitFailure ($wait + @('--metric','ram','--at-least','26','--timeout','1','--output-file',$missing)) 'timed out'

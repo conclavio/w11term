@@ -1,5 +1,6 @@
 pub mod appearance;
 pub mod assets;
+mod byte_count;
 pub mod clipboard;
 pub mod command_reference;
 pub mod conpty;

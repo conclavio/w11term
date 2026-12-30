@@ -43,6 +43,18 @@ pub enum HealthSpike {
         percent: u8,
         limit: u8,
     },
+    #[serde(rename = "mount-free")]
+    MountFree {
+        mount_id: u32,
+        available_bytes: u64,
+        limit_bytes: u64,
+    },
+    #[serde(rename = "mount-free-inodes")]
+    MountFreeInodes {
+        mount_id: u32,
+        free_inodes: u64,
+        limit_inodes: u64,
+    },
     Oom {
         count: u64,
     },
@@ -76,6 +88,26 @@ impl HealthSpike {
                 percent,
                 limit,
             } => (format!("Mount {mount_id} inodes used"), percent, limit),
+            Self::MountFree {
+                mount_id,
+                available_bytes,
+                limit_bytes,
+            } => {
+                return format!(
+                    "Mount {mount_id} · {} available · Limit {}",
+                    crate::byte_count::exact(available_bytes),
+                    crate::byte_count::exact(limit_bytes)
+                );
+            }
+            Self::MountFreeInodes {
+                mount_id,
+                free_inodes,
+                limit_inodes,
+            } => {
+                return format!(
+                    "Mount {mount_id} · {free_inodes} free inodes · Limit {limit_inodes}"
+                );
+            }
             Self::Oom { count: 1 } => return "1 new OOM kill".into(),
             Self::Oom { count } => return format!("{count} new OOM kills"),
             Self::Pressure {

@@ -41,7 +41,7 @@ With either process flag, each process entry also includes `major_millifaults_pe
 
 ## Wait for an SSH Health threshold
 
-`w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] --metric METRIC [--mount PATH] [--at-least PERCENT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]`
+`w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] --metric METRIC [--mount PATH] [--at-least PERCENT | --at-most AMOUNT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]`
 
 Wait for Linux to report that all non-idle tasks stalled on I/O for at least 0.50% of the last ten seconds. Save the first matching sample for comparison with a healthy snapshot.
 
@@ -57,6 +57,8 @@ if ($reply.ok) { $reply.result.hit }
 | `ram`, `swap`, `root` | Used RAM, swap or root filesystem, 1–100 whole percent |
 | `root-inodes` | Inodes in use on `/`, 1–100 whole percent, rounded down. 100 means no free inodes. |
 | `mount`, `mount-inodes` | Space or inodes in use at `--mount PATH`, 1–100 whole percent. Space rounds up like `df`. Inodes round down. |
+| `mount-free` | Available bytes at `--mount PATH`, at or below `--at-most SIZE`. Use a whole byte count or a binary unit such as `5GiB`. |
+| `mount-free-inodes` | Free inodes at `--mount PATH`, at or below `--at-most COUNT`. Use a whole number. |
 | `cpu-some`, `memory-some`, `memory-full`, `io-some`, `io-full` | Linux pressure stall average over 10 seconds, 0.01–100 percent with up to two decimal places |
 | `oom` | Omit `--at-least`. Wait for an increase in the kill count on the same boot |
 
@@ -70,7 +72,16 @@ For a separate volume, look up its exact mount point in `ssh-health-snapshot`. F
 w11term-cli wait-for-ssh-health --pane 4 --metric mount --mount "/data archive" --at-least 90 --consecutive 2 --timeout 120
 ```
 
-Only `mount` and `mount-inodes` accept `--mount` (pipe field `mount`). Use an absolute UTF-8 Linux path with no trailing slash except for `/`. The path is matched literally against the sampled mount table. A subdirectory or a path with different capitalization won’t match. The first visible match pins the mount ID, path, filesystem type, device and available boot identity for that wait. Missing readings or a different mount at the same path break the consecutive count. If the volume was replaced, start a new wait. The hit includes `mount_id`, `metric`, `percent` and `limit`. A saved snapshot includes the mount paths.
+All four mount metrics require `--mount` (pipe field `mount`). Use an absolute UTF-8 Linux path with no trailing slash except for `/`. The path is matched literally against the sampled mount table. A subdirectory or a path with different capitalization won’t match. The first visible match pins the mount ID, path, filesystem type, device and available boot identity for that wait. Missing readings or a different mount at the same path break the consecutive count. If the volume was replaced, start a new wait. A percentage hit includes `mount_id`, `metric`, `percent` and `limit`. A saved snapshot includes the mount paths.
+
+To check how much a volume can still hold, use an absolute limit. These examples wait for 5 GiB or less of available space on `/var` and for 1,000 or fewer free inodes on `/`.
+
+```powershell
+w11term-cli wait-for-ssh-health --pane 4 --metric mount-free --mount /var --at-most 5GiB --timeout 120
+w11term-cli wait-for-ssh-health --pane 4 --metric mount-free-inodes --mount / --at-most 1000 --timeout 120
+```
+
+Both accept zero to wait for exhaustion. For space, the CLI accepts whole bytes and whole multiples of binary units from KiB through EiB (use `1536MiB` for 1.5 GiB). The comparison uses available space, excluding blocks reserved for privileged users. The probe measures local filesystems only. An unavailable measurement, including a negative available-space value, never counts as zero. Hits include the numeric `mount_id`, the metric and either `available_bytes` and `limit_bytes` or `free_inodes` and `limit_inodes`.
 
 To ignore isolated spikes, use `--consecutive` with a positive whole number of readings. For example, wait for three high RAM readings in a row and capture the processes present at the third.
 
@@ -78,13 +89,13 @@ To ignore isolated spikes, use `--consecutive` with a positive whole number of r
 w11term-cli wait-for-ssh-health --pane 4 --metric ram --at-least 90 --consecutive 3 --timeout 120 --processes --output-file high-ram.json
 ```
 
-The default is one. For longer runs, a missing or low reading, changed boot ID, repeated or decreasing uptime, or a gap of at least ten seconds in server uptime breaks the run. CPU metrics need a fresh baseline after a gap. For `core`, any core may meet the threshold on each reading. A new OOM kill always matches immediately. Usage between samples can vary.
+The default is one. For longer runs, a missing or nonmatching reading, changed boot ID, repeated or decreasing uptime, or a gap of at least ten seconds in server uptime breaks the run. CPU metrics need a fresh baseline after a gap. For `core`, any core may meet the threshold on each reading. A new OOM kill always matches immediately. Usage between samples can vary.
 
 The pipe accepts the optional integer `consecutive`. When greater than one, the result includes `consecutive` for the matching run and `samples` for all probes including baseline and misses. Allow more than five seconds per interval, including the initial CPU interval. For example, three RAM readings need a timeout above ten seconds and three CPU readings need more than fifteen.
 
 The timeout defaults to 30 seconds and accepts 1–3600. The wait fails on timeout, probe error or a changed SSH connection. Supply `--connection-generation` from `wait-ssh-connected` to reject a reconnect that occurred before the wait started.
 
-The pipe verb is `wait-for-ssh-health`. Send `pane`, `metric`, and (except for `oom`) `limit_basis_points` in hundredths of a percent. Optional fields are `connection_generation`, `timeout_seconds` and an absolute `output_file`. For example, 75% RAM is `7500` and 0.50% I/O pressure is `50`. The result includes `pane`, `connection_generation`, `sampled_at`, `samples` and a `hit` with the [health spike fields](events.md) for the metric. A successful file save adds `snapshot_path`. The new file holds the exact SSH Health snapshot without process details by default. On a first-sample hit, interval measurements are unavailable. A timeout creates no file and existing files are never replaced.
+The pipe verb is `wait-for-ssh-health`. Send `pane` and `metric`. Percentage metrics use `limit_basis_points` in hundredths of a percent. For `mount-free` and `mount-free-inodes`, send `at_most` as a nonnegative integer in bytes or inodes. Omit both limits for `oom`. Optional fields are `connection_generation`, `timeout_seconds` and an absolute `output_file`. For example, 75% RAM is `7500` and 0.50% I/O pressure is `50`. The result includes `pane`, `connection_generation`, `sampled_at`, `samples` and a `hit` with the [health spike fields](events.md) for the metric. A successful file save adds `snapshot_path`. The new file holds the exact SSH Health snapshot without process details by default. On a first-sample hit, interval measurements are unavailable. A timeout creates no file and existing files are never replaced.
 
 To see which programs were busy during a spike, add `--processes` when saving a snapshot. Use `--process-io` for CPU, resident memory and storage rates together. For example, `w11term-cli wait-for-ssh-health --pane 4 --metric core --at-least 90 --timeout 120 --process-io --output-file hot-core.json` captures the processes running when a logical CPU reaches 90%.
 

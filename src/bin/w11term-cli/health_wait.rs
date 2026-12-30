@@ -1,16 +1,19 @@
 use anyhow::{Context, Result, bail, ensure};
 use std::{collections::HashSet, path};
 use w11term::control::{Request, WaitForSshHealth};
+use w11term::ssh::health::{DiskUnit, spike::parse_free_limit};
 
 pub(super) const VERB: &str = "wait-for-ssh-health";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] ",
-    "--metric METRIC [--mount PATH] [--at-least PERCENT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]\n",
+    "--metric METRIC [--mount PATH] [--at-least PERCENT | --at-most AMOUNT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]\n",
     "  --consecutive N requires N matching samples in a row, about 5 s apart (default 1). Omit for oom.\n",
     "  With a file, --processes samples processes on every probe. --process-io also collects storage counters.\n",
     "  cpu, core, ram, swap, root, root-inodes, mount, mount-inodes require whole percentages (1-100).\n",
     "  root checks disk space on /. root-inodes checks inode usage on / (100 means none free).\n",
-    "  mount checks disk space and mount-inodes checks inode usage. Both require --mount with the exact Linux mount path.\n",
+    "  All mount metrics require --mount with the exact Linux mount path. Use --at-least for mount and mount-inodes usage.\n",
+    "  mount-free waits for available bytes at or below --at-most AMOUNT (whole bytes or binary units KiB through EiB, e.g. 5GiB).\n",
+    "  mount-free-inodes waits for --at-most COUNT free inodes. Use 0 with either free metric to wait for exhaustion.\n",
     "  cpu-some, memory-some, memory-full, io-some, io-full use 10 s PSI (0.01-100).\n",
     "  oom waits for a new kill and takes no percentage. Timeout defaults to 30 seconds."
 );
@@ -40,6 +43,7 @@ pub(super) fn parse(
     let mut metric = None;
     let mut mount = None;
     let mut limit_basis_points = None;
+    let mut at_most = None;
     let mut consecutive = None;
     let mut processes = false;
     let mut process_io = false;
@@ -66,6 +70,7 @@ pub(super) fn parse(
             "--processes" => processes = true,
             "--process-io" => process_io = true,
             "--at-least" => limit_basis_points = Some(basis_points(&value()?)?),
+            "--at-most" => at_most = Some(value()?),
             "--consecutive" => {
                 consecutive = Some(
                     value()?
@@ -80,12 +85,25 @@ pub(super) fn parse(
             _ => bail!("Unknown option {flag} for {VERB}"),
         }
     }
+    let metric = metric.context("Provide --metric")?;
+    // The metric determines which units are legal, regardless of flag order.
+    let at_most = if let Some(text) = at_most {
+        let unit = match metric.as_str() {
+            "mount-free" => DiskUnit::Space,
+            "mount-free-inodes" => DiskUnit::Inodes,
+            _ => bail!("--at-most requires --metric mount-free or mount-free-inodes"),
+        };
+        Some(parse_free_limit(unit, &text).context("Invalid --at-most")?)
+    } else {
+        None
+    };
     let request = WaitForSshHealth {
         pane: pane.context("Provide --pane ID")?,
         connection_generation,
-        metric: metric.context("Provide --metric")?,
+        metric,
         mount,
         limit_basis_points,
+        at_most,
         consecutive,
         processes,
         process_io,
@@ -220,6 +238,93 @@ mod tests {
                     "limit_basis_points": 9500, "consecutive": 2, "timeout_seconds": 30
                 })
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn free_mount_waits_convert_binary_units_and_keep_exact_counts() -> Result<()> {
+        for (metric, input, amount) in [
+            ("mount-free", "5GiB", 5u64 << 30),
+            ("mount-free", "1 KiB", 1024),
+            ("mount-free", "1EiB", 1u64 << 60),
+            ("mount-free", "4097", 4097),
+            ("mount-free", "0", 0),
+            ("mount-free-inodes", "0", 0),
+            ("mount-free-inodes", "18446744073709551615", u64::MAX),
+        ] {
+            let invocation = crate::parse_invocation(
+                [
+                    VERB,
+                    "--pane",
+                    "9",
+                    "--at-most",
+                    input,
+                    "--mount",
+                    "/data archive",
+                    "--metric",
+                    metric,
+                    "--consecutive",
+                    "2",
+                ]
+                .map(String::from),
+            )?;
+            let request = serde_json::to_value(invocation.request)?;
+            assert_eq!(
+                request,
+                json!({
+                    "verb": VERB, "pane": 9, "metric": metric, "mount": "/data archive",
+                    "at_most": amount, "consecutive": 2, "timeout_seconds": 30
+                })
+            );
+            let Request::WaitForSshHealth(wait) = serde_json::from_value(request)? else {
+                unreachable!()
+            };
+            wait.validate()?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn both_clients_require_one_limit_in_the_correct_units() -> Result<()> {
+        for args in [
+            "--metric mount-free --at-most 0",
+            "--metric mount-free --mount /var",
+            "--metric mount-free --mount /var --at-least 10",
+            "--metric mount-free --mount /var --at-most 0 --at-least 10",
+            "--metric mount-free --mount /var --at-most 0 --at-most 1",
+            "--metric mount-free --mount /var --at-most 16EiB",
+            "--metric mount-free --mount /var --at-most 10%",
+            "--metric mount-free-inodes --mount /var --at-most -1",
+            "--metric mount-free-inodes --mount /var --at-most 1KiB",
+            "--metric mount-free-inodes --mount /var --at-most 0.5",
+            "--metric mount --mount /var --at-most 10",
+            "--metric ram --at-most 1",
+            "--metric oom --at-most 0",
+        ] {
+            assert!(
+                parse(args.split_whitespace().map(String::from), Some(2)).is_err(),
+                "{args}"
+            );
+        }
+        for metric in ["mount-free", "mount-free-inodes"] {
+            let mut pipe: WaitForSshHealth = serde_json::from_value(json!({
+                "pane": 1, "metric": metric, "mount": "/var"
+            }))?;
+            assert!(pipe.validate().is_err());
+            pipe.limit_basis_points = Some(100);
+            assert!(pipe.validate().is_err());
+            pipe.at_most = Some(0);
+            assert!(pipe.validate().is_err());
+            pipe.limit_basis_points = None;
+            pipe.validate()?;
+            pipe.metric = "mount".into();
+            pipe.limit_basis_points = Some(100);
+            assert!(pipe.validate().is_err());
+            pipe.mount = None;
+            pipe.limit_basis_points = None;
+            pipe.metric = "oom".into();
+            assert!(pipe.validate().is_err());
         }
         Ok(())
     }
