@@ -60,6 +60,10 @@ impl PaneSearchQuery {
         &self.text
     }
 
+    pub(super) fn watch_pattern(&self) -> (SearchOptions, Option<&Regex>) {
+        (self.options, self.pattern.as_ref())
+    }
+
     pub fn with_newest_first(mut self, enabled: bool) -> Self {
         self.newest_first = enabled;
         self
