@@ -13,6 +13,8 @@ use std::{
 
 pub use crate::ssh::triage::Metric as BudgetMetric;
 
+mod review;
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Budget {
     pub metric: BudgetMetric,
@@ -47,6 +49,8 @@ pub struct BudgetReport<'a> {
 /// for that scope in the same report order, regardless of the current view.
 pub struct VerdictRow {
     pub label: String,
+    /// Numeric evidence with report-local aliases, independent of display labels and raw rows.
+    pub review_text: String,
     pub unit: &'static str,
     pub observed: Option<f64>,
     /// Smallest inclusive maximum accepted by the editor for these readings.
@@ -72,6 +76,8 @@ pub(crate) struct Limit<'a> {
     unit: Unit,
     direction: Direction,
     pub(crate) maximum: f64,
+    #[serde(skip)]
+    maximum_hundredths: u64,
     before: Option<Reading<'a>>,
     after: Option<Reading<'a>>,
     delta: Option<f64>,
@@ -274,11 +280,13 @@ impl Comparison {
     }
 
     pub fn verdict_rows(&self, report: &BudgetReport<'_>) -> Vec<VerdictRow> {
+        let mut aliases = review::Aliases::default();
         let mut rows: Vec<_> = report
             .limits
             .iter()
             .map(|limit| VerdictRow {
                 label: limit.evidence_label(),
+                review_text: aliases.line(limit),
                 unit: limit.unit_label(),
                 observed: limit.observed,
                 observed_limit: limit.observed_limit(),
@@ -545,6 +553,7 @@ impl<'a> Limit<'a> {
             unit: metric.unit(),
             direction,
             maximum: decimal(budget.maximum_hundredths),
+            maximum_hundredths: budget.maximum_hundredths,
             before,
             after,
             delta,
@@ -811,6 +820,40 @@ mod tests {
                 panic!("Expected interface rows")
             };
             assert_eq!(interfaces.budget_for_row(i).is_some(), item.name == "eth0");
+        }
+    }
+
+    #[test]
+    fn review_lines_keep_exact_limits_and_anonymize_each_resource_consistently() {
+        let model = Comparison::new([report(false), report(true)], [None, None]);
+        let settings = [
+            ("--max-io-latency-increase-ms", "sda=6"),
+            ("--max-device-busy-increase-pp", "sda=20"),
+            ("--max-process-cpu-increase-pp", "7:worker=0"),
+            ("--max-process-cpu-increase-pp", "8:worker=0"),
+            ("--max-available-memory-drop-mib", "31"),
+            ("--max-interface-traffic-increase-kib-per-second", "eth0=1"),
+            ("--max-logical-cpu-busy-increase-pp", "2=0"),
+            ("--max-io-latency-increase-ms", "absent=90071992547409.91"),
+        ]
+        .map(|(flag, value)| Budget::from_flag(flag, value).unwrap());
+        let rows = model.verdict_rows(&model.check(&settings));
+        let lines: Vec<_> = rows.iter().map(|row| row.review_text.as_str()).collect();
+        assert!(lines[0].contains("Disk 1 · Peak average I/O latency increase · Passed"));
+        assert!(lines[1].contains("Disk 1 · Peak device busy time increase · Exceeded · Before 20.00 % · After 60.00 % · Observed 40.00 pp · Limit 20.00 pp"));
+        assert!(lines[2].contains("Process group 1"));
+        assert!(lines[3].contains("Process group 2"));
+        assert!(lines[4].contains("Available memory drop · Exceeded · Before 64.00 MiB · After 32.00 MiB · Observed 32.00 MiB"));
+        assert!(lines[5].contains("Interface 1") && lines[5].contains("Before unavailable"));
+        assert!(lines[6].contains("Logical CPU 1"));
+        assert!(lines[7].contains("Disk 2") && lines[7].contains("Limit 90071992547409.91 ms"));
+        assert!(!lines[7].contains("Observed"));
+        assert!(lines[7].contains(rows[7].reason.unwrap()));
+        let review = lines.join("\n");
+        for hidden in [
+            "sda", "sdb", "worker", "eth0", "UID", "admin", "fixture", "00:00:", "SHA256",
+        ] {
+            assert!(!review.contains(hidden), "{hidden}");
         }
     }
 

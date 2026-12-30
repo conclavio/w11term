@@ -117,6 +117,7 @@ pub enum Action {
     ReturnToReview(Weak<TriagePlan>, diagnostics::SourceLink),
     OpenRouter,
     OpenRouterComparison,
+    ReviewBudget(Arc<compare::budget::Verdict>),
     Finished(Arc<()>, Result<Option<Outcome>, String>),
 }
 
@@ -1498,6 +1499,7 @@ impl TerminalApp {
                 | Action::ReviewComparisonColumns(..)
                 | Action::ComparisonIntervalSelected(..)
                 | Action::SwapComparison(_)
+                | Action::ReviewBudget(_)
                 | Action::OpenRouterComparison => return,
                 _ => {}
             }
@@ -1516,6 +1518,16 @@ impl TerminalApp {
                 && self.can_review_triage_columns()
                 && let Some(comparison) = &self.triage.comparison
                 && let Some((evidence, source)) = comparison.column_preview(&target)
+            {
+                self.review_triage_comparison_with_openrouter(evidence, source, ctx);
+            }
+            return;
+        }
+        if let Action::ReviewBudget(verdict) = action {
+            if self.triage.open
+                && self.triage.pending.is_none()
+                && let Some(view) = &self.triage.comparison
+                && let Some((evidence, source)) = view.budget_preview(&verdict)
             {
                 self.review_triage_comparison_with_openrouter(evidence, source, ctx);
             }

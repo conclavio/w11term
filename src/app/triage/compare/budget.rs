@@ -10,6 +10,7 @@ pub(super) use editor::Editor;
 const PAGE: usize = 4;
 
 pub struct Verdict {
+    identity: Arc<()>,
     limits: Vec<Budget>,
     outcome: VerdictOutcome,
     rows: Vec<VerdictRow>,
@@ -22,6 +23,7 @@ impl Verdict {
         let mut json = Vec::new();
         report.write(&mut json)?;
         Ok(Self {
+            identity: Arc::new(()),
             outcome: report.outcome,
             rows: model.verdict_rows(&report),
             json,
@@ -50,6 +52,32 @@ struct Position {
 }
 
 impl Comparison {
+    pub(super) fn matches_budget(&self, source: &Source) -> bool {
+        self.budgets
+            .as_ref()
+            .is_some_and(|review| source.matches(&review.verdict.identity, self.swapped))
+    }
+
+    pub(in crate::app::triage) fn budget_preview(
+        &self,
+        verdict: &Arc<Verdict>,
+    ) -> Option<(String, Source)> {
+        let review = self.budgets.as_ref()?;
+        if review.original.is_some() || !Arc::ptr_eq(verdict, &review.verdict) {
+            return None;
+        }
+        let mut preview = format!(
+            "Linux performance budget verdict · {}\n\
+             {} limits in settings order, independent of the comparison filter.\n\
+             Resource numbers are anonymous aliases within this review. A process group uses command and UID, with the peak of a single PID. Summary peaks can belong to different resources. Peaks need not coincide.\n\
+             Limits are inclusive. Observed is the change in the checked direction, floored at zero. pp means percentage points. Inconclusive means the comparison could not be made.\n\n",
+            verdict.outcome.label(),
+            verdict.rows.len(),
+        );
+        let source = Source::budget(&verdict.identity, self.swapped, &mut preview, &verdict.rows);
+        Some((preview, source))
+    }
+
     pub(in crate::app::triage) fn set_budgets(
         &mut self,
         verdict: Arc<Verdict>,
@@ -124,6 +152,34 @@ pub(super) fn check(model: Arc<TriageComparison>, ctx: &ViewContext<TerminalApp>
 }
 
 impl Panel {
+    // A citation can point to a different page or scope. Save the original
+    // position only on the first jump so Back always returns to the verdict.
+    pub(in crate::app) fn inspect_budget(&mut self, index: usize) {
+        let Some(view) = &mut self.comparison else {
+            return;
+        };
+        let Some(review) = &mut view.budgets else {
+            return;
+        };
+        let Some((scope, row)) = review.verdict.rows.get(index).and_then(|r| r.target) else {
+            return;
+        };
+        if review.original.is_none() {
+            review.original = Some(Position {
+                model: view.model.clone(),
+                visit: std::mem::take(&mut view.visit),
+                filter: view.filter.clone(),
+                selected: view.selected,
+                interval: view.selected_interval,
+                intervals_expanded: view.intervals_expanded,
+                columns_expanded: view.columns_expanded,
+            });
+        }
+        view.intervals_expanded = false;
+        view.column_feedback = None;
+        self.focus_change(scope, row, None, true);
+    }
+
     pub(in crate::app::triage) fn budget_request(
         &mut self,
         request: Request,
@@ -205,20 +261,7 @@ impl Panel {
                 if Arc::ptr_eq(&result, &review.verdict)
                     && (review.start..review.start + PAGE).contains(&index) =>
             {
-                if let Some((scope, row)) = result.rows.get(index).and_then(|r| r.target) {
-                    review.original = Some(Position {
-                        model: view.model.clone(),
-                        visit: std::mem::take(&mut view.visit),
-                        filter: view.filter.clone(),
-                        selected: view.selected,
-                        interval: view.selected_interval,
-                        intervals_expanded: view.intervals_expanded,
-                        columns_expanded: view.columns_expanded,
-                    });
-                    view.intervals_expanded = false;
-                    view.column_feedback = None;
-                    self.focus_change(scope, row, None, true);
-                }
+                self.inspect_budget(index);
             }
             Request::Dismiss(result) if Arc::ptr_eq(&result, &review.verdict) => {
                 view.budgets = None
@@ -306,6 +349,7 @@ impl Review {
             return vec![];
         }
         let verdict = &self.verdict;
+        let reviewed = verdict.clone();
         let tool = |name: &str, glyph: &str, command: fn(Arc<Verdict>) -> Request| {
             let result = verdict.clone();
             title_tools::toolbar_button(
@@ -329,6 +373,14 @@ impl Review {
                             .grid_column(1)
                             .orientation(Orientation::Horizontal)
                             .children((
+                                title_tools::toolbar_button(
+                                    "Review budget verdict with OpenRouter…",
+                                    "\u{e8f2}",
+                                    idle,
+                                    ctx.callback(move |_| {
+                                        message(Action::ReviewBudget(reviewed.clone()))
+                                    }),
+                                ),
                                 tool("Save budget settings…", "\u{e792}", Request::SaveSettings),
                                 tool("Save budget verdict…", "\u{e74e}", Request::Save),
                                 tool("Dismiss budget results", "\u{e711}", Request::Dismiss),
