@@ -155,7 +155,7 @@ impl ActiveCopy {
                 ("Jump", "[ ] outputs · { } failures · , . bookmarks"),
                 (
                     "Pairs",
-                    "% or t jump · u select inside · U include brackets",
+                    "% or t jump · u brackets · q quotes · Shift includes delimiters",
                 ),
                 ("Mark", "m add or remove a bookmark at the copy cursor"),
                 (
@@ -646,11 +646,13 @@ impl TerminalApp {
                 | CopyKey::Field(_)
                 | CopyKey::SelectWord { .. }
                 | CopyKey::MatchBracket
-                | CopyKey::SelectPair { .. } => {
+                | CopyKey::SelectPair { .. }
+                | CopyKey::SelectQuote { .. } => {
                     let action = match key {
                         CopyKey::Word(motion) | CopyKey::Field(motion) => WordAction::Move(motion),
                         CopyKey::MatchBracket => WordAction::MatchBracket,
                         CopyKey::SelectPair { around } => WordAction::SelectPair { around },
+                        CopyKey::SelectQuote { around } => WordAction::SelectQuote { around },
                         _ => WordAction::Select,
                     };
                     let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
