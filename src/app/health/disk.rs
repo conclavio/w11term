@@ -1,4 +1,5 @@
 use super::*;
+mod mount_list;
 use std::collections::BTreeMap;
 use w11term::ssh::health::{
     BlockIoSample, DiskBudget, DiskFiles, DiskUnit, DiskUsage, FilesystemScan, Mount, RemotePath,
@@ -10,6 +11,12 @@ pub enum Listing {
 }
 
 pub enum Action {
+    List {
+        pane: u64,
+        generation: u64,
+        device: Option<(u32, u32)>,
+        edit: mount_list::Edit,
+    },
     DeviceMounts {
         pane: u64,
         generation: u64,
@@ -85,6 +92,19 @@ pub(super) struct SharedDisk {
 }
 
 impl Panel {
+    pub(super) fn has_mount_filter(&self) -> bool {
+        self.disk.is_none()
+            && self.reading.as_ref().is_some_and(|reading| {
+                if let Some(scope) = &self.device_mounts {
+                    scope.available(&reading.snapshot)
+                        && reading.mounts.for_device(scope.number()).is_some()
+                } else {
+                    self.section() == Some(Section::Overview)
+                        && self.expanded[Resource::Disk as usize]
+                }
+            })
+    }
+
     pub(super) fn spike_scan(&self) -> Option<&Navigation> {
         self.disk.as_ref().filter(|scan| scan.location.from_spike)
     }
@@ -147,7 +167,7 @@ impl DeviceMounts {
                 let mounts = if let Some(scan) = &health.disk {
                     scan.view(files_allowed, ctx)
                 } else if let Some(rows) = reading.mounts.for_device(self.number()) {
-                    ItemsRepeater::new().virtual_source(rows.clone()).into()
+                    rows.view(ctx)
                 } else if inventory_incomplete(&reading.snapshot) {
                     caption("No matching mountpoints in the available inventory.").into()
                 } else {
@@ -230,8 +250,8 @@ fn files_name<'a>(directory: &str, raw: &'a [u8]) -> Option<&'a str> {
 }
 
 pub(super) struct MountRows {
-    pub(super) all: VirtualSource,
-    devices: BTreeMap<(u32, u32), VirtualSource>,
+    pub(super) all: mount_list::List,
+    devices: BTreeMap<(u32, u32), mount_list::List>,
 }
 
 impl MountRows {
@@ -242,7 +262,7 @@ impl MountRows {
         connection: Connection,
         sender: LocalSender<Message>,
     ) -> Self {
-        let all = mount_rows(
+        let all = mount_list::List::new(
             mounts.iter(),
             previous.map(|old| &old.all),
             connection,
@@ -266,7 +286,7 @@ impl MountRows {
             .into_iter()
             .filter(|(_, mounts)| !mounts.is_empty())
             .map(|(number, mounts)| {
-                let source = mount_rows(
+                let source = mount_list::List::new(
                     mounts.into_iter(),
                     previous.and_then(|old| old.for_device(number)),
                     connection,
@@ -279,14 +299,24 @@ impl MountRows {
         Self { all, devices }
     }
 
-    pub(super) fn for_device(&self, number: (u32, u32)) -> Option<&VirtualSource> {
+    pub(super) fn for_device(&self, number: (u32, u32)) -> Option<&mount_list::List> {
         self.devices.get(&number)
+    }
+
+    fn listed(&self, scope: Option<(u32, u32)>, mount_id: u32) -> bool {
+        match scope {
+            None => self.all.contains(mount_id),
+            Some(device) => self
+                .for_device(device)
+                .is_some_and(|list| list.contains(mount_id)),
+        }
     }
 }
 
 fn mount_rows<'a>(
     mounts: impl Iterator<Item = &'a Mount>,
-    old: Option<&VirtualSource>,
+    revision: u64,
+    keys: Arc<[u32]>,
     connection: Connection,
     device_number: Option<(u32, u32)>,
     sender: LocalSender<Message>,
@@ -294,7 +324,15 @@ fn mount_rows<'a>(
     let mounts: Vec<_> = mounts
         .map(|mount| {
             let label = path_label(&mount.path.display());
-            let filesystem = diagnostics::safe_text(&mount.filesystem);
+            let mut filesystem = diagnostics::safe_text(&mount.filesystem);
+            if device_number.is_none()
+                && let Some((major, minor)) = mount.device_number
+            {
+                filesystem.push_str(&format!(" · {major}:{minor}"));
+            }
+            if let Some(percent) = mount.watch_percent(DiskUnit::Space) {
+                filesystem.push_str(&format!(" · {percent}% used"));
+            }
             let mut size = mount.space.as_ref().map_or(filesystem.clone(), |space| {
                 format!(
                     "{filesystem} · {} free of {}",
@@ -310,13 +348,10 @@ fn mount_rows<'a>(
         })
         .collect();
     let len = mounts.len();
-    let revision = old.map_or(0, |old| {
-        old.key_revision().wrapping_add(u64::from(old.len() != len))
-    });
     VirtualSource::new(
         revision,
         len,
-        |index| index.to_string(),
+        move |index| keys[index].to_string(),
         move |index| {
             let (id, path, label, size) = &mounts[index];
             let mount_id = *id;
@@ -743,6 +778,27 @@ impl TerminalApp {
         let mut directories = None;
         let mut budget = DiskBudget::Quick;
         let location = match action {
+            Action::List {
+                pane,
+                generation,
+                device,
+                edit,
+            } => {
+                if scope == device
+                    && connection == (Connection { pane, generation })
+                    && health.has_mount_filter()
+                    && let Some(reading) = &mut self.health.reading
+                {
+                    let list = match scope {
+                        None => Some(&mut reading.mounts.all),
+                        Some(number) => reading.mounts.devices.get_mut(&number),
+                    };
+                    if let Some(list) = list {
+                        list.edit(edit, &reading.snapshot, ctx.sender());
+                    }
+                }
+                return;
+            }
             Action::Browse(ticket, file) => {
                 if let Some(disk) = &health.disk
                     && Arc::ptr_eq(&ticket, &disk.ticket)
@@ -781,15 +837,16 @@ impl TerminalApp {
                 device_number,
                 mount_id,
                 path,
-            } if health.spike_scan().is_none()
+            } if health.has_mount_filter()
                 && scope == device_number
                 && connection == (Connection { pane, generation })
                 && health.reading.as_ref().is_some_and(|reading| {
-                    reading.snapshot.mounts.iter().any(|mount| {
-                        mount.id == mount_id
-                            && mount.path == path
-                            && scope.is_none_or(|number| mount.device_number == Some(number))
-                    })
+                    reading.mounts.listed(scope, mount_id)
+                        && reading.snapshot.mounts.iter().any(|mount| {
+                            mount.id == mount_id
+                                && mount.path == path
+                                && scope.is_none_or(|number| mount.device_number == Some(number))
+                        })
                 }) =>
             {
                 Location {

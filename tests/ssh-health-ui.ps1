@@ -591,7 +591,7 @@ try {
     if (@(Get-ProcessProbes).Count -ne $processCount) { throw 'Health continued collecting process details' }
     Set-NativeExpansion 'Disk' $true
     $null = Wait-Until 'disk includes local and remote mountpoints' {
-        (Find-Element '/data archive') -and (Find-Element '/net') -and (Find-Element 'nfs4')
+        (Find-Element '/data archive') -and (Find-Element '/net') -and (Find-Element "nfs4${dot}0:50")
     }
     $null = Wait-Until 'inode exhaustion is visible despite free bytes' {
         $labels = Get-NativeTextLabels
