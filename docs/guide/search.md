@@ -136,6 +136,10 @@ In **Find in scrollback**, choose **Copy current match** or press **Ctrl+Shift+C
 
 Open the arrow beside the copy icon for **Copy current line**, **Copy all matching lines** or **Save all matching lines…**. Each log entry appears once in screen order even if it wraps or contains several matches. Repeated entries on separate lines stay separate. Both routes mask concealed text and trim trailing spaces.
 
+To extract a list of values, open **Find copy options → Only matching text**. For example, enable **Regex** and search for `job-[0-9]+`. **Copy each match** puts each job ID on its own line in screen order, including multiple IDs in the same log entry. **Copy unique matches** keeps the first occurrence of each exact spelling. With case-insensitive search, `JOB-7` and `job-7` stay distinct.
+
+**Save each match…** and **Save unique matches…** write the same plain text to a timestamped UTF-8 file and leave your clipboard unchanged. Both copy and save include offscreen matches beyond the navigation limit. Unique lists support up to 100,000 distinct values. A skipped regex line or an exceeded size limit stops the entire export.
+
 For a log error with useful details nearby, open **With context (2 lines each side)**. Copy the current line, copy all matches, or save all matches with up to two lines before and after each hit. Wrapped lines count as one. Overlapping excerpts share their common lines. A line containing `--` separates excerpts when rows were skipped. These choices apply once. The usual copy and save actions still include just the matching lines.
 
 To compare two logs, search the first pane for a pattern such as `error`. In the same menu, choose **Compare matching lines → Use as pane text reference**. Search the second pane and choose **Compare matching lines → Compare with pane text reference**. The [comparison viewer](capture.md#compare-pane-snapshots) shows only matching lines, including matches above the viewport. Each side is a fixed snapshot of up to 256 KiB. The label identifies the source pane and omits the query.

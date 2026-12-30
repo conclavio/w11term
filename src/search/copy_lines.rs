@@ -1,4 +1,4 @@
-use super::{Point, Search, Terminal};
+use super::{Cell, Point, Search, Terminal, ValueSet};
 use crate::interaction::{TextShape, TextVisibility, plain_text};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -6,6 +6,8 @@ pub enum LineRequest {
     CopyCurrent,
     CopyAll,
     SaveAll,
+    CopyValues(ValueSet),
+    SaveValues(ValueSet),
     PinAll,
     CompareAll,
     ReviewCurrent,
@@ -89,6 +91,78 @@ impl Search {
         self.target_at(index)
     }
 
+    // Visit hits in screen order, with exclusive right edges. Navigation's
+    // 10,000-hit window must never truncate a clipboard or file export.
+    pub(super) fn visit_hits(
+        &self,
+        term: &Terminal,
+        cancelled: &impl Fn() -> bool,
+        mut visit: impl FnMut(Point, Point) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        if self.incomplete {
+            return Err(PARTIAL);
+        }
+        if !self.truncated {
+            for hit in &self.matches {
+                if cancelled() {
+                    return Err(STALE);
+                }
+                let &(last, right) = hit.spans.last().ok_or(STALE)?;
+                visit(
+                    hit.start(),
+                    Point {
+                        row: last.row,
+                        col: right,
+                    },
+                )?;
+            }
+            return Ok(());
+        }
+        let rows = 0..term.screen().scrollback_rows();
+        let mut result = Ok(());
+        let mut emit = |first: &Cell, last: &Cell| {
+            result = visit(
+                first.point,
+                Point {
+                    row: last.point.row,
+                    col: last.point.col + last.width,
+                },
+            );
+            result.is_ok()
+        };
+        let stopped = if let Some(pattern) = &self.compiled {
+            let (stopped, skipped) = super::scan_regex(term, rows, pattern, cancelled, |cells| {
+                cells
+                    .first()
+                    .zip(cells.last())
+                    .is_some_and(|(a, b)| emit(a, b))
+            });
+            if skipped {
+                return Err(PARTIAL);
+            }
+            stopped
+        } else {
+            super::literal::scan(
+                term,
+                rows,
+                &self.query,
+                self.sensitive,
+                self.whole_word,
+                cancelled,
+                |mut cells| {
+                    cells
+                        .next()
+                        .is_some_and(|first| emit(first, cells.next_back().unwrap_or(first)))
+                },
+            )
+        };
+        result?;
+        if stopped || cancelled() {
+            return Err(STALE);
+        }
+        Ok(())
+    }
+
     pub(crate) fn matching_lines(
         &self,
         term: &Terminal,
@@ -100,6 +174,42 @@ impl Search {
         if self.line_target(term) != Some(target) || cancelled() {
             return Err(STALE);
         }
+        let (limit, error) = match request {
+            LineRequest::CopyValues(set) => {
+                return set.extract(
+                    self,
+                    term,
+                    &cancelled,
+                    crate::clipboard::MAX_TEXT,
+                    "Matches exceed 1 MiB. Save them to a file instead.",
+                );
+            }
+            LineRequest::SaveValues(set) => {
+                return set.extract(
+                    self,
+                    term,
+                    &cancelled,
+                    crate::terminal::TEXT_EXPORT_LIMIT,
+                    "Matches exceed the 32 MiB file limit",
+                );
+            }
+            LineRequest::SaveAll => (
+                crate::terminal::TEXT_EXPORT_LIMIT,
+                "Matching lines exceed the 32 MiB file limit",
+            ),
+            LineRequest::PinAll | LineRequest::CompareAll => (
+                crate::sftp::TEXT_PREVIEW_MAX_BYTES,
+                "Matching lines exceed the 256 KiB comparison limit. Narrow the search.",
+            ),
+            LineRequest::ReviewCurrent | LineRequest::ReviewAll => (
+                crate::openrouter::HARD_INPUT,
+                "Matching lines exceed 1 MiB. Narrow the search before reviewing.",
+            ),
+            LineRequest::CopyCurrent | LineRequest::CopyAll => (
+                crate::clipboard::MAX_TEXT,
+                "Matching lines exceed 1 MiB. Save them to a file instead.",
+            ),
+        };
         let screen = term.screen();
         let cols = screen.physical_cols;
         let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
@@ -119,41 +229,19 @@ impl Search {
             }
             true
         };
-        let complete = if matches!(
+        if matches!(
             request,
             LineRequest::CopyCurrent | LineRequest::ReviewCurrent
         ) {
-            collect(target.start)
-        } else if self.incomplete {
-            return Err(PARTIAL);
-        } else if !self.truncated {
-            self.matches.iter().all(|hit| collect(hit.start()))
-        } else {
-            // The 10,000-hit limit applies to navigation. For export, repeat
-            // the scan without allocating a Match for each occurrence.
-            let rows = 0..screen.scrollback_rows();
-            if let Some(pattern) = &self.compiled {
-                let (stopped, skipped) =
-                    super::scan_regex(term, rows, pattern, &cancelled, |cells| {
-                        cells.first().is_some_and(|cell| collect(cell.point))
-                    });
-                if skipped {
-                    return Err(PARTIAL);
-                }
-                !stopped
-            } else {
-                !super::literal::scan(
-                    term,
-                    rows,
-                    &self.query,
-                    self.sensitive,
-                    self.whole_word,
-                    &cancelled,
-                    |mut cells| cells.next().is_some_and(|cell| collect(cell.point)),
-                )
+            if !collect(target.start) {
+                return Err(STALE);
             }
-        };
-        if !complete || cancelled() {
+        } else {
+            self.visit_hits(term, &cancelled, |start, _| {
+                collect(start).then_some(()).ok_or(STALE)
+            })?;
+        }
+        if cancelled() {
             return Err(STALE);
         }
         // Resolve full logical lines before adding neighbors. A match that falls
@@ -182,24 +270,6 @@ impl Search {
                 true
             });
         }
-        let (limit, error) = match request {
-            LineRequest::SaveAll => (
-                crate::terminal::TEXT_EXPORT_LIMIT,
-                "Matching lines exceed the 32 MiB file limit",
-            ),
-            LineRequest::PinAll | LineRequest::CompareAll => (
-                crate::sftp::TEXT_PREVIEW_MAX_BYTES,
-                "Matching lines exceed the 256 KiB comparison limit. Narrow the search.",
-            ),
-            LineRequest::ReviewCurrent | LineRequest::ReviewAll => (
-                crate::openrouter::HARD_INPUT,
-                "Matching lines exceed 1 MiB. Narrow the search before reviewing.",
-            ),
-            LineRequest::CopyCurrent | LineRequest::CopyAll => (
-                crate::clipboard::MAX_TEXT,
-                "Matching lines exceed 1 MiB. Save them to a file instead.",
-            ),
-        };
         let read = |ranges: &[std::ops::Range<usize>], remaining| {
             let rows = ranges
                 .iter()
