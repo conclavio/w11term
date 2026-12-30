@@ -539,6 +539,7 @@ impl TerminalApp {
         let bell = surface.bell.clone();
         let bell_brush = RefCell::new(None);
         let hover = tab.hover.clone();
+        let highlights = tab.find.highlights.overlay.clone();
         let hints = self.hints.clone();
         let copy_mode = self.copy_mode.clone();
         let native_window = self.keyboard.scope();
@@ -570,6 +571,7 @@ impl TerminalApp {
                 renderer.draw_interaction(
                     ctx,
                     &frame,
+                    highlights.borrow().as_ref(),
                     visible_selection,
                     hover.borrow().as_ref(),
                 )?;

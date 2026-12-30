@@ -116,6 +116,10 @@ In the Find text box, press **Up** for an older search and **Down** for a newer 
 
 For a query you want to keep, choose the **star** in Find → **Save current…**, give it a name and press **Enter**. The search can have zero matches. Open the star in any terminal pane, filter by name or pattern, and click a result or press **Enter** to restore the exact query and all three options. **Esc** goes back without applying a search. Use the trash button and **Confirm removal** to forget one.
 
+To distinguish several patterns in live output, enter one in Find, open the **star** and choose a color under **Keep highlighted in this pane**. Press **Esc** twice to return to the terminal. For example, mark `error|failed` with **Regex** in coral and `recovered` in mint. Each color keeps its own Find options. You can mark a valid query before the first match arrives. Hover over a colored **×** to check its pattern or click to clear that color. Choosing a new color for the same search moves it. The most recently added color wins where patterns overlap.
+
+These four colors stay in memory. Clearing them, reconnecting or closing the pane removes them. They do not change copied text or control-pipe screenshots. A background scan uses complete logical lines in the visible area and up to 10,000 matches per color. Scroll to show the whole line if an end is outside the viewport. The usual 64 KiB per-line regex limit applies.
+
 Up to 64 named searches are shared across sessions in `find-searches.dpapi` in the w11term data folder. Windows protects the names, patterns and options for your account. Only explicit saves go into this file. It contains no match output, pane identifiers or connection details.
 
 Use the pencil to rename a search. To revise the pattern, adjust it in Find first, open the star and choose the pencil beside the saved version. Review both patterns, select **Use current Find query and options**, then **Save changes**. Leaving that box clear keeps the original pattern and options. If another window changed the saved search first, reopen the library to review its latest version.

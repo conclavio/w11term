@@ -67,6 +67,7 @@ mod file_drawer;
 mod file_picker;
 mod find_bookmark;
 mod find_copy;
+mod find_highlights;
 mod find_history;
 mod folder_revoke;
 mod folder_shares;
@@ -233,6 +234,7 @@ struct Find {
     copy_serial: u64,
     query: String,
     history: find_history::History,
+    highlights: find_highlights::State,
     sensitive: bool,
     regex: bool,
     whole_word: bool,
@@ -407,6 +409,7 @@ impl Default for Find {
             copy_serial: 0,
             query: String::new(),
             history: Default::default(),
+            highlights: Default::default(),
             sensitive: false,
             regex: false,
             whole_word: false,
@@ -2026,6 +2029,7 @@ pub enum Message {
     PickerQuery(String),
     FindCounts(pane_picker::CountAction),
     SavedFind(pane_picker::SavedFindAction),
+    HighlightsReady(find_highlights::Ready),
     SavedCommandValues(Arc<()>, command_template::Action),
     ReviewSavedCommandValues(Arc<()>, String),
     OpenRunningCommands,
@@ -2948,7 +2952,7 @@ impl TerminalApp {
                                 Message::SavedFind(pane_picker::SavedFindAction::Open(origin, epoch))
                             }))
                             .content(FontIcon::new().glyph("\u{e734}"))
-                            .tooltip_with(title_tools::below("Save or reuse a search")),
+                            .tooltip_with(title_tools::below("Saved searches and pane highlights")),
                         title_tools::button("Search this query in all panes")
                             .grid_column(4)
                             .height(32.0)
@@ -3972,6 +3976,7 @@ impl TerminalApp {
             };
             let frames = tab.session.frames.clone();
             let generation = tab.observed_frame;
+            tab.find.highlights.schedule(id, tab, context);
             let inspected = self
                 .inspection
                 .as_ref()
@@ -7166,6 +7171,7 @@ impl Component for TerminalApp {
                 | Message::PickerQuery(..)
                 | Message::FindCounts(..)
                 | Message::SavedFind(..)
+                | Message::HighlightsReady(..)
                 | Message::SavedCommandValues(..)
                 | Message::ReviewSavedCommandValues(..)
                 | Message::PaletteAvailable(..)
@@ -7502,6 +7508,7 @@ impl Component for TerminalApp {
             Message::PickerQuery(query) => self.filter_picker(query, context),
             Message::FindCounts(action) => self.handle_find_counts(action, context),
             Message::SavedFind(action) => self.handle_saved_find(action, context),
+            Message::HighlightsReady(ready) => self.finish_highlights(ready, context),
             Message::SavedCommandValues(ticket, action) => {
                 self.edit_saved_command_values(&ticket, action, context)
             }
@@ -8590,6 +8597,7 @@ impl Component for TerminalApp {
                             return;
                         }
                         tab.observed_frame = frame.generation;
+                        tab.find.highlights.observe(frame.connection_generation);
                         if let Some(inspector) = &mut self.inspection
                             && inspector.pane == tab.session.pane_id
                         {

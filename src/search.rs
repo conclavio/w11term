@@ -18,6 +18,7 @@ mod values;
 pub use values::{ValueCount, ValueSet};
 mod line_watch;
 pub use line_watch::MatchLocation;
+pub mod highlights;
 mod literal;
 mod newest;
 mod panes;
@@ -514,24 +515,38 @@ fn scan_regex_lines(
     terminal: &Terminal,
     rows: std::ops::Range<usize>,
     cancelled: &impl Fn() -> bool,
-    mut visit: impl FnMut(&str, &[Cell]) -> bool,
+    visit: impl FnMut(&str, &[Cell]) -> bool,
 ) -> (bool, bool) {
     let screen = terminal.screen();
-    let mut text = String::new();
-    let mut cells = Vec::new();
-    let mut skip_line = false;
-    let mut incomplete = false;
-    for (row, line) in screen
+    let lines = screen
         .physical_lines()
         .enumerate()
         .take(rows.end)
         .skip(rows.start)
-    {
+        .map(|(i, line)| {
+            (
+                screen.phys_to_stable_row_index(i),
+                line,
+                i + 1 < screen.scrollback_rows(),
+            )
+        });
+    scan_regex_rows(lines, cancelled, visit)
+}
+
+fn scan_regex_rows<'a>(
+    lines: impl Iterator<Item = (isize, &'a wezterm_term::Line, bool)>,
+    cancelled: &impl Fn() -> bool,
+    mut visit: impl FnMut(&str, &[Cell]) -> bool,
+) -> (bool, bool) {
+    let mut text = String::new();
+    let mut cells = Vec::new();
+    let mut skip_line = false;
+    let mut incomplete = false;
+    for (stable, line, has_next) in lines {
         if cancelled() {
             break;
         }
         if !skip_line {
-            let stable = screen.phys_to_stable_row_index(row);
             for cell in line.visible_cells() {
                 let value = visible_text(&cell);
                 if value.is_empty() {
@@ -555,7 +570,7 @@ fn scan_regex_lines(
                 });
             }
         }
-        if line.last_cell_was_wrapped() && row + 1 < screen.scrollback_rows() {
+        if line.last_cell_was_wrapped() && has_next {
             continue;
         }
         if !skip_line && !visit(&text, &cells) {
