@@ -58,8 +58,10 @@ impl Component for LineMenu {
         const SAVE: &str = "Save all matching lines…";
         const EACH: &str = "Copy each match";
         const UNIQUE: &str = "Copy unique matches";
+        const COUNTS: &str = "Copy match counts";
         const SAVE_EACH: &str = "Save each match…";
         const SAVE_UNIQUE: &str = "Save unique matches…";
+        const SAVE_COUNTS: &str = "Save match counts…";
         const LINE_CONTEXT: &str = "Copy current line with context";
         const ALL_CONTEXT: &str = "Copy all matches with context";
         const SAVE_CONTEXT: &str = "Save all matches with context…";
@@ -80,8 +82,10 @@ impl Component for LineMenu {
         let mut values = vec![
             MenuItem::item("copy-each", EACH),
             MenuItem::item("copy-unique", UNIQUE),
+            MenuItem::item("copy-counts", COUNTS),
             MenuItem::item("save-each", SAVE_EACH),
             MenuItem::item("save-unique", SAVE_UNIQUE),
+            MenuItem::item("save-counts", SAVE_COUNTS),
         ];
         let mut captures = Vec::new();
         if !input.capture_names.is_empty() {
@@ -100,16 +104,25 @@ impl Component for LineMenu {
             }
             let all = ValueSet::All(group);
             let unique = ValueSet::Unique(group);
+            let counts = ValueSet::Counts(group);
             let actions = [
                 (format!("Copy group {group}"), LineRequest::CopyValues(all)),
                 (
                     format!("Copy unique values from group {group}"),
                     LineRequest::CopyValues(unique),
                 ),
+                (
+                    format!("Copy counts for group {group}"),
+                    LineRequest::CopyValues(counts),
+                ),
                 (format!("Save group {group}…"), LineRequest::SaveValues(all)),
                 (
                     format!("Save unique values from group {group}…"),
                     LineRequest::SaveValues(unique),
+                ),
+                (
+                    format!("Save counts for group {group}…"),
+                    LineRequest::SaveValues(counts),
                 ),
             ];
             values.push(MenuItem::submenu(
@@ -183,8 +196,10 @@ impl Component for LineMenu {
                         SAVE => (LineRequest::SaveAll, false),
                         EACH => (LineRequest::CopyValues(ValueSet::All(0)), false),
                         UNIQUE => (LineRequest::CopyValues(ValueSet::Unique(0)), false),
+                        COUNTS => (LineRequest::CopyValues(ValueSet::Counts(0)), false),
                         SAVE_EACH => (LineRequest::SaveValues(ValueSet::All(0)), false),
                         SAVE_UNIQUE => (LineRequest::SaveValues(ValueSet::Unique(0)), false),
+                        SAVE_COUNTS => (LineRequest::SaveValues(ValueSet::Counts(0)), false),
                         LINE_CONTEXT => (LineRequest::CopyCurrent, true),
                         ALL_CONTEXT => (LineRequest::CopyAll, true),
                         SAVE_CONTEXT => (LineRequest::SaveAll, true),
@@ -373,6 +388,9 @@ impl TerminalApp {
                         }
                         LineRequest::CopyValues(ValueSet::Unique(_)) => {
                             Delivery::Clipboard("Unique captures copied")
+                        }
+                        LineRequest::CopyValues(ValueSet::Counts(_)) => {
+                            Delivery::Clipboard("Counts copied")
                         }
                         LineRequest::PinAll => Delivery::Excerpt {
                             operation: pane_text::ExcerptAction::Pin,

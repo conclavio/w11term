@@ -362,6 +362,8 @@ impl Subject {
                     w11term::search::ValueSet::Unique(0) => "unique-values".to_owned(),
                     w11term::search::ValueSet::All(group) => format!("group-{group}"),
                     w11term::search::ValueSet::Unique(group) => format!("unique-group-{group}"),
+                    w11term::search::ValueSet::Counts(0) => "match-counts".to_owned(),
+                    w11term::search::ValueSet::Counts(group) => format!("group-{group}-counts"),
                 };
                 file_picker::Purpose::FindValues(format!("pane-{}-{name}.txt", origin.pane))
             }

@@ -429,6 +429,12 @@ try {
     if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne ('north' + $crlf + 'south')) {
         throw 'Find should extract only the matching compass directions from both SSH lines'
     }
+    Invoke-NativeFlyoutAction 'Find copy options' 'Copy counts for group 1' -Anchor $copyAnchor -Submenu $groupMenu -VisibleItem
+    Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Counts copied')
+    $counts = "Count`tValue", "1`tnorth", "1`tsouth" -join $crlf
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $counts) {
+        throw 'Direction counts should contain a header and maintain first-seen order for ties'
+    }
     Assert-Query (Find-Edit 'Find in scrollback') $regex
     Invoke-NativeFlyoutAction 'Find copy options' 'Copy each match' -Anchor $copyAnchor -Submenu $valuesMenu -VisibleItem
     Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Matches copied')

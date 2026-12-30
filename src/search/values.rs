@@ -1,19 +1,21 @@
 //! Export the selected portions of matching lines, preserving cell boundaries.
 use super::copy_lines::{PARTIAL, STALE};
 use super::{Point, Search, Terminal, visible_text};
-use std::collections::HashSet;
+use std::cmp::Reverse;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ValueSet {
     /// Group zero is the complete match.
     All(usize),
     Unique(usize),
+    Counts(usize),
 }
 
 impl ValueSet {
     pub fn group(self) -> usize {
         match self {
-            Self::All(group) | Self::Unique(group) => group,
+            Self::All(group) | Self::Unique(group) | Self::Counts(group) => group,
         }
     }
 
@@ -25,11 +27,15 @@ impl ValueSet {
         limit: usize,
         overflow: &'static str,
     ) -> Result<String, &'static str> {
-        let mut seen = HashSet::<Box<str>>::new();
+        const HEADER: &str = "Count\tValue";
+        let count_values = matches!(self, Self::Counts(_));
+        let mut remaining = limit.saturating_sub(HEADER.len());
+        let mut seen = HashMap::<Box<str>, (usize, usize)>::new();
         let mut output = String::new();
         let mut add = |value: &str| {
-            if matches!(self, Self::Unique(_)) {
-                if seen.contains(value) {
+            if !matches!(self, Self::All(_)) {
+                if let Some((count, _)) = seen.get_mut(value) {
+                    *count += 1;
                     return Ok(());
                 }
                 // The output byte limit alone does not bound hash table overhead
@@ -37,7 +43,16 @@ impl ValueSet {
                 if seen.len() >= 100_000 {
                     return Err("More than 100,000 unique matches. Narrow the search.");
                 }
-                seen.insert(value.into());
+                let order = seen.len();
+                if count_values {
+                    // Bound memory while counting. Every row needs CRLF, at
+                    // least one digit, a tab and its original value.
+                    remaining = remaining.checked_sub(value.len() + 4).ok_or(overflow)?;
+                }
+                seen.insert(value.into(), (1, order));
+                if count_values {
+                    return Ok(());
+                }
             }
             let separator = if output.is_empty() { "" } else { "\r\n" };
             if value.len() + separator.len() > limit - output.len() {
@@ -54,6 +69,24 @@ impl ValueSet {
         }
         if cancelled() {
             return Err(STALE);
+        }
+        if count_values && !seen.is_empty() {
+            let mut rows: Vec<_> = seen.into_iter().collect();
+            rows.sort_unstable_by_key(|(_, (count, order))| (Reverse(*count), *order));
+            output.push_str(HEADER);
+            for (value, (count, _)) in rows {
+                if cancelled() {
+                    return Err(STALE);
+                }
+                let digits = count.to_string();
+                if value.len() + digits.len() + 3 > limit - output.len() {
+                    return Err(overflow);
+                }
+                output.push_str("\r\n");
+                output.push_str(&digits);
+                output.push('\t');
+                output.push_str(&value);
+            }
         }
         if output.is_empty() {
             return Err(if self.group() == 0 {
@@ -175,6 +208,65 @@ impl Search {
 mod tests {
     use super::*;
     use crate::search::{LIMIT, LineRequest, MAX_REGEX_LINE_BYTES, SearchOptions, tests::screen};
+
+    #[test]
+    fn counts_use_exact_spelling_and_ties_keep_the_first_seen_order() {
+        let term = screen(7, 6, "r-9 R-1 r-3\r\nr-1 r-9 R-1\r\nr-1 r-1 r-3");
+        let mut search = Search::default();
+        search.configure_with_mode(r"r-(?<id>[0-9])".into(), false, true, &term, 0);
+        let target = search.line_target(&term).unwrap();
+        for (set, expected) in [
+            (
+                ValueSet::Counts(0),
+                "Count\tValue\r\n3\tr-1\r\n2\tr-9\r\n2\tR-1\r\n2\tr-3",
+            ),
+            (ValueSet::Counts(1), "Count\tValue\r\n5\t1\r\n2\t9\r\n2\t3"),
+        ] {
+            for request in [LineRequest::CopyValues(set), LineRequest::SaveValues(set)] {
+                assert_eq!(
+                    search
+                        .matching_lines(&term, target, request, false, || false)
+                        .unwrap(),
+                    expected
+                );
+                assert_eq!(search.line_target(&term), Some(target));
+            }
+        }
+    }
+
+    #[test]
+    fn counts_include_every_occurrence_and_budget_for_all_digits() {
+        let total = LIMIT + 123;
+        let term = screen(120, 5, &"x".repeat(total));
+        let mut search = Search::default();
+        search.configure("x".into(), false, &term, 0);
+        let set = ValueSet::Counts(0);
+        let expected = format!("Count\tValue\r\n{total}\tx");
+        for newest in [false, true] {
+            search.jump_to_edge(newest, &term, 0);
+            assert!(search.truncated);
+            assert_eq!(
+                set.extract(&search, &term, &|| false, expected.len(), "size")
+                    .unwrap(),
+                expected
+            );
+            for limit in [0, expected.len() - 1] {
+                assert_eq!(
+                    set.extract(&search, &term, &|| false, limit, "size"),
+                    Err("size")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn counts_do_not_overwrite_the_clipboard_with_an_empty_header() {
+        let term = screen(20, 3, "a a");
+        let mut search = Search::default();
+        search.configure_with_mode(r"a(b)?".into(), true, true, &term, 0);
+        let result = ValueSet::Counts(1).extract(&search, &term, &|| false, 50, "size");
+        assert_eq!(result, Err("No non-empty captures in this group"));
+    }
 
     #[test]
     fn captures_use_the_full_line_preserve_case_and_skip_absent_or_empty_groups() {
