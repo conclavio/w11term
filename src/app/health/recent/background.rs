@@ -47,16 +47,18 @@ impl Connections {
         }
     }
 
-    pub(in crate::app::health) fn cancel_watch(&mut self, visit: &Arc<()>) {
-        for (_, state) in &mut self.entries {
-            if state
+    fn watch_index(&self, visit: &Arc<()>) -> Option<usize> {
+        self.entries.iter().position(|(_, state)| {
+            state
                 .background
                 .as_ref()
                 .is_some_and(|watch| Arc::ptr_eq(&watch.visit, visit))
-            {
-                state.background = None;
-                return;
-            }
+        })
+    }
+
+    pub(in crate::app::health) fn cancel_watch(&mut self, visit: &Arc<()>) {
+        if let Some(index) = self.watch_index(visit) {
+            self.entries[index].1.background = None;
         }
     }
 
@@ -74,7 +76,7 @@ impl TerminalApp {
         &self,
         membership: &Membership,
         preferred: Option<u64>,
-    ) -> Option<(Connection, &Session)> {
+    ) -> Option<(Connection, &Session, w11term::ssh::ConnectionShare)> {
         if !connected(membership) {
             return None;
         }
@@ -89,9 +91,36 @@ impl TerminalApp {
                 let session = live.session.as_ref();
                 let generation = session.health_connection_generation()?;
                 let link = session.ssh_connection_at(generation)?;
-                (link.transport_id() == owner.id)
-                    .then_some((Connection { pane, generation }, session))
+                (link.transport_id() == owner.id).then_some((
+                    Connection { pane, generation },
+                    session,
+                    link,
+                ))
             })
+    }
+
+    pub(in crate::app::health) fn focus_background_watch(
+        &mut self,
+        visit: &Arc<()>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        // A queued click can outlive the row or the pane that armed it.
+        // Resolve the current owner again, using the same check as polling.
+        let recent = &self.health.recent;
+        let Some(index) = recent.watch_index(visit) else {
+            return;
+        };
+        let (membership, state) = &recent.entries[index];
+        if let Some(watch) = &state.background
+            && let Some((source, ..)) = self.watch_session(membership, watch.preferred)
+            && let Some(id) = self.tab_for_pane(source.pane)
+            && self.incoming.is_none()
+            && !self.existing_destination_blocked()
+            && self.tabs.select(id)
+        {
+            self.sync_selection(ctx);
+            self.activate(ctx);
+        }
     }
 
     pub(in crate::app::health) fn poll_background_watches(&mut self, ctx: &ComponentContext<Self>) {
@@ -100,7 +129,7 @@ impl TerminalApp {
             let Some(watch) = &state.background else {
                 continue;
             };
-            let Some((source, session)) = self.watch_session(membership, watch.preferred) else {
+            let Some((source, session, _)) = self.watch_session(membership, watch.preferred) else {
                 self.health.recent.entries[index].1.background = None;
                 continue;
             };
@@ -148,7 +177,7 @@ impl TerminalApp {
         };
         let (membership, state) = &self.health.recent.entries[index];
         let preferred = state.background.as_ref().and_then(|w| w.preferred);
-        let Some((source, _)) = self.watch_session(membership, preferred) else {
+        let Some((source, ..)) = self.watch_session(membership, preferred) else {
             self.health.recent.entries[index].1.background = None;
             return;
         };
@@ -213,23 +242,39 @@ impl TerminalApp {
             .iter()
             .filter_map(|(membership, state)| {
                 let watch = state.background.as_ref()?;
-                let (source, _) = self.watch_session(membership, watch.preferred)?;
+                let from = self.tabs.active_id()?;
+                let (source, _, link) = self.watch_session(membership, watch.preferred)?;
+                let (host, user, port, _) = link.verified_endpoint();
+                let endpoint = triage::display_output(&diagnostics::ssh_endpoint(user, host, port));
                 let label = watch.spike.background_label(state.reading.as_deref())?;
                 let pane = source.pane;
                 let visit = watch.visit.clone();
+                let focus = visit.clone();
                 let cancel = format!("Cancel health watch for pane {pane}");
                 let status = if state.error.is_some() {
                     " · Retrying"
                 } else {
                     ""
                 };
+                let summary = format!("Pane {pane} · {label}{status}");
                 Some(KeyedView::new(
                     format!("background-watch-{}", membership.borrow().id),
                     Grid::new()
                         .columns([GridLength::STAR, GridLength::Auto])
                         .children((
-                            caption(&format!("Pane {pane} · {label}{status}"))
-                                .vertical_alignment(VerticalAlignment::Center),
+                            Button::new()
+                                .automation_name(format!("Go to {endpoint} · {summary}"))
+                                .style(ButtonStyle::Subtle)
+                                .horizontal_alignment(HorizontalAlignment::Stretch)
+                                .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                                .padding(Thickness::xy(6.0, 0.0))
+                                .on_click(ctx.callback(move |_| {
+                                    Message::Health(Action::FocusBackgroundWatch(
+                                        from,
+                                        focus.clone(),
+                                    ))
+                                }))
+                                .content(detail(&endpoint, &summary)),
                             title_tools::button(&cancel)
                                 .grid_column(1)
                                 .width(30.)
@@ -254,7 +299,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn delayed_cancel_cannot_stop_a_new_visit_to_the_same_watch() {
+    fn delayed_focus_and_cancel_cannot_target_a_new_visit_to_the_same_watch() {
         let mut panel = Panel {
             open: true,
             ..Panel::default()
@@ -290,9 +335,12 @@ mod tests {
         panel.select_live(source, "a@host".into(), 1);
         panel.recent.observe(login.subscribe());
         panel.change_transport(None, None, None);
+        assert_eq!(panel.recent.watch_index(&old), None);
         panel.recent.cancel_watch(&old);
         let current = visit(&panel);
+        assert_eq!(panel.recent.watch_index(&current), Some(0));
         panel.recent.cancel_watch(&current);
+        assert_eq!(panel.recent.watch_index(&current), None);
         assert!(panel.recent.entries[0].1.background.is_none());
     }
 }

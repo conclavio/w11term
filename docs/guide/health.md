@@ -65,7 +65,9 @@ To catch resource contention, select a **PSI** metric. The watch checks the same
 
 Keep the overview open. By default, changing SSH connections cancels a pending watch. Shells sharing the same connection keep it. A hit runs once and sends an [Attention alert](alerts.md). Inspect **Last sampled** for the preceding two minutes, or choose **Resume SSH Health sampling** to collect new readings.
 
-Select **Keep watching across tabs** before starting to monitor a host while working in PowerShell or a different SSH session. The overview shows the source pane and a cancel button for each background watch. Up to three inactive connections can be watched. By default the background probe skips process rankings. A hit freezes that host's graphs without changing focus. Choose its alert to return.
+Select **Keep watching across tabs** before starting to monitor a host while working in PowerShell or a different SSH session. Each background watch shows the verified SSH address, pane and threshold. Select its row to return to the live graphs with the watch still armed. The adjacent **×** cancels just that watch. If the original pane closes, a surviving split on the same SSH connection can take over.
+
+Up to three inactive connections can be watched. By default the background probe skips process rankings. A hit freezes that host's graphs without changing focus. Choose its alert to return.
 
 Select **Include process CPU, memory and I/O** to collect process details on every watch sample, even with charts collapsed or another tab active. This adds work on the host and includes process names and IDs in saved snapshots. The alert itself only describes the metric. With no comparable previous reading, resident memory is still useful but CPU and I/O rates are unavailable.
 
