@@ -412,6 +412,7 @@ pub enum Shortcut {
     FindPaneActivity,
     FindWaitingPanes,
     FindUnreadPanes,
+    ManageLineAlerts,
     FindRecentPanes,
     FindSshConnections,
     FindOfflineSsh,
@@ -2982,6 +2983,7 @@ impl State {
                             | Shortcut::FindPaneActivity
                             | Shortcut::FindWaitingPanes
                             | Shortcut::FindUnreadPanes
+                            | Shortcut::ManageLineAlerts
                             | Shortcut::FindRecentPanes
                             | Shortcut::FindSshConnections
                             | Shortcut::FindOfflineSsh
@@ -3020,6 +3022,7 @@ impl State {
                             | Shortcut::FindPaneActivity
                             | Shortcut::FindWaitingPanes
                             | Shortcut::FindUnreadPanes
+                            | Shortcut::ManageLineAlerts
                             | Shortcut::FindRecentPanes
                             | Shortcut::FindSshConnections
                             | Shortcut::FindOfflineSsh
@@ -3450,6 +3453,7 @@ impl From<Action> for Shortcut {
             Action::FindPaneActivity => Self::FindPaneActivity,
             Action::FindWaitingPanes => Self::FindWaitingPanes,
             Action::FindUnreadPanes => Self::FindUnreadPanes,
+            Action::ManageLineAlerts => Self::ManageLineAlerts,
             Action::FindRecentPanes => Self::FindRecentPanes,
             Action::FindSshConnections => Self::FindSshConnections,
             Action::FindOfflineSsh => Self::FindOfflineSsh,
@@ -4273,6 +4277,7 @@ mod tests {
             Action::FindTabActivity,
             Action::FindWaitingPanes,
             Action::FindUnreadPanes,
+            Action::ManageLineAlerts,
             Action::FindRecentPanes,
             Action::FindSshConnections,
             Action::FindOfflineSsh,
@@ -4313,6 +4318,7 @@ mod tests {
                 Action::FindPaneActivity
                 | Action::FindWaitingPanes
                 | Action::FindUnreadPanes
+                | Action::ManageLineAlerts
                 | Action::FindRecentPanes
                 | Action::FindSshConnections
                 | Action::FindOfflineSsh

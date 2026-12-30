@@ -2065,6 +2065,7 @@ pub enum Message {
     PickerCopyAddress(u64, String),
     PickerCompare(Arc<()>, pane_picker::Pair),
     PickerRecoverSsh(Arc<()>, pane_picker::Recovery),
+    StopLineAlerts(Arc<pane_picker::StopLineAlerts>),
     PickerBatch(pane_picker::BatchChange),
     PickerReconnectReport(Arc<()>, String),
     RunPickerRecovery(pane_picker::Recovery, Option<Arc<tokio::sync::Semaphore>>),
@@ -7539,6 +7540,7 @@ impl Component for TerminalApp {
                 self.recover_picker_ssh(&launch, target, context)
             }
             Message::PickerBatch(change) => self.change_picker_batch(change, context),
+            Message::StopLineAlerts(request) => self.stop_line_alerts(&request, context),
             Message::PickerReconnectReport(launch, query) => {
                 self.toggle_reconnect_report(&launch, query, context)
             }
@@ -8948,6 +8950,7 @@ impl Component for TerminalApp {
                 Shortcut::FindPaneActivity => self.open_picker("has:status ", context),
                 Shortcut::FindWaitingPanes => self.open_picker("is:waiting ", context),
                 Shortcut::FindUnreadPanes => self.open_picker("is:unread ", context),
+                Shortcut::ManageLineAlerts => self.open_picker("is:line-watch ", context),
                 Shortcut::FindRecentPanes => self.open_picker("is:recent ", context),
                 Shortcut::FindSshConnections => self.open_picker("ssh:all ", context),
                 Shortcut::FindOfflineSsh => self.open_picker("ssh:offline ", context),

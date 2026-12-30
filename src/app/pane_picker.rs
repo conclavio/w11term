@@ -13,7 +13,9 @@ mod find_counts;
 pub use find_counts::{Action as CountAction, CountSnapshot};
 mod saved_find;
 pub use saved_find::Action as SavedFindAction;
+mod line_alerts;
 mod recovery;
+pub use line_alerts::StopLineAlerts;
 pub use recovery::Recovery;
 mod reconnect;
 pub use reconnect::BatchChange;
@@ -670,6 +672,7 @@ struct PaneFilters {
     notifications: Vec<NotificationFilter>,
     recent: bool,
     watched: bool,
+    line_alerts: bool,
     unread: bool,
 }
 
@@ -693,6 +696,8 @@ impl PaneFilters {
                 .unwrap_or((trimmed, ""));
             if word.eq_ignore_ascii_case("is:watched") {
                 flags.watched = true;
+            } else if word.eq_ignore_ascii_case("is:line-watch") {
+                flags.line_alerts = true;
             } else if let Some(rule) = NotificationFilter::parse(word) {
                 if !flags.notifications.contains(&rule) {
                     flags.notifications.push(rule);
@@ -739,6 +744,7 @@ impl PaneQuery {
         flags.recent
             || flags.here.active()
             || flags.watched
+            || flags.line_alerts
             || flags.unread
             || !flags.notifications.is_empty()
     }
@@ -770,7 +776,7 @@ impl PaneQuery {
             _ => (Positions::default(), text.trim().to_lowercase(), None),
         };
         Some(Self {
-            line_actions: mode == Mode::Text,
+            line_actions: mode == Mode::Text || filters.line_scope(mode).is_some(),
             filters,
             status: status.map(|(filter, _)| filter),
             positions,
@@ -1053,6 +1059,12 @@ impl Picker {
                     return None;
                 }
                 let rules = choice.watches.automatic;
+                if query.filters.line_alerts
+                    && !choice.watches.matching_line
+                    && rules.matching_line.is_none()
+                {
+                    return None;
+                }
                 if !query
                     .filters
                     .notifications
@@ -1061,8 +1073,9 @@ impl Picker {
                 {
                     return None;
                 }
-                choice.notification_detail = (!query.filters.notifications.is_empty())
-                    .then(|| NotificationFilter::detail(rules));
+                choice.notification_detail = (!query.filters.notifications.is_empty()
+                    || (query.filters.line_alerts && rules.matching_line.is_some()))
+                .then(|| NotificationFilter::detail(rules));
                 if let Some(filter) = query.status
                     && !filter.matches(&choice)
                 {
@@ -1091,7 +1104,7 @@ impl Picker {
                             .chain(
                                 choice
                                     .watch_labels()
-                                    .filter(|_| query.filters.watched)
+                                    .filter(|_| query.filters.watched || query.filters.line_alerts)
                                     .map(|label| (label, false)),
                             )
                             .chain(
@@ -1367,7 +1380,7 @@ impl Picker {
             (
                 "pane",
                 "Pane search syntax",
-                "Try is:recent, cwd:here, ssh:here, addr:here, ssh:offline, ssh:interruptions, ssh:batch, is:unread, is:watched, notify:any, notify:match, notify:failed, notify:long, notify:disconnect or is:waiting.",
+                "Try is:recent, cwd:here, ssh:here, addr:here, ssh:offline, ssh:interruptions, ssh:batch, is:unread, is:watched, is:line-watch, notify:any, notify:match, notify:failed, notify:long, notify:disconnect or is:waiting.",
             )
         };
         let help_button = command_palette::search_help_button(
@@ -1390,9 +1403,13 @@ impl Picker {
             }),
         );
         let scope = self.open_panes.as_ref();
+        let line_scope = PaneFilters::parse(self.mode, &self.query)
+            .0
+            .line_scope(self.mode);
         let search = Grid::new()
             .columns([
                 GridLength::STAR,
+                GridLength::Auto,
                 GridLength::Auto,
                 GridLength::Auto,
                 GridLength::Auto,
@@ -1422,8 +1439,11 @@ impl Picker {
                 help_button,
                 copy,
                 self.compare_button(app, ctx),
-                Button::new()
+                Grid::new()
                     .grid_column(4)
+                    .children((self.stop_lines_menu(line_scope, ctx),)),
+                Button::new()
+                    .grid_column(5)
                     .style(ButtonStyle::Subtle)
                     .automation_name(
                         scope.map_or("Close pane picker", open_panes::Scope::back_label),
@@ -1468,7 +1488,10 @@ impl Picker {
                 hit = hit.on_pointer_moved(ctx.callback(move |_| Message::PickerHover(id)));
             }
             let content = hit.content(button);
-            let content = match row.recovery_button(self.mode, &self.launch, ctx) {
+            let action = row
+                .recovery_button(self.mode, &self.launch, ctx)
+                .or_else(|| self.stop_line_button(row, line_scope, ctx));
+            let content = match action {
                 Some(action) => Grid::new()
                     .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                     .column_spacing(4.0)
@@ -1499,6 +1522,8 @@ impl Picker {
                     "No matching panes on the current SSH connection"
                 } else if filters.here.address {
                     "No matching panes at this SSH address"
+                } else if filters.line_alerts {
+                    "No matching line alerts"
                 } else {
                     "No matching panes"
                 }),
@@ -4178,6 +4203,11 @@ mod tests {
             assert_eq!(ids("notify:any"), [2, 3]);
             assert_eq!(ids("notify:disconnect"), [2]);
             assert_eq!(ids("notify:match"), [2]);
+            assert_eq!(ids("is:line-watch"), [2, 4]);
+            assert_eq!(ids("is:line-watch notify:match"), [2]);
+            assert_eq!(ids("is:line-watch is:watched"), [4]);
+            assert_eq!(ids("is:line-watch 1m"), [2]);
+            assert!(PaneQuery::uses_live_filters(mode, "is:line-watch"));
             assert!(ids("is:watched notify:match").is_empty());
             assert!(
                 search("notify:match")[0]

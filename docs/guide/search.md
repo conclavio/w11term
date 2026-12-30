@@ -38,7 +38,7 @@ Use `is:watched` to list panes waiting for a matching line, output, silence or c
 
 Use `notify:any` in **Find pane** or **Move pane** to see panes with [automatic alerts](alerts.md#watch-output-commands-and-disconnections). Use `notify:failed` for failed commands, `notify:long` for long commands or `notify:disconnect` for SSH disconnects and recoveries. Each result shows the enabled rules and the minimum duration in seconds where applicable. The list follows live overrides across windows. Command rules apply only while the shell is connected. The disconnect rule stays visible during a reconnect.
 
-Use `notify:match` for panes with [repeating line notifications](alerts.md#watch-output-commands-and-disconnections) and their minimum alert intervals. The search text stays private. One-shot line watches appear under `is:watched`.
+Use `is:line-watch` to [manage matching line alerts](alerts.md#watch-output-commands-and-disconnections) or `notify:match` for recurring line alerts and their minimum intervals. One-shot line watches also appear under `is:watched`. The pattern stays private. In Find Pane, use the bell beside a result to stop its line watch without switching panes. With two or more eligible results, the top bell offers to stop the filtered set.
 
 Combine rules to require all of them. Try `ssh:here notify:failed notify:long` or `notify:disconnect ssh:offline`. Use `'notify:long` to search for that literal text.
 
