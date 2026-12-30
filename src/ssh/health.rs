@@ -66,7 +66,7 @@ pub mod saved;
 mod services;
 mod snapshot_tail;
 pub(super) use pressure::stall_delta;
-pub use pressure::{PressureStalls, ResourceStalls, StallTimes};
+pub use pressure::{PressureSeries, PressureStalls, ResourceStalls, StallTimes};
 pub use process_details::{ProcessDetails, ServiceMainProcess, process_scratchpad_checks};
 pub use process_handles::{HandleChange, HandleRow, ProcessHandle, ProcessHandles, SocketDetails};
 pub use process_recording::{ProcessRecordingEnd, ProcessRecordingEndReason};

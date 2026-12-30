@@ -7,7 +7,7 @@ $dot = ' ' + [char]0xb7 + ' '
 $atLeast = [char]0x2265
 $watch = 'Pause on health spike' + [char]0x2026
 
-function Write-SpikeReading([int]$Tick, [int]$Free, [int]$Kills) {
+function Write-SpikeReading([int]$Tick, [int]$Free, [int]$Kills, [string]$Pressure) {
     $records = @(
         'w11term-health-v1',
         'boot-id 9bad41f7-3825-4cc5-b7e9-28eba53a1615',
@@ -20,6 +20,12 @@ function Write-SpikeReading([int]$Tick, [int]$Free, [int]$Kills) {
         "oom-kill $Kills",
         'end'
     ) | ForEach-Object { $_.Replace(' ', [string][char]9) }
+    if ($Pressure) {
+        $records = $records[0..($records.Count - 2)] + @(
+            "pressure`tio`tsome avg10=32.50 avg60=20.00 avg300=12.00 total=800",
+            "pressure`tio`tfull avg10=$Pressure avg60=3.00 avg300=2.00 total=550", 'end'
+        )
+    }
     $sample = Join-Path $fixture 'health-sample'
     [IO.File]::WriteAllText("$sample.tmp", (($records -join [char]10) + [char]10))
     if ([IO.File]::Exists($sample)) {
@@ -127,6 +133,21 @@ try {
     } 20
     Click-Spike 'Resume SSH Health sampling'
     Invoke-NativeMenuAction 'SSH Health options' $watch
+    Select-NativeComboItem 'Health watch metric' "PSI${dot}I/O full" -Close
+    Select-NativeComboItem 'Health watch threshold' "$atLeast 0.5%" -Close
+    Click-Spike 'Start health watch'
+    $psi = "Watching${dot}I/O full${dot}10 s $atLeast 0.5%"
+    $null = Wait-Until 'PSI is explicitly missing' { Find-Element "$psi${dot}No reading" }
+    Write-SpikeReading 130 512 11 '0.49'
+    Click-Spike 'Refresh SSH Health'
+    $null = Wait-Until '0.49% full is below the limit despite 32.50% some' { Find-Element $psi }
+    Write-SpikeReading 135 512 11 '0.50'
+    $null = Wait-Until '0.50% pauses on the exact pressure limit' {
+        (Find-Element "Paused${dot}I/O full${dot}10 s 0.50%${dot}Limit 0.50%") -and
+        (Find-Element 'Resume SSH Health sampling' $button)
+    } 20
+    Click-Spike 'Resume SSH Health sampling'
+    Invoke-NativeMenuAction 'SSH Health options' $watch
     Click-Spike 'Start health watch'
     Click-Spike 'Cancel health watch'
     $null = Wait-Until 'cancel keeps sampling' {
@@ -134,9 +155,11 @@ try {
     }
     $alerts = Control @('events','--pane',"$remote",'--kind','ssh-health-spike','--timeout','0')
     $hits = @($alerts.journal.events)
-    if ($hits.Count -ne 2 -or $hits[0].data.connection -ne $login.connection_generation -or
+    if ($hits.Count -ne 3 -or $hits[0].data.connection -ne $login.connection_generation -or
         $hits[0].data.metric -cne 'ram' -or $hits[0].data.percent -ne 75 -or $hits[0].data.limit -ne 75 -or
         $hits[1].data.metric -cne 'oom' -or $hits[1].data.count -ne 2 -or
+        $hits[2].data.metric -cne 'pressure' -or $hits[2].data.series -cne 'io_full' -or
+        $hits[2].data.basis_points -ne 50 -or $hits[2].data.limit_basis_points -ne 50 -or
         (($hits[1].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,count,metric') {
         throw 'Expected one alert per held reading and no events from focus changes, cancel or resume'
     }
