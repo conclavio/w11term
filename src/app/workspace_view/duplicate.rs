@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::directory_split::Directory;
+use crate::app::pane_picker::ClosedItem;
 use anyhow::{Result, bail, ensure};
 use w11term::tabs::{TabLayoutRecipe, TabTitle};
 
@@ -203,9 +204,31 @@ struct NewShell {
     pane_font_size: Option<f32>,
     read_only: bool,
     startup: Option<Box<SshStartup>>,
+    // Only recently closed layouts retain a report. It belongs to this
+    // exact captured launch recipe, never a later profile lookup.
+    last_folder: Option<Directory>,
+}
+
+#[derive(Clone, Copy)]
+enum Folders {
+    Configured,
+    Reported,
 }
 
 impl NewShell {
+    fn folder_label(&self) -> String {
+        use w11term::diagnostic_text::{approval_text, path_preview};
+        let name = self
+            .pane_name
+            .as_ref()
+            .map_or(self.label.as_str(), TabTitle::as_str);
+        let path = self.last_folder.as_ref().map_or_else(
+            || "No folder reported".to_owned(),
+            |folder| path_preview(&folder.display(), 480),
+        );
+        format!("{} · {path}", approval_text(name))
+    }
+
     fn append_search_fields(&self, fields: &mut Vec<(String, bool)>) {
         fields.extend(
             [
@@ -218,10 +241,16 @@ impl NewShell {
             .map(|name| (name.to_owned(), true)),
         );
         fields.push((source_label(&self.source), false));
+        if let Some(folder) = &self.last_folder {
+            fields.push((folder.display().into_owned(), false));
+        }
     }
 
     fn capture(tab: &AppTab) -> Result<Self> {
-        Self::capture_shell(tab, eligible_pane(tab)?)
+        let live = eligible_pane(tab)?;
+        let mut shell = Self::capture_shell(tab, live)?;
+        shell.last_folder = current_folder(tab, live).ok();
+        Ok(shell)
     }
 
     fn capture_shell(tab: &AppTab, live: &LiveTab) -> Result<Self> {
@@ -242,7 +271,22 @@ impl NewShell {
             pane_font_size: live.pane_font_size.get(),
             read_only: live.read_only.get(),
             startup: live.startup.clone(),
+            last_folder: None,
         })
+    }
+
+    fn prepare_reopen(&self, catalog: Option<&Profiles>, folders: Folders) -> Result<Self> {
+        let mut shell = self.clone();
+        let folder = match folders {
+            Folders::Configured => None,
+            Folders::Reported => Some(
+                shell
+                    .last_folder
+                    .take()
+                    .context("No folder recorded for this pane")?,
+            ),
+        };
+        shell.prepare_in(catalog, folder)
     }
 
     fn prepare(self, catalog: Option<&Profiles>) -> Result<Self> {
@@ -308,6 +352,51 @@ impl NewShell {
 }
 
 impl TerminalApp {
+    fn closed_shells(&self, item: ClosedItem) -> Option<&[NewShell]> {
+        match item {
+            ClosedItem::Tab(group) => self
+                .closed_tabs
+                .iter()
+                .find(|tab| tab.group == group && !tab.is_opening())
+                .map(|tab| tab.layout.panes()),
+            ClosedItem::Pane(id) => self
+                .closed_panes
+                .iter()
+                .find(|pane| pane.id == id)
+                .map(|pane| std::slice::from_ref(&pane.shell)),
+        }
+    }
+
+    pub(in crate::app) fn closed_folders(&self, item: ClosedItem) -> Option<(Vec<String>, bool)> {
+        let shells = self.closed_shells(item)?;
+        Some((
+            shells.iter().map(NewShell::folder_label).collect(),
+            shells.iter().all(|shell| shell.last_folder.is_some()),
+        ))
+    }
+
+    pub(in crate::app) fn reopen_in_folders(
+        &mut self,
+        item: ClosedItem,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.picker.as_ref().and_then(|p| p.selected_closed_item()) != Some(item)
+            || !self
+                .closed_shells(item)
+                .is_some_and(|shells| shells.iter().all(|shell| shell.last_folder.is_some()))
+        {
+            return;
+        }
+        self.close_picker(ctx);
+        let result = match item {
+            ClosedItem::Tab(group) => self.try_reopen_closed_tab(group, Folders::Reported, ctx),
+            ClosedItem::Pane(id) => self.try_reopen_closed_pane(id, false, Folders::Reported, ctx),
+        };
+        self.window_error = result
+            .err()
+            .map(|error| format!("Couldn’t reopen in the last folder. {error:#}"));
+    }
+
     pub(in crate::app) fn remember_closed_pane(&mut self, id: TabId) {
         if let Some(location) = self.tabs.closed_pane_location(id)
             && let Some(tab) = self.tabs.get(id)
@@ -343,7 +432,7 @@ impl TerminalApp {
         context: &ComponentContext<Self>,
     ) {
         self.window_error = self
-            .try_reopen_closed_pane(id, new_tab, context)
+            .try_reopen_closed_pane(id, new_tab, Folders::Configured, context)
             .err()
             .map(|error| format!("Couldn’t reopen pane. {error:#}"));
     }
@@ -352,6 +441,7 @@ impl TerminalApp {
         &mut self,
         id: TabId,
         new_tab: bool,
+        folders: Folders,
         context: &ComponentContext<Self>,
     ) -> Result<()> {
         let Some(index) = self.closed_panes.iter().position(|closed| closed.id == id) else {
@@ -359,7 +449,7 @@ impl TerminalApp {
         };
         let closed = &self.closed_panes[index];
         let catalog = self.store.catalog().ok();
-        let shell = closed.shell.clone().prepare(catalog.as_ref())?;
+        let shell = closed.shell.prepare_reopen(catalog.as_ref(), folders)?;
         let preferences = self.appearance.read().unwrap().pane_preferences();
         let pane = shell.launch(preferences);
         let reopened = if new_tab {
@@ -427,7 +517,7 @@ impl TerminalApp {
         context: &ComponentContext<Self>,
     ) {
         self.window_error = self
-            .try_reopen_closed_tab(group, context)
+            .try_reopen_closed_tab(group, Folders::Configured, context)
             .err()
             .map(|error| format!("Couldn’t reopen tab layout. {error:#}"));
     }
@@ -435,6 +525,7 @@ impl TerminalApp {
     fn try_reopen_closed_tab(
         &mut self,
         group: TabId,
+        folders: Folders,
         context: &ComponentContext<Self>,
     ) -> Result<()> {
         let Some(index) = self
@@ -449,7 +540,7 @@ impl TerminalApp {
         let reopened = self.tabs.reopen_group_with_locations(
             &self.closed_tabs[index].layout,
             self.closed_panes.iter_mut().map(|pane| &mut pane.location),
-            |recipe| recipe.clone().prepare(catalog.as_ref()),
+            |recipe| recipe.prepare_reopen(catalog.as_ref(), folders),
             |shell| shell.launch(preferences),
         )?;
         self.closed_tabs.remove(index);
@@ -620,10 +711,22 @@ fn matching_profile(catalog: &Profiles, name: Option<&str>, source: &Source) -> 
     let name = name?;
     let matches = match source {
         Source::Ssh(ssh) => catalog.profiles.get(name) == Some(ssh),
-        Source::Local(shell) => catalog
-            .local
-            .get(name)
-            .is_some_and(|saved| saved == shell || shell.matches_wsl_profile(saved)),
+        Source::Local(shell) => catalog.local.get(name).is_some_and(|saved| {
+            // A prior current-folder launch can already have changed the
+            // working directory. Match all other shell settings exactly.
+            saved == shell
+                || shell.matches_wsl_profile(saved)
+                || (shell.cwd.is_some()
+                    && LocalOptions::supports_powershell_integration(
+                        &shell.executable,
+                        &shell.args,
+                    )
+                    && *shell
+                        == LocalOptions {
+                            cwd: shell.cwd.clone(),
+                            ..saved.clone()
+                        })
+        }),
         _ => false,
     };
     matches.then(|| name.to_owned())
@@ -669,6 +772,7 @@ mod tests {
                 source: Source::Ssh(ssh()),
                 profile: Some("Build host".into()),
                 label: "Build host".into(),
+                last_folder: Some(Directory::Ssh("/srv/Pilot's work".into())),
                 pane_name: Some("Logs".to_owned().try_into().unwrap()),
                 size: TerminalSize::default(),
                 pane_font_size: None,
@@ -683,6 +787,21 @@ mod tests {
             assert!(fields.contains(&(name.into(), true)));
         }
         assert!(fields.contains(&("dev@build.example:22".into(), false)));
+        assert!(fields.contains(&("/srv/Pilot's work".into(), false)));
+        let configured = pane
+            .shell
+            .prepare_reopen(None, Folders::Configured)
+            .unwrap();
+        assert!(configured.startup.is_none());
+        let reported = pane.shell.prepare_reopen(None, Folders::Reported).unwrap();
+        assert_eq!(reported.startup.unwrap().directory, "/srv/Pilot's work");
+        assert!(pane.shell.last_folder.is_some());
+        let mut shell = pane.shell;
+        assert_eq!(shell.folder_label(), "Logs · /srv/Pilot's work");
+        shell.last_folder = Some(Directory::Local(r"C:\source".into()));
+        assert_eq!(shell.folder_label(), r"Logs · C:\source");
+        shell.last_folder = None;
+        assert_eq!(shell.folder_label(), "Logs · No folder reported");
     }
 
     #[test]
@@ -815,6 +934,7 @@ mod tests {
         catalog.profiles.insert("test".into(), changed);
         let mut recipe = NewShell {
             source: Source::Ssh(ssh()),
+            last_folder: None,
             profile: Some("test".into()),
             label: "test".into(),
             pane_name: Some("Deploy console".to_owned().try_into().unwrap()),
@@ -823,6 +943,11 @@ mod tests {
             read_only: true,
             startup: None,
         };
+        assert!(
+            recipe
+                .prepare_reopen(Some(&catalog), Folders::Reported)
+                .is_err()
+        );
         let prepared = recipe.clone().prepare(Some(&catalog)).unwrap();
         assert!(prepared.profile.is_none());
         assert_eq!(prepared.pane_name, recipe.pane_name);
@@ -850,6 +975,7 @@ mod tests {
         catalog.profiles.insert("build".into(), options.clone());
         let mut recipe = NewShell {
             source: Source::Ssh(options.clone()),
+            last_folder: None,
             profile: Some("build".into()),
             label: "build".into(),
             pane_name: None,
@@ -904,6 +1030,20 @@ mod tests {
             .prepare_in(Some(&catalog), Some(Directory::Local(cwd.clone())))
             .unwrap();
         assert_eq!(copy.profile.as_deref(), Some("build"));
+        assert_eq!(
+            matching_profile(&catalog, Some("build"), &copy.source).as_deref(),
+            Some("build")
+        );
+        catalog
+            .local
+            .get_mut("build")
+            .unwrap()
+            .args
+            .push("-NoLogo".into());
+        assert_eq!(
+            matching_profile(&catalog, Some("build"), &copy.source),
+            None
+        );
         assert!(matches!(copy.source, Source::Local(shell) if shell.cwd.as_ref() == Some(&cwd)));
         assert_eq!(catalog.local["build"].cwd, ps.cwd);
         assert!(
