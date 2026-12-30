@@ -1427,9 +1427,10 @@ mod tests {
             let attached = comparison.change_measurement(change);
             assert!(attached.contains("Utility missing") && attached.contains("Exit 127"));
             for metric in expected {
-                assert!(attached.contains(metric), "{attached}");
+                assert!(attached.contains(metric), "{label} is missing {metric}");
             }
-            for private in [
+            // A failing privacy check must not print the evidence it rejected.
+            for (index, private) in [
                 "private-",
                 "98762",
                 "87651",
@@ -1438,8 +1439,14 @@ mod tests {
                 "CPU 83",
                 "stdout lines",
                 "command not found",
-            ] {
-                assert!(!attached.contains(private), "{attached}");
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                assert!(
+                    !attached.contains(private),
+                    "{label} failed privacy check {index}"
+                );
             }
         }
     }

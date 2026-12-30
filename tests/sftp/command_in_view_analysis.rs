@@ -199,15 +199,22 @@ async fn native_scrollback_command_analysis_uses_only_the_chosen_capture() {
             assert!(evidence.contains("exit 23") && evidence.contains("older offscreen detail"));
             assert!(evidence.contains("earlier [edited]"));
             assert_eq!(messages[2]["content"], "Which step failed?");
-            for secret in [
+            let payload = request.to_string();
+            for (index, secret) in [
                 "private-",
                 "hidden-secret",
                 "newest success",
                 "ssh-live-tail",
                 "viewport edit",
                 "latest edit",
-            ] {
-                assert!(!request.to_string().contains(secret), "{secret}");
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                assert!(
+                    !payload.contains(secret),
+                    "Request failed privacy check {index}"
+                );
             }
         },
     );
