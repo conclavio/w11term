@@ -5,6 +5,8 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_UI_SMOKE = '1'
+$env:W11TERM_WORD_SELECTION_SMOKE = $State
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"keyboard_hints":"F8"}}')
 $profiles = Join-Path $State 'profiles.json'
 $catalog = Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json
@@ -194,6 +196,32 @@ try {
     }
     $entry = Control @('get-command','--pane',"$pane",'--id',"$($saved.id)",'--connection-generation',"$($history.connection_generation)")
     if (!$entry.output -or !$entry.output.Contains($expected)) { throw 'The diagnostic was outside the saved command output' }
+    # Exercise the pane's Ctrl+click handler before the file exists.
+    # Check the exact original path without depending on localized OS text.
+    $request = Join-Path $State 'ctrl-click'
+    [IO.File]::WriteAllText("$request.tmp", $expected)
+    [IO.File]::Move("$request.tmp", $request)
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $buttons = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+    $prefix = 'Couldn' + [char]0x2019 + 't open File Explorer. Cannot find '
+    $dismiss = Wait-Until 'Ctrl+click reports the missing local diagnostic file' {
+        if ([IO.File]::Exists($request)) { return }
+        $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
+            Where-Object { ([string]$_.Current.Name).StartsWith($prefix) } | Select-Object -First 1
+    }
+    $name = $dismiss.Current.Name
+    # Windows can expand a short TEMP path when PowerShell reports its cwd.
+    # Require the same unique parent directory and exact missing filename.
+    $reported = ($name.Substring($prefix.Length) -split ': ', 2)[0]
+    if ([IO.Path]::GetFileName($reported) -cne 'trace.rs' -or
+        ![IO.File]::Exists([IO.Path]::Combine([IO.Path]::GetDirectoryName($reported), $proof))) {
+        throw "Ctrl+click resolved the wrong diagnostic path. $name"
+    }
+    if ([IO.File]::Exists($env:W11TERM_TEST_EXPLORER_TRACE)) { throw 'A missing file reached Explorer on Ctrl+click' }
+    Invoke-Button $dismiss
+    $null = Wait-Until 'the Explorer error was dismissed' { !(Find-Element $name) }
+    Wait-Focus $pane
     Press-Key 0x77 # F8 opens hints
     $dot = ' ' + [char]0xb7 + ' '
     $null = Wait-Until 'viewport hints' { Find-HintText '^Type a hint label' }

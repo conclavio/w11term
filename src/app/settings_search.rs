@@ -508,8 +508,8 @@ fn interaction<'a>(
         ),
         (
             ctx.callback(|value| Message::Interaction(InteractionField::DetectUrls, value)),
-            "Detect URLs and SSH paths (Ctrl+click to open)",
-            "hyperlink clickable web link OSC 8 SFTP file diagnostic source line",
+            "Detect URLs and file paths (Ctrl+click to open)",
+            "hyperlink clickable web link OSC 8 SSH SFTP file diagnostic source line PowerShell WSL File Explorer",
             options.detect_urls,
         ),
         (

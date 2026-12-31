@@ -30,12 +30,14 @@ enum HintBackend {
     Other,
 }
 
-enum Reveal {
+#[derive(PartialEq, Eq)]
+pub(super) enum Reveal {
     Sftp(String, Option<String>),
     Explorer(ExplorerReveal),
 }
 
-enum ExplorerReveal {
+#[derive(PartialEq, Eq)]
+pub(super) enum ExplorerReveal {
     Location(explorer::Location),
     Wsl {
         executable: PathBuf,
@@ -46,6 +48,18 @@ enum ExplorerReveal {
 }
 
 impl ExplorerReveal {
+    pub(super) fn start(self, context: &ComponentContext<TerminalApp>) {
+        context.spawn_background_with_rejection(
+            move |cancel| {
+                Message::ExplorerOpened(
+                    self.open(|| cancel.is_cancelled())
+                        .map_err(|error| format!("{error:#}")),
+                )
+            },
+            Message::ExplorerOpened(Err("The Explorer request could not start.".into())),
+        );
+    }
+
     fn open(self, cancelled: impl Fn() -> bool) -> anyhow::Result<()> {
         let location = match self {
             Self::Location(location) => location,
@@ -87,17 +101,21 @@ impl HintBackend {
             row: frame.first_stable_row.saturating_add_unsigned(hint.row),
             col: hint.col,
         };
-        let report = || frame.path_directory_report(start);
+        Self::at(source, frame, start)
+    }
+
+    fn at(source: &Source, frame: &Snapshot, start: Point) -> Self {
+        let report = frame.path_directory_report(start);
         match source {
-            Source::Ssh(ssh) => Self::Ssh(ssh_path_directory(frame, &ssh.host, start)),
+            Source::Ssh(ssh) => Self::Ssh(file_drawer::shell_directory(report, &ssh.host)),
             Source::Local(shell) if let Some(distribution) = shell.wsl_distribution() => {
                 Self::Wsl {
                     executable: shell.executable.clone(),
                     distribution: distribution.into(),
-                    directory: directory_split::reported_wsl_directory(report(), distribution),
+                    directory: directory_split::reported_wsl_directory(report, distribution),
                 }
             }
-            Source::Local(_) => Self::Local(directory_split::reported_local_directory(report())),
+            Source::Local(_) => Self::Local(directory_split::reported_local_directory(report)),
             _ => Self::Other,
         }
     }
@@ -115,7 +133,10 @@ impl HintBackend {
     }
 
     fn resolve(&self, target: &Target) -> Option<Reveal> {
-        let path = target.file_path()?;
+        self.resolve_path(target.file_path()?)
+    }
+
+    fn resolve_path(&self, path: &str) -> Option<Reveal> {
         match self {
             Self::Ssh(cwd) => {
                 reveal_path(path, cwd.as_deref()).map(|(dir, name)| Reveal::Sftp(dir, name))
@@ -158,8 +179,13 @@ impl HintBackend {
     }
 }
 
-pub(super) fn ssh_path_directory(frame: &Snapshot, host: &str, start: Point) -> Option<String> {
-    file_drawer::shell_directory(frame.path_directory_report(start), host)
+pub(super) fn pointer_reveal(
+    source: &Source,
+    frame: &Snapshot,
+    start: Point,
+    path: &str,
+) -> Option<Reveal> {
+    HintBackend::at(source, frame, start).resolve_path(path)
 }
 
 fn drive_hint(path: &str, cwd: Option<&Path>) -> Option<Reveal> {
@@ -171,7 +197,7 @@ fn drive_hint(path: &str, cwd: Option<&Path>) -> Option<Reveal> {
 
 // Only SFTP on this pane interprets the path. Its server resolves "." and "..",
 // preserving symlink semantics. A relative path needs an absolute OSC 7 base.
-pub(super) fn reveal_path(path: &str, cwd: Option<&str>) -> Option<(String, Option<String>)> {
+fn reveal_path(path: &str, cwd: Option<&str>) -> Option<(String, Option<String>)> {
     if path.contains(['\\', ':'])
         || path.starts_with("//")
         || path.starts_with('~')
