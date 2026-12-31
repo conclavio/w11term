@@ -73,6 +73,36 @@ try {
             $grid.text.Contains('src/chart.PNG') -and $grid.text.Contains('src/task runner.py')) { $grid }
     }
     $pane = (Control @('list')).sessions[0]
+    # Mark the Python path and the image. Neither marking nor cancelling
+    # should touch the private clipboard, open a file or start a transfer.
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before marks')
+    Select-FileHint 0x43 'Enter copy*src/task runner.py'
+    foreach ($key in 0x20,0x25,0x20) { Press-Key $key } # Space Left Space
+    $null = Wait-Until 'two file hints marked' { (Get-NativeTextLabels) -like '*2 marked*' }
+    Press-Key 0x1b
+    $null = Wait-Until 'Escape dismisses the marked hint set' { !((Get-NativeTextLabels) -like '*2 marked*') }
+    if ((Read-ClipboardFixture) -cne 'before marks') { throw 'Marking or Escape copied a path' }
+
+    Select-FileHint 0x42 'Enter copy*src/chart.PNG'
+    Press-Key 0x43 # C still copies just this image path after cancelling.
+    $null = Wait-Until 'one unmarked hint copied after Escape' {
+        (Read-ClipboardFixture) -ceq 'src/chart.PNG' -and !((Get-NativeTextLabels) -like 'Enter copy*src/chart.PNG')
+    }
+
+    # Mark C and B, unmark B, then mark A. Move back onto unmarked B
+    # before copying to prove C uses the marked set in screen order.
+    Select-FileHint 0x43 'Enter copy*src/task runner.py'
+    foreach ($key in 0x20,0x25,0x20,0x20,0x25,0x20,0x09) { Press-Key $key }
+    $null = Wait-Until 'two marks remain after toggling the image off' {
+        (Get-NativeTextLabels) -like '*2 marked*'
+    }
+    Press-Key 0x43
+    $null = Wait-Until 'copy marked paths without quotes or source positions' {
+        (Read-ClipboardFixture) -ceq "src/trace.rs`r`nsrc/task runner.py" -and
+            !((Get-NativeTextLabels) -like '*2 marked*')
+    }
+    if (Find-Element 'Close files' $button) { throw 'Copying hints opened Files' }
+
     Invoke-PathClick 'src/other.rs'
     if (Find-Element 'Close files' $button) { throw 'A concealed suffix opened Files' }
     Invoke-PathClick 'src/chart.PNG'

@@ -155,6 +155,8 @@ With a selection active, press **a** to start an editable [analysis](analysis.md
 
 Open **Keyboard hints** with **Ctrl+Shift+H**. Use **Tab** or **Shift+Tab** to step through the labels in either direction. The arrow keys work too. For a dense screen, type part of a label first to cycle through just the matches. **Backspace** returns to that filtered list. Moving between hints never opens a link or copies anything.
 
+To copy several hints, select a label and press **Space** to mark it. Move with **Tab** or the arrows, then press **Space** again to add or remove a mark. Marked labels are teal and underlined. The banner shows the count. With marks set, **C** on a selected label or **Enter** copies all marked targets in screen order, one per line. This also works when the highlighted label is a URL. **Esc** discards the marks without changing the clipboard.
+
 After choosing a hint, press **F** to find it in scrollback or **Shift+F** to find it across panes. Your assigned Find shortcuts also work. Search uses the literal pattern match, filename without line numbers, or visible link caption. The clipboard stays unchanged. A hint longer than 4 KiB stays selected so you can choose another action.
 
 Press **V** on a hint to select its displayed text in [keyboard copy mode](#keyboard-copy-mode). For example, select a filename and extend the selection right to include the line and column. A hyperlink selects its visible caption. If the terminal replaces those cells while hints are open, reopen hints to select the new text.
