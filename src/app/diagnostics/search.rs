@@ -88,7 +88,12 @@ impl TerminalApp {
         {
             return Vec::new();
         }
-        search_rows(history.entries.iter().map(|row| &row.entry), query, scope)
+        search_rows(
+            history.entries.iter().map(|row| &row.entry),
+            history.comparisons.iter().map(|row| &row.comparison),
+            query,
+            scope,
+        )
     }
 
     pub(in crate::app) fn saved_diagnostic_search_status(&self) -> Option<&str> {
@@ -106,6 +111,7 @@ pub(in crate::app) fn baseline_caption(entry: &Entry) -> String {
 
 fn search_rows<'a>(
     entries: impl Iterator<Item = &'a Arc<Entry>>,
+    comparisons: impl Iterator<Item = &'a Arc<SavedComparison>>,
     query: &str,
     scope: HistorySearch<'_>,
 ) -> Vec<Row> {
@@ -146,6 +152,48 @@ fn search_rows<'a>(
             ))
         })
         .collect();
+    // Whole comparisons can be reopened, but can never stand in for one
+    // source in a new comparison or a deployment review.
+    if matches!(scope, HistorySearch::Open) {
+        matches.extend(
+            comparison_labels(comparisons)
+                .into_iter()
+                .filter_map(|(pair, label)| {
+                    let kind = comparison_kind(pair.kind);
+                    let paths = pair
+                        .sides
+                        .iter()
+                        .flatten()
+                        .chain(pair.capture_reports.iter().flatten());
+                    let fields = [
+                        (label.as_str(), true),
+                        (kind, false),
+                        ("Recent comparison", false),
+                        ("Comparison", false),
+                    ]
+                    .into_iter()
+                    .map(|(text, fuzzy)| (Cow::Borrowed(text), fuzzy))
+                    .chain(paths.flat_map(|path| {
+                        let name = path.file_name().unwrap_or(path.as_os_str());
+                        [
+                            (name.to_string_lossy(), true),
+                            (path.to_string_lossy(), false),
+                        ]
+                    }));
+                    let rank = pattern.rank_text_fields(fields)?;
+                    Some((
+                        rank,
+                        Row {
+                            id: CommandId::OpenHistoryComparison(pair.clone()),
+                            label,
+                            chord: format!("{kind} · Recent comparison"),
+                            enabled: true,
+                        },
+                    ))
+                }),
+        );
+    }
+    // Stable sorting keeps single files first on a tie and retains MRU order.
     matches.sort_by_key(|(rank, _)| *rank);
     matches.into_iter().map(|(_, row)| row).collect()
 }
@@ -188,6 +236,7 @@ mod tests {
         let search = |query, input| {
             search_rows(
                 entries.iter(),
+                [].iter(),
                 query,
                 HistorySearch::Deployment(41, 7, input),
             )
@@ -241,7 +290,7 @@ mod tests {
         });
         let entries = [pair, split];
         let results = |query| {
-            search_rows(entries.iter(), query, HistorySearch::Open)
+            search_rows(entries.iter(), [].iter(), query, HistorySearch::Open)
                 .into_iter()
                 .map(|row| row.id)
                 .collect::<Vec<_>>()
@@ -280,7 +329,7 @@ mod tests {
         let trace = entry(Kind::SyscallTrace, &["working.11", "working.22"]);
         let entries = [before.clone(), after.clone(), pair, trace.clone()];
         let results = |query, scope| {
-            search_rows(entries.iter(), query, scope)
+            search_rows(entries.iter(), [].iter(), query, scope)
                 .into_iter()
                 .map(|row| row.id)
                 .collect::<Vec<_>>()
@@ -299,5 +348,98 @@ mod tests {
         );
         assert!(results("before", HistorySearch::Candidate(&before)).is_empty());
         assert!(results("", HistorySearch::Candidate(&trace)).is_empty());
+    }
+
+    #[test]
+    fn saved_diagnostic_search_finds_ordered_pairs_even_without_individual_history_entries() {
+        let before = vec![
+            std::path::PathBuf::from("january/baseline.1"),
+            "january/child.29".into(),
+        ];
+        let after = vec![std::path::PathBuf::from("february/changed.2")];
+        let pair = Arc::new(SavedComparison {
+            kind: Kind::SyscallTrace,
+            sides: [before.clone(), after.clone()],
+            capture_reports: [Some("reports/working.json".into()), None],
+        });
+        let reverse = Arc::new(SavedComparison {
+            kind: Kind::SyscallTrace,
+            sides: [after, before.clone()],
+            capture_reports: [None, Some("reports/working.json".into())],
+        });
+        let pairs = [pair.clone(), reverse.clone()];
+        let baseline = Arc::new(Entry {
+            artifact: Artifact {
+                kind: pair.kind,
+                paths: before,
+            },
+            pinned: true,
+            capture_report: None,
+        });
+        let search = |query, scope| search_rows([].iter(), pairs.iter(), query, scope);
+        let rows = search(
+            "comparison ^child.29$ february working.json$",
+            HistorySearch::Open,
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, CommandId::OpenHistoryComparison(pair));
+        assert_eq!(rows[0].label, "baseline.1 (+1) → changed.2");
+        assert_eq!(rows[0].chord, "Syscall traces · Recent comparison");
+        assert_eq!(rows[1].id, CommandId::OpenHistoryComparison(reverse));
+        assert_eq!(rows[1].label, "changed.2 → baseline.1 (+1)");
+        assert!(search("comparison !february", HistorySearch::Open).is_empty());
+        for scope in [
+            HistorySearch::Baseline,
+            HistorySearch::Candidate(&baseline),
+            HistorySearch::Deployment(1, 2, DeploymentInput::EarlierEvidence),
+        ] {
+            assert!(search("", scope).is_empty());
+        }
+    }
+
+    #[test]
+    fn saved_diagnostic_search_disambiguates_runs_with_the_same_two_filenames() {
+        let pairs = ["January", "February"].map(|month| {
+            Arc::new(SavedComparison {
+                kind: Kind::CpuProfile,
+                sides: ["before", "after"]
+                    .map(|name| vec![format!("{month}/{name}.folded").into()]),
+                capture_reports: [None, None],
+            })
+        });
+        let search = |query| search_rows([].iter(), pairs.iter(), query, HistorySearch::Open);
+        let rows = search("^comparison$ before after");
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].label.contains("January/"));
+        assert!(rows[1].label.contains("February/"));
+        assert_eq!(search("February")[0].label, rows[1].label);
+    }
+
+    #[test]
+    fn saved_diagnostic_search_keeps_individual_files_first_and_distinguishes_equal_names() {
+        let pair = Arc::new(SavedComparison {
+            kind: Kind::CpuProfile,
+            sides: [
+                vec!["dev/perf.folded".into()],
+                vec!["test/perf.folded".into()],
+            ],
+            capture_reports: [None, None],
+        });
+        let file = Arc::new(Entry {
+            artifact: Artifact {
+                kind: pair.kind,
+                paths: pair.sides[0].clone(),
+            },
+            pinned: true,
+            capture_report: None,
+        });
+        let rows = search_rows(
+            [&file].into_iter(),
+            [&pair].into_iter(),
+            "",
+            HistorySearch::Open,
+        );
+        assert_eq!(rows[0].id, CommandId::OpenHistoryDiagnostic(file));
+        assert_eq!(rows[1].label, "dev/perf.folded → test/perf.folded");
     }
 }

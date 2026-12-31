@@ -59,6 +59,8 @@ You can also drop a `.w11diff` onto **Diagnostics overview** or use
 
 **Recent comparisons** remembers the last eight comparisons of saved sources across app restarts. Choose a comparison to reopen its original Before and After files or Working and Failing trace sets. The viewer verifies any associated capture reports when reopening. Open the row's **Comparison actions** and choose **Forget comparison** to remove it from the list and keep its files and their individual history entries.
 
+You can also reopen a pair directly from **Find saved diagnostic…**. Type `^comparison$` to list recent pairs, then add terms from either side. For example, `^comparison$ january february` searches both file sets, their folders and associated capture reports. The arrow shows which side comes first. Press **Enter** to reopen the pair in that order, even if the individual files have fallen out of recent history.
+
 Choose **Find saved diagnostic…** in the command palette to search pinned and recent files by name, path, artifact type, or pin state. Names support fuzzy abbreviations. The palette's search operators also apply, so `pinned .pcapng$` finds pinned captures or pairs with a matching member. Enter reopens the selected artifact with its saved report or comparison when available. Escape returns to the current view.
 
 Choose **Compare from Diagnostics history…** in the command palette to select two saved files by search. Enter chooses the baseline, then the next search shows other files of that type. Enter opens the comparison and verifies any remembered reports. A split syscall trace stays together as one choice. Escape cancels either step.

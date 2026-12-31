@@ -410,6 +410,7 @@ pub enum CommandId {
     UsePaneLayout(Arc<pane_picker::PaneLayoutChoice>),
     OpenSavedManual(w11term::saved_reference_pages::Entry),
     OpenHistoryDiagnostic(Arc<w11term::diagnostic_history::Entry>),
+    OpenHistoryComparison(Arc<w11term::diagnostic_history::SavedComparison>),
     OpenSavedLogBookmark(w11term::ssh::health::log_snapshot::bookmarks::Target),
     ChooseDiagnosticBaseline(Arc<w11term::diagnostic_history::Entry>),
     CompareHistoryDiagnostics([Arc<w11term::diagnostic_history::Entry>; 2]),
@@ -2455,6 +2456,13 @@ impl TerminalApp {
             CommandId::OpenHistoryDiagnostic(entry) => {
                 self.command_reference.close();
                 self.open_history_diagnostic(&entry.artifact, ctx);
+                return;
+            }
+            CommandId::OpenHistoryComparison(comparison) => {
+                if self.saved_diagnostic_search_status().is_none() {
+                    self.command_reference.close();
+                    self.reopen_diagnostic_comparison(&comparison, ctx);
+                }
                 return;
             }
             CommandId::ChooseDiagnosticBaseline(entry) => {

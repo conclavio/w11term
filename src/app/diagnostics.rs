@@ -531,8 +531,47 @@ fn diagnostic_filename(kind: Kind, path: &Path) -> String {
     display_filename(path)
 }
 
+fn comparison_kind(kind: Kind) -> &'static str {
+    match kind {
+        Kind::TriageReport => "Linux triage reports",
+        Kind::TriageBatch => "Linux triage batches",
+        Kind::TriageComparisonBundle => "Linux triage comparisons",
+        Kind::DeploymentEvidence => "Deployment evidence",
+        Kind::DeploymentComparisonBundle => "Deployment comparison bundles",
+        Kind::DeploymentSettingsPackage => "Deployment settings packages",
+        Kind::HealthSnapshot => "SSH Health snapshots",
+        Kind::DockerUsageSnapshot => "Docker usage snapshots",
+        Kind::DockerUsageArchive => "Docker usage comparison archives",
+        Kind::DockerUsageRecording => "Docker usage recordings",
+        Kind::DockerUsageRecordingArchive => "Docker recording comparison archives",
+        Kind::GroupHealthReport => "SSH group Health reports",
+        Kind::GroupHealthRolloutSetup => "SSH group Health rollout setups",
+        Kind::GroupHealthCheck => "SSH group Health check reports",
+        Kind::GroupHealthWatch => "SSH group Health watches",
+        Kind::GroupHealthWatchComparison => "SSH group Health watch comparison archives",
+        Kind::HealthComparison => "SSH Health comparisons",
+        Kind::HealthHistory => "SSH Health histories",
+        Kind::HealthOomEvidence => "SSH OOM evidence bundles",
+        Kind::HealthLog => "SSH log snapshots",
+        Kind::HealthLogComparison => "SSH log comparisons",
+        Kind::HealthLogTimeline => "SSH log timelines",
+        Kind::FileComparison => "File and pane comparisons",
+        Kind::HealthHistoryComparison => "SSH Health history comparisons",
+        Kind::HealthProcessHandles => "SSH process handle reports",
+        Kind::HealthProcessMemory => "SSH process memory reports",
+        Kind::HealthProcessMemoryHistory => "SSH process memory histories",
+        Kind::HealthProcessMemoryHistoryComparison => "SSH process memory history comparisons",
+        Kind::HealthProcessMemoryComparison => "SSH process memory comparisons",
+        Kind::HealthProcessStorageHistory => "SSH process storage I/O histories",
+        Kind::HealthProcessStorageComparison => "SSH process storage I/O comparisons",
+        Kind::CpuProfile => "CPU profiles",
+        Kind::PacketCapture => "Packet captures",
+        Kind::SyscallTrace => "Syscall traces",
+    }
+}
+
 fn comparison_sides(comparison: &SavedComparison) -> String {
-    let mut labels = comparison.sides.each_ref().map(|paths| {
+    let labels = comparison.sides.each_ref().map(|paths| {
         let filename = diagnostic_filename(comparison.kind, &paths[0]);
         if paths.len() == 1 {
             filename
@@ -540,14 +579,51 @@ fn comparison_sides(comparison: &SavedComparison) -> String {
             format!("{filename} (+{})", paths.len() - 1)
         }
     });
-    // Both folders can have the same name, e.g. January/fleet and February/fleet.
-    if comparison.kind == Kind::TriageBatch && labels[0] == labels[1] {
-        labels = comparison
-            .sides
-            .each_ref()
-            .map(|paths| triage::display_output(&paths[0].to_string_lossy()));
+    // Different capture folders often contain identically named files.
+    if labels[0] == labels[1] {
+        return comparison_paths(comparison);
     }
     labels.join(" → ")
+}
+
+fn comparison_paths(comparison: &SavedComparison) -> String {
+    comparison
+        .sides
+        .each_ref()
+        .map(|paths| {
+            let path = triage::display_output(&paths[0].to_string_lossy());
+            if paths.len() == 1 {
+                path
+            } else {
+                format!("{path} (+{})", paths.len() - 1)
+            }
+        })
+        .join(" → ")
+}
+
+// The eight-entry comparison history can contain several runs with the
+// same two filenames. Give the overview and picker the same stable labels
+// before applying any search terms.
+fn comparison_labels<'a>(
+    pairs: impl Iterator<Item = &'a Arc<SavedComparison>>,
+) -> Vec<(&'a Arc<SavedComparison>, String)> {
+    let names: Vec<_> = pairs.map(|pair| (pair, comparison_sides(pair))).collect();
+    names
+        .iter()
+        .map(|&(pair, ref name)| {
+            let collision = names.iter().any(|(other, label)| {
+                pair.kind == other.kind && !Arc::ptr_eq(pair, other) && name == label
+            });
+            (
+                pair,
+                if collision {
+                    comparison_paths(pair)
+                } else {
+                    name.clone()
+                },
+            )
+        })
+        .collect()
 }
 
 fn display_filename(path: &Path) -> String {
@@ -1199,7 +1275,7 @@ impl TerminalApp {
         self.note_comparison_busy(started);
     }
 
-    fn reopen_diagnostic_comparison(
+    pub(super) fn reopen_diagnostic_comparison(
         &mut self,
         selected: &SavedComparison,
         ctx: &ComponentContext<Self>,
@@ -1729,47 +1805,9 @@ impl TerminalApp {
             "comparison-history-heading",
             TextBlock::new().text("Recent comparisons").font_size(16.0),
         )];
-        for row in &recent.comparisons {
-            let comparison = &row.comparison;
-            let kind = match comparison.kind {
-                Kind::TriageReport => "Linux triage reports",
-                Kind::TriageBatch => "Linux triage batches",
-                Kind::TriageComparisonBundle => "Linux triage comparisons",
-                Kind::DeploymentEvidence => "Deployment evidence",
-                Kind::DeploymentComparisonBundle => "Deployment comparison bundles",
-                Kind::DeploymentSettingsPackage => "Deployment settings packages",
-                Kind::HealthSnapshot => "SSH Health snapshots",
-                Kind::DockerUsageSnapshot => "Docker usage snapshots",
-                Kind::DockerUsageArchive => "Docker usage comparison archives",
-                Kind::DockerUsageRecording => "Docker usage recordings",
-                Kind::DockerUsageRecordingArchive => "Docker recording comparison archives",
-                Kind::GroupHealthReport => "SSH group Health reports",
-                Kind::GroupHealthRolloutSetup => "SSH group Health rollout setups",
-                Kind::GroupHealthCheck => "SSH group Health check reports",
-                Kind::GroupHealthWatch => "SSH group Health watches",
-                Kind::GroupHealthWatchComparison => "SSH group Health watch comparison archives",
-                Kind::HealthComparison => "SSH Health comparisons",
-                Kind::HealthHistory => "SSH Health histories",
-                Kind::HealthOomEvidence => "SSH OOM evidence bundles",
-                Kind::HealthLog => "SSH log snapshots",
-                Kind::HealthLogComparison => "SSH log comparisons",
-                Kind::HealthLogTimeline => "SSH log timelines",
-                Kind::FileComparison => "File and pane comparisons",
-                Kind::HealthHistoryComparison => "SSH Health history comparisons",
-                Kind::HealthProcessHandles => "SSH process handle reports",
-                Kind::HealthProcessMemory => "SSH process memory reports",
-                Kind::HealthProcessMemoryHistory => "SSH process memory histories",
-                Kind::HealthProcessMemoryHistoryComparison => {
-                    "SSH process memory history comparisons"
-                }
-                Kind::HealthProcessMemoryComparison => "SSH process memory comparisons",
-                Kind::HealthProcessStorageHistory => "SSH process storage I/O histories",
-                Kind::HealthProcessStorageComparison => "SSH process storage I/O comparisons",
-                Kind::CpuProfile => "CPU profiles",
-                Kind::PacketCapture => "Packet captures",
-                Kind::SyscallTrace => "Syscall traces",
-            };
-            let sides = comparison_sides(comparison);
+        let labels = comparison_labels(recent.comparisons.iter().map(|row| &row.comparison));
+        for (row, (comparison, sides)) in recent.comparisons.iter().zip(labels) {
+            let kind = comparison_kind(comparison.kind);
             let caption = format!("{kind} · {sides}");
             let more = format!("Comparison actions for {caption}");
             let open = comparison.clone();

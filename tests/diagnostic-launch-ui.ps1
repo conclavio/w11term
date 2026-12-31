@@ -398,6 +398,35 @@ try {
             (Find-Element $differentCpuSampling)
     }
     Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
+    $null = Wait-Until 'the overview is ready for history search' {
+        Find-Element "Reopen comparison $cpuPair" $button
+    }
+
+    # Both recent files and the saved comparison refer to this profile.
+    Search-SavedDiagnostics '^baseline\ CPU.folded$'
+    $null = Wait-Until 'an exact filename still selects the standalone profile first' {
+        $rows = @(Get-PickerRows ' CPU\.folded    Folded CPU profile')
+        $rows.Count -eq 1 -and $rows[0] -like 'baseline CPU.folded    Folded CPU profile*'
+    }
+    $null = Press-FocusedKey 13
+    $null = Wait-Until 'the individual CPU profile opens with its verified report' {
+        !(Find-Element 'Search saved diagnostics') -and (Find-Element '5 samples') -and
+            (Find-Element 'CPU profile capture report') -and !(Find-Element 'Swap profiles' $button)
+    }
+
+    Search-SavedDiagnostics 'comparison baseline candidate .folded$'
+    $cpuResult = "baseline CPU.folded $([char]0x2192) candidate CPU.folded    CPU profiles${dot}Recent comparison"
+    $null = Wait-Until 'both filenames match one ordered comparison in the palette' {
+        (Find-Element $cpuResult $button) -and !(Get-PickerRows ' CPU\.folded    Folded CPU profile')
+    }
+    $null = Press-FocusedKey 13
+    $null = Wait-Until 'the palette restores both verified profiles in the saved order' {
+        !(Find-Element 'Search saved diagnostics') -and
+            (Find-Element "Before${dot}baseline CPU.folded${dot}5 samples") -and
+            (Find-Element "After${dot}candidate CPU.folded${dot}6 samples") -and
+            (Find-Element $differentCpuSampling)
+    }
+    Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
     $comparisonActions = "Comparison actions for $cpuPair"
     $search = @{scroll = $null}
     Invoke-Button (Get-NativeMenuAction $comparisonActions 'Forget comparison' -Reveal {
