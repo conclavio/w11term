@@ -1014,7 +1014,7 @@ mod tests {
     use super::*;
     use w11term::events::GroupCommandResult;
 
-    fn completed(pane: u64, exit_code: Option<i32>, output: GroupOutput) -> Delivery {
+    pub(super) fn completed(pane: u64, exit_code: Option<i32>, output: GroupOutput) -> Delivery {
         let result = GroupCommandResult {
             link: CommandLink {
                 generation: 3,
@@ -1039,7 +1039,7 @@ mod tests {
         }
     }
 
-    fn capture(text: &str, truncated: bool) -> GroupOutput {
+    pub(super) fn capture(text: &str, truncated: bool) -> GroupOutput {
         GroupOutput::Captured {
             text: text.into(),
             truncated,

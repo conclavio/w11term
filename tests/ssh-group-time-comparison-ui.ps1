@@ -64,6 +64,35 @@ function Click([string]$Name) {
     }
     $invoke.Invoke()
 }
+function Open-RunComparison {
+    Invoke-RunAction "Compare runs$ellipsis"
+    $null = Select-NativeComboItem 'Earlier group run' "Run 1${dot}first" -Close
+    Click 'Compare runs'
+    $null = Wait-Until 'exact run comparison' {
+        (Find-Element "$eastName${dot}Output changed") -and
+            (Find-Element "$westName${dot}Output and exit code changed")
+    }
+}
+function Wait-CommandDraft([string]$Text) {
+    $null = Wait-Until "focused group draft '$Text'" {
+        $field = Find-Element 'Group command' $edit
+        $provider = $null
+        $field -and $field.Current.HasKeyboardFocus -and $field.TryGetCurrentPattern(
+            [System.Windows.Automation.ValuePattern]::Pattern, [ref]$provider
+        ) -and $provider.Current.Value -ceq $Text
+    }
+}
+function Test-ChangedHostDraft([System.Windows.Automation.ToggleState]$ExpectedEast) {
+    Click $followUp
+    Wait-CommandDraft 'second'
+    $null = Wait-CheckBox $eastName $ExpectedEast
+    $null = Wait-CheckBox $westName On
+    $null = Wait-Until 'the original submission is still selected' { Find-Element "Submitted${dot}second" }
+    Click 'Restore draft'
+    Wait-CommandDraft $witness
+    $null = Wait-CheckBox $eastName On
+    $null = Wait-CheckBox $westName Off
+}
 function Save-Comparison([string]$Title, [string]$Name) {
     $dialog = Wait-Until $Title { Find-OwnedDialog $Title }
     Set-ExportFixtureName $dialog $Name
@@ -161,13 +190,7 @@ try {
     }
     Click 'Back to results'
 
-    Invoke-RunAction "Compare runs$ellipsis"
-    $null = Select-NativeComboItem 'Earlier group run' "Run 1${dot}first" -Close
-    Click 'Compare runs'
-    $null = Wait-Until 'exact run comparison' {
-        (Find-Element "$eastName${dot}Output changed") -and
-            (Find-Element "$westName${dot}Output and exit code changed")
-    }
+    Open-RunComparison
     (Wait-CheckBox 'Ignore timestamps' Off).Toggle()
     $null = Wait-Until 'only the changed exit remains under the default filter' {
         (Find-Element 'Showing 1 of 2 hosts') -and (Find-Element "$westName${dot}Exit code changed") -and
@@ -204,6 +227,31 @@ try {
     (Wait-CheckBox 'Ignore timestamps' On).Toggle()
     $null = Wait-Until 'restored exact run summary' { Find-Element 'Showing 2 of 2 hosts' }
     Click 'Back to results'
+
+    # The unsent draft and East-only roster must survive both preparations.
+    # The SSH harness also checks for exactly first and second on each wire.
+    $followUp = 'Prepare follow-up for changed hosts'
+    $witness = 'preserve this unsent draft'
+    (Wait-CheckBox $westName On).Toggle()
+    $null = Wait-CheckBox $westName Off
+    $null = Set-DispatchDraft $witness 'Send to 1 host'
+    Open-RunComparison
+    Test-ChangedHostDraft On
+
+    Open-RunComparison
+    (Wait-CheckBox 'Ignore timestamps' Off).Toggle()
+    $null = Wait-Until 'West is the only changed host' { Find-Element "$westName${dot}Exit code changed" }
+    Select-NativeComboItem 'Filter compared hosts' 'Unchanged' -Close
+    $null = Wait-Until 'an unchanged-only view cannot prepare a follow-up' {
+        $action = Find-Element $followUp $button
+        (Find-Element "$eastName${dot}Unchanged") -and (Find-Element 'Showing 1 of 2 hosts') -and
+            (!$action -or !$action.Current.IsEnabled)
+    }
+    Select-NativeComboItem 'Filter compared hosts' 'All hosts' -Close
+    $null = Wait-Until 'both hosts shown with only West changed' {
+        (Find-Element "$eastName${dot}Unchanged") -and (Find-Element "$westName${dot}Exit code changed")
+    }
+    Test-ChangedHostDraft Off
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {
