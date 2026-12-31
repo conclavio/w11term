@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-location'
 $env:W11TERM_UI_SMOKE = '1'
 $env:W11TERM_WORD_SELECTION_SMOKE = $State
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"keyboard_hints":"F8"}}')
@@ -226,8 +227,17 @@ try {
     $dot = ' ' + [char]0xb7 + ' '
     $null = Wait-Until 'viewport hints' { Find-HintText '^Type a hint label' }
     Press-Key 0x41 # the diagnostic is the first visible path
-    $legend = 'Enter copy' + $dot + 'R reveal in File Explorer' + $dot + 'Space mark' + $dot + 'F find' + $dot + 'Shift+F all panes' + $dot + 'V select' + $dot + 'Esc cancel   ' + $env:W11TERM_HINT_TEXT
+    $legend = 'Enter copy' + $dot + 'A copy location' + $dot + 'R reveal in File Explorer' + $dot + 'Space mark' + $dot + 'F find' + $dot + 'Shift+F all panes' + $dot + 'V select' + $dot + 'Esc cancel   ' + $env:W11TERM_HINT_TEXT
     $null = Wait-Until 'local reveal action for a diagnostic path without its line and column' { Find-Element $legend }
+    Press-Key 0x41
+    $null = Wait-Until 'copy the original absolute location even before the file exists' {
+        (Read-ClipboardFixture) -eq ($target + ':12:8') -and !(Find-Element $legend)
+    }
+    if ([IO.File]::Exists($env:W11TERM_TEST_EXPLORER_TRACE)) { throw 'Copy opened Explorer' }
+    Press-Key 0x77
+    $null = Wait-Until 'reopen hints after copying' { Find-HintText '^Type a hint label' }
+    Press-Key 0x41
+    $null = Wait-Until 'select the same diagnostic again' { Find-Element $legend }
     Press-Key 0x52
     $null = Wait-Until 'missing file error in hint mode' { Find-HintText '^Reveal failed' }
     if ([IO.File]::Exists($env:W11TERM_TEST_EXPLORER_TRACE)) { throw 'A missing file reached the native Shell selector' }

@@ -103,6 +103,29 @@ try {
     }
     if (Find-Element 'Close files' $button) { throw 'Copying hints opened Files' }
 
+    # The shell moved to /shell directory/src after the build. Resolve both
+    # diagnostics against the original command directory, retaining coordinates.
+    Select-FileHint 0x41 'Enter copy*A copy location*src/trace.rs'
+    Press-Key 0x41 # A selects the first hint, then copies its full location.
+    $null = Wait-Until 'copy the Rust diagnostic with its original line and column' {
+        (Read-ClipboardFixture) -ceq '/shell directory/src/trace.rs:11:1' -and
+            !((Get-NativeTextLabels) -like 'Enter copy*src/trace.rs')
+    }
+    if (Find-Element 'Close files' $button) { throw 'Copying one location opened Files' }
+
+    # Mark the Python traceback first and Rust second, leaving the image focused.
+    Select-FileHint 0x43 'Enter copy*src/task runner.py'
+    foreach ($key in 0x20,0x25,0x25,0x20,0x09) { Press-Key $key } # Space Left Left Space Tab
+    $null = Wait-Until 'two marked locations with the unmarked image focused' {
+        (Get-NativeTextLabels) -like '*2 marked*A copy locations*src/chart.PNG'
+    }
+    Press-Key 0x41
+    $null = Wait-Until 'copy marked locations in screen order without the focused image' {
+        (Read-ClipboardFixture) -ceq "/shell directory/src/trace.rs:11:1`r`n/shell directory/src/task runner.py:4" -and
+            !((Get-NativeTextLabels) -like '*2 marked*')
+    }
+    if (Find-Element 'Close files' $button) { throw 'Copying marked locations opened Files' }
+
     Invoke-PathClick 'src/other.rs'
     if (Find-Element 'Close files' $button) { throw 'A concealed suffix opened Files' }
     Invoke-PathClick 'src/chart.PNG'
