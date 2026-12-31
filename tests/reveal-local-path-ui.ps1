@@ -204,14 +204,18 @@ try {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $buttons = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
-    $prefix = 'Couldn' + [char]0x2019 + 't open File Explorer. '
+    $prefix = 'Couldn' + [char]0x2019 + 't open File Explorer. Cannot find '
     $dismiss = Wait-Until 'Ctrl+click reports the missing local diagnostic file' {
         if ([IO.File]::Exists($request)) { return }
         $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
             Where-Object { ([string]$_.Current.Name).StartsWith($prefix) } | Select-Object -First 1
     }
     $name = $dismiss.Current.Name
-    if (!$name.StartsWith($prefix + "Cannot find $target" + ':', [StringComparison]::OrdinalIgnoreCase)) {
+    # Windows can expand a short TEMP path when PowerShell reports its cwd.
+    # Require the same unique parent directory and exact missing filename.
+    $reported = ($name.Substring($prefix.Length) -split ': ', 2)[0]
+    if ([IO.Path]::GetFileName($reported) -cne 'trace.rs' -or
+        ![IO.File]::Exists([IO.Path]::Combine([IO.Path]::GetDirectoryName($reported), $proof))) {
         throw "Ctrl+click resolved the wrong diagnostic path. $name"
     }
     if ([IO.File]::Exists($env:W11TERM_TEST_EXPLORER_TRACE)) { throw 'A missing file reached Explorer on Ctrl+click' }
