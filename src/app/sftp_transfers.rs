@@ -26,9 +26,15 @@ pub enum Action {
     Cancel(TransferId),
     ShowDownload(TransferId),
     ShowDownloadedItem(TransferId, usize),
-    ShowRemoteItem(TransferId, usize),
+    ShowRemoteItem(TransferId, RemoteItem),
     ExpandDetails(TransferId, bool),
     SaveHistory,
+}
+
+#[derive(Clone, Copy)]
+pub enum RemoteItem {
+    Completed(usize),
+    Stopped,
 }
 
 struct Recent<'a> {
@@ -186,16 +192,14 @@ impl TerminalApp {
                     explorer::show_download(saved, ctx);
                 }
             }
-            Action::ShowRemoteItem(id, index) => {
+            Action::ShowRemoteItem(id, target) => {
                 let Some((tab_id, tab, result)) = self.retained_sftp_transfer(id) else {
                     if self.closed_sftp_transfers.get(id).is_some() {
                         self.window_error = Some(CLOSED_PANE.into());
                     }
                     return;
                 };
-                let Some((directory, name)) =
-                    completed_item(&result, index).and_then(|item| remote_location(&item.remote))
-                else {
+                let Some((directory, name)) = target.location(&result) else {
                     return;
                 };
                 if let Some(reason) = remote_reveal_blocker(tab, id) {
@@ -549,6 +553,32 @@ fn outcome_label(outcome: TransferOutcome) -> &'static str {
     }
 }
 
+fn remote_button(
+    transfer: TransferId,
+    target: RemoteItem,
+    label: &'static str,
+    blocker: Option<&str>,
+    ctx: &ViewContext<TerminalApp>,
+) -> KeyedView {
+    let name = match target {
+        RemoteItem::Completed(index) => {
+            format!("{label} for item {} of transfer {transfer}", index + 1)
+        }
+        RemoteItem::Stopped => format!("{label} for transfer {transfer}"),
+    };
+    let mut button = Button::new()
+        .automation_name(name)
+        .is_enabled(blocker.is_none())
+        .on_click(
+            ctx.callback(move |_| Message::SftpTransfers(Action::ShowRemoteItem(transfer, target))),
+        )
+        .content(label);
+    if let Some(reason) = blocker {
+        button = button.tooltip_with(title_tools::below(reason));
+    }
+    KeyedView::new("remote", button)
+}
+
 fn item_details(
     details: &SftpTransferDetails,
     transfer: TransferId,
@@ -561,22 +591,18 @@ fn item_details(
         .iter()
         .enumerate()
         .map(|(index, item)| {
-            let suffix = format!("for item {} of transfer {transfer}", index + 1);
             let mut actions = Vec::new();
             if remote_location(&item.remote).is_some() {
-                let mut button = Button::new()
-                    .automation_name(format!("Show remote entry {suffix}"))
-                    .is_enabled(remote_blocker.is_none())
-                    .on_click(ctx.callback(move |_| {
-                        Message::SftpTransfers(Action::ShowRemoteItem(transfer, index))
-                    }))
-                    .content("Show remote entry");
-                if let Some(reason) = remote_blocker {
-                    button = button.tooltip_with(title_tools::below(reason));
-                }
-                actions.push(KeyedView::new("remote", button));
+                actions.push(remote_button(
+                    transfer,
+                    RemoteItem::Completed(index),
+                    "Show remote entry",
+                    remote_blocker,
+                    ctx,
+                ));
             }
             if batch_download && download_item(item) {
+                let suffix = format!("for item {} of transfer {transfer}", index + 1);
                 actions.push(KeyedView::new(
                     "local",
                     Button::new()
@@ -600,7 +626,22 @@ fn item_details(
         ));
     }
     if let Some(item) = &details.stopped {
-        rows.push(KeyedView::new("stopped", item_row(item, Vec::new())));
+        let mut actions = Vec::new();
+        if stopped_location(item).is_some() {
+            let label = if download_item(item) {
+                "Show remote source"
+            } else {
+                "Inspect destination folder"
+            };
+            actions.push(remote_button(
+                transfer,
+                RemoteItem::Stopped,
+                label,
+                remote_blocker,
+                ctx,
+            ));
+        }
+        rows.push(KeyedView::new("stopped", item_row(item, actions)));
     }
     if details.not_started != 0 {
         let label = if details.not_started == 1 {
@@ -675,6 +716,28 @@ fn save_location(item: &SftpTransferItem) -> Option<SavedDownload> {
             Some(SavedDownload::Folder(Arc::from(item.local.as_path())))
         }
         _ => None,
+    }
+}
+
+impl RemoteItem {
+    fn location(self, result: &RecentSftpTransfer) -> Option<(&str, Option<&str>)> {
+        match self {
+            Self::Completed(index) => remote_location(&completed_item(result, index)?.remote),
+            Self::Stopped => stopped_location(result.details.as_ref()?.stopped.as_ref()?),
+        }
+    }
+}
+
+fn stopped_location(item: &SftpTransferItem) -> Option<(&str, Option<&str>)> {
+    if item.outcome == TransferOutcome::Completed {
+        return None;
+    }
+    let (parent, name) = remote_location(&item.remote)?;
+    match item.operation {
+        TransferOperation::DownloadFile | TransferOperation::DownloadFolder => Some((parent, name)),
+        // The upload may have stopped before creating an entry, or left a partial file.
+        TransferOperation::UploadFile | TransferOperation::UploadFolder => Some((parent, None)),
+        TransferOperation::PrepareUpload => None,
     }
 }
 
@@ -767,6 +830,38 @@ mod tests {
         );
         assert!(latest.pane.is_none());
         assert_eq!(history.get(latest.result.id).unwrap().id, latest.result.id);
+    }
+
+    #[test]
+    fn stopped_transfers_select_download_sources_and_only_list_upload_parents() {
+        let mut item = SftpTransferItem {
+            operation: TransferOperation::DownloadFile,
+            remote: "/data/one file".into(),
+            local: Default::default(),
+            outcome: TransferOutcome::Cancelled,
+            bytes_transferred: None,
+        };
+        assert_eq!(stopped_location(&item), Some(("/data", Some("one file"))));
+        item.operation = TransferOperation::DownloadFolder;
+        item.outcome = TransferOutcome::Interrupted;
+        item.remote = "/report/".into();
+        assert_eq!(stopped_location(&item), Some(("/", Some("report"))));
+        item.operation = TransferOperation::UploadFolder;
+        assert_eq!(stopped_location(&item), Some(("/", None)));
+        item.operation = TransferOperation::UploadFile;
+        item.outcome = TransferOutcome::Failed;
+        item.remote = "/data/unfinished".into();
+        assert_eq!(stopped_location(&item), Some(("/data", None)));
+        item.outcome = TransferOutcome::Completed;
+        assert_eq!(stopped_location(&item), None);
+        item.outcome = TransferOutcome::Failed;
+        item.operation = TransferOperation::PrepareUpload;
+        assert_eq!(stopped_location(&item), None);
+        item.operation = TransferOperation::UploadFolder;
+        for invalid in ["", "relative", "/path/../bad", "/a//b", "/line\nbreak"] {
+            item.remote = invalid.into();
+            assert_eq!(stopped_location(&item), None);
+        }
     }
 
     #[test]

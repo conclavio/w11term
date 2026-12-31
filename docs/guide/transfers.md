@@ -22,6 +22,8 @@ Expand **Transfer item details** to see what happened to each attempted upload o
 
 For a completed item, **Show remote entry** returns to the originating pane and selects its current path in the SFTP drawer while the original pane and SSH connection are available. **Show in File Explorer** beside a completed batch download selects that exact saved item. **Open download folder** still opens the batch’s destination folder.
 
+If a transfer stops, expand its details. **Show remote source** selects the download source. **Inspect destination folder** opens the parent of an attempted upload so you can check for a missing or partial file. Neither action retries a transfer. These shortcuts require an absolute remote path, the original SSH connection and an idle SFTP drawer.
+
 Choose **Save as JSON…** beside **Recent transfers** to save the current window’s displayed results, newest first. The versioned report includes transfer IDs and finish times, SSH accounts and addresses, Windows and remote paths, outcomes, saved download locations, and the available item details. It captures the history when you choose Save and remains readable after the panes close.
 
 Scripts can list, cancel, and wait for drawer transfers with `w11term-cli sftp list-transfers`, `cancel-transfer`, and `wait-transfer`. [SFTP control commands](../control/sftp.md#control-drawer-transfers)
