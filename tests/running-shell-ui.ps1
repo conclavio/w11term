@@ -3,6 +3,9 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/directory-actions.ps1')
 
+$keymap.shortcuts.compose_command = 'F13'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'compose-clipboard'
 $env:W11TERM_RUNNING_WORK = Join-Path $State ('Project 100% ' + [char]0x96ea)
 $env:W11TERM_RUNNING_GATE = Join-Path $State 'finish'
 $null = [IO.Directory]::CreateDirectory($env:W11TERM_RUNNING_WORK)
@@ -16,6 +19,16 @@ $menu = 'Open shell in running command directory'
 function Send-Line([int]$Pane, [string]$Line) {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Line + [char]13))
     $null = Control @('send-text','--pane',"$Pane",'--no-paste','--base64',$encoded)
+}
+function Wait-DraftAction([bool]$Enabled) {
+    try {
+        $null = Wait-Until "Insert draft into prompt enabled=$Enabled" {
+            $action = Find-Element 'Insert draft into prompt' $button
+            $action -and $action.Current.IsEnabled -eq $Enabled
+        }
+    } catch {
+        throw "$_ / Visible labels $(Get-NativeTextLabels)"
+    }
 }
 function Find-RunningShell([string]$Query) {
     Run-Palette ('Find running commands' + [char]0x2026)
@@ -66,7 +79,23 @@ try {
     $null = Wait-Until 'running PowerShell command' {
         (Control @('inspect','--pane',"$local")).running_command.command -ceq $line
     }
+    # The gate keeps the shell busy while the draft is edited and dismissed.
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    $editor = 'Command draft'
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $draft = "'draft-'  + 4"
+    Press-Key 0x7c # F13
+    $field = Wait-PickerEditor $editor 'compose during the running command'
+    $field.GetCurrentPattern($value).SetValue($draft)
+    Wait-DraftAction $false
+    Press-Key 27
+    $null = Wait-Until 'Escape hides the draft' { !(Find-Element $editor) }
+    Wait-Focus $local
+
     $parent = Sessions | Where-Object id -eq $local
+    $null = Control @('focus-pane','--pane',"$($child.id)")
+    Wait-Focus $child.id
     Find-RunningShell 'W11TERM_RUNNING_GATE'
     Invoke-NativeMenuAction $menu 'New tab'
     $tab = Wait-DirectoryChild $parent 4 'tab'
@@ -79,6 +108,47 @@ try {
     [IO.File]::WriteAllText($env:W11TERM_RUNNING_GATE, 'finish')
     Wait-Text $local 'parent-complete'
     Wait-Focus $tab.id
+
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    $before = Wait-Until 'the gated command has finished in the original shell' {
+        $history = Control @('list-commands','--pane',"$local")
+        if ($history.commands[0].command -ceq $line) { $history.latest_id }
+    }
+    Run-Palette ('Compose command' + [char]0x2026 + '    F13')
+    $field = Wait-PickerEditor $editor 'restore the busy pane draft'
+    $inputDraft = $field.GetCurrentPattern($value)
+    if ($inputDraft.Current.Value -cne $draft) { throw 'The retained draft changed' }
+    Wait-DraftAction $true
+    $inputDraft.SetValue("1 + 1`r2 + 2")
+    Wait-DraftAction $false
+    $inputDraft.SetValue($draft)
+    Wait-DraftAction $true
+    Press-Key 13
+    $null = Wait-Until 'insertion closes the editor' { !(Find-Element $editor) }
+    Wait-Focus $local
+    Wait-Text $local $draft
+
+    # A second draft cannot append to an occupied prompt. Ordinary terminal
+    # input can still extend the line before the user submits it.
+    Press-Key 0x7c
+    $field = Wait-PickerEditor $editor 'compose with an occupied prompt'
+    $field.GetCurrentPattern($value).SetValue('1 + 1')
+    Wait-DraftAction $false
+    Press-Key 27
+    $null = Wait-Until 'return to the unsubmitted line' { !(Find-Element $editor) }
+    Type-Text ' + 2'
+    Wait-Text $local "$draft + 2"
+    if ((Control @('list-commands','--pane',"$local")).latest_id -ne $before) {
+        throw 'Inserting the draft submitted a command'
+    }
+    Press-Key 13
+    $executed = Control @('wait-command','--pane',"$local",'--after-id',"$before",
+        '--connection-generation',"$($parent.connection_generation)",'--timeout','15')
+    if ($executed.command -cne "$draft + 2" -or ($executed.output -split '\r?\n') -cnotcontains 'draft-42') {
+        throw 'The terminal did not execute the edited line after Enter'
+    }
+    if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Composing changed the clipboard' }
 } finally {
     [IO.File]::WriteAllText($env:W11TERM_RUNNING_GATE, 'finish')
     Close-FixtureApp $app

@@ -422,6 +422,7 @@ pub enum CommandId {
     ),
     SelectAll(Option<clipboard_paste::Origin>),
     PaneFind(Option<clipboard_paste::Origin>, Shortcut),
+    Compose(Option<clipboard_paste::Origin>),
     CopySelection(Option<clipboard_paste::Origin>, keyboard_copy::Format),
     PaneColorScheme(u64, ColorScheme),
     SharedFolders(Option<u64>),
@@ -2142,6 +2143,10 @@ impl TerminalApp {
                 Shortcut::PasteOneLine => {
                     row.id = CommandId::Clipboard(origin, clipboard_paste::Mode::OneLine);
                 }
+                Shortcut::ComposeCommand => {
+                    row.id = CommandId::Compose(origin);
+                    row.enabled = self.can_compose(origin);
+                }
                 Shortcut::SelectAll => {
                     row.id = CommandId::SelectAll(origin);
                     row.enabled = self.copy_mode_target().is_some();
@@ -2818,6 +2823,7 @@ impl TerminalApp {
             CommandId::OpenScrollbackBookmark(..) => unreachable!(),
             CommandId::SelectAll(origin) => Message::SelectAll(origin),
             CommandId::PaneFind(origin, shortcut) => Message::PaneFind(origin, shortcut),
+            CommandId::Compose(origin) => Message::Compose(origin),
             CommandId::CopySelection(origin, format) => Message::CopySelection(origin, format),
             CommandId::CommandNotification(origin, rule, enabled) => {
                 attention::set_command_notification(origin, rule, enabled)
