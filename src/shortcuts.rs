@@ -17,6 +17,7 @@ pub enum Action {
     FocusUp,
     FocusDown,
     FocusPreviousPane,
+    FocusLastUsedSplit,
     FocusNextSplit,
     FocusPreviousSplit,
     ChooseSplit,
@@ -195,6 +196,13 @@ pub const BINDINGS: &[Binding] = &[
         FocusPreviousPane,
         "focus_previous_pane",
         "Focus previous pane",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FocusLastUsedSplit,
+        "focus_last_used_split",
+        "Focus last-used split",
         0,
         Mods::NONE,
     ),
@@ -975,6 +983,7 @@ impl Action {
                 | FocusDown
                 | FocusNextSplit
                 | FocusPreviousSplit
+                | FocusLastUsedSplit
                 | ChooseSplit
                 | SwapWithSplit
                 | SwapWithLargestSplit
@@ -1728,6 +1737,7 @@ mod tests {
             DuplicateTabLayoutInCurrentFolders,
             FocusNextSplit,
             FocusPreviousSplit,
+            FocusLastUsedSplit,
             ChooseSplit,
             SwapWithSplit,
             SwapWithLargestSplit,

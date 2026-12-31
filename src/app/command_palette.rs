@@ -367,6 +367,7 @@ pub enum CommandId {
     QuickConnectSelection(Option<clipboard_paste::Origin>),
     FindSelectedInHealth(clipboard_paste::Origin, health::Lookup),
     FocusPreviousPane(Option<previous_pane::Target>),
+    FocusLastUsedSplit(Option<previous_pane::Target>),
     FocusUnread(bool, Option<attention::FocusTarget>),
     FocusWaiting(bool, Option<attention::FocusTarget>),
     MarkSourceRead(Option<attention::ReadTarget>),
@@ -1434,7 +1435,7 @@ impl TerminalApp {
         let exited = self.tabs.active().and_then(AppTab::exited_pane);
         let arrangement = self.pane_arrangement();
         let directory_split = self.directory_split_origin();
-        let previous = previous_pane::target(&self.tabs);
+        let previous = previous_pane::Targets::new(&self.tabs);
         let unread = self.unread_destinations();
         let waiting = self.waiting_destinations();
         let output_offer = self.output_offer();
@@ -2079,8 +2080,12 @@ impl TerminalApp {
                     row.id = CommandId::ReopenClosedPane(closed);
                 }
                 Shortcut::FocusPreviousPane => {
-                    row.enabled = previous.is_some();
-                    row.id = CommandId::FocusPreviousPane(previous);
+                    row.enabled = previous.window.is_some();
+                    row.id = CommandId::FocusPreviousPane(previous.window);
+                }
+                Shortcut::FocusLastUsedSplit => {
+                    row.enabled = previous.split.is_some();
+                    row.id = CommandId::FocusLastUsedSplit(previous.split);
                 }
                 Shortcut::FocusUnread { previous } => {
                     let target = unread.get(previous);
@@ -2515,7 +2520,9 @@ impl TerminalApp {
             CommandId::ReopenTabFromHistory(group) => return self.reopen_closed_tab(group, ctx),
             CommandId::ReopenPaneFromHistory(id) => return self.reopen_closed_pane(id, false, ctx),
             CommandId::ReopenClosedPane(id) => Message::ReopenClosedPane(id),
-            CommandId::FocusPreviousPane(target) => previous_pane::message(target),
+            CommandId::FocusPreviousPane(target) | CommandId::FocusLastUsedSplit(target) => {
+                previous_pane::message(target)
+            }
             CommandId::FocusAlert(arrival, target) => {
                 return self.focus_alert(arrival, target, ctx);
             }

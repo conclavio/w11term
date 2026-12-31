@@ -361,6 +361,7 @@ impl<T> Tabs<T> {
 
     fn prior_visits(
         &self,
+        group: Option<TabId>,
         pane: impl Fn(&T) -> Option<u64>,
     ) -> impl Iterator<Item = (u64, TabId, u64)> {
         let current = self.active_id();
@@ -371,6 +372,7 @@ impl<T> Tabs<T> {
             // its session still occupies the same tab entry.
             (Some(entry.id) != current
                 && visit.window == self.window
+                && group.is_none_or(|id| id == entry.group)
                 && pane(&entry.value) == Some(visit.session))
             .then_some((visit.order, entry.id, visit.session))
         })
@@ -379,12 +381,19 @@ impl<T> Tabs<T> {
     /// A utility page can return to the most recent terminal; a terminal skips
     /// itself. Resolving a command or rendering its availability is read-only.
     pub fn previous_pane(&self, pane: impl Fn(&T) -> Option<u64>) -> Option<TabId> {
-        self.prior_visits(pane).max().map(|(_, id, _)| id)
+        self.prior_visits(None, pane).max().map(|(_, id, _)| id)
+    }
+
+    /// Use current tab membership, even when zoom hides the other splits.
+    pub fn last_used_split(&self, pane: impl Fn(&T) -> Option<u64>) -> Option<TabId> {
+        self.prior_visits(Some(self.active_group_id()?), pane)
+            .max()
+            .map(|(_, id, _)| id)
     }
 
     /// Live pane IDs previously focused in this window, newest first.
     pub fn recent_panes(&self, pane: impl Fn(&T) -> Option<u64>) -> impl Iterator<Item = u64> {
-        let mut visits: Vec<_> = self.prior_visits(pane).collect();
+        let mut visits: Vec<_> = self.prior_visits(None, pane).collect();
         visits.sort_unstable_by_key(|v| std::cmp::Reverse(v.0));
         visits.into_iter().map(|(_, _, session)| session)
     }
@@ -1475,6 +1484,38 @@ mod tests {
         // A new session occupies the old entry but hasn't received focus.
         *tabs.get_mut(shell).unwrap() = Some(104);
         assert_eq!(tabs.previous_pane(pane), None);
+    }
+
+    #[test]
+    fn last_used_split_skips_other_tabs_and_tracks_live_sessions_under_zoom() {
+        let mut tabs = Tabs::default();
+        let pane = |value: &u64| Some(*value);
+        let a = tabs.insert(10);
+        let b = tabs.split(a, 20, Axis::Columns).unwrap();
+        tabs.record_pane_focus(pane);
+        let c = tabs.split(b, 30, Axis::Rows).unwrap();
+        for id in [a, c] {
+            assert!(tabs.select(id));
+            tabs.record_pane_focus(pane);
+        }
+        assert!(tabs.toggle_zoom());
+        let other = tabs.insert(40);
+        tabs.record_pane_focus(pane);
+        assert_eq!(tabs.last_used_split(pane), None);
+        assert!(tabs.select(c));
+        tabs.record_pane_focus(pane);
+        assert_eq!(tabs.previous_pane(pane), Some(other));
+        for expected in [a, c] {
+            assert_eq!(tabs.last_used_split(pane), Some(expected));
+            assert!(tabs.select(expected));
+            tabs.record_pane_focus(pane);
+            assert!(tabs.zoomed());
+        }
+        *tabs.get_mut(a).unwrap() = 50;
+        assert_eq!(tabs.last_used_split(pane), Some(b));
+        tabs.remove(b);
+        assert_eq!(tabs.last_used_split(pane), None);
+        assert_eq!(tabs.previous_pane(pane), Some(other));
     }
 
     #[test]
