@@ -19,6 +19,7 @@ const TEXT_FILE: &str = "Local text file…";
 pub enum Request {
     OpenRuns(CommandLink),
     CloseRuns(Arc<CommandLink>),
+    CopyRuns(Arc<CommandLink>),
     CompareRun(Arc<CommandLink>, u64),
     SetReference(OutputCapture),
     ClearReference(OutputCapture),
@@ -224,6 +225,7 @@ impl TerminalApp {
                         self.tabs.get_mut(page).map(|tab| &mut tab.page)
                 {
                     history.runs = Some(Arc::new(link));
+                    history.feedback.clear();
                 }
             }
             Request::CloseRuns(token) if history.current_runs(&token) => {
@@ -231,6 +233,23 @@ impl TerminalApp {
                     self.tabs.get_mut(page).map(|tab| &mut tab.page)
                 {
                     history.runs = None;
+                    history.feedback.clear();
+                }
+            }
+            Request::CopyRuns(token) if history.current_runs(&token) => {
+                let Some(table) = self
+                    .review_history_frame(pane)
+                    .and_then(|frame| runs::timings_tsv(&frame, *token))
+                else {
+                    return;
+                };
+                if let Some(Page::CommandHistory(history)) =
+                    self.tabs.get_mut(page).map(|tab| &mut tab.page)
+                {
+                    history.feedback = match w11term::clipboard::write(&table) {
+                        Ok(()) => "Copied run timings".into(),
+                        Err(error) => format!("Could not copy to clipboard · {error}"),
+                    };
                 }
             }
             Request::CompareRun(token, id) if history.current_runs(&token) => {

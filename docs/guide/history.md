@@ -68,6 +68,8 @@ The bars show elapsed time from oldest to newest. A dot marks a missing duration
 
 Use **Compare with…** beside the median to jump to the closest, fastest or slowest earlier timed success. The menu shows the exact capture number. Ties go to the most recent run. If all three choices point to one capture, the button opens it directly. The comparison uses that run’s measured time and retained output. If its output was lost, the choice is unavailable. Scripts can [select the same reference](../control/commands.md#compare-retained-command-output).
 
+To paste the table into a spreadsheet, choose **Copy run timings as TSV** beside **Back to command history**. Each row includes the capture number, Windows-local finish time with milliseconds and UTC offset, exit code, elapsed milliseconds and whether output is available. Missing measurements leave blank cells. The clipboard excludes command text, output, directories and host names.
+
 The **Elapsed** line compares the reference and selected run. It shows how much faster or slower the selected command was, even if both outputs match. Times come from the shell markers observed by w11term. A missing start marker leaves the elapsed time unavailable. Saved command comparisons and full difference reports include these times.
 
 Choose **Save both command outputs…** in the comparison toolbar to keep both sides in a `.w11diff` file. Reopen it with `w11term --open-file-comparison run.w11diff` after the sessions close. The archive contains the full output, including any sensitive text, and supports up to 256 KiB per side. For larger captures, use **Save full differences…** or save each output separately.
