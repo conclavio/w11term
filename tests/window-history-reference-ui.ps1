@@ -257,6 +257,26 @@ try {
     }
     $null = Wait-CheckBox 'Include retained command output' ([System.Windows.Automation.ToggleState]::On)
     Wait-PickerEditor 'Search commands across panes' 'focus restored history'
+    # The selected result is the second of two failed commands. Cancel an edit,
+    # then let the existing Enter check prove the same result is still selected.
+    $editorName = 'Edit recalled command'
+    Press-Key 0x71 # F2
+    Press-Key 0x72 # An F3 already in the queue must not start a new output lookup.
+    $draft = Wait-PickerEditor $editorName 'edit the highlighted SSH command'
+    if ($draft.GetCurrentPattern($value).Current.Value -cne 'git log -5') {
+        throw 'F2 did not prefill the highlighted command'
+    }
+    $draft.GetCurrentPattern($value).SetValue('git log -9')
+    Press-Key 27
+    $field = Wait-PickerEditor 'Search commands across panes' 'cancel the command edit'
+    $null = Wait-Until 'Escape restores the failed filter, query and original output results' {
+        $status = Find-Element 'Window command status' $combo
+        !(Find-Element $editorName $edit) -and $status -and
+            $status.GetCurrentPattern($selection).Current.GetSelection()[0].Current.Name -ceq 'Failed' -and
+            $field.GetCurrentPattern($value).Current.Value -ceq $query -and
+            (Find-Element $older $button -Visible) -and (Find-Element $newer $button -Visible) -and
+            !(Find-Element $success $button)
+    }
     Press-Key 0x0d
     $null = Wait-Until 'Enter opens the same restored capture with no further selection' {
         !(Picker-Search) -and (Find-Element $selected $button)
@@ -311,10 +331,57 @@ try {
         $action = Find-Element $insert $button -Visible
         (Find-Element $fuzzyResult $button -Visible) -and $action -and !$action.Current.IsEnabled
     }
+    Press-Key 0x71 # F2 cannot start editing for a read-only destination.
+    Press-Key 0x70 # F1 must still reach the search results after F2.
+    $null = Wait-Until 'read-only recall stays in search without an editor' {
+        (Find-Element 'Command history search syntax') -and (Find-Element $fuzzyResult $button) -and
+            !(Find-Element $editorName $edit)
+    }
+    Press-Key 0x70
+    $null = Wait-Until 'dismiss syntax after read-only recall' { !(Find-Element 'Command history search syntax') }
     Press-Key 27
     $null = Wait-Until 'close history in the read-only pane' { !(Picker-Search) }
     Run-Palette 'Disable read-only pane input'
     $null = Wait-Until 'PowerShell accepts input again' { !(Sessions | Where-Object id -eq $local).read_only }
+
+    Type-Text '#edit['
+    Wait-Text $local '#edit['
+    Run-Palette $find
+    $field = Wait-PickerEditor 'Search commands across panes' 'edit a command from another pane'
+    $field.GetCurrentPattern($value).SetValue('out:earlier')
+    $null = Wait-Until 'the original SSH capture is still searchable' { Find-Element $older $button -Visible }
+    Press-Key 0x71
+    $draft = Wait-PickerEditor $editorName 'reopen the command without the cancelled edits'
+    if ($draft.GetCurrentPattern($value).Current.Value -cne 'git log -5') { throw 'Cancelled edits persisted' }
+    $draft.GetCurrentPattern($value).SetValue('   ')
+    $null = Wait-Until 'whitespace cannot be inserted' {
+        $action = Find-Element 'Insert edited command' $button -Visible
+        $action -and !$action.Current.IsEnabled
+    }
+    $draft.GetCurrentPattern($value).SetValue('git log -3')
+    $null = Wait-Until 'the edited single line is ready to insert' {
+        $action = Find-Element 'Insert edited command' $button -Visible
+        $action -and $action.Current.IsEnabled
+    }
+    # The last text change and Enter can arrive before a new frame is drawn.
+    $draft.GetCurrentPattern($value).SetValue('git log -2')
+    Press-Key 13
+    $null = Wait-Until 'inserting an edit closes the editor and search' {
+        !(Find-Element $editorName $edit) -and !(Picker-Search)
+    }
+    Wait-Focus $local
+    Wait-Text $local '#edit[git log -2'
+    Type-Text ']'
+    Wait-Text $local '#edit[git log -2]'
+    $unchanged = Control @('get-command','--pane',"$remote",'--id',"$($olderCapture.id)",
+        '--connection-generation',"$($history.connection_generation)")
+    if ($unchanged.command -cne 'git log -5' -or $unchanged.exit_code -ne 5 -or $unchanged.output -cne $original.output) {
+        throw 'Editing the recalled command modified the SSH capture'
+    }
+    if ((Read-ClipboardFixture) -cne ('trace-key first' + [Environment]::NewLine + 'TRACE-KEY second')) {
+        throw 'Edited recall changed the clipboard'
+    }
+    Press-Key 13 # Finish the verified PowerShell comment before the next recall.
 
     # Delimit the recalled text on the live input line. A submitted command
     # would put the closing bracket at a new prompt. SSH must receive no bytes.

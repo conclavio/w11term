@@ -1171,7 +1171,7 @@ impl Picker {
     }
 
     pub(super) fn move_by(&mut self, amount: isize) {
-        if self.placement().is_some() || self.text.revealing {
+        if self.placement().is_some() || self.text.revealing || self.editing_history() {
             return;
         }
         self.text.copy_notice = None;
@@ -1222,6 +1222,9 @@ impl Picker {
             return editor.view(app, ctx);
         }
         if let Some(editor) = self.bookmark_name_view(app.width, ctx) {
+            return editor;
+        }
+        if let Some(editor) = self.history_edit_view(app.width, ctx) {
             return editor;
         }
         if let Some(counts) = &self.counts {
@@ -2382,7 +2385,7 @@ impl TerminalApp {
         let Some(picker) = self.picker.as_ref().filter(|p| p.mode.has_commands()) else {
             return;
         };
-        if picker.uses_history_worker() {
+        if picker.uses_history_worker() || picker.editing_history() {
             return;
         }
         let commands = self.picker_command_rows(picker.mode, &picker.query);
@@ -2401,7 +2404,7 @@ impl TerminalApp {
         if let Some(picker) = self
             .picker
             .as_mut()
-            .filter(|picker| picker.mode.supports_search_syntax())
+            .filter(|picker| !picker.editing_history() && picker.mode.supports_search_syntax())
         {
             picker.palette_search_help = !picker.palette_search_help;
             picker.profile_details = ProfileDetails::Hidden;
@@ -2673,6 +2676,7 @@ impl TerminalApp {
     ) {
         let Some(picker) = &self.picker else { return };
         if picker.saved_values.is_some()
+            || picker.editing_history()
             || !picker.mode.supports_action(action)
             || !picker.mode.has_commands()
             || !picker.commands.rows.iter().any(|r| r.id == id && r.enabled)
@@ -3308,6 +3312,7 @@ impl TerminalApp {
         let Some(picker) = &self.picker else { return };
         if picker.saved_values.is_some()
             || picker.editing_bookmark()
+            || picker.editing_history()
             || picker.placement().is_some()
             || picker.query == query
             || picker.mode == Mode::Text
@@ -3442,7 +3447,11 @@ impl TerminalApp {
     }
 
     pub(super) fn accept_picker(&mut self, action: CommandAction, ctx: &ComponentContext<Self>) {
-        if self.picker.as_ref().is_some_and(Picker::editing_bookmark) {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.editing_bookmark() || p.editing_history())
+        {
             return;
         }
         if self
@@ -3714,6 +3723,10 @@ impl TerminalApp {
     }
 
     pub(super) fn cancel_picker(&mut self, ctx: &ComponentContext<Self>) {
+        if self.picker.as_ref().is_some_and(Picker::editing_history) {
+            self.finish_command_edit(false, ctx);
+            return;
+        }
         if self.cancel_saved_find(ctx) {
             return;
         }
