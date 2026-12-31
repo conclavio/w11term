@@ -1,6 +1,7 @@
 use super::runs::Side;
 use super::*;
 use crate::app::text_diff;
+mod follow_up;
 mod report;
 
 pub enum Action {
@@ -27,6 +28,10 @@ pub enum Action {
     },
     CopySummary {
         revision: u64,
+    },
+    PrepareChanged {
+        revision: u64,
+        panes: BTreeSet<u64>,
     },
     SaveSummary {
         revision: u64,
@@ -356,6 +361,9 @@ impl TerminalApp {
                 }
             }
             Action::CopySummary { revision } => self.copy_run_comparison_report(tab, run, revision),
+            Action::PrepareChanged { revision, panes } => {
+                self.follow_up_changed_hosts(tab, run, revision, panes)
+            }
             Action::SaveSummary { revision } => {
                 self.save_run_comparison_report(tab, run, revision, ctx)
             }
@@ -364,6 +372,7 @@ impl TerminalApp {
                     && let Some(open) = page.comparison.overview_mut(run, revision)
                 {
                     open.host_search.set_query(query);
+                    open.export_feedback = None;
                 }
             }
             Action::FilterHosts {
@@ -375,6 +384,7 @@ impl TerminalApp {
                     && let Some(open) = page.comparison.overview_mut(run, revision)
                 {
                     open.scope = *scope;
+                    open.export_feedback = None;
                 }
             }
             Action::Back { revision } => {
@@ -563,11 +573,16 @@ impl Open {
                                     },
                                 )),
                         )),
-                    TextBlock::new().text(format!(
-                        "Showing {} of {} hosts",
-                        shown.len(),
-                        rows.len()
-                    )),
+                    Grid::new()
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .column_spacing(8.)
+                        .children((
+                            TextBlock::new()
+                                .text(format!("Showing {} of {} hosts", shown.len(), rows.len()))
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .text_wrapping(TextWrapping::Wrap),
+                            self.follow_up_button(tab, current, revision, ctx),
+                        )),
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
                         .spacing(8.0)
