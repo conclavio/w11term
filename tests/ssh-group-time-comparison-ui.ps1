@@ -82,8 +82,8 @@ function Wait-CommandDraft([string]$Text) {
         ) -and $provider.Current.Value -ceq $Text
     }
 }
-function Test-ChangedHostDraft([System.Windows.Automation.ToggleState]$ExpectedEast) {
-    Click $followUp
+function Test-HostDraft([string]$Action, [System.Windows.Automation.ToggleState]$ExpectedEast) {
+    Click $Action
     Wait-CommandDraft 'second'
     $null = Wait-CheckBox $eastName $ExpectedEast
     $null = Wait-CheckBox $westName On
@@ -228,7 +228,7 @@ try {
     $null = Wait-Until 'restored exact run summary' { Find-Element 'Showing 2 of 2 hosts' }
     Click 'Back to results'
 
-    # The unsent draft and East-only roster must survive both preparations.
+    # The unsent draft and East-only roster must survive each preparation.
     # The SSH harness also checks for exactly first and second on each wire.
     $followUp = 'Prepare follow-up for changed hosts'
     $witness = 'preserve this unsent draft'
@@ -236,7 +236,7 @@ try {
     $null = Wait-CheckBox $westName Off
     $null = Set-DispatchDraft $witness 'Send to 1 host'
     Open-RunComparison
-    Test-ChangedHostDraft On
+    Test-HostDraft $followUp On
 
     Open-RunComparison
     (Wait-CheckBox 'Ignore timestamps' Off).Toggle()
@@ -251,7 +251,27 @@ try {
     $null = Wait-Until 'both hosts shown with only West changed' {
         (Find-Element "$eastName${dot}Unchanged") -and (Find-Element "$westName${dot}Exit code changed")
     }
-    Test-ChangedHostDraft Off
+    Test-HostDraft $followUp Off
+
+    $fromOutput = 'Prepare follow-up for matching hosts'
+    Click "Live output$ellipsis"
+    $null = Wait-Until 'both recipients have retained output' {
+        (Find-Element "Focus output pane $east" $button) -and (Find-Element "Focus output pane $west" $button)
+    }
+    Click 'Pause output'
+    $null = Wait-Until 'the displayed feed is paused' { Find-Element 'Resume output' $button }
+    (Wait-CheckBox 'Regular expression in live output' Off).Toggle()
+    $null = Wait-CheckBox 'Regular expression in live output' On
+    (Command-Editor 'Find in live output').SetValue('(')
+    $null = Wait-Until 'an invalid search cannot prepare a follow-up' {
+        $action = Find-Element $fromOutput $button
+        (Find-Element "Live output search${dot}unclosed group") -and (!$action -or !$action.Current.IsEnabled)
+    }
+    (Command-Editor 'Find in live output').SetValue('T11:02:00Z\] ready$')
+    $null = Wait-Until 'only the West timestamp matches' {
+        (Find-Element "Focus output pane $west" $button) -and !(Find-Element "Focus output pane $east" $button)
+    }
+    Test-HostDraft $fromOutput Off
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

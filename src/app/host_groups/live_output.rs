@@ -11,6 +11,7 @@ use w11term::{
 };
 
 const CONTEXT_LINES: usize = 2;
+mod follow_up;
 
 #[derive(Clone)]
 pub enum Action {
@@ -29,6 +30,7 @@ pub enum Action {
     ClearFilters,
     Presets(alert_rule_presets::Action),
     ArmOutputAlert,
+    PrepareMatching(BTreeSet<u64>),
     CopyShown,
     SaveShown,
 }
@@ -605,6 +607,7 @@ impl TerminalApp {
         let output_hosts = submission.output_hosts();
         let snapshot = output.snapshot(submission, &output_hosts);
         let shown = output.shown(&snapshot, &output_hosts);
+        let follow_up = output.follow_up_button(id, submission, &shown, ctx);
         let matches = shown.iter().filter(|row| row.matched).count();
         let lines: Vec<_> = shown
             .into_iter()
@@ -805,6 +808,7 @@ impl TerminalApp {
                         ctx.callback(move |enabled| send(Action::ShowElapsed(enabled))),
                     )
                     .content("Show elapsed time"),
+                follow_up,
             ));
         let status = if output.filter.includes_context() {
             Cow::Owned(format!(

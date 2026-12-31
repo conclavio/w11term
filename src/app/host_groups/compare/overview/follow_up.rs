@@ -66,32 +66,10 @@ impl TerminalApp {
         revision: u64,
         panes: BTreeSet<u64>,
     ) {
-        if self.tabs.active_id() != Some(tab) || self.picker.is_some() || self.switcher.is_some() {
-            return;
-        }
         let roster = self.host_group_targets();
-        let generations: BTreeMap<_, _> = self
-            .tabs
-            .entries()
-            .iter()
-            .filter_map(|entry| {
-                let Page::Terminal(live) = &entry.value.page else {
-                    return None;
-                };
-                let pane = live.session.pane_id;
-                if !panes.contains(&pane)
-                    || !live.session.is_direct_ssh_shell()
-                    || live.device_busy
-                    || live.browsing_sessions()
-                    || live.session.prompts.current().is_some()
-                {
-                    return None;
-                }
-                let generation = live.session.ssh_connection_generation()?;
-                (live.session.events.shell_generation() == Some(generation))
-                    .then_some((pane, generation))
-            })
-            .collect();
+        let Some(generations) = self.follow_up_logins(tab, &panes) else {
+            return;
+        };
         if let Some(page) = self.host_group_mut(tab) {
             page.prepare_changed_draft(run, revision, panes, &roster, &generations);
         }
@@ -126,23 +104,8 @@ impl HostGroup {
         } else if open.changed() != panes {
             Some("The comparison filters changed. Review the hosts again.")
         } else {
-            let visible = self.visible_comparison_addresses(roster);
-            let intended = current
-                .results
-                .iter()
-                .filter(|item| panes.contains(&item.target.pane));
-            let verified: BTreeSet<_> = intended
-                .filter_map(|item| {
-                    let (pane, address) = identity(item);
-                    let GroupExecution::Finished(result) = item.execution()? else {
-                        return None;
-                    };
-                    (visible.get(&pane) == Some(&address)
-                        && generations.get(&pane) == Some(&result.link.generation))
-                    .then_some(pane)
-                })
-                .collect();
-            (verified != panes).then_some("A changed host is hidden, disconnected or on a different login. Review the roster or narrow the comparison.")
+            (!self.follow_up_matches(current, &panes, roster, generations, false))
+                .then_some("A changed host is hidden, disconnected or on a different login. Review the roster or narrow the comparison.")
         };
         if let Some(error) = error {
             if let Some(open) = self.comparison.overview_mut(run, revision) {
