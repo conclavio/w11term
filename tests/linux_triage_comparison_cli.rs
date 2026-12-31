@@ -323,6 +323,180 @@ fn write_batch_fixtures(directory: &Path) {
     }
 }
 
+fn summarize_batch(directory: &Path, options: &[&str]) -> Output {
+    cli(directory)
+        .args(["summarize-linux-triage-batch", BATCH_BEFORE])
+        .args(options)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn single_batch_summary_preserves_host_slots_and_only_exports_typed_readings() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_batch_fixtures(path);
+    let mut report = fixture(false);
+    report["target"]["connection_generation"] = json!(21);
+    let bytes = serde_json::to_vec(&report).unwrap();
+    fs::write(path.join("batch before/host-01.json"), &bytes).unwrap();
+
+    let output = summarize_batch(path, &[]);
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    let text = std::str::from_utf8(&output.stdout).unwrap();
+    let summary: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(summary["kind"], "w11term-linux-triage-host-metrics");
+    assert_eq!(summary["schema_version"], 1);
+    let hosts = summary["hosts"].as_array().unwrap();
+    assert_eq!(hosts.len(), 3);
+    for (index, status) in ["collected", "failed", "unavailable"]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(hosts[index]["host"], index + 1);
+        assert_eq!(hosts[index]["status"], status);
+    }
+    assert_eq!(hosts[0]["checks_complete"], 9);
+    assert_eq!(hosts[0]["checks_total"], 10);
+    let readings = &hosts[0]["readings"];
+    assert_eq!(
+        readings["cpu_busy"],
+        json!({
+            "amount":52.0, "unit":"percent", "partial":false, "check":"vmstat", "line":3,
+        })
+    );
+    assert_eq!(readings["system_io_wait"]["amount"], 1.0);
+    assert_eq!(readings["available_memory"]["amount"], 1200.0);
+    assert_eq!(readings["available_memory"]["unit"], "mebibytes");
+    assert_eq!(readings["io_latency"]["unit"], "milliseconds");
+    assert_eq!(readings["tcp_retransmits"]["unit"], "events_per_second");
+    for host in &hosts[1..] {
+        assert_eq!(host["checks_complete"], Value::Null);
+        assert_eq!(host["checks_total"], Value::Null);
+        let missing = host["readings"].as_object().unwrap();
+        assert_eq!(missing.len(), 6);
+        assert!(missing.values().all(Value::is_null));
+    }
+    assert_eq!(readings["io_latency"]["amount"], 9.84);
+    assert_eq!(readings["tcp_retransmits"]["amount"], 0.1);
+    assert_eq!(readings.get("interface_traffic"), Some(&Value::Null));
+
+    // A valid report belonging to the wrong host must stay unavailable.
+    fs::write(path.join("batch before/host-03.json"), bytes).unwrap();
+    let markdown = summarize_batch(path, &["--format", "markdown"]);
+    assert!(markdown.status.success(), "{markdown:?}");
+    let table = std::str::from_utf8(&markdown.stdout).unwrap();
+    assert!(table.contains("| Metric | Host 1 | Host 2 | Host 3 |"));
+    assert!(table.contains(
+        "| Coverage | 9 of 10 checks complete | Collection failed | Report unavailable |"
+    ));
+    assert!(table.contains("| Peak average I/O latency | 9.84 ms | — | — |"));
+    for excluded in [
+        "operator",
+        ".example",
+        "fixture-key",
+        "sda",
+        "The old endpoint",
+        "Operation not permitted",
+        "Stale saved finding",
+        "3 0 0 8 40 12",
+    ] {
+        assert!(!table.contains(excluded), "{excluded}");
+        assert!(!text.contains(excluded), "{excluded}");
+    }
+
+    let saved = summarize_batch(path, &["--format", "markdown", "--output-file", "hosts.md"]);
+    assert!(saved.status.success(), "{saved:?}");
+    let receipt: Value = serde_json::from_slice(&saved.stdout).unwrap();
+    assert_eq!(receipt["ok"], true);
+    assert_eq!(receipt["result"]["path"], json!(path.join("hosts.md")));
+    let collision = summarize_batch(path, &["--output-file", "hosts.md"]);
+    assert_eq!(collision.status.code(), Some(1), "{collision:?}");
+    assert_eq!(fs::read(path.join("hosts.md")).unwrap(), markdown.stdout);
+}
+
+#[test]
+fn single_batch_summary_distinguishes_a_partial_zero_from_no_reading() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_batch_fixtures(path);
+    let mut report = fixture(false);
+    report["target"]["connection_generation"] = json!(21);
+    let vmstat = &mut report["collection"]["samples"][2];
+    vmstat["stdout"]["text"] =
+        json!("r b si so us sy id wa st\n1 0 0 0 2 1 97 0 0\n1 0 0 0 0 0 100 0 0\n");
+    vmstat["stdout"]["at_byte_limit"] = json!(true);
+    vmstat["status"] = json!("output-limit");
+    fs::write(
+        path.join("batch before/host-01.json"),
+        serde_json::to_vec(&report).unwrap(),
+    )
+    .unwrap();
+
+    let output = summarize_batch(path, &[]);
+    assert!(output.status.success(), "{output:?}");
+    let data: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let reading = &data["hosts"][0]["readings"]["cpu_busy"];
+    assert_eq!(reading["amount"], 0.0);
+    assert_eq!(reading["partial"], true);
+    assert!(data["hosts"][1]["readings"]["cpu_busy"].is_null());
+    let output = summarize_batch(path, &["--format", "markdown"]);
+    assert!(output.status.success(), "{output:?}");
+    let table = std::str::from_utf8(&output.stdout).unwrap();
+    assert!(table.lines().any(|row| row.starts_with("| Peak CPU busy |") && row.contains(" · Partial | — | — |")), "{table}");
+}
+
+#[test]
+fn single_batch_summary_handles_failed_collections_and_rejects_invalid_formats() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_batch_summary(
+        path,
+        BATCH_BEFORE,
+        "failed",
+        json!([
+            {"endpoint":"operator@lab.example:22", "pane":11, "connection_generation":21,
+             "status":"failed", "error":"private failure"},
+            {"endpoint":"operator@old.example:2222", "pane":12, "connection_generation":22,
+             "status":"failed", "error":"another private failure"},
+        ]),
+    );
+    let output = summarize_batch(path, &["--format", "json"]);
+    assert!(output.status.success(), "{output:?}");
+    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(summary["hosts"].as_array().unwrap().len(), 2);
+    assert_eq!(summary["hosts"][0]["status"], "failed");
+    assert_eq!(summary["hosts"][1]["status"], "failed");
+    let markdown = summarize_batch(path, &["--format", "markdown"]);
+    assert!(markdown.status.success(), "{markdown:?}");
+    let table = std::str::from_utf8(&markdown.stdout).unwrap();
+    assert!(table.contains("| Coverage | Collection failed | Collection failed |"));
+    assert!(!table.contains("private failure"));
+    assert!(!summary.to_string().contains("private failure"));
+
+    for flags in [
+        &["--format", "csv"][..],
+        &["--format", "json", "--format", "markdown"],
+        &["--output-file", "a", "--output-file", "b"],
+        &["--output-file", "--format", "json"],
+        &["--format"],
+        &["--query", "ignored"],
+    ] {
+        let invalid = summarize_batch(path, flags);
+        assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+        assert!(invalid.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&invalid.stderr).unwrap();
+        assert_eq!(error["ok"], false);
+    }
+    fs::write(path.join(BATCH_BEFORE), b"{}").unwrap();
+    let broken = summarize_batch(path, &["--output-file", "result.json"]);
+    assert_eq!(broken.status.code(), Some(1));
+    assert!(!path.join("result.json").exists());
+}
+
 #[test]
 fn triage_batch_budgets_prioritize_breaches_and_save_inconclusive_evidence() {
     let directory = tempfile::tempdir().unwrap();

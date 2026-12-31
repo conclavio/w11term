@@ -85,4 +85,6 @@ Use `w11term-cli save-ssh-group-health-policy` to reuse the same limits across l
 
 Choose **Roster actions → Collect Linux triage…** in an SSH group, or use `w11term-cli linux-triage-many`, to run the 60-second Linux checklist across two to four connected SSH panes. Use **Compare with batch…** in Diagnostics or `w11term-cli compare-linux-triage-batches` to compare saved runs and drill into a host's measurements. [Collect Linux triage across SSH panes](../control/triage.md#collect-linux-triage-across-ssh-panes)
 
+For a single run, use **Copy host metrics** in the batch view or [summarize a saved batch](../control/triage.md#summarize-a-single-saved-batch) from a script. Both keep hosts in capture order and leave gaps for missing readings.
+
 Use **Batch budget actions → Check budgets…** in Diagnostics or `w11term-cli check-linux-triage-batches` to apply one set of regression limits to two saved fleet runs. Both can save the verdict and per-host evidence as JSON. [Check fleet regression budgets](../control/triage.md#check-fleet-regression-budgets)
