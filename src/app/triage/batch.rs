@@ -3,22 +3,27 @@ use w11term::ssh::{TriageBatchOutcome, TriageBatchStatus, TriageBatchTarget};
 
 pub(super) const COMPARED_BATCHES: &str = "Compared Linux triage batches";
 
+mod hosts;
+pub use hosts::BatchView;
+
 pub(super) fn fields(
-    batch: &Arc<TriageBatch>,
+    batch: &Arc<BatchView>,
     idle: bool,
+    width: f64,
     ctx: &ViewContext<TerminalApp>,
 ) -> Vec<KeyedView> {
-    let targets = batch.targets();
+    let targets = batch.source.targets();
     let collected = targets
         .iter()
         .filter(|row| matches!(row.status, TriageBatchStatus::Collected { .. }))
         .count();
-    let status = match batch.outcome() {
+    let status = match batch.source.outcome() {
         TriageBatchOutcome::Complete => "Complete",
         TriageBatchOutcome::Partial => "Partial",
         TriageBatchOutcome::Failed => "Failed",
     };
-    let before = batch.clone();
+    let before = batch.source.clone();
+    let page = batch.clone();
     let mut fields = vec![
         detail(
             "batch-summary",
@@ -29,12 +34,34 @@ pub(super) fn fields(
         ),
         KeyedView::new(
             "compare-batch",
-            Button::new()
-                .is_enabled(idle)
-                .on_click(ctx.callback(move |_| message(Action::CompareBatch(before.clone()))))
-                .content("Compare with batch…"),
+            StackPanel::new()
+                .orientation(if width >= 390.0 {
+                    Orientation::Horizontal
+                } else {
+                    Orientation::Vertical
+                })
+                .spacing(8.0)
+                .children((
+                    Button::new()
+                        .is_enabled(idle && collected > 0)
+                        .on_click(
+                            ctx.callback(move |_| message(Action::ToggleHostMetrics(page.clone()))),
+                        )
+                        .content(if batch.expanded() {
+                            "Hide host metrics"
+                        } else {
+                            "Show host metrics"
+                        }),
+                    Button::new()
+                        .is_enabled(idle)
+                        .on_click(
+                            ctx.callback(move |_| message(Action::CompareBatch(before.clone()))),
+                        )
+                        .content("Compare with batch…"),
+                )),
         ),
     ];
+    batch.append_metrics(&mut fields, idle, width, ctx);
     for (index, row) in targets.iter().enumerate() {
         let heading = TextBlock::new()
             .text(row.endpoint.clone())
@@ -166,8 +193,12 @@ fn side(label: &str, target: Option<&TriageBatchTarget>) -> View {
 
 impl Panel {
     pub(super) fn load_batch(&mut self, batch: Arc<TriageBatch>) {
+        self.restore_batch(BatchView::new(batch));
+    }
+
+    pub(super) fn restore_batch(&mut self, batch: Arc<BatchView>) {
         self.activity = None;
-        self.last_path = Some(batch.path().to_owned());
+        self.last_path = Some(batch.source.path().to_owned());
         self.batch_return = None;
         self.repeat = None;
         self.comparison = None;
@@ -262,7 +293,7 @@ impl Panel {
 
     pub(super) fn open_batch_report(
         &mut self,
-        batch: Arc<TriageBatch>,
+        batch: Arc<BatchView>,
         index: usize,
         ctx: &ComponentContext<TerminalApp>,
     ) {
@@ -277,6 +308,7 @@ impl Panel {
                     Ok(None)
                 } else {
                     batch
+                        .source
                         .load_report(index)
                         .map(move |(report, path)| {
                             Some(Outcome::OpenedBatchReport {

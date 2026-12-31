@@ -32,6 +32,16 @@ function Test-SavedBatchRows([string[]]$Endpoints, [string]$FailureText) {
         @($labels | Where-Object { $_ -ceq 'Collected' }).Count -eq 2 -and ($labels -ccontains 'Failed')
 }
 
+function Get-BatchCpuActions {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $kind = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+    foreach ($item in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $kind)) {
+        $name = $item.Current.Name
+        if ($name -clike 'Peak CPU busy for *') { $name }
+    }
+}
+
 function Test-ComparedBatchRows([hashtable[]]$Expected) {
     $labels = @(Get-NativeTextLabels)
     $positions = @($Expected | ForEach-Object { [Array]::IndexOf($labels, $_.Endpoint) })
@@ -156,7 +166,17 @@ try {
     $thirdReport.target.port = 2222
     $thirdReport.target.connection_generation = $requested[0].Generation + 100
     $thirdEndpoint = 'ops@offline-third.example:2222'
-    [IO.File]::WriteAllText((Join-Path $relocatedBatch 'host-03.json'), ($thirdReport | ConvertTo-Json -Depth 12))
+    $thirdPath = Join-Path $relocatedBatch 'host-03.json'
+    $originalThird = $thirdReport | ConvertTo-Json -Depth 12
+    $beforeEvidence = '3 0 0 8 40 12 46 1 1'
+    $peerEvidence = '3 0 0 8 63 10 25 1 1'
+    if (!$originalThird.Contains($beforeEvidence)) { throw 'The peer fixture needs its original vmstat row' }
+    $memory = $thirdReport.collection.samples | Where-Object id -ceq 'free'
+    $memory.status = 'output-limit'
+    $memory.stdout.text = " total used free shared buff/cache available`nMem: 2048 1400 40 0 608 320`nSwap: 0"
+    $memory.stdout.at_byte_limit = $true
+    $previewThird = $thirdReport | ConvertTo-Json -Depth 12
+    [IO.File]::WriteAllText($thirdPath, $previewThird.Replace($beforeEvidence, $peerEvidence))
     $summary.targets = @($summary.targets) + @(@{
         pane = $refused + 100; connection_generation = $thirdReport.target.connection_generation
         endpoint = $thirdEndpoint; status = 'collected'; report = 'host-03.json'
@@ -187,7 +207,60 @@ try {
         (Find-Element 'Opened Linux triage batch') -and (Test-SavedBatchRows $endpoints $failureText)
     }
 
+    # Both SSH panes are closed. Compare the two saved readings and make
+    # sure the failed endpoint between them never acquires a numeric action.
+    $separator = ' ' + [char]0xb7 + ' '
+    $firstCpu = "Peak CPU busy for $($endpoints[0])${separator}52% user + system"
+    $thirdCpu = "Peak CPU busy for ${thirdEndpoint}${separator}73% user + system"
+    $peerOverview = {
+        if (!(Find-Element 'Hide host metrics' $button) -or !(Find-Element $failureText)) { return $false }
+        $actions = @(Get-BatchCpuActions)
+        $actions.Count -eq 2 -and $actions -ccontains $firstCpu -and $actions -ccontains $thirdCpu
+    }
+    Invoke-Button (Wait-Until 'the saved batch offers host metrics' {
+        $toggle = Find-Element 'Show host metrics' $button
+        if ($toggle -and $toggle.Current.IsEnabled) { $toggle }
+    })
+    $null = Wait-Until 'each available host has its own peak CPU value' $peerOverview
+    # Drill-down must use the same validated report even after a file change.
+    [IO.File]::WriteAllText($thirdPath, $originalThird)
+    Invoke-Button (Find-Element $thirdCpu $button)
+    $null = Wait-Until 'peer CPU opens the correct saved finding with its column headers and evidence' {
+        (Find-Element $thirdReportEndpoint) -and (Find-Element 'Back to batch' $button) -and
+            (Find-Element "Selected finding${separator}Peak CPU busy") -and
+            (Find-Element "Evidence${separator}vmstat output line 3") -and
+            (Test-TriageReading 'r b si so us sy id wa st' $peerEvidence)
+    }
+    Invoke-Button (Find-Element 'Back to batch' $button)
+    $null = Wait-Until 'Back returns to the expanded host metrics' $peerOverview
+    $partial = "Available memory for ${thirdEndpoint}${separator}320 of 2048 MiB${separator}Partial"
+    Invoke-Button (Wait-Until 'partial free sample keeps its warning' { Find-Element $partial $button })
+    $null = Wait-Until 'memory selects the reading above the torn last row' {
+        (Find-Element $thirdReportEndpoint) -and (Find-Element "Selected finding${separator}Available memory") -and
+            (Find-Element "Evidence${separator}free output line 2") -and
+            (Test-TriageReading 'Memory total used free shared buff/cache available' 'Mem: 2048 1400 40 0 608 320')
+    }
+    Invoke-Button (Find-Element 'Back to batch' $button)
+    $null = Wait-Until 'memory returns to the same host metrics' $peerOverview
+    Invoke-Button (Find-Element 'Hide host metrics' $button)
+    $showMetrics = Wait-Until 'collapse hides the metric actions' {
+        $toggle = Find-Element 'Show host metrics' $button
+        if ($toggle -and $toggle.Current.IsEnabled -and @(Get-BatchCpuActions).Count -eq 0) { $toggle }
+    }
+
+    # Reopening must reread both changed and missing siblings.
     [IO.File]::Move($firstReport, "$firstReport.moved")
+    Invoke-Button $showMetrics
+    $null = Wait-Until 'missing and failed rows stay visible beside the refreshed third report' {
+        if (!(Find-Element 'Report unavailable') -or !(Find-Element $endpoints[0]) -or
+            !(Find-Element $failureText) -or !(Find-Element $endpoints[1])) { return $false }
+        $actions = @(Get-BatchCpuActions)
+        $actions.Count -eq 1 -and $actions[0] -ceq "Peak CPU busy for ${thirdEndpoint}${separator}52% user + system"
+    }
+    Invoke-Button (Find-Element 'Hide host metrics' $button)
+    $null = Wait-Until 'collapse restores ordinary batch actions' {
+        (Find-Element 'Show host metrics' $button) -and (Test-SavedBatchRows $endpoints $failureText)
+    }
     Invoke-Button (Find-Element "Open report for $($endpoints[0])" $button)
     $null = Wait-Until 'a missing report shows an error and leaves the other batch rows accessible' {
         $available = Find-Element "Open report for $thirdEndpoint" $button
@@ -204,7 +277,6 @@ try {
     $afterThird.target.host = $afterThird.target.host.ToUpperInvariant()
     $afterThird.target.connection_generation += 10
     $afterThirdEndpoint = "$($afterThird.target.user)@$($afterThird.target.host):$($afterThird.target.port)"
-    $beforeEvidence = '3 0 0 8 40 12 46 1 1'
     $afterEvidence = '3 0 0 8 70 14 14 1 1'
     $vmstat = $afterThird.collection.samples | Where-Object id -ceq 'vmstat'
     if (!$vmstat.stdout.text.Contains($beforeEvidence)) { throw 'The saved host fixture has no distinct CPU evidence to compare' }
@@ -249,7 +321,6 @@ try {
             (Find-Element $failureText) -and (Find-Element $afterFailure)
     }
     $null = Wait-Until 'the batch comparison joins reordered generations by normalized endpoint' $compared
-    $separator = ' ' + [char]0xb7 + ' '
     Invoke-NativeMenuAction 'Batch budget actions' "Check budgets$ellipsis"
     try {
         $dialog = Wait-OwnedDialog 'Choose Linux triage budget settings'

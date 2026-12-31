@@ -70,7 +70,9 @@ pub enum Action {
     OpenReport(Option<PathBuf>),
     OpenReportAt(PathBuf, Location),
     OpenBatch(PathBuf),
-    OpenBatchReport(Arc<TriageBatch>, usize),
+    OpenBatchReport(Arc<batch::BatchView>, usize),
+    ToggleHostMetrics(Arc<batch::BatchView>),
+    HostMetric(Arc<batch::BatchView>, usize, usize),
     CompareBatch(Arc<TriageBatch>),
     CompareBatchReports(Arc<TriageBatchComparison>, usize),
     CheckBatchBudgets(Arc<TriageBatchComparison>),
@@ -142,8 +144,9 @@ pub enum Outcome {
         initial: Option<(usize, Option<Focus>)>,
     },
     OpenedBatch(Arc<TriageBatch>),
+    HostMetrics(Arc<batch::BatchView>),
     OpenedBatchReport {
-        batch: Arc<TriageBatch>,
+        batch: Arc<batch::BatchView>,
         report: Arc<TriageReport>,
         path: PathBuf,
     },
@@ -200,7 +203,7 @@ impl Review {
 
 enum Content {
     Review(Review),
-    Batch(Arc<TriageBatch>),
+    Batch(Arc<batch::BatchView>),
     BatchComparison {
         model: Arc<TriageBatchComparison>,
         verdict: Option<Arc<batch_budget::Verdict>>,
@@ -219,7 +222,7 @@ pub(super) struct Panel {
     before_health_review: Option<Box<Panel>>,
     pub(super) activity: Option<diagnostics::Activity>,
     content: Option<Content>,
-    batch_return: Option<Arc<TriageBatch>>,
+    batch_return: Option<Arc<batch::BatchView>>,
     repeat: Option<Review>,
     comparison: Option<compare::Comparison>,
     sample: usize,
@@ -464,6 +467,24 @@ impl Panel {
         self.output_pages =
             [&sample.stdout, &sample.stderr].map(|stream| pages::Pages::new(&stream.text));
         self.focus_line(focus);
+    }
+
+    fn select_finding(&mut self, index: usize) {
+        if let Some(Content::Report { report, .. }) = &self.content
+            && let Some(finding) = report.findings.get(index)
+            && let Some(sample) = report
+                .collection
+                .samples
+                .iter()
+                .position(|sample| sample.id == finding.sample_id)
+        {
+            self.select_sample(
+                sample,
+                finding
+                    .evidence_anchor()
+                    .map(|line| Focus::Finding { index, line }),
+            );
+        }
     }
 
     fn load_report(
@@ -797,7 +818,7 @@ impl Panel {
                 self.report_view(report, app, attachments, tool_help, &mut fields, ctx);
             }
             (None, Some(Content::Batch(batch)), None) => {
-                fields.extend(batch::fields(batch, idle, ctx));
+                fields.extend(batch::fields(batch, idle, app.triage_view_width(), ctx));
             }
             (None, Some(Content::BatchComparison { model, verdict }), None) => {
                 fields.extend(batch::comparison_fields(model, verdict.as_ref(), idle, ctx));
@@ -1360,7 +1381,9 @@ impl TerminalApp {
     }
 
     fn triage_panel_width(&self) -> f64 {
-        if self.triage.comparison.is_some() {
+        if self.triage.comparison.is_some()
+            || matches!(&self.triage.content, Some(Content::Batch(page)) if page.expanded())
+        {
             (self.workspace_width() * 0.67).clamp(265.0, 1000.0)
         } else {
             (self.workspace_width() * 0.4).clamp(265.0, 520.0)
@@ -1818,21 +1841,7 @@ impl TerminalApp {
             }
             Action::InspectProcess(pid, owner) => panel.inspect_process(pid, &owner),
             Action::Finding(index) if panel.comparison.is_none() => {
-                if let Some(Content::Report { report, .. }) = &panel.content
-                    && let Some(finding) = report.findings.get(index)
-                    && let Some(sample) = report
-                        .collection
-                        .samples
-                        .iter()
-                        .position(|sample| sample.id == finding.sample_id)
-                {
-                    panel.select_sample(
-                        sample,
-                        finding
-                            .evidence_anchor()
-                            .map(|line| Focus::Finding { index, line }),
-                    );
-                }
+                panel.select_finding(index);
             }
             Action::SwapComparison(revision) if panel.pending.is_none() => {
                 if let Some(comparison) = &mut panel.comparison {
@@ -1944,22 +1953,35 @@ impl TerminalApp {
             }
             Action::BackToBatch if panel.pending.is_none() && panel.comparison.is_none() => {
                 let batch = match &panel.content {
-                    Some(Content::BatchComparison { model, .. }) => Some(model.before().clone()),
+                    Some(Content::BatchComparison { model, .. }) => {
+                        Some(batch::BatchView::new(model.before().clone()))
+                    }
                     _ => panel.batch_return.take(),
                 };
                 if let Some(batch) = batch {
-                    panel.load_batch(batch);
+                    panel.restore_batch(batch);
                 }
             }
-            Action::OpenBatchReport(batch, index)
-                if panel.pending.is_none()
-                    && matches!(&panel.content, Some(Content::Batch(current)) if Arc::ptr_eq(&batch, current)) =>
-            {
+            Action::ToggleHostMetrics(page) if panel.current_batch(&page) => {
+                panel.toggle_host_metrics(page, ctx);
+            }
+            Action::HostMetric(page, host, index) if panel.current_batch(&page) => {
+                if let Some((report, path)) = page.report(host)
+                    && let Some(finding) = report.findings.get(index)
+                {
+                    let resource = finding.resource;
+                    panel.open_member(page, report, path.clone());
+                    panel.resource = resource;
+                    panel.select_finding(index);
+                    self.remember_diagnostic(ArtifactKind::TriageReport, [path], ctx);
+                }
+            }
+            Action::OpenBatchReport(batch, index) if panel.current_batch(&batch) => {
                 panel.open_batch_report(batch, index, ctx);
             }
             Action::CompareBatch(before)
                 if panel.pending.is_none()
-                    && matches!(&panel.content, Some(Content::Batch(current)) if Arc::ptr_eq(&before, current)) =>
+                    && matches!(&panel.content, Some(Content::Batch(current)) if Arc::ptr_eq(&before, &current.source)) =>
             {
                 if let Some(owner) = self.keyboard.hwnd() {
                     panel.compare_batch(before, owner.0 as usize, ctx);
@@ -2181,14 +2203,15 @@ impl TerminalApp {
                         panel.load_batch(batch);
                         self.remember_diagnostic(ArtifactKind::TriageBatch, [path], ctx);
                     }
+                    Ok(Some(Outcome::HostMetrics(page))) => {
+                        panel.restore_batch(page);
+                    }
                     Ok(Some(Outcome::OpenedBatchReport {
                         batch,
                         report,
                         path,
                     })) => {
-                        panel.load_report(report, Some(path.clone()), None);
-                        panel.batch_return = Some(batch);
-                        panel.status = Some("Opened Linux triage report".into());
+                        panel.open_member(batch, report, path.clone());
                         self.remember_diagnostic(ArtifactKind::TriageReport, [path], ctx);
                     }
                     Ok(Some(Outcome::ComparedBatches(comparison))) => {
