@@ -313,7 +313,12 @@ pub enum CopyPart {
 impl InView {
     fn copy_part(self) -> Option<CopyPart> {
         match self {
-            Self::Open | Self::Manual | Self::Explain | Self::SaveOutput | Self::Collect => None,
+            Self::Open
+            | Self::InsertCommand
+            | Self::Manual
+            | Self::Explain
+            | Self::SaveOutput
+            | Self::Collect => None,
             Self::CopyCommand => Some(CopyPart::Command),
             Self::CopyOutput => Some(CopyPart::Output),
             Self::CopyMarkdown => Some(CopyPart::Markdown),
@@ -322,6 +327,9 @@ impl InView {
 
     pub(super) fn target(self, frame: &Snapshot) -> Option<CommandLink> {
         let link = frame.command_in_view()?;
+        if self == Self::InsertCommand {
+            return w11term::session::ClipboardPaste::recall_line(frame, link).map(|_| link);
+        }
         let entry = frame.command_for_link(link)?;
         match self {
             Self::Explain | Self::Collect if !can_analyze(entry) => return None,
@@ -1207,6 +1215,19 @@ impl TerminalApp {
         Some((directory, navigation))
     }
 
+    pub(super) fn can_insert_visible_command(
+        &self,
+        origin: clipboard_paste::Origin,
+        frame: &Snapshot,
+    ) -> bool {
+        self.broadcast_typing.is_none()
+            && !self.clipboard.is_open()
+            && self.saved_command_origin() == Some(origin)
+            && self
+                .history_insert_target(origin.pane, frame)
+                .is_some_and(|(_, current)| current == origin)
+    }
+
     pub(super) fn history_insert_target(
         &self,
         pane: u64,
@@ -1543,7 +1564,18 @@ impl TerminalApp {
                 && !frame.alternate
                 && let Some(entry) = frame.command_for_link(link)
             {
-                if operation == InView::Manual {
+                if operation == InView::InsertCommand {
+                    if frame.command_in_view() == Some(link)
+                        && self.can_insert_visible_command(origin, &frame)
+                        && let Some(text) =
+                            w11term::session::ClipboardPaste::recall_line(&frame, link)
+                    {
+                        self.export.status = None;
+                        self.paste_history_text(origin, link.id, text.to_owned(), ctx);
+                    } else {
+                        self.export.status = Some("Choose a visible, single-line command at a writable idle prompt with broadcast typing off.".into());
+                    }
+                } else if operation == InView::Manual {
                     if frame.command_in_view() == Some(link)
                         && let Some(line) = entry.command.as_deref()
                         && let Some(lookup) = self.recorded_reference_query(origin.pane, line)

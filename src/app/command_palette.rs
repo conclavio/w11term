@@ -2030,6 +2030,9 @@ impl TerminalApp {
                     let target = origin.zip(frame.as_ref().and_then(|f| operation.target(f)));
                     row.enabled = target.is_some_and(|(source, link)| match operation {
                         InView::SaveOutput => self.export.pending.is_none(),
+                        InView::InsertCommand => frame
+                            .as_ref()
+                            .is_some_and(|f| self.can_insert_visible_command(source, f)),
                         InView::Collect => self.can_open_ssh_scratchpad(source),
                         InView::Manual => {
                             self.captured_reference_query(source.pane, link).is_some()

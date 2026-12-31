@@ -111,6 +111,7 @@ pub enum Action {
     PreviousCommandOutput,
     NextCommandOutput,
     InspectCommand,
+    InsertCommandInView,
     CopyCommandInView,
     CopyCommandOutputInView,
     CopyCommandMarkdownInView,
@@ -726,6 +727,13 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        InsertCommandInView,
+        "insert_command_in_view",
+        "Insert command in view",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         CopyCommandInView,
         "copy_command_in_view",
         "Copy command in view",
@@ -1049,6 +1057,7 @@ impl Action {
                 | PreviousCommandOutput
                 | NextCommandOutput
                 | InspectCommand
+                | InsertCommandInView
                 | CopyCommandInView
                 | CopyCommandOutputInView
                 | CopyCommandMarkdownInView
@@ -1505,6 +1514,7 @@ mod tests {
             PreviousCommandOutput,
             NextCommandOutput,
             InspectCommand,
+            InsertCommandInView,
             CopyCommandInView,
             CopyCommandOutputInView,
             CopyCommandMarkdownInView,
