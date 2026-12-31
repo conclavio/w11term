@@ -222,6 +222,14 @@ public static class WslFixture {
     $null = Wait-Until 'command palette dismissed' { !(Find-Element 'Search commands') }
     $selectedFile = [regex]::Escape((Join-Path $State 'selected-wsl-file.rs'))
     Reveal-Hint $left.id 'hint-relative' '../src/fixture.rs:4:2' ('^Reveal failed: Cannot find ' + $selectedFile)
+    Press-Key 0x7b # F12
+    $null = Wait-Until 'reopen WSL hints for the relative source path' { Find-HintText '^Type a hint label' }
+    Press-Key 0x41
+    $null = Wait-Until 'WSL offers shell argument copy' { Find-HintText 'Q copy argument' }
+    Press-Key 0x51 # Q
+    $null = Wait-Until 'WSL keeps the Linux path and parent traversal instead of using the Explorer translation' {
+        (Read-ClipboardFixture) -ceq "'/mnt/c/work tree/../src/fixture.rs'" -and !(Find-HintText '^Enter copy')
+    }
     Reveal-Hint $left.id 'hint-foreign' '/home/dev/foreign.rs:4:2' '^Reveal failed: wslpath must return a local drive'
     Run-Palette 'New tab in current directory'
     $newTab = Wait-Until 'WSL tab opens in the reported Linux directory' {

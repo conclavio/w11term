@@ -234,6 +234,17 @@ fn validate_windows_path(path: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Hints come from terminal output, unlike file drops from Explorer.
+pub(super) fn powershell_argument(shell: &LocalOptions, path: &str) -> Option<String> {
+    if !LocalOptions::supports_powershell_integration(&shell.executable, &shell.args)
+        || validate_windows_path(path).is_err()
+        || w11term::diagnostic_text::approval_text(path) != path
+    {
+        return None;
+    }
+    Some(quote_powershell(path))
+}
+
 fn quote_powershell(path: &str) -> String {
     fn literal(text: &str) -> String {
         format!("'{}'", text.replace('\'', "''"))

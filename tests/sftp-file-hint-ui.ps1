@@ -126,6 +126,37 @@ try {
     }
     if (Find-Element 'Close files' $button) { throw 'Copying marked locations opened Files' }
 
+    # The echo fixture is now in /shell directory/src. Add an independent
+    # command and a link after the existing three diagnostics (D and E).
+    $osc = [string][char]27 + ']133;'
+    $output = "${osc}A`a$ ${osc}B`atest`r`n${osc}C`alogs/check.log:5:9`r`n${osc}D;0`ahttps://example.test`r`n"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($output))
+    $null = Control @('send-text','--pane',"$($pane.id)",'--no-paste','--base64',$encoded)
+    $null = Control @('wait-for-text','--pane',"$($pane.id)",'--timeout','10','https://example.test')
+    Select-FileHint 0x44 'Enter copy*Q copy argument*logs/check.log'
+    # Mark D, C and A in reverse order, leaving the unmarked image focused.
+    foreach ($key in 0x20,0x25,0x20,0x25,0x25,0x20,0x09) { Press-Key $key }
+    $null = Wait-Until 'three shell arguments available while the unmarked image has focus' {
+        (Get-NativeTextLabels) -like '*3 marked*Q copy arguments*src/chart.PNG'
+    }
+    Press-Key 0x51 # Q
+    $arguments = "'/shell directory/src/trace.rs' '/shell directory/src/task runner.py' '/shell directory/src/logs/check.log'"
+    $null = Wait-Until 'one POSIX argument per file in screen order, using each command directory' {
+        (Read-ClipboardFixture) -ceq $arguments -and !((Get-NativeTextLabels) -like '*3 marked*')
+    }
+    if (Find-Element 'Close files' $button) { throw 'Quoting file hints opened Files' }
+
+    Select-FileHint 0x44 'Enter copy*logs/check.log'
+    foreach ($key in 0x20,0x09,0x20,0x25) { Press-Key $key } # Mark D and E, then focus D
+    $null = Wait-Until 'a file and URL marked' { (Get-NativeTextLabels) -like '*2 marked*logs/check.log' }
+    Press-Key 0x51
+    $null = Wait-Until 'the URL rejects the entire set' {
+        (Get-NativeTextLabels) -like 'Copy failed: Hint e has no safe shell path*'
+    }
+    if ((Read-ClipboardFixture) -cne $arguments) { throw 'A mixed selection copied a partial argument list' }
+    Press-Key 0x1b
+    $null = Wait-Until 'close the copy error' { !((Get-NativeTextLabels) -like 'Copy failed:*') }
+
     Invoke-PathClick 'src/other.rs'
     if (Find-Element 'Close files' $button) { throw 'A concealed suffix opened Files' }
     Invoke-PathClick 'src/chart.PNG'
