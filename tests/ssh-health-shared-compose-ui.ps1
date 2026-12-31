@@ -51,6 +51,23 @@ try {
         $text = Read-DisplayedHealthLog $window
         $text -and $text.Contains('[web] gateway begin') -and $text.Contains('[web-shadow] worker saved')
     }
+    $match = 'Match 1 of 1 ' + [char]0xb7 + ' line 2'
+    (Find-Element 'Find in compose project logs').GetCurrentPattern($value).SetValue('web-shadow')
+    Click-Docker 'Find'
+    Wait-Filter 'Find in compose project logs' 'web-shadow' $match
+    Set-NativeExpansion 'Project log sources' $true
+    Click-Docker 'Open container logs for web-shadow'
+    $null = Wait-Until 'single replica at the selected nanosecond' {
+        $text = Read-DisplayedHealthLog $window
+        $text -and $text.Contains('worker details') -and !$text.Contains('[web]') -and
+            (Find-Element 'Showing line 2') -and !(Find-Element 'Pause follow' $button)
+    }
+    Click-Docker 'Back to Compose project logs'
+    Wait-Filter 'Find in compose project logs' 'web-shadow' $match
+    $null = Wait-Until 'the original merged snapshot is still open' {
+        $text = Read-DisplayedHealthLog $window
+        $text -and $text.Contains('[web] gateway begin') -and $text.Contains('[web-shadow] worker saved')
+    }
     Click-Docker 'Follow log'
     $null = Wait-Until 'both live sources' { Find-Element 'Following 2 of 2 containers' }
     (Find-Element 'Find in compose project logs').GetCurrentPattern($value).SetValue('follow')
@@ -69,6 +86,22 @@ try {
     [IO.File]::AppendAllText($output, '2026-07-01T00:04:01.000000003Z unrelated line' + [Environment]::NewLine +
         '2026-07-01T00:04:02.000000004Z follow after close' + [Environment]::NewLine)
     Wait-ProjectLog -AfterClose
+
+    # Pause at the last visible live match before switching to one source.
+    Set-NativeExpansion 'Project log sources' $true
+    Click-Docker 'Open container logs for web'
+    $null = Wait-Until 'the live jump reads just the gateway without following it' {
+        $text = Read-DisplayedHealthLog $window
+        $text -and $text.Contains('gateway details') -and (Find-Element 'Showing line 1') -and
+            !(Find-Element 'Pause follow' $button)
+    }
+    Click-Docker 'Back to Compose project logs'
+    Wait-Filter 'Find in compose project logs' 'follow' 'Live follow paused'
+    $null = Wait-Until 'Back restores the last matching entry without restarting follow' {
+        $text = Read-DisplayedHealthLog $window
+        $text -and $text.Contains('[web] follow after close') -and
+            (Find-Element 'Showing line 4') -and (Find-Element 'Follow log' $button)
+    }
 
     # Back must reload the roster while restoring each level's independent filter.
     $list = Join-Path $fixture 'docker-list'
