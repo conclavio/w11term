@@ -95,6 +95,20 @@ impl Hint {
         selection
     }
 
+    /// Carry only the original on-screen cells into a live selection.
+    /// Output can move into history or be overwritten while hints are frozen.
+    pub fn copy_mode(
+        &self,
+        frozen: &Snapshot,
+        live: &Snapshot,
+    ) -> Option<crate::copy_mode::CopyMode> {
+        let selection = self.selection(frozen);
+        if !selection.find_target(frozen)?.current(live) {
+            return None;
+        }
+        crate::copy_mode::CopyMode::from_selection(live, &selection)
+    }
+
     /// Find searches the frozen screen text. Never use a hyperlink's hidden
     /// destination or a guessed absolute path as a search term.
     pub fn find_text(&self, frame: &Snapshot) -> Option<String> {
@@ -544,6 +558,47 @@ mod tests {
         t.advance_bytes(text.as_bytes());
         Snapshot::capture(&t, None, 1, 0, "test".into(), 0)
     }
+    #[test]
+    fn hint_selection_keeps_the_visible_path_and_rejects_replaced_cells() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut term = crate::terminal::create(
+            TerminalSize {
+                cols: 9,
+                rows: 5,
+                ..Default::default()
+            },
+            tx,
+        );
+        let snapshot =
+            |t: &wezterm_term::Terminal| Snapshot::capture(t, None, 1, 0, String::new(), 0);
+        term.advance_bytes("src/雪/file.rs:13:5\r\n".as_bytes());
+        let frozen = snapshot(&term);
+        let hint = &viewport(&frozen, true)[0];
+        term.advance_bytes(b"unrelated");
+        let live = snapshot(&term);
+        let mode = hint.copy_mode(&frozen, &live).unwrap();
+        let selected = mode.selection().unwrap();
+        assert_eq!(selected.anchor, Point { row: 0, col: 0 });
+        assert_eq!(selected.end, Point { row: 1, col: 4 });
+        let mut other = live.clone();
+        other.connection_generation += 1;
+        assert!(hint.copy_mode(&frozen, &other).is_none());
+        term.advance_bytes(b"\x1b[Hchanged");
+        assert!(hint.copy_mode(&frozen, &snapshot(&term)).is_none());
+    }
+
+    #[test]
+    fn hint_selection_can_choose_one_visible_cell_without_the_url() {
+        let frozen = screen("\x1b]8;;https://hidden.test\x07X\x1b]8;;\x07", 15, 2);
+        let hint = &viewport(&frozen, false)[0];
+        let mode = hint.copy_mode(&frozen, &frozen).unwrap();
+        assert_eq!(
+            mode.selection().unwrap().anchor,
+            mode.selection().unwrap().end
+        );
+        assert_eq!(hint.selection(&frozen).text(&frozen, true), "X");
+    }
+
     #[test]
     fn find_uses_wrapped_link_captions_and_the_literal_diagnostic_path() {
         let frame = screen(

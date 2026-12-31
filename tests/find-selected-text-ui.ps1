@@ -253,6 +253,17 @@ try {
     Hide-Find
     Select-TicketHint
     Check-WideFind $needle 3 # F13 is also honored while hints are open.
+    Select-TicketHint
+    Press-Key 0x56 # V adjusts the displayed match without copying it.
+    $null = Wait-Until 'wrapped hint selected in keyboard copy mode' {
+        (Copy-ModeOpen) -and (Selection-Text) -ceq $needle
+    }
+    Press-Key 0x58
+    Press-Key 0x27
+    $null = Wait-Until 'adjust the start of the hint' { (Selection-Text) -ceq $needle.Substring(1) }
+    Press-Key 27
+    $null = Wait-Until 'leave copy mode after adjusting the hint' { !(Copy-ModeOpen) }
+    Assert-ClipboardUntouched
     foreach ($c in 'selected-find-shell-ok'.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','selected-find-shell-ok')
     Press-Key 0x79 # F10 focuses the same PowerShell split.

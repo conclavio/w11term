@@ -312,7 +312,7 @@ impl Hints {
                 )
             };
         };
-        const OPTIONS: &str = "F find · Shift+F all panes · Esc cancel";
+        const OPTIONS: &str = "F find · Shift+F all panes · V select · Esc cancel";
         match &hint.target {
             Target::Url(uri) => {
                 const PREVIEW_BYTES: usize = 160;
@@ -391,7 +391,7 @@ impl TerminalApp {
         tab.surface.invalidator.invalidate();
     }
 
-    pub(super) fn close_hints(&mut self) {
+    pub(super) fn close_hints(&self) {
         if let Some(hints) = self.hints.borrow_mut().take() {
             if let Some(pending) = hints.opening_explorer {
                 pending.task.cancel();
@@ -496,6 +496,19 @@ impl TerminalApp {
         let target = &hint.target;
         let mut reveal = None;
         match (vk, target) {
+            (0x56, _) => {
+                let Some((id, tab)) = self.copy_mode_target() else {
+                    return;
+                };
+                let Some(mode) = hint.copy_mode(&h.frame, &tab.session.frames.load()) else {
+                    h.message = Some("Hint text changed · Esc close and reopen hints".into());
+                    return;
+                };
+                drop(state);
+                self.close_hints();
+                self.start_copy_mode(id, tab, mode);
+                return;
+            }
             (0x46, _) => {
                 drop(state);
                 self.find_hint(mods.contains(KeyModifiers::SHIFT), context);
