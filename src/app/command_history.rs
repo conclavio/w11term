@@ -1,6 +1,7 @@
 use super::*;
 use regex::{Regex, RegexBuilder};
 use std::{borrow::Cow, cmp::Reverse, collections::HashMap, ops::Range, sync::Weak};
+use w11term::command_timing::RunBaseline;
 use w11term::control::CommandStatus;
 use w11term::events::CommandLink;
 use w11term::saved_commands::{Entry, valid_command_text};
@@ -428,6 +429,19 @@ impl<'a> HistoryTerms<'a> {
         matched
             || (self.text.is_empty() && entry.output.as_ref().is_ok_and(|text| !text.is_empty()))
     }
+
+    // Each candidate gets its own baseline from its original pane. Neither
+    // the search nor an exit-status filter narrows the earlier successes.
+    fn baseline_for(self, frame: &Snapshot, entry: &CompletedCommand) -> Option<RunBaseline> {
+        let duration = entry.timing.duration_ms?;
+        let stats = frame.command_run_baseline(CommandLink {
+            generation: frame.connection_generation,
+            id: entry.id,
+        })?;
+        self.filters
+            .matches_change(Some(duration), Some(stats))
+            .then_some(stats)
+    }
 }
 
 #[derive(Default)]
@@ -456,6 +470,7 @@ struct HistoryMatches {
     // Previewing command history should not keep evicted output in memory.
     history: Weak<VecDeque<Arc<CompletedCommand>>>,
     entries: HashMap<u64, HistoryMatch>,
+    baselines: HashMap<u64, RunBaseline>,
 }
 
 impl HistorySearch {
@@ -481,17 +496,20 @@ impl HistorySearch {
         *self.cache.get_mut() = HistoryMatches::default();
     }
 
-    fn cached_match(&self, frame: &Snapshot, id: u64) -> Option<HistoryMatch> {
-        let matcher = self.matcher.as_ref()?;
-        let mut cache = self.cache.borrow_mut();
-        if cache.history.as_ptr() != Arc::as_ptr(&frame.command_history) {
-            let filters = self.terms().filters;
+    fn cached_rows(&self, frame: &Snapshot) -> std::cell::Ref<'_, HistoryMatches> {
+        if self.cache.borrow().history.as_ptr() != Arc::as_ptr(&frame.command_history) {
+            let mut cache = self.cache.borrow_mut();
+            let terms = self.terms();
+            let mut baselines = HashMap::new();
             cache.entries = frame
                 .command_history
                 .iter()
-                .filter(|entry| filters.matches(entry))
+                .filter(|entry| terms.filters.matches(entry))
                 .filter_map(|entry| {
-                    let matched = match matcher {
+                    if terms.filters.needs_baseline() {
+                        baselines.insert(entry.id, terms.baseline_for(frame, entry)?);
+                    }
+                    let matched = match self.matcher.as_ref()? {
                         HistoryMatcher::Command(pattern) => {
                             let command = entry.command.as_deref()?;
                             pattern.rank_fields([(command, &command.to_lowercase(), true)])?;
@@ -505,9 +523,15 @@ impl HistorySearch {
                     Some((entry.id, matched))
                 })
                 .collect();
+            cache.baselines = baselines;
             cache.history = Arc::downgrade(&frame.command_history);
         }
-        cache.entries.get(&id).cloned()
+        self.cache.borrow()
+    }
+
+    fn cached_match(&self, frame: &Snapshot, id: u64) -> Option<HistoryMatch> {
+        self.matcher.as_ref()?;
+        self.cached_rows(frame).entries.get(&id).cloned()
     }
 
     fn output_match(&self, frame: &Snapshot, id: u64) -> Option<Range<usize>> {
@@ -532,6 +556,8 @@ impl HistorySearch {
     ) -> bool {
         status.matches(entry.exit_code)
             && terms.filters.matches(entry)
+            && (!terms.filters.needs_baseline()
+                || self.cached_rows(frame).baselines.contains_key(&entry.id))
             && if self.fuzzy {
                 self.matcher.is_none() || self.cached_match(frame, entry.id).is_some()
             } else if terms.output_only {
@@ -660,6 +686,14 @@ pub(super) fn window_history_rows(
         if !filter.includes_directory(&capture.source, command.reported_directory.as_deref()) {
             continue;
         }
+        let baseline = if terms.filters.needs_baseline() {
+            let Some(stats) = terms.baseline_for(&capture.frame, command) else {
+                continue;
+            };
+            Some(stats)
+        } else {
+            None
+        };
         let directory = || {
             capture
                 .source
@@ -712,15 +746,20 @@ pub(super) fn window_history_rows(
             position: None,
         });
         let label = result_label(&capture.origin, command, hit.as_ref());
-        let (duration, elapsed) = match options.order {
-            HistoryOrder::Newest => (None, String::new()),
-            HistoryOrder::Slowest => (
-                command.timing.duration_ms,
-                command
-                    .timing
-                    .duration_ms
-                    .map_or_else(|| "Duration unavailable".into(), elapsed_label),
+        let duration = match options.order {
+            HistoryOrder::Newest => None,
+            HistoryOrder::Slowest => command.timing.duration_ms,
+        };
+        let elapsed = match (baseline, command.timing.duration_ms) {
+            (Some(stats), Some(ms)) => format!(
+                "{} · {}",
+                elapsed_label(ms),
+                runs::delta_label(stats.twice_delta_ms(ms))
             ),
+            _ if options.order == HistoryOrder::Slowest => {
+                duration.map_or_else(|| "Duration unavailable".into(), elapsed_label)
+            }
+            _ => String::new(),
         };
         rows.push((
             Reverse((duration, command.finished_at, pane, command.id)),
@@ -2111,8 +2150,24 @@ impl TerminalApp {
             .filter(|entry| page.search.includes(&frame, entry, page.status));
         let matches = history_matches(&frame, &page.search, page.status, page.order);
         let has_matches = !matches.is_empty();
+        let relative = page.search.terms().filters.needs_baseline();
+        let baseline = |id| {
+            if relative {
+                page.search.cached_rows(&frame).baselines.get(&id).copied()
+            } else {
+                None
+            }
+        };
         let rows = matches.into_iter().map(|entry| {
             let id = entry.id;
+            let elapsed = entry.timing.duration_ms.map_or_else(String::new, |ms| {
+                let mut label = elapsed_label(ms);
+                if let Some(stats) = baseline(id) {
+                    label.push('\n');
+                    label.push_str(&runs::delta_label(stats.twice_delta_ms(ms)));
+                }
+                label
+            });
             let name = command_name(entry);
             let status = command_status(entry);
             let label = format!("{name} · {status}");
@@ -2141,12 +2196,7 @@ impl TerminalApp {
                                 TextBlock::new()
                                     .text(label)
                                     .text_trimming(TextTrimming::CharacterEllipsis),
-                                TextBlock::new().grid_column(1).text(
-                                    entry
-                                        .timing
-                                        .duration_ms
-                                        .map_or_else(String::new, elapsed_label),
-                                ),
+                                TextBlock::new().grid_column(1).text(elapsed),
                             )),
                     ),
             )
@@ -2281,9 +2331,14 @@ impl TerminalApp {
             ))
         });
         let timing = selected.map_or_else(View::empty, |entry| {
+            let mut text = timing_label(entry);
+            if let Some(stats) = baseline(entry.id) {
+                text.push('\n');
+                text.push_str(&runs::baseline(Some(stats), entry.timing.duration_ms));
+            }
             TextBlock::new()
                 .automation_id("command-timing")
-                .text(timing_label(entry))
+                .text(text)
                 .text_wrapping(TextWrapping::Wrap)
                 .into()
         });
@@ -2556,9 +2611,9 @@ impl TerminalApp {
                             116.0,
                             "Pane command history search syntax",
                             [
-                                "Filter with exit:2 or duration:>=30s. Add out:error to search output with Fuzzy search off.",
-                                "gst matches git status by letters in order.",
-                                "^git matches a prefix. 'status' matches a whole word.",
+                                "Filter with exit:2 or duration:>=30s. With Fuzzy search off, out:error finds output.",
+                                "slower:500ms and faster:25% compare with the median of earlier successful runs.",
+                                "gst matches git status. ^git matches a prefix. 'status' matches a whole word.",
                                 "!debug excludes a term. git | cargo accepts either term.",
                                 r"Use \ to escape spaces or operators. Turn off Fuzzy search to include output.",
                             ],
@@ -2932,6 +2987,116 @@ mod tests {
         assert_eq!(ids("duration:<=0ms", false), [2]);
         assert_eq!(ids("duration:>45ms ^timed", true), [4]);
         assert!(ids("exit:2", false).is_empty());
+    }
+
+    #[test]
+    fn relative_command_search_uses_each_panes_earlier_runs_before_other_filters() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let terminal = w11term::terminal::create(TerminalSize::default(), tx);
+        let new_frame = || Snapshot::capture(&terminal, None, 1, 0, String::new(), 0);
+        let mut frame = new_frame();
+        let make = |id, command: &str, cwd: &str, status, ms| {
+            Arc::new(CompletedCommand {
+                id,
+                start_token: None,
+                finished_at: Instant::now(),
+                timing: wezterm_term::CommandTiming {
+                    duration_ms: Some(ms),
+                    ..Default::default()
+                },
+                command: Some(command.to_owned()),
+                reported_directory: Some(Arc::from(cwd)),
+                output: if id == 1 {
+                    Err("evicted")
+                } else {
+                    Ok("ready".into())
+                },
+                exit_code: Some(status),
+            })
+        };
+        frame.connection_generation = 8;
+        frame.command_history = Arc::new(VecDeque::from([
+            make(1, "build", "a", 0, 100),
+            make(2, "build", "a", 0, 101),
+            make(3, "build", "b", 0, 900),
+            make(4, "BUILD", "a", 0, 900),
+            make(5, "build", "a", 1, 900),
+            make(6, "build", "a", 2, 151),
+            make(7, "build", "a", 0, 50),
+        ]));
+        let query = "exit:2 slower:50% duration:>=150ms out:ready";
+        let mut search = HistorySearch {
+            query: query.into(),
+            ..Default::default()
+        };
+        search.update_matcher();
+        let first = |search: &HistorySearch, frame: &Snapshot| {
+            first_matching(frame, search, CommandStatus::All, HistoryOrder::Newest)
+        };
+        assert_eq!(first(&search, &frame), Some((8, 6)));
+        assert_eq!(search.output_match(&frame, 6), Some(0..5));
+        assert_eq!(
+            search.cached_rows(&frame).baselines[&6].twice_median_ms,
+            201
+        );
+        assert!(
+            first_matching(
+                &frame,
+                &search,
+                CommandStatus::Succeeded,
+                HistoryOrder::Newest
+            )
+            .is_none()
+        );
+        let mut sibling = new_frame();
+        sibling.command_history = Arc::new(VecDeque::from([frame.command_history[5].clone()]));
+        assert_eq!(first(&search, &sibling), None);
+        assert_eq!(first(&search, &frame), Some((8, 6)));
+        search.query = "faster:50% ^bld | ^build".into();
+        search.fuzzy = true;
+        search.update_matcher();
+        assert_eq!(first(&search, &frame), Some((8, 7)));
+        assert_eq!(HistoryTerms::parse("'slower:20%", false).text, "slower:20%");
+
+        let capture = |pane, frame| WindowCapture {
+            window: Some(2),
+            pane,
+            source: directory_split::DirectorySource::Local,
+            label: "Shell".into(),
+            profile: None,
+            address: None,
+            position: String::new(),
+            summary: String::new(),
+            origin: "Shell".into(),
+            frame: Arc::new(frame),
+        };
+        let rows = window_history_rows(
+            vec![capture(1, frame), capture(2, sibling)],
+            query,
+            WindowHistoryOptions {
+                all_windows: true,
+                status: CommandStatus::Failed,
+                ..Default::default()
+            },
+            &pane_picker::PaneFilter::default(),
+            || false,
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].chord, "151 ms · 50.5 ms slower");
+        assert!(matches!(
+            &rows[0].id,
+            command_palette::CommandId::OpenWindowCommand(
+                WindowTarget {
+                    pane: 1,
+                    window: Some(2),
+                    link: CommandLink {
+                        generation: 8,
+                        id: 6
+                    }
+                },
+                Some(_)
+            )
+        ));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use super::CompletedCommand;
+use w11term::command_timing::RunBaseline;
 
 /// Leading metadata filters. Malformed or quoted terms remain searchable
 /// shell text. Once the command or output query begins, consume no more.
@@ -8,6 +9,32 @@ pub(in crate::app) struct Filters {
     watched: Option<bool>,
     min_ms: Option<u64>,
     max_ms: Option<u64>,
+    change: Option<Change>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change {
+    Slower(Threshold),
+    Faster(Threshold),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Threshold {
+    Milliseconds(u64),
+    Percent(u32),
+}
+
+impl Threshold {
+    fn parse(value: &str) -> Option<Self> {
+        if let Some(count) = value.strip_suffix('%') {
+            if !count.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            Some(Self::Percent(count.parse().ok()?))
+        } else {
+            milliseconds(value).map(Self::Milliseconds)
+        }
+    }
 }
 
 impl Filters {
@@ -42,6 +69,10 @@ impl Filters {
         let (value, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
         if completed && key.eq_ignore_ascii_case("exit") && self.exit.is_none() {
             self.exit = Some(value.parse().ok()?);
+        } else if completed && key.eq_ignore_ascii_case("slower") && self.change.is_none() {
+            self.change = Some(Change::Slower(Threshold::parse(value)?));
+        } else if completed && key.eq_ignore_ascii_case("faster") && self.change.is_none() {
+            self.change = Some(Change::Faster(Threshold::parse(value)?));
         } else if !completed && key.eq_ignore_ascii_case("is") && self.watched.is_none() {
             self.watched = Some(if value.eq_ignore_ascii_case("watched") {
                 true
@@ -79,6 +110,38 @@ impl Filters {
                 Some(ms) => self.matches_elapsed(ms),
                 None => self.min_ms.is_none() && self.max_ms.is_none(),
             }
+    }
+
+    pub(in crate::app) fn needs_baseline(self) -> bool {
+        self.change.is_some()
+    }
+
+    pub(in crate::app) fn matches_change(
+        self,
+        elapsed: Option<u64>,
+        baseline: Option<RunBaseline>,
+    ) -> bool {
+        let Some(change) = self.change else {
+            return true;
+        };
+        let (Some(elapsed), Some(baseline)) = (elapsed, baseline) else {
+            return false;
+        };
+        let delta = baseline.twice_delta_ms(elapsed);
+        let threshold = match change {
+            Change::Slower(limit) if delta > 0 => limit,
+            Change::Faster(limit) if delta < 0 => limit,
+            _ => return false,
+        };
+        // Keep half-millisecond precision. A doubled u64 duration times
+        // a u32 percentage fits in u128, even at the largest input.
+        match threshold {
+            Threshold::Milliseconds(ms) => delta.unsigned_abs() >= 2 * u128::from(ms),
+            Threshold::Percent(percent) => {
+                baseline.twice_median_ms != 0
+                    && delta.unsigned_abs() * 100 >= baseline.twice_median_ms * u128::from(percent)
+            }
+        }
     }
 
     pub(in crate::app) fn matches_running(
@@ -178,7 +241,8 @@ mod tests {
                 exit: Some(-1),
                 watched: None,
                 min_ms: Some(2001),
-                max_ms: Some(59999)
+                max_ms: Some(59999),
+                change: None,
             }
         );
         assert_eq!(rest, "out:exit:2");
@@ -198,5 +262,97 @@ mod tests {
         ] {
             assert_eq!(Filters::parse(input), (Filters::default(), input));
         }
+    }
+
+    #[test]
+    fn changes_combine_with_other_filters_and_stop_at_the_first_literal() {
+        let (filters, rest) = Filters::parse("exit:2 SLOWER:1S duration:<1m out:timeout");
+        assert_eq!(rest, "out:timeout");
+        assert_eq!(filters.exit, Some(2));
+        assert_eq!(filters.max_ms, Some(59_999));
+        assert_eq!(
+            filters.change,
+            Some(Change::Slower(Threshold::Milliseconds(1_000)))
+        );
+        assert!(filters.needs_baseline());
+        let (filters, rest) = Filters::parse("FaStEr:25% slower:1m exit:0");
+        assert_eq!(filters.change, Some(Change::Faster(Threshold::Percent(25))));
+        assert_eq!(rest, "slower:1m exit:0");
+        assert_eq!(Filters::parse("slower:1h slower:1ms").1, "slower:1ms");
+        assert_eq!(
+            Filters::running("slower:2m", false),
+            (Filters::default(), "slower:2m")
+        );
+        for text in [
+            "slower:",
+            "slower:%",
+            "slower:2",
+            "slower:+5%",
+            "faster:>10ms",
+            "faster:-1%",
+            "faster:0.5s",
+            "slower:4294967296%",
+            "faster:18446744073709551615m",
+            "build slower:50ms",
+            "'slower:5s",
+            "slower:先%",
+        ] {
+            assert_eq!(Filters::parse(text), (Filters::default(), text));
+        }
+    }
+
+    fn baseline(a: u64, b: u64) -> Option<RunBaseline> {
+        RunBaseline::from_earlier([(1, Some(0), Some(a)), (2, Some(0), Some(b))].into_iter())
+    }
+
+    #[test]
+    fn change_limits_preserve_half_milliseconds_and_require_the_requested_direction() {
+        let matches =
+            |text, elapsed, stats| Filters::parse(text).0.matches_change(Some(elapsed), stats);
+        let half = baseline(3, 4);
+        assert!(matches("slower:0ms", 4, half));
+        assert!(!matches("slower:1ms", 4, half));
+        assert!(matches("faster:0ms", 3, half));
+        assert!(!matches("faster:1ms", 3, half));
+        assert!(matches("slower:14%", 4, half));
+        assert!(!matches("slower:15%", 4, half));
+        assert!(matches("faster:14%", 3, half));
+        assert!(!matches("faster:15%", 3, half));
+        let four = baseline(3, 5);
+        assert!(matches("slower:25%", 5, four));
+        assert!(matches("faster:1ms", 3, four));
+        assert!(!matches("slower:0%", 3, four));
+        assert!(!matches("faster:0ms", 5, four));
+        assert!(!matches("faster:0%", 4, four));
+        assert!(!matches("slower:0ms", 4, four));
+    }
+
+    #[test]
+    fn change_limits_handle_zero_missing_and_extreme_durations() {
+        let zero = baseline(0, 0);
+        assert!(!Filters::default().needs_baseline());
+        assert!(Filters::default().matches_change(None, None));
+        let slower = Filters::parse("slower:1ms").0;
+        assert!(!slower.matches_change(Some(5), None));
+        assert!(!slower.matches_change(None, zero));
+        assert!(slower.matches_change(Some(1), zero));
+        assert!(!Filters::parse("slower:0%").0.matches_change(Some(1), zero));
+        let max = baseline(u64::MAX, u64::MAX);
+        assert!(Filters::parse("faster:100%").0.matches_change(Some(0), max));
+        assert!(
+            !Filters::parse("faster:4294967295%")
+                .0
+                .matches_change(Some(0), max)
+        );
+        assert!(
+            Filters::parse("slower:4294967295%")
+                .0
+                .matches_change(Some(u64::MAX), baseline(0, 1))
+        );
+        assert!(
+            Filters::parse("slower:18446744073709551615ms")
+                .0
+                .matches_change(Some(u64::MAX), zero)
+        );
     }
 }

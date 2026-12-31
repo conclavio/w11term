@@ -227,6 +227,45 @@ try {
         [string]::Equals((Read-ClipboardFixture), $table, [StringComparison]::Ordinal) -and
             (Find-Element 'Copied run timings' ([System.Windows.Automation.ControlType]::Text))
     }
+
+    # Capture 3 is slower than its sole earlier success by exactly $delta.
+    # The upper bound excludes later slowdowns even on a busy runner, since
+    # their baseline already includes capture 3 and is higher than capture 2.
+    $query = "slower:${delta}ms duration:<=$($slow.duration_ms)ms exit:0 timing"
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $dot = ' ' + [char]0xb7 + ' '
+    $label = "timing run${dot}exit 0"
+    Invoke-Button (Find-Element 'Back to command history' $button)
+    $field = Wait-Until 'pane history filter' { Find-Element 'Search command history' $edit }
+    $field.GetCurrentPattern($value).SetValue($query)
+    $null = Wait-Until 'the pane shows only the slower success at the exact bound' {
+        (Find-Element "Selected, $label" $button) -and !(Find-Element $label $button) -and
+            ((Get-NativeTextLabels) -like "*$delta ms slower*")
+    }
+
+    Invoke-Button (Find-Element 'Return to pane' $button)
+    Wait-Focus $pane
+    Run-Palette ('Find command history' + [char]0x2026)
+    $field = Wait-PickerEditor 'Search commands across panes' 'window history filter'
+    $field.GetCurrentPattern($value).SetValue("addr:here $query")
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $buttons = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+    $null = Wait-Until 'the window picker shows the same slowdown on the original pane' {
+        $rows = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
+            Where-Object { $_.Current.Name -like "Pane ${pane}${dot}*timing run*" })
+        $rows.Count -eq 1 -and $rows[0].Current.Name -like "*exit 0${dot}timing run*$delta ms slower*"
+    }
+    (Find-Element 'Search commands across panes' $edit).SetFocus()
+    Press-Key 0x0d
+    $null = Wait-Until 'open the single window result in history' {
+        (Find-Element 'Back to search results' $button) -and (Find-Element 'Compare earlier runs' $button).Current.IsEnabled
+    }
+    Invoke-NativeMenuAction 'Compare earlier runs' ('Run history' + [char]0x2026)
+    $null = Wait-Until 'the slower result opens capture 3 rather than the latest identical output' {
+        Find-Element 'Compare capture 2 with capture 3' $button
+    }
 } finally {
     [IO.File]::Delete($laterGate)
     [IO.File]::Delete($gate)
