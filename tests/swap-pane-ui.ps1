@@ -7,7 +7,7 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
 $workspaces = Join-Path $env:W11TERM_DATA_DIR 'workspaces.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","swap_pane_up":"F8","focus_right":"F9","focus_down":"F10","focus_up":"F4","focus_left":"F6","focus_next_split":"F13","focus_previous_split":"F14","choose_split":"F15"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","swap_pane_up":"F8","focus_right":"F9","focus_down":"F10","focus_up":"F4","focus_left":"F6","focus_next_split":"F13","focus_previous_split":"F14","choose_split":"F15","swap_with_split":"F16"}}')
 
 function Read-Layout {
     $panes = @((Control @('list')).sessions)
@@ -198,6 +198,37 @@ foreach ($recipe in @('original','swapped')) {
         Run-Palette 'Swap pane right'
         Wait-Swap 'Lower PowerShell' 'Upper PowerShell' 'palette-ssh'
         Send-FocusedSsh $ssh 'right/'
+
+        # SSH is split 3. Preview the left slot twice, cancelling the first time.
+        $prior = Control @('get-tab-layout','--pane',"$ssh")
+        foreach ($cancel in $true,$false) {
+            if ($cancel) { Run-Palette 'Swap with split visually    F16' }
+            else { Press-Key 0x7f } # F16
+            $null = Wait-Until 'the swap picker starts on SSH' {
+                (Find-Element 'Swap with split visually' ([System.Windows.Automation.ControlType]::Text)) -and
+                    (Find-Element 'Cancel split swap') -and (Find-Element 'Split 3 of 3')
+            }
+            Press-Key 0x31
+            $null = Wait-Until 'split 1 is previewed' { Find-Element 'Split 1 of 3' }
+            Wait-SplitFocus $ssh
+            if ((Control @('get-tab-layout','--pane',"$ssh")).layout_revision -ne $prior.layout_revision) {
+                throw 'Previewing a swap changed the layout'
+            }
+            if ($cancel) { Press-Key 0x1b } else { Press-Key 0x0d }
+            $null = Wait-Until 'the swap picker closes' { !(Find-Element 'Cancel split swap') }
+            Wait-SplitFocus $ssh
+            if ($cancel -and (Control @('get-tab-layout','--pane',"$ssh")).layout_revision -ne $prior.layout_revision) {
+                throw 'Escape changed the layout'
+            }
+        }
+        Wait-Swap 'palette-ssh' 'Upper PowerShell' 'Lower PowerShell'
+        Run-Palette 'Undo pane layout'
+        Wait-Swap 'Lower PowerShell' 'Upper PowerShell' 'palette-ssh'
+        Wait-SplitFocus $ssh
+        $restored = Control @('get-tab-layout','--pane',"$ssh")
+        if (!$restored.can_redo -or ($restored.layout | ConvertTo-Json -Compress) -cne ($prior.layout | ConvertTo-Json -Compress)) {
+            throw 'Undo did not restore the previous split tree in one step'
+        }
 
         # After the swap, layout order is Lower, Upper, SSH. Wrap within
         # this tab even with another shell open immediately after it.

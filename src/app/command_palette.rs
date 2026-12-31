@@ -2006,6 +2006,7 @@ impl TerminalApp {
                         Shortcut::CycleSplit { .. } | Shortcut::ChooseSplit => {
                             self.active_layout_is_split()
                         }
+                        Shortcut::SwapWithSplit => self.can_swap_splits(),
                         Shortcut::MoveTabToPosition => {
                             self.tabs
                                 .active_group_id()

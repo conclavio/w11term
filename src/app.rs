@@ -3195,7 +3195,7 @@ impl TerminalApp {
         if commit
             && let Some(WindowSwitcher::Splits(map)) = &self.switcher
             && map.valid(&self.tabs)
-            && map.target().is_none()
+            && map.destination().is_none()
         {
             return;
         }
@@ -3211,9 +3211,8 @@ impl TerminalApp {
                 }
             }
             Some(WindowSwitcher::Splits(map)) if map.valid(&self.tabs) => {
-                if let Some(target) = map.target() {
-                    self.tabs.select(target);
-                    self.activate(context);
+                if let Some(target) = map.destination() {
+                    self.apply_split_choice(map.mode(), target, context);
                 }
             }
             _ => {}
@@ -6231,6 +6230,40 @@ impl TerminalApp {
             Err(reason) => MenuItem::disabled(binding.id, format!("{}: {reason}", binding.label)),
         }
     }
+    fn can_swap_splits(&self) -> bool {
+        self.active_layout_is_split()
+            && !self.tabs.zoomed()
+            && self.incoming.is_none()
+            && self.outgoing.is_none()
+    }
+
+    fn apply_split_choice(
+        &mut self,
+        mode: split_map::Mode,
+        target: TabId,
+        context: &ComponentContext<Self>,
+    ) {
+        match mode {
+            split_map::Mode::Focus => {
+                self.tabs.select(target);
+                self.activate(context);
+            }
+            split_map::Mode::Swap => {
+                if self.can_swap_splits()
+                    && let Some(panes) = self.tabs.swap_with_split(target)
+                {
+                    self.finish_pane_swap(panes);
+                }
+            }
+        }
+    }
+
+    fn finish_pane_swap(&mut self, panes: [TabId; 2]) {
+        self.rotation_hover = None;
+        self.keyboard.panes_swapped(panes);
+        self.panes_rearranged(panes);
+    }
+
     fn panes_rearranged(&mut self, panes: impl IntoIterator<Item = TabId>) {
         for id in panes {
             if let Some(AppTab {
@@ -8848,10 +8881,7 @@ impl Component for TerminalApp {
                     && self.outgoing.is_none()
                     && self.tabs.swap_panes(target)
                 {
-                    let panes = target.panes();
-                    self.rotation_hover = None;
-                    self.keyboard.panes_swapped(panes);
-                    self.panes_rearranged(panes);
+                    self.finish_pane_swap(target.panes());
                 }
             }
             Message::RotateSplit(target) => {
@@ -9292,13 +9322,18 @@ impl Component for TerminalApp {
                 Shortcut::FocusPane(direction) => {
                     self.update(Message::PaneNeighbor(direction), context)
                 }
-                Shortcut::ChooseSplit => {
+                Shortcut::ChooseSplit | Shortcut::SwapWithSplit => {
                     if self.switcher.is_none()
                         && self.picker.is_none()
                         && self.can_open_window_dialog()
+                        && (shortcut != Shortcut::SwapWithSplit || self.can_swap_splits())
                     {
-                        self.switcher =
-                            split_map::SplitMap::open(&self.tabs).map(WindowSwitcher::Splits);
+                        let map = if shortcut == Shortcut::SwapWithSplit {
+                            split_map::SplitMap::for_swap(&self.tabs)
+                        } else {
+                            split_map::SplitMap::open(&self.tabs)
+                        };
+                        self.switcher = map.map(WindowSwitcher::Splits);
                     }
                     // Release the eager input guard even on a single pane.
                     self.sync_switcher_input();
@@ -9933,9 +9968,9 @@ impl Component for TerminalApp {
                     && map.valid(&self.tabs)
                     && map.clicked(&ticket, id)
                 {
+                    let mode = map.mode();
                     self.finish_switcher(false, context);
-                    self.tabs.select(id);
-                    self.activate(context);
+                    self.apply_split_choice(mode, id, context);
                 }
             }
             Message::CaptureLost(id) => {
@@ -10481,7 +10516,10 @@ impl Component for TerminalApp {
         self.reconcile_triage_trace();
         self.reconcile_health(context);
         if let Some(WindowSwitcher::Splits(map)) = &self.switcher
-            && (!map.valid(&self.tabs) || !self.can_open_window_dialog() || self.picker.is_some())
+            && (!map.valid(&self.tabs)
+                || !self.can_open_window_dialog()
+                || self.picker.is_some()
+                || (map.mode() == split_map::Mode::Swap && !self.can_swap_splits()))
         {
             self.finish_switcher(false, context);
         }
