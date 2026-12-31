@@ -119,9 +119,36 @@ async fn native_ssh_health_compose_logs_follow_shared_shells() {
         ("docker-compose-follow-mode", "ok"),
         ("docker-compose-follow-output", ""),
         ("live-log-trace", ""),
+        ("log-history-mode", "docker-windows"),
+        ("log-history-trace", ""),
+        (
+            "log-history-docker-0-stdout",
+            concat!(
+                "2026-07-01T00:02:00.000000001Z worker before\n",
+                "2026-07-01T00:02:00.000000002Z worker details\n",
+                "2026-07-01T00:02:00.000000003Z worker after\n",
+            ),
+        ),
+        ("log-history-docker-0-stderr", ""),
+        (
+            "log-history-docker-1-stdout",
+            "2026-07-01T00:04:02.000000004Z gateway details\n",
+        ),
+        ("log-history-docker-1-stderr", ""),
     ] {
         fs::write(root.join(name), value).unwrap();
     }
+    // The two IDs share a 63-character prefix. Accept only the original
+    // replica and the exact five-minute window around the selected entry.
+    let windows = [
+        format!(
+            "LC_ALL=C docker container logs --timestamps --since=2026-06-30T23:59:30Z --until=2026-07-01T00:04:29.999999999Z -- {worker}"
+        ),
+        format!(
+            "LC_ALL=C docker container logs --timestamps --since=2026-07-01T00:01:32Z --until=2026-07-01T00:06:31.999999999Z -- {gateway}"
+        ),
+    ];
+    fs::write(root.join("log-history-docker-windows"), windows.join("\n")).unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-health-shared-compose-ui.ps1", &ssh, state.path());
@@ -133,6 +160,16 @@ async fn native_ssh_health_compose_logs_follow_shared_shells() {
     assert_eq!(lists.lines().count(), 2, "{lists}");
     let recent = fs::read_to_string(root.join("docker-compose-logs-trace")).unwrap();
     assert_eq!(recent.lines().count(), 2, "{recent}");
+    let history = fs::read_to_string(root.join("log-history-trace")).unwrap();
+    let requests: Vec<_> = history
+        .lines()
+        .map(|line| {
+            let (channel, command) = line.split_once(' ').unwrap();
+            assert!(!ptys.lines().any(|pty| pty == channel));
+            command
+        })
+        .collect();
+    assert_eq!(requests, windows);
     let live = fs::read_to_string(root.join("live-log-trace")).unwrap();
     let mut channels = HashSet::new();
     let mut sources = Vec::new();

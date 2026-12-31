@@ -1273,15 +1273,21 @@ impl Document {
         }
     }
 
-    pub(super) fn follow_button(&self, available: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn pause_target(&self) -> Option<(Arc<()>, Option<usize>)> {
         let anchor = self
             .live_filter()
             .and_then(live_filter::Filter::last_visible);
-        let (name, glyph, action) = if let Some(follow) = &self.follow {
+        Some((self.follow.as_ref()?.query_ticket.clone(), anchor))
+    }
+
+    pub(super) fn follow_button(&self, available: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        let pause = self.pause_target();
+        let anchor = pause.as_ref().and_then(|(_, anchor)| *anchor);
+        let (name, glyph, action) = if let Some((ticket, _)) = pause {
             (
                 "Pause follow",
                 "\u{e769}",
-                Action::PauseFollow(follow.query_ticket.clone(), anchor),
+                Action::PauseFollow(ticket, anchor),
             )
         } else {
             ("Follow log", "\u{e768}", Action::StartFollow)
