@@ -507,7 +507,7 @@ pub enum Shortcut {
     PickerConfirmRunningInterrupt,
     PickerPlace(Direction),
     KeyboardHints,
-    HintKey(u32),
+    HintKey(u32, KeyModifiers),
     CopyMode,
     SelectAll,
     CopyKey(w11term::copy_mode::CopyKey),
@@ -2364,10 +2364,12 @@ impl State {
                             (self.shortcut)(Shortcut::CopyKey(key));
                         }
                     } else if !repeat
-                        && matches!(vk, 0x41..=0x5a | 0x08 | 0x1b | 0x0d)
-                        && !modifiers().intersects(KeyModifiers::CTRL | KeyModifiers::ALT)
+                        && matches!(vk, 0x41..=0x5a | 0x08 | 0x09 | 0x1b | 0x0d | 0x25..=0x28)
                     {
-                        (self.shortcut)(Shortcut::HintKey(vk));
+                        let mods = modifiers();
+                        if !mods.intersects(KeyModifiers::CTRL | KeyModifiers::ALT) {
+                            (self.shortcut)(Shortcut::HintKey(vk, mods));
+                        }
                     }
                     return true;
                 }

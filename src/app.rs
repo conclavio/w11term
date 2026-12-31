@@ -9081,7 +9081,7 @@ impl Component for TerminalApp {
                 | Shortcut::CommandInView(..) => {}
                 Shortcut::CopyKey(key) => self.copy_key(key, context),
                 Shortcut::KeyboardHints => self.open_hints(),
-                Shortcut::HintKey(key) => self.hint_key(key, context),
+                Shortcut::HintKey(key, mods) => self.hint_key(key, mods, context),
                 Shortcut::PickerFillSavedCommand => {
                     self.accept_picker(pane_picker::CommandAction::FillSavedCommand, context)
                 }

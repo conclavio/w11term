@@ -227,9 +227,69 @@ fn reveal_path(path: &str, cwd: Option<&str>) -> Option<(String, Option<String>)
 
 impl Hints {
     pub fn visible_labels(&self) -> impl Iterator<Item = &Hint> {
+        let prefix = self
+            .selected()
+            .map_or(&self.prefix, |(hint, _)| &hint.label);
         self.entries
             .iter()
-            .filter(|h| h.label.starts_with(&self.prefix))
+            .filter(move |h| h.label.starts_with(prefix))
+    }
+
+    fn select(&mut self, source: &Source, index: usize) {
+        let backend = HintBackend::for_hint(source, &self.frame, &self.entries[index]);
+        self.selected = Some((index, backend));
+    }
+
+    fn cycle(&mut self, source: &Source, backwards: bool) {
+        // A partial label narrows the cycle. After a fully typed label,
+        // stepping visits the whole viewport, starting at that selection.
+        if self
+            .selected()
+            .is_some_and(|(hint, _)| hint.label == self.prefix)
+        {
+            self.prefix.clear();
+        }
+        let current = self.selected.as_ref().map(|&(index, _)| index);
+        let mut matches = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, hint)| hint.label.starts_with(&self.prefix));
+        let next = if backwards {
+            matches
+                .clone()
+                .rfind(|(index, _)| current.is_none_or(|i| *index < i))
+                .or_else(|| matches.next_back())
+        } else {
+            matches
+                .clone()
+                .find(|(index, _)| current.is_none_or(|i| *index > i))
+                .or_else(|| matches.next())
+        };
+        if let Some((index, _)) = next {
+            self.select(source, index);
+        }
+    }
+
+    fn navigate(&mut self, source: &Source, vk: u32, mods: KeyModifiers) -> bool {
+        match vk {
+            0x08 => self.backspace(),
+            0x09 => self.cycle(source, mods.contains(KeyModifiers::SHIFT)),
+            0x25 | 0x26 => self.cycle(source, true),
+            0x27 | 0x28 => self.cycle(source, false),
+            _ => return false,
+        }
+        true
+    }
+
+    fn backspace(&mut self) {
+        if self
+            .selected()
+            .is_none_or(|(hint, _)| hint.label == self.prefix)
+        {
+            self.prefix.pop();
+        }
+        self.selected = None;
     }
 
     fn selected(&self) -> Option<(&Hint, &HintBackend)> {
@@ -246,7 +306,10 @@ impl Hints {
             return if self.entries.is_empty() {
                 "No matching hints in this pane · Esc close".into()
             } else {
-                format!("Type a hint label · Esc cancel   {}", self.prefix)
+                format!(
+                    "Type a hint label · Tab next · Shift+Tab previous · Esc cancel   {}",
+                    self.prefix
+                )
             };
         };
         match &hint.target {
@@ -343,7 +406,12 @@ impl TerminalApp {
         }
     }
 
-    pub(super) fn hint_key(&mut self, vk: u32, context: &ComponentContext<Self>) {
+    pub(super) fn hint_key(
+        &mut self,
+        vk: u32,
+        mods: KeyModifiers,
+        context: &ComponentContext<Self>,
+    ) {
         if vk == 0x1b {
             self.close_hints();
             return;
@@ -368,9 +436,7 @@ impl TerminalApp {
             return;
         }
         h.message = None;
-        if vk == 0x08 {
-            h.selected = None;
-            h.prefix.pop();
+        if h.navigate(&tab.source, vk, mods) {
             tab.surface.invalidator.invalidate();
             return;
         }
@@ -378,16 +444,9 @@ impl TerminalApp {
             if (0x41..=0x5a).contains(&vk) {
                 h.prefix.push((vk as u8 as char).to_ascii_lowercase());
                 if h.entries.iter().any(|e| e.label.starts_with(&h.prefix)) {
-                    h.selected = h
-                        .entries
-                        .iter()
-                        .position(|e| e.label == h.prefix)
-                        .map(|index| {
-                            (
-                                index,
-                                HintBackend::for_hint(&tab.source, &h.frame, &h.entries[index]),
-                            )
-                        });
+                    if let Some(index) = h.entries.iter().position(|e| e.label == h.prefix) {
+                        h.select(&tab.source, index);
+                    }
                 } else {
                     h.prefix.pop();
                 }
@@ -497,6 +556,76 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hint_list(text: &str) -> Hints {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut term = w11term::terminal::create(Default::default(), tx);
+        term.advance_bytes(text);
+        let frame = Arc::new(Snapshot::capture(&term, None, 1, 0, String::new(), 0));
+        Hints {
+            pane: 1,
+            entries: hints::viewport(&frame, true),
+            frame,
+            prefix: String::new(),
+            selected: None,
+            opening_explorer: None,
+            message: None,
+        }
+    }
+
+    #[test]
+    fn tab_and_arrows_cycle_only_matching_labels_and_backspace_restores_the_filter() {
+        let mut list = hint_list(&(0..28).map(|i| format!("log{i}.txt ")).collect::<String>());
+        assert_eq!(list.entries.len(), 28);
+        list.prefix.push('b');
+        assert_eq!(list.visible_labels().count(), 2);
+        for (vk, mods, label) in [
+            (9, KeyModifiers::SHIFT, "bb"),
+            (9, KeyModifiers::NONE, "ba"),
+            (0x25, KeyModifiers::NONE, "bb"),
+            (0x27, KeyModifiers::NONE, "ba"),
+            (0x28, KeyModifiers::NONE, "bb"),
+            (0x26, KeyModifiers::NONE, "ba"),
+        ] {
+            assert!(list.navigate(&Source::Demo, vk, mods));
+            assert_eq!(list.visible_labels().count(), 1);
+            assert_eq!(list.selected().unwrap().0.label, label);
+        }
+        list.backspace();
+        assert!(list.selected().is_none());
+        assert_eq!(list.visible_labels().count(), 2);
+        list.backspace();
+        assert_eq!(list.visible_labels().count(), 28);
+        list.prefix = "bb".into();
+        list.select(&Source::Demo, 27);
+        list.cycle(&Source::Demo, false);
+        assert_eq!(list.selected().unwrap().0.label, "aa");
+        list.backspace();
+        assert_eq!(list.visible_labels().count(), 28);
+    }
+
+    #[test]
+    fn cycling_handles_empty_lists_and_recomputes_each_selected_directory() {
+        let mut empty = hint_list("no hints");
+        empty.cycle(&Source::Demo, false);
+        empty.cycle(&Source::Demo, true);
+        assert!(empty.selected().is_none());
+        let mut list = hint_list(concat!(
+            "\x1b]7;file:///C:/one\x07\x1b]133;C\x07src/a.rs\x1b]133;D;0\x07 ",
+            "\x1b]7;file:///C:/two\x07\x1b]133;C\x07src/a.rs\x1b]133;D;0\x07",
+        ));
+        let source = Source::Local(
+            serde_json::from_value(serde_json::json!({
+                "executable": "powershell.exe"
+            }))
+            .unwrap(),
+        );
+        for expected in [r"C:\one", r"C:\two", r"C:\one"] {
+            list.cycle(&source, false);
+            assert!(matches!(list.selected().unwrap().1,
+                HintBackend::Local(Some(path)) if path == Path::new(expected)));
+        }
+    }
 
     fn ssh_file(frame: &Snapshot, hint: &Hint) -> Option<(String, String)> {
         let source = Source::Ssh(
