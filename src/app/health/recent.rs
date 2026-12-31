@@ -113,17 +113,19 @@ impl Panel {
             // The list and its parent spike can both refer to the same
             // observation. Let the list see why it is paused before parking it.
             let mut previous_watch = mem::take(&mut self.spike);
-            let background =
-                if previous_watch.across_tabs() && !self.sampling.paused() && paused_list.is_none()
-                {
-                    Some(background::Watch::new(
-                        self.connection,
-                        self.pending.take(),
-                        mem::take(&mut previous_watch),
-                    ))
-                } else {
-                    None
-                };
+            let condition = if self.sampling.paused() || paused_list.is_some() {
+                None
+            } else if previous_watch.across_tabs() {
+                Some(background::Condition::Spike(mem::take(&mut previous_watch)))
+            } else {
+                self.processes
+                    .as_mut()
+                    .filter(|list| list.watching_across_tabs())
+                    .map(|list| background::Condition::Processes(list.detach_list()))
+            };
+            let background = condition.map(|condition| {
+                background::Watch::new(self.connection, self.pending.take(), condition)
+            });
             let previous = Measurements {
                 background,
                 spike: match previous_watch {
@@ -173,13 +175,17 @@ impl Panel {
         self.reading = saved.reading.map(|reading| *reading);
         self.history = saved.history;
         self.sampling = saved.sampling;
+        let mut restore_list = paused_list;
         if let Some(hit) = spike {
             self.spike = spike::Watch::Held(hit);
-        } else if self.section() == Some(Section::Overview)
-            && connection.is_some()
+        } else if connection.is_some()
             && let Some(parked) = saved.background
+            && self.section() == Some(parked.condition.section())
         {
-            self.spike = parked.spike;
+            match parked.condition {
+                background::Condition::Spike(spike) => self.spike = spike,
+                background::Condition::Processes(list) => restore_list = Some(list),
+            }
             self.pending = parked.pending;
         }
         if !held {
@@ -193,7 +199,7 @@ impl Panel {
         // select_health_connection rebinds mount actions to this pane as well.
         self.connection = None;
         self.reset_pane(connection, endpoint);
-        if let Some(list) = paused_list {
+        if let Some(list) = restore_list {
             self.processes = Some(*list);
         }
     }
@@ -224,6 +230,93 @@ mod tests {
             id,
         );
         panel.recent.observe(login.subscribe());
+    }
+
+    #[test]
+    fn process_watch_scope_ticket_and_visit_follow_only_the_same_login() {
+        let mut panel = Panel {
+            open: true,
+            ..Panel::default()
+        };
+        let first = login(1);
+        let other = login(2);
+        focus(&mut panel, &first, 1);
+        panel.open_processes(None);
+        for (query, scope) in [
+            ("worker", ProcessScope::Basic),
+            ("read:>=1MiB/s", ProcessScope::Storage),
+        ] {
+            let list = panel.processes.as_mut().unwrap();
+            let old = list.visit.clone();
+            list.filter(query.into());
+            list.set_across_tabs(true);
+            list.watch_match(query, true);
+            // A connected sibling can take focus before the first reading.
+            focus(&mut panel, &first, 101);
+            assert!(panel.processes.as_ref().unwrap().watching_across_tabs());
+            let ticket = Arc::new(());
+            let (cancel, _receiver) = oneshot::channel();
+            panel.pending = Some(Pending {
+                source: panel.connection.unwrap(),
+                ticket: ticket.clone(),
+                _cancel: cancel,
+                processes: scope,
+                slot_at: Instant::now(),
+                started_at: chrono::Local::now().fixed_offset(),
+            });
+            panel.suspend_live();
+            let parked = panel.recent.entries[0].1.background.as_ref().unwrap();
+            assert!(parked.condition.process_scope() == scope);
+            assert!(panel.pending.is_none());
+            focus(&mut panel, &other, 2);
+            assert!(!panel.processes.as_ref().unwrap().watching_across_tabs());
+            panel.recent.keep_watches_for(Some(Section::Processes));
+            focus(&mut panel, &first, 101);
+            assert!(Arc::ptr_eq(&panel.pending.take().unwrap().ticket, &ticket));
+            assert!(panel.process_browser(&old).is_none());
+            assert!(panel.processes.as_ref().unwrap().watching_across_tabs());
+        }
+        focus(&mut panel, &other, 2);
+        drop(first);
+        panel.recent.prune();
+        assert!(panel.recent.entries.is_empty());
+    }
+
+    #[test]
+    fn attention_detour_keeps_the_oldest_frozen_match_before_ordinary_readings() {
+        let mut recent = Connections::default();
+        let logins: Vec<_> = (1..=4).map(login).collect();
+        for login in &logins {
+            recent
+                .entries
+                .push_front((login.subscribe(), Measurements::default()));
+        }
+        recent.entries.back_mut().unwrap().1.paused_list = Some(Box::default());
+        recent.evict_excess();
+        assert_eq!(recent.entries.len(), MAX_INACTIVE);
+        assert!(recent.take(Some(1)).paused_list.is_some());
+    }
+
+    #[test]
+    fn default_process_watches_stop_on_switch_and_explicit_ones_stop_on_leaving_processes() {
+        let mut panel = Panel {
+            open: true,
+            ..Panel::default()
+        };
+        let first = login(1);
+        let other = login(2);
+        for across in [false, true] {
+            focus(&mut panel, &first, 1);
+            panel.open_processes(None);
+            let list = panel.processes.as_mut().unwrap();
+            list.filter("worker".into());
+            list.set_across_tabs(across);
+            list.watch_match("worker", true);
+            focus(&mut panel, &other, 2);
+            assert_eq!(panel.recent.entries[0].1.background.is_some(), across);
+            panel.recent.keep_watches_for(Some(Section::Overview));
+            assert!(panel.recent.entries[0].1.background.is_none());
+        }
     }
 
     #[test]
@@ -281,7 +374,7 @@ mod tests {
                 .pending
                 .is_some()
         );
-        panel.recent.cancel_watches();
+        panel.recent.keep_watches_for(None);
         focus(&mut panel, &first, 1);
         assert!(matches!(panel.spike, spike::Watch::Off) && panel.pending.is_none());
     }

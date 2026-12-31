@@ -16,7 +16,11 @@ Select a row in **Top CPU processes** or **Top memory processes** to inspect it.
 
 Open **Quick process filters** beside the search box to add a condition such as **Blocked** or **RSS grew by at least 64 MiB**. The editable query shows the exact condition. Change the number there to adjust the threshold. Picking another condition for the same field replaces it and leaves the other terms alone. Pick a checked item to remove it, or choose **Clear process filter** to start again.
 
-To catch a spike, enter a filter such as `cpu:>=80%`, `state:blocked` or `worker rss:>=512MiB`. Choose **Pause on next process match** beside the count. Keep the list open. The first new sample with a match pauses SSH Health on that reading, even if a row already matched when you started. The match count excludes parents shown for context.
+To catch a spike, enter a filter such as `cpu:>=80%`, `state:blocked` or `worker rss:>=512MiB`. Choose **Pause on next process match** beside the count. The first new sample with a match pauses SSH Health on that reading, even if a row already matched when you started. The match count excludes parents shown for context.
+
+To keep working elsewhere, select **Keep watching across tabs** before switching tabs. Leave **Processes** open. You can switch to PowerShell or another host while the original SSH connection keeps sampling. Its watch row lets you return or cancel. A match freezes the list without changing focus. Select the alert to see the result even if the process has exited.
+
+This also works for **Pause on next earlier process match**. Each watched host continues collecting process data, including I/O counters when requested. Up to three inactive SSH connections can be watched. A split on the same connection can take over if you close the original pane. A new login never inherits the watch.
 
 Choose **Resume SSH Health sampling** to continue. The watch runs once. Editing the filter, opening process details, leaving the list or pausing manually cancels a pending watch. It uses the normal sampling interval and can miss a process that starts and exits between readings. A partial scan can trigger on a process it saw.
 

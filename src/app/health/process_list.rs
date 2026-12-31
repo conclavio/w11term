@@ -55,6 +55,7 @@ pub enum Action {
     Filter(Arc<()>, String),
     QuickFilter(Arc<()>, String, String),
     WatchMatch(Arc<()>, String, bool),
+    AcrossTabs(Arc<()>, bool),
     WatchEarlier(Arc<()>, String, bool),
     CopyTable(Arc<()>, Arc<()>),
     Earlier(Arc<()>, departed::Edit),
@@ -533,6 +534,7 @@ pub(super) struct Browser {
     query: String,
     filter_note: Option<String>,
     watch: match_watch::Watch,
+    across_tabs: bool,
     metrics: Metrics,
     memory: resident::Memory,
     order: Order,
@@ -916,6 +918,9 @@ impl Browser {
                     )),
             ),
         ]);
+        if !paused && let Some(option) = self.background_option(app, ctx) {
+            body.push(KeyedView::new("process-watch-background", option));
+        }
         if let Some(note) = self.watch.note() {
             body.push(KeyedView::new("match-note", caption(&note)));
         }

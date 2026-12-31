@@ -36,8 +36,6 @@ impl Watch {
 }
 
 impl Panel {
-    // Retain only a frozen result. An inspector can own a request or a
-    // navigation target tied to a specific pane, and must never be cached.
     pub(in crate::app::health) fn take_paused_list(&mut self) -> Option<Box<Browser>> {
         let list = self.processes.as_mut()?;
         if !self.sampling.paused()
@@ -52,15 +50,72 @@ impl Panel {
         {
             return None;
         }
-        let mut list = Box::new(std::mem::take(list));
-        list.visit = Arc::new(());
-        list.revision = Arc::new(());
-        list.copy_note = None;
-        Some(list)
+        Some(list.detach_list())
     }
 }
 
 impl Browser {
+    // The filter, pin and previous readings belong to this SSH transport.
+    // Inspector navigation and callbacks belong to the old pane.
+    pub(in crate::app::health) fn detach_list(&mut self) -> Box<Self> {
+        let mut list = Box::new(std::mem::take(self));
+        list.visit = Arc::new(());
+        list.revision = Arc::new(());
+        list.inspection_forward.clear();
+        list.copy_note = None;
+        list
+    }
+
+    pub(in crate::app::health) fn watching_across_tabs(&self) -> bool {
+        self.across_tabs
+            && matches!(self.watch, Watch::Waiting | Watch::WaitingEarlier)
+            && self.inspection.is_none()
+            && self.inspection_path.is_empty()
+            && self.triage_return.is_none()
+    }
+
+    pub(in crate::app::health) fn watch_note(&self) -> Option<String> {
+        self.watch.note()
+    }
+
+    fn has_filter(&self) -> bool {
+        self.can_watch()
+            || (self.metrics.identities && self.memory.departed.watch_query().is_some())
+    }
+
+    pub(in crate::app::health) fn set_across_tabs(&mut self, enabled: bool) {
+        if !enabled || self.has_filter() {
+            self.across_tabs = enabled;
+        }
+    }
+
+    pub(super) fn background_option(
+        &self,
+        app: &TerminalApp,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<View> {
+        if !self.has_filter() {
+            return None;
+        }
+        let visit = self.visit.clone();
+        let available = app.health.recent.has_watch_slot();
+        Some(
+            CheckBox::new()
+                .automation_name("Keep watching across tabs")
+                .is_enabled(available)
+                .is_checked(self.across_tabs)
+                .on_is_checked_changed(
+                    ctx.callback(move |enabled| {
+                        message(Action::AcrossTabs(visit.clone(), enabled))
+                    }),
+                )
+                .content(if available {
+                    "Keep watching across tabs"
+                } else {
+                    "Three background watches active"
+                }),
+        )
+    }
     pub(super) fn can_watch(&self) -> bool {
         let query = self.query.trim();
         !matches!(self.watch, Watch::WaitingEarlier)
@@ -123,6 +178,7 @@ impl Browser {
 
     pub(in crate::app::health) fn clear_watch(&mut self) {
         self.watch = Watch::Off;
+        self.across_tabs = false;
     }
 
     pub(super) fn cancel_wait(&mut self) {
