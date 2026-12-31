@@ -4,6 +4,9 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'clipboard.txt'
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
+$keymap.shortcuts.copy_pane_text = 'F13'
+$keymap.shortcuts.copy_pane_text_markdown = 'F14'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 $dot = ' ' + [char]0xb7 + ' '
 $ellipsis = [char]0x2026
 function Save-Text([IntPtr]$Dialog, [string]$Name, [string]$Subject) {
@@ -30,7 +33,7 @@ try {
     $null = Wait-Until 'fixture control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $remote = (Control @('list')).sessions[0].id
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','ready-to-save')
-    Run-Palette 'Copy visible pane text' -Enter
+    Run-Palette 'Copy visible pane text    F13' -Enter
     $copied = Wait-Until 'copy visible SSH text' { Read-ClipboardFixture }
     if (!$copied.Contains('left      right') -or $copied.Contains('secret')) {
         throw 'Copy visible pane text exposed concealed cells or lost their width'
@@ -43,6 +46,13 @@ try {
     $range = $pattern.DocumentRange.FindText('this-part', $false, $false)
     $range.Select()
     $null = Wait-Until 'selected subrange' { $pattern.GetSelection()[0].GetText(-1) -ceq 'this-part' }
+    # Copy the full viewport without replacing the selection that Save uses below.
+    Press-Key 0x7c # F13
+    $null = Wait-Until 'plain viewport shortcut ignores the selected range' { (Read-ClipboardFixture) -ceq $copied }
+    Run-Palette 'Copy visible pane text as Markdown    F14'
+    $fenced = @('```text', $copied.Replace("`r`n", "`n"), '```', '') -join "`n"
+    $null = Wait-Until 'one fenced viewport with concealed cells left blank' { (Read-ClipboardFixture) -ceq $fenced }
+    [IO.File]::Move($env:W11TERM_TEST_COPY_FILE, (Join-Path $State 'viewport.md'))
     Run-Palette "Save selection as text$ellipsis"
     $selection = Save-Text (Wait-OwnedDialog 'Save selection as text') 'partial.txt' "selection from pane $remote"
     if ($selection -cne 'this-part') { throw 'Selection export included adjacent cells' }

@@ -38,7 +38,7 @@ impl Format {
     }
 }
 
-fn selection_markdown(selection: &str) -> anyhow::Result<String> {
+pub(super) fn selection_markdown(selection: &str) -> anyhow::Result<String> {
     let mut block = String::new();
     // Selection line breaks separate rows. A final break therefore represents
     // one more selected blank row before the closing Markdown fence.

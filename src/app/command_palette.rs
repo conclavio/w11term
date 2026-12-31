@@ -372,7 +372,7 @@ pub enum CommandId {
     MarkSourceRead(Option<attention::ReadTarget>),
     ShowPaneAlerts(Option<u64>),
     SaveScrollback(Option<u64>),
-    CopyPaneText(Option<u64>),
+    CopyPaneText(Option<clipboard_paste::Origin>, PaneTextFormat),
     PaneText(pane_text::Request),
     OpenSshScratchpad(clipboard_paste::Origin),
     ReviewCheckSet(
@@ -1476,10 +1476,6 @@ impl TerminalApp {
             .and_then(AppTab::pane_id)
             .zip(self.tabs.active_group_id());
         for row in &mut rows {
-            if matches!(&row.id, CommandId::Menu(label) if label == text_export::COPY_VIEWPORT_LABEL)
-            {
-                row.id = CommandId::CopyPaneText(pane);
-            }
             if matches!(&row.id, CommandId::Menu(label) if label == openrouter_assistance::EXPLAIN_VIEWPORT)
             {
                 row.id = CommandId::ExplainViewport(origin);
@@ -2125,6 +2121,11 @@ impl TerminalApp {
                     row.id = CommandId::CopySelection(origin, keyboard_copy::Format::OneLine);
                     row.enabled = selection;
                 }
+                Shortcut::CopyPaneText(format) => {
+                    row.id = CommandId::CopyPaneText(origin, format);
+                    row.enabled = self.export.pending.is_none()
+                        && live.is_some_and(|tab| !tab.browsing_sessions() && !tab.device_busy);
+                }
                 Shortcut::CopySelectionMarkdown => {
                     row.id = CommandId::CopySelection(origin, keyboard_copy::Format::Markdown);
                     row.enabled = selection;
@@ -2652,8 +2653,8 @@ impl TerminalApp {
             CommandId::SaveScrollback(pane) => {
                 Message::Export(text_export::Action::StartScrollback(pane))
             }
-            CommandId::CopyPaneText(pane) => {
-                Message::Export(text_export::Action::CopyPaneText(pane))
+            CommandId::CopyPaneText(origin, format) => {
+                Message::Export(text_export::Action::CopyPaneText(origin, format))
             }
             CommandId::PaneText(request) => return self.capture_pane_text_action(request, ctx),
             CommandId::OpenSshScratchpad(origin) => return self.open_ssh_scratchpad(origin, ctx),
@@ -5516,6 +5517,7 @@ mod tests {
             KeyAction::SftpFiles,
             KeyAction::CopyOneLine,
             KeyAction::CopySelectionMarkdown,
+            KeyAction::CopyPaneText,
             KeyAction::PasteOneLine,
         ] {
             let label = action.binding().label;

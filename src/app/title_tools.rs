@@ -234,9 +234,10 @@ impl TerminalApp {
             ));
             let can_capture =
                 self.export.pending.is_none() && !live.browsing_sessions() && !live.device_busy;
-            items.push(command_menu_item(
+            items.push(self.binding_menu_enabled(
                 "copy-visible-text",
                 text_export::COPY_VIEWPORT_LABEL,
+                KeyAction::CopyPaneText,
                 can_capture,
             ));
             items.push(match live.session.frames.load().copy_output_unavailable() {

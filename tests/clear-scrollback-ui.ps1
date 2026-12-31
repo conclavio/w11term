@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'visible-copy.txt'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"clear_scrollback":"F6","command_palette":"F7"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"clear_scrollback":"F6","command_palette":"F7","copy_pane_text_markdown":"F14"}}')
 $profiles = Join-Path $State 'profiles.json'
 $button = [System.Windows.Automation.ControlType]::Button
 $edit = [System.Windows.Automation.ControlType]::Edit
@@ -98,14 +98,22 @@ try {
     $live = (Control @('get-text','--pane',"$sshPane")).text
     if ($live.Contains($archive) -or !$live.Contains('live-heading') -or !$live.Contains('pilot>')) { throw 'Expected the live prompt below the scrolled viewport' }
 
+    Press-Key 0x7d # F14 must capture the scrolled SSH rows, not the live prompt or PowerShell.
+    $markdown = Wait-Until 'fenced text from the scrolled pane' {
+        $clip = Read-ClipboardFixture
+        if ($clip -and $clip.EndsWith('```' + [char]10)) { return $clip }
+    }
+    Wait-Viewport $archive
     Run-Palette 'Copy visible pane text' -Enter
     $copied = Wait-Until 'plain text from the scrolled pane' {
         $value = Read-ClipboardFixture
-        if ($value) { return $value }
+        if ($value -and $value -cne $markdown) { return $value }
     }
     if (!$copied.Contains($archive) -or $copied.Contains('pilot>') -or $copied.Contains('neighbor-archive-42')) {
         throw 'Copy visible pane text did not use the focused SSH viewport'
     }
+    $expected = @('```text', $copied.Replace("`r`n", "`n"), '```', '') -join "`n"
+    if ($markdown -cne $expected) { throw 'Markdown did not match the focused SSH viewport' }
     Wait-Viewport $archive
 
     Press-Key 0x75 # F6 invokes Clear scrollback from the scrolled SSH pane.
