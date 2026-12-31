@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/triage-reading.ps1')
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'host-table.txt'
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_TRIAGE_BATCH_PICKER_SMOKE_DIR = Join-Path $State 'after batch inputs'
 $null = [IO.Directory]::CreateDirectory($env:W11TERM_TRIAGE_BATCH_PICKER_SMOKE_DIR)
@@ -234,6 +235,14 @@ try {
     Invoke-Button (Find-Element 'Back to batch' $button)
     $null = Wait-Until 'Back returns to the expanded host metrics' $peerOverview
     $partial = "Available memory for ${thirdEndpoint}${separator}320 of 2048 MiB${separator}Partial"
+    Invoke-Button (Find-Element 'Copy host metrics' $button)
+    $null = Wait-Until 'copied Markdown preserves the partial warning without the raw endpoint or failure' {
+        if (![IO.File]::Exists($env:W11TERM_TEST_COPY_FILE)) { return }
+        $copied = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE)
+        (Find-Element 'Copied host metrics as Markdown') -and
+            $copied.Contains("320 of 2048 MiB${separator}Partial") -and $copied.Contains('73% user + system') -and
+            !$copied.Contains($thirdEndpoint) -and !$copied.Contains($failureText)
+    }
     Invoke-Button (Wait-Until 'partial free sample keeps its warning' { Find-Element $partial $button })
     $null = Wait-Until 'memory selects the reading above the torn last row' {
         (Find-Element $thirdReportEndpoint) -and (Find-Element "Selected finding${separator}Available memory") -and
@@ -449,6 +458,32 @@ try {
     if ($sessions.Count -ne 1 -or $sessions[0].id -ne $local -or !$sessions[0].active) {
         throw 'Collecting or opening fleet evidence changed the active PowerShell pane'
     }
+
+    # Both SSH panes are closed. Only the local grid retains host identities
+    # and failure details while the editable draft uses numbered columns.
+    Invoke-Button (Wait-Until 'expand the restored batch' {
+        $show = Find-Element 'Show host metrics' $button
+        if ($show -and $show.Current.IsEnabled) { $show }
+    })
+    Invoke-Button (Wait-Until 'review the expanded batch without a model request' {
+        $review = Find-Element 'Review host metrics' $button
+        if ($review -and $review.Current.IsEnabled) { $review }
+    })
+    $cpuRow = "| Peak CPU busy | 52% user + system | $([char]0x2014) | 52% user + system |"
+    $draft = Wait-Until 'the editable peer summary keeps the failed slot and the local grid' {
+        $field = Find-Element 'OpenRouter request preview' ([System.Windows.Automation.ControlType]::Edit)
+        if (!$field -or !$field.Current.IsEnabled) { return }
+        $text = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        if ($text.Contains('| Metric | Host 1 | Host 2 | Host 3 |') -and $text.Contains($cpuRow) -and
+            $text.Contains('Collection failed') -and (Find-Element 'Compare host metrics') -and
+            (Find-Element 'Hide host metrics' $button) -and (Find-Element $firstCpu $button) -and
+            (Find-Element $failureText)) { $text }
+    }
+    foreach ($private in ($endpoints + @($peer.host_key, $thirdReport.target.host_key_fingerprint,
+        $thirdReport.target.host, $failureText, $beforeEvidence, 'r b si so us sy id wa st', $savedSummary))) {
+        if ($draft.Contains($private)) { throw 'The host review included identifying details or raw output' }
+    }
+    if (Find-Element 'Send reviewed request' $button) { throw 'Opening host metrics approved the model request' }
 } finally {
     $PSNativeCommandUseErrorActionPreference = $oldNativePreference
     Close-FixtureApp $app

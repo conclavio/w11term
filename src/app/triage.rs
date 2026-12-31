@@ -72,6 +72,8 @@ pub enum Action {
     OpenBatch(PathBuf),
     OpenBatchReport(Arc<batch::BatchView>, usize),
     ToggleHostMetrics(Arc<batch::BatchView>),
+    CopyHostMetrics(Arc<batch::BatchView>),
+    ReviewHostMetrics(Arc<batch::BatchView>),
     HostMetric(Arc<batch::BatchView>, usize, usize),
     CompareBatch(Arc<TriageBatch>),
     CompareBatchReports(Arc<TriageBatchComparison>, usize),
@@ -818,7 +820,13 @@ impl Panel {
                 self.report_view(report, app, attachments, tool_help, &mut fields, ctx);
             }
             (None, Some(Content::Batch(batch)), None) => {
-                fields.extend(batch::fields(batch, idle, app.triage_view_width(), ctx));
+                fields.extend(batch::fields(
+                    batch,
+                    idle,
+                    export_idle && app.can_start_analysis(),
+                    panel_width,
+                    ctx,
+                ));
             }
             (None, Some(Content::BatchComparison { model, verdict }), None) => {
                 fields.extend(batch::comparison_fields(model, verdict.as_ref(), idle, ctx));
@@ -1535,6 +1543,20 @@ impl TerminalApp {
             self.finish_triage_process_lookup(ticket, pid, destination, result, ctx);
             return;
         }
+        if let Action::ReviewHostMetrics(page) = action {
+            if self.triage.open
+                && self.triage.current_batch(&page)
+                && self.export.pending.is_none()
+                && let Some(table) = &page.summary
+            {
+                self.review_detached_text(
+                    w11term::openrouter::Task::TriageHosts,
+                    table.clone(),
+                    ctx,
+                );
+            }
+            return;
+        }
         if let Action::ReviewComparisonColumns(target) = action {
             if self.triage.open
                 && self.triage.pending.is_none()
@@ -1960,6 +1982,14 @@ impl TerminalApp {
                 };
                 if let Some(batch) = batch {
                     panel.restore_batch(batch);
+                }
+            }
+            Action::CopyHostMetrics(page) if panel.open && panel.current_batch(&page) => {
+                if let Some(table) = &page.summary {
+                    panel.status = Some(match w11term::clipboard::write(table) {
+                        Ok(()) => "Copied host metrics as Markdown".into(),
+                        Err(error) => format!("Could not copy host metrics · {error}"),
+                    });
                 }
             }
             Action::ToggleHostMetrics(page) if panel.current_batch(&page) => {

@@ -3,16 +3,7 @@
 use super::*;
 use w11term::diagnostic_text::approval_text_preview;
 use w11term::ssh::TriageMetric;
-use w11term::triage_comparison::{check_complete, compact_local_window, coverage_summary};
-
-const METRICS: [(TriageMetric, &str); 6] = [
-    (TriageMetric::CpuBusy, "Peak CPU busy"),
-    (TriageMetric::SystemIoWait, "Peak system I/O wait"),
-    (TriageMetric::AvailableMemory, "Available memory"),
-    (TriageMetric::IoLatency, "Peak average I/O latency"),
-    (TriageMetric::InterfaceTraffic, "Peak interface traffic"),
-    (TriageMetric::TcpRetransmits, "Peak TCP retransmits"),
-];
+use w11term::triage_comparison::{compact_local_window, coverage_summary, hosts as peers};
 
 enum Host {
     Collected(Arc<TriageReport>, PathBuf),
@@ -22,6 +13,7 @@ enum Host {
 
 pub struct BatchView {
     pub(in crate::app::triage) source: Arc<TriageBatch>,
+    pub(in crate::app::triage) summary: Option<String>,
     hosts: Option<Vec<Host>>,
 }
 
@@ -29,6 +21,7 @@ impl BatchView {
     pub(in crate::app::triage) fn new(source: Arc<TriageBatch>) -> Arc<Self> {
         Arc::new(Self {
             source,
+            summary: None,
             hosts: None,
         })
     }
@@ -61,8 +54,17 @@ impl BatchView {
                 },
             });
         }
+        let columns: Vec<_> = hosts
+            .iter()
+            .map(|host| match host {
+                Host::Collected(report, _) => peers::Column::Report(report),
+                Host::Unavailable(_) => peers::Column::Unavailable,
+                Host::Failed => peers::Column::Failed,
+            })
+            .collect();
         Some(Arc::new(Self {
             source,
+            summary: peers::markdown(&columns),
             hosts: Some(hosts),
         }))
     }
@@ -78,19 +80,11 @@ impl BatchView {
         let Host::Collected(report, _) = self.hosts.as_ref()?.get(index)? else {
             return None;
         };
-        let (finding_index, finding) = report
-            .findings
-            .iter()
-            .enumerate()
-            .find(|(_, finding)| finding.metric() == Some(metric))?;
-        let sample = report
-            .collection
-            .samples
-            .iter()
-            .position(|sample| sample.id == finding.sample_id)?;
+        let reading = peers::reading(report, metric)?;
+        let finding_index = reading.index;
         let endpoint = &self.source.targets()[index].endpoint;
-        let mut value = approval_text_preview(&finding.value, 96);
-        if !check_complete(report, sample) {
+        let mut value = approval_text_preview(&reading.finding.value, 96);
+        if reading.partial {
             value.push_str(" · Partial");
         }
         let page = self.clone();
@@ -107,20 +101,50 @@ impl BatchView {
         )
     }
 
+    fn actions(
+        self: &Arc<Self>,
+        idle: bool,
+        can_review: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> KeyedView {
+        let review = self.clone();
+        let copy = self.clone();
+        let enabled = idle && self.summary.is_some();
+        KeyedView::new("host-note",
+            Grid::new().columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .column_spacing(4.0).children((
+                label("Select a reading for its source. Peaks can occur at different times. A dash means no reading."),
+                title_tools::button("Review host metrics")
+                    .grid_column(1)
+                    .is_enabled(enabled && can_review)
+                    .on_click(ctx.callback(move |_| message(Action::ReviewHostMetrics(review.clone()))))
+                    .content(FontIcon::new().glyph("\u{e8bd}"))
+                    .tooltip_with(title_tools::below("Preview numbered hosts and readings in Analysis without names or source output")),
+                title_tools::button("Copy host metrics")
+                    .grid_column(2)
+                    .is_enabled(enabled)
+                    .on_click(ctx.callback(move |_| message(Action::CopyHostMetrics(copy.clone()))))
+                    .content(FontIcon::new().glyph("\u{e8c8}"))
+                    .tooltip_with(title_tools::below("Copy numbered hosts and readings as Markdown without names or source output")),
+            )))
+    }
+
     pub(super) fn append_metrics(
         self: &Arc<Self>,
         fields: &mut Vec<KeyedView>,
         idle: bool,
+        can_review: bool,
         width: f64,
         ctx: &ViewContext<TerminalApp>,
     ) {
         let Some(hosts) = &self.hosts else { return };
-        fields.push(detail("host-note", "Select a reading for its source. Peaks can occur at different times. A dash means no reading."));
+        fields.push(self.actions(idle, can_review, ctx));
+        let metrics = peers::metrics();
         let group_size = columns(width, hosts.len());
         for (group, rows) in hosts.chunks(group_size).enumerate() {
             let mut cells = Vec::new();
             for (row, title) in std::iter::once("Host")
-                .chain(METRICS.map(|(_, label)| label))
+                .chain(metrics.map(|(_, label)| label))
                 .enumerate()
             {
                 cells.push(KeyedView::new(
@@ -137,9 +161,9 @@ impl BatchView {
                 let col = offset as i32 + 1;
                 cells.push(KeyedView::new(
                     format!("host-{index}"),
-                    host.header(endpoint, col),
+                    host.header(&format!("Host {} · {endpoint}", index + 1), col),
                 ));
-                for (row, (metric, title)) in METRICS.into_iter().enumerate() {
+                for (row, (metric, title)) in metrics.into_iter().enumerate() {
                     let cell = self.reading(index, metric, title, idle, ctx);
                     cells.push(KeyedView::new(
                         format!("reading-{index}-{row}"),
@@ -158,7 +182,7 @@ impl BatchView {
                     std::iter::once(GridLength::Star(0.82))
                         .chain(std::iter::repeat_n(GridLength::STAR, rows.len())),
                 )
-                .rows([GridLength::Auto; METRICS.len() + 1])
+                .rows(std::iter::repeat_n(GridLength::Auto, metrics.len() + 1))
                 .keyed_children(cells);
             fields.push(KeyedView::new(format!("host-metrics-{group}"), grid));
         }
