@@ -11,6 +11,7 @@ use w11term::search::{
 use w11term::ssh::SshTransport;
 
 mod address;
+mod group;
 mod match_list;
 mod surrounding;
 mod watches;
@@ -159,6 +160,7 @@ pub enum Action {
     Close(u64),
     Watch(u64, Option<w11term::events::MatchInterval>),
     WatchResult(u64, String),
+    Group(u64),
     Saved(u64),
     Edit(u64, String),
     Selection(
@@ -437,6 +439,7 @@ enum ContextOrigin {
 }
 
 pub(super) struct Results {
+    group: group::Plan,
     watch: Option<watches::Plan>,
     watch_notice: Option<String>,
     instance: u64,
@@ -469,6 +472,7 @@ impl Default for Results {
         Self {
             instance,
             epoch: instance,
+            group: group::Plan::default(),
             watch: None,
             watch_notice: None,
             scope: Scope::default(),
@@ -510,6 +514,7 @@ impl Results {
     }
 
     fn cancel(&mut self) {
+        self.group = group::Plan::default();
         self.watch = None;
         self.watch_notice = None;
         self.list = None;
@@ -523,6 +528,8 @@ impl Results {
     }
 
     fn set_report(&mut self, report: Report) -> usize {
+        self.group
+            .keep_matches(report.rows.iter().map(|row| row.pane));
         self.watch = report.watch;
         self.rows = report.rows;
         self.status = match self.rows.len() {
@@ -607,7 +614,7 @@ impl Picker {
             .and_then(text_size::Monitor::current)
             .unwrap_or(1.0);
         let width = app.width.min(812.0);
-        (width < 257.0 + 410.0 * scale, width < 68.0 + 340.0 * scale)
+        (width < 293.0 + 410.0 * scale, width < 68.0 + 340.0 * scale)
     }
 
     pub(super) fn text_page_size(app: &TerminalApp) -> usize {
@@ -753,7 +760,12 @@ impl Picker {
             "Show newest matches first"
         };
         let scope = Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .columns([
+                GridLength::STAR,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+            ])
             .column_spacing(4.0)
             .children((
                 scope,
@@ -770,6 +782,9 @@ impl Picker {
                 Grid::new()
                     .grid_column(2)
                     .children((self.text.watch_menu(ctx),)),
+                Grid::new()
+                    .grid_column(3)
+                    .children((self.text.group_menu(ctx),)),
             ));
         let (stacked, wrap_flags) = Self::text_option_rows(app);
         let flags = Grid::new()
@@ -1197,6 +1212,7 @@ impl TerminalApp {
             Action::Selection(e, ..)
             | Action::Watch(e, _)
             | Action::WatchResult(e, _)
+            | Action::Group(e)
             | Action::Saved(e)
             | Action::Start(e)
             | Action::Invalid(e, _)
@@ -1244,6 +1260,7 @@ impl TerminalApp {
         match action {
             Action::Close(_) => self.close_picker(ctx),
             Action::Watch(_, interval) => self.watch_pane_search(interval, ctx),
+            Action::Group(_) => self.group_search_results(ctx),
             Action::WatchResult(_, notice) => {
                 picker.text.watch_notice = Some(notice);
                 self.announce_text_selection();
@@ -1450,7 +1467,9 @@ impl TerminalApp {
                     })
                     .collect();
                 let (stop, cancelled) = oneshot::channel();
+                let group = group::Plan::capture(self);
                 let state = &mut self.picker.as_mut().unwrap().text;
+                state.group = group;
                 state.range = Some(range.clone());
                 state.stop = Some(stop);
                 state.task = Some(ctx.spawn_background_with_rejection(
@@ -1892,6 +1911,7 @@ impl TerminalApp {
         picker.text.context_from = None;
         picker.text.list = None;
         picker.text.rows.retain(|row| row.pane != pane);
+        picker.text.group = group::Plan::default();
         picker.move_by(0);
         picker.text.status =
             "The match changed or the pane is unavailable. Refresh to search again.".into();

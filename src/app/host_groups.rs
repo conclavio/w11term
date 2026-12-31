@@ -935,6 +935,11 @@ impl TerminalApp {
         })
     }
 
+    pub(super) fn open_search_group(&mut self, panes: BTreeSet<u64>, ctx: &ComponentContext<Self>) {
+        let id = self.new_host_group_tab(Some("Search results"));
+        self.start_host_group_panes(id, panes, [], PaneLaunch::Select, None, ctx);
+    }
+
     pub(super) fn load_group_command_draft(&mut self, id: TabId, text: String) {
         if self.host_group_command_target() == Some(id)
             && let Some(page) = self.host_group_mut(id)
