@@ -112,6 +112,10 @@ impl PageState {
                 "Compare inspections",
                 "Which changes persisted in the new comparison? Check whether the baseline changed and identify any evidence of recovery.",
             ),
+            Attachment::HealthSection { .. } => (
+                "Relate readings",
+                "How do these readings change your earlier assessment? Cite the relevant values, explain what they support and point out what we cannot tell from these samples.",
+            ),
             Attachment::HealthInterval { .. } => (
                 "Compare intervals",
                 "Compare these readings with the earlier intervals. Which changes stand out, and what evidence would help distinguish a brief spike from persistent load?",
@@ -635,6 +639,37 @@ mod tests {
     }
 
     #[test]
+    fn health_section_follow_ups_stay_with_one_visit_and_preserve_the_question() {
+        let visit = Arc::new(());
+        let other = Arc::new(());
+        let mut page = PageState::default();
+        page.task = Some(Task::HealthSection);
+        page.health_history = Arc::downgrade(&visit);
+        assert!(page.health_section_target(7, &visit).is_none());
+        page.turns.push(turn("Memory looks stable"));
+        page.question = "What about CPU?".into();
+        let (target, enabled) = page.health_section_target(7, &visit).unwrap();
+        assert!(enabled);
+        assert!(page.health_section_target(7, &other).is_none());
+        page.stage_excerpt(Attachment::HealthSection {
+            health_section: "CPU 0 · 92%".into(),
+        });
+        assert_eq!(page.question, "What about CPU?");
+        assert!(!page.health_section_target(7, &visit).unwrap().1);
+        page.remove_attachment(page.sequence);
+        page.turns.push(turn("Another answer"));
+        assert_ne!(page.health_section_target(7, &visit).unwrap().0, target);
+        page.switch_away();
+        assert!(page.health_section_target(7, &visit).is_none());
+        page.resume(page.sequence);
+        assert!(page.health_section_target(7, &visit).unwrap().1);
+        page.task = Some(Task::HealthInterval);
+        assert!(page.health_section_target(7, &visit).is_none());
+        drop(visit);
+        assert!(page.health_history.upgrade().is_none());
+    }
+
+    #[test]
     fn context_counts_utf8_normalized_edits_and_quoted_source_headers() {
         let mut page = PageState::default();
         page.evidence = "雪\r\nx\r".into();
@@ -761,6 +796,12 @@ mod tests {
                     inspection_comparison: "untrusted".into(),
                 },
                 "Compare inspections",
+            ),
+            (
+                Attachment::HealthSection {
+                    health_section: "untrusted".into(),
+                },
+                "Relate readings",
             ),
             (
                 Attachment::HealthInterval {

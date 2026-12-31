@@ -356,6 +356,7 @@ enum Evidence {
         lines: Option<triage::Excerpt>,
     },
     Interval(std::sync::Weak<()>, health::IntervalReview, String),
+    HealthSection(std::sync::Weak<()>, String),
     Memory(std::sync::Weak<()>, usize, String),
     CpuProfile(Arc<w11term::cpu_profile::Profile>, usize),
     LogEntry {
@@ -445,6 +446,7 @@ impl Evidence {
             | Self::LogComparison(_, text)
             | Self::LogTimeline(_, text)
             | Self::Interval(_, _, text)
+            | Self::HealthSection(_, text)
             | Self::Memory(_, _, text)
             | Self::Command { text, .. }
             | Self::Comparison { text, .. }
@@ -653,6 +655,8 @@ pub(super) struct PageState {
     // Only a draft built from the whole report can be regenerated when
     // the input budget changes. A quote always keeps its original scope.
     report_bytes: Option<usize>,
+    // The open Health history or snapshot owns this visit. Only in-memory
+    // conversations can use it, and only for their original task.
     health_history: std::sync::Weak<()>,
     interval_source: Option<health_interval::Source>,
     memory_source: Option<memory::Source>,
@@ -1402,6 +1406,40 @@ impl TerminalApp {
         );
     }
 
+    pub(super) fn health_section_follow_up(&self, visit: &Arc<()>) -> Option<(QuoteTarget, bool)> {
+        let Page::OpenRouter(page) = &self.tabs.active()?.page else {
+            return None;
+        };
+        page.health_section_target(self.tabs.active_id()?, visit)
+    }
+
+    pub(super) fn stage_health_section(
+        &mut self,
+        visit: &Arc<()>,
+        target: Option<QuoteTarget>,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if !self.can_start_analysis() {
+            return;
+        }
+        if let Some(target) = target {
+            if self.health_section_follow_up(visit) == Some((target, true))
+                && let Some(page) = self.openrouter_page(target.id)
+            {
+                page.stage_excerpt(Attachment::HealthSection {
+                    health_section: text,
+                });
+            }
+        } else {
+            self.show_openrouter(
+                Task::HealthSection,
+                Evidence::HealthSection(Arc::downgrade(visit), text),
+                ctx,
+            );
+        }
+    }
+
     pub(super) fn review_health_interval_with_openrouter(
         &mut self,
         visit: &Arc<()>,
@@ -1545,6 +1583,10 @@ impl TerminalApp {
             Evidence::Memory(visit, selected, text) => {
                 page.memory_source =
                     Some(memory::Source::new(std::mem::take(visit), *selected, text));
+                None
+            }
+            Evidence::HealthSection(visit, _) => {
+                page.health_history = std::mem::take(visit);
                 None
             }
             Evidence::Interval(visit, selection, text) => {
@@ -2579,6 +2621,23 @@ impl PageState {
         self.conversation_visible() && self.terminal() == Some((pane, generation))
     }
 
+    fn health_section_target(&self, id: TabId, visit: &Arc<()>) -> Option<(QuoteTarget, bool)> {
+        if self.task != Some(Task::HealthSection)
+            || self.turns.is_empty()
+            || !self.health_history.ptr_eq(&Arc::downgrade(visit))
+        {
+            return None;
+        }
+        let target = QuoteTarget {
+            id,
+            sequence: self.sequence,
+            turns: self.turns.len(),
+        };
+        // Keep the paperclip in place while a draft is staged, but never
+        // replace an excerpt already being edited.
+        Some((target, self.quote_id(id).is_some()))
+    }
+
     fn quote_id(&self, id: TabId) -> Option<QuoteTarget> {
         if !self.conversation_visible() || self.quote_target().is_none() || self.prepare_result {
             return None;
@@ -3469,6 +3528,7 @@ impl PageState {
                 | Attachment::RecentReply { .. }
                 | Attachment::ManualExample { .. }
                 | Attachment::HealthInterval { .. }
+                | Attachment::HealthSection { .. }
                 | Attachment::Inspection { .. }
                 | Attachment::InspectionComparison { .. }
                 | Attachment::MemorySample { .. }
@@ -3541,6 +3601,7 @@ impl PageState {
                 Attachment::ManualExample { .. } => "Remove manual example",
                 Attachment::TriageSample { .. } => "Remove triage sample",
                 Attachment::HealthInterval { .. } => "Remove Health interval",
+                Attachment::HealthSection { .. } => "Remove Health section",
                 Attachment::Inspection { .. } => "Remove Health snapshot",
                 Attachment::InspectionComparison { .. } => "Remove Health comparison",
                 Attachment::MemorySample { .. } => "Remove memory sample",
