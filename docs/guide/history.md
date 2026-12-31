@@ -204,6 +204,8 @@ Keep the picker open to see the interrupted command's exit status when the shell
 
 Highlight a result and choose **Notify when selected command finishes** to watch it while keeping your current pane. The Attention inbox opens the capture from that notification. Choose **Cancel selected command notification** to disarm it. **F8** toggles the watch for the highlighted result. The watch ends if the selected capture is replaced or its session disconnects.
 
+When two or more commands can be watched, use the arrow beside **F8** to manage notifications for every matching page. For example, filter by `ssh:here is:unwatched` to watch the jobs currently running on this connection. The menu shows how many notifications you can start or cancel. It skips commands that finish, change or leave the results while the menu is open. New matches stay untouched.
+
 **Watched** beside the elapsed time means you have set a manual completion alert. Use `is:watched` to find those jobs or `is:unwatched` to find jobs where you can set one. For example, `ssh:here duration:>=5m is:unwatched build` finds builds on this login that have run for at least five minutes without a manual alert. Press **F8** to arm one and it leaves the filtered list. Automatic notification rules do not affect these filters. Both filters skip commands whose start the shell could not identify reliably.
 
 ## SSH connection details

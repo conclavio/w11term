@@ -29,6 +29,7 @@ mod profile_test;
 mod recent_addresses;
 mod running_commands;
 pub use running_commands::directory::{Action as RunningDirectoryAction, Visit as RunningVisit};
+pub use running_commands::watch_group::WatchBatch;
 mod running_interrupt;
 mod saved_values;
 pub(in crate::app) use running_interrupt::Action as RunningInterruptAction;
