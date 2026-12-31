@@ -136,6 +136,8 @@ Choose **Compare saved diagnostics…** to open two snapshots together, or run `
 
 Select **Changes only** to focus on differences in readings or sample coverage. An entry reported by just one snapshot stays visible, even when its utilization or size was unavailable. The Markdown export includes all readings regardless of the filter.
 
+To ask about one part of a saved snapshot or comparison, expand it and choose the review icon at the top of the section. For example, **Review Memory section** prepares an editable draft with the section summary and visible readings. It respects **Changes only**, preserves the Before and After order, and flags stale samples and different SSH endpoints. The draft leaves out the SSH connection address and local filenames. Check the preview for identifying details such as mount paths and process names before approving a request. Opening the draft does not send data or link a terminal.
+
 In the live **SSH Health** header, choose **Compare with saved SSH Health snapshot…** to use a saved file as Before and the current reading as After. The After reading is fixed when the file picker opens. Use **Back** to resume the live view for the selected pane.
 
 Use **Save reopenable SSH Health comparison…** to keep both frozen inputs in one JSON file. Reopen it through **Diagnostics overview → Open saved diagnostic…**, recent diagnostics, or `w11term --open-health-comparison PATH`. The file embeds both readings and their source names, so it travels independently of the original snapshot files.

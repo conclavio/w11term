@@ -7,6 +7,8 @@ use super::resource_history::saved_view;
 use w11term::ssh::health::saved as document;
 pub(in crate::app) use w11term::ssh::health::saved::artifact_kind;
 
+mod section_review;
+
 const TITLE: &str = "Saved SSH Health snapshot";
 const COMPARISON_TITLE: &str = "SSH Health snapshot comparison";
 const EXPORT: &str = "Export comparison as Markdown…";
@@ -331,7 +333,23 @@ impl ViewState {
                 rows.extend(sections.map(|(index, section)| {
                     let visit = visit.clone();
                     let content = if expanded[index] {
-                        section_rows(section, *changes_only)
+                        let origin = visit.clone();
+                        let filtered = *changes_only;
+                        let review = comparison_button(
+                            &format!("Review {} section", section.title),
+                            "\u{e8f2}",
+                            export_idle && app.can_start_analysis(),
+                            ctx.callback(move |_| {
+                                Message::Health(Action::ReviewSavedSection(
+                                    origin.clone(),
+                                    index,
+                                    filtered,
+                                ))
+                            }),
+                        );
+                        StackPanel::new()
+                            .spacing(4.0)
+                            .children((review, section_rows(section, filtered)))
                     } else {
                         View::empty()
                     };
@@ -381,12 +399,16 @@ impl ViewState {
     }
 }
 
-fn section_rows(section: &document::Section, changes_only: bool) -> View {
-    let changed = section
+fn changed_rows(section: &document::Section, changes_only: bool) -> Option<Arc<[usize]>> {
+    section
         .changes
         .as_ref()
         .filter(|_| changes_only)
-        .map(|changes| changes.rows.clone());
+        .map(|changes| changes.rows.clone())
+}
+
+fn section_rows(section: &document::Section, changes_only: bool) -> View {
+    let changed = changed_rows(section, changes_only);
     let data = section.rows.clone();
     let count = changed.as_ref().map_or(data.len(), |rows| rows.len());
     if count == 0 {
@@ -519,7 +541,11 @@ impl TerminalApp {
         }
     }
 
-    pub(super) fn return_from_live_comparison(&mut self, visit: &Arc<()>) {
+    pub(super) fn return_from_live_comparison(
+        &mut self,
+        visit: &Arc<()>,
+        ctx: &ComponentContext<Self>,
+    ) {
         if let Some(ViewState::Ready {
             visit: current,
             loaded,
@@ -528,6 +554,23 @@ impl TerminalApp {
             && Arc::ptr_eq(current, visit)
             && loaded.live_comparison()
         {
+            // A detached analysis tab has no SSH session. Return an explicit
+            // Back action to the frozen reading's still-connected pane.
+            if matches!(
+                self.tabs.active().map(|tab| &tab.page),
+                Some(Page::OpenRouter(_))
+            ) && let Some(source) = self.health.connection
+                && self
+                    .history_log_session(source.pane, source.generation)
+                    .is_some()
+                && let Some(id) = self.tab_for_pane(source.pane)
+                && self.incoming.is_none()
+                && !self.existing_destination_blocked()
+                && self.tabs.select(id)
+            {
+                self.sync_selection(ctx);
+                self.activate(ctx);
+            }
             self.health.saved = None;
             self.health.refresh_live_sample();
         }

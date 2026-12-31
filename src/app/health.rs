@@ -193,6 +193,7 @@ pub enum Action {
     ExportSavedComparison(Arc<()>),
     SaveComparisonArchive(Arc<()>),
     SavedExpanded(Arc<()>, usize, bool),
+    ReviewSavedSection(Arc<()>, usize, bool),
     SavedChangesOnly(Arc<()>, bool),
     SavedLoaded(Arc<()>, Result<Option<Box<saved::Loaded>>, String>),
     SavedHistoryLoaded(
@@ -1727,12 +1728,17 @@ impl TerminalApp {
             Action::LiveComparisonLoaded(ticket, result) => {
                 self.live_health_comparison_loaded(ticket, result, ctx);
             }
-            Action::ReturnFromLiveComparison(visit) => self.return_from_live_comparison(&visit),
+            Action::ReturnFromLiveComparison(visit) => {
+                self.return_from_live_comparison(&visit, ctx)
+            }
             Action::ExportSavedComparison(visit) => {
                 self.export_saved_health_comparison(&visit, ctx)
             }
             Action::SaveComparisonArchive(visit) => {
                 self.save_health_comparison_archive(&visit, ctx)
+            }
+            Action::ReviewSavedSection(visit, index, filtered) => {
+                self.review_saved_health_section(&visit, index, filtered, ctx)
             }
             Action::SavedExpanded(visit, index, open) => {
                 if let Some(saved::ViewState::Ready {

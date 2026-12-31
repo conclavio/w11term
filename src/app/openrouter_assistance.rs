@@ -3515,6 +3515,7 @@ impl PageState {
             Task::LogTimeline => "Review timeline messages for secrets before sharing",
             Task::WatchComparison => "Review SSH Health watch changes",
             Task::HealthInterval => "Review SSH Health interval readings",
+            Task::HealthSection => "Review SSH Health section",
         }
         .into()
     }

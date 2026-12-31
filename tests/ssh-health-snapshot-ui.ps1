@@ -536,9 +536,18 @@ try {
     } finally {
         [IO.File]::Move($hiddenBaseline, $selectedPath)
     }
+    Set-NativeExpansion 'Memory' $true
+    Click-HealthSnapshot 'Review Memory section'
+    $null = Wait-Until 'the frozen reading opens in a detached draft' {
+        $field = Find-Element 'OpenRouter request preview' ([System.Windows.Automation.ControlType]::Edit)
+        if (!$field) { return }
+        $text = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        $text -and $text.Contains("Available${dot}Before 6.0 MiB${dot}After 8.0 MiB") -and (Find-Element 'Frozen live reading')
+    }
     Click-HealthSnapshot 'Return to SSH Health'
     $null = Wait-Until 'returning restores the newer live Health reading' {
-        (Find-Element 'SSH Health panel') -and (Find-Element 'worker')
+        (Find-Element 'SSH Health panel') -and (Find-Element 'worker') -and
+            !(Find-Element 'OpenRouter request preview' ([System.Windows.Automation.ControlType]::Edit))
     }
 
     $historyTitle = 'Save SSH Health history'
@@ -1178,9 +1187,33 @@ try {
     $null = Wait-Until 'the filter keeps changed rows and hides unchanged rows' {
         (Find-Element 'Total memory') -and (-not (Find-Element 'Swap total'))
     }
+    # This offline window has no terminal. Inspect the local draft only.
+    Click-HealthSnapshot 'Review Memory section'
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $draft = Wait-Until 'a detached Memory review with the changed total' {
+        $field = Find-Element 'OpenRouter request preview' $edit
+        if (!$field -or !(Find-Element 'Review SSH Health section')) { return }
+        $text = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        if ($text -and $text.Contains('Total memory')) { $text }
+    }
+    if (!$draft.Contains("Total memory${dot}Before 8.0 MiB${dot}After 16.0 MiB") -or
+        $draft -match 'Swap total|compile worker|eth0|winter-health\.json|summer-health\.json' -or
+        (Find-Element 'Attach latest command output' $button) -or (Find-Element 'Send reviewed request' $button)) {
+        throw 'The draft changed the memory comparison order, included unrelated readings or skipped review'
+    }
+    $null = Wait-Until 'the draft keeps the expanded and filtered comparison alongside it' {
+        (Find-Element 'OpenRouter request preview' $edit) -and
+            (Find-Element "Before${dot}Sampled $winter") -and (Find-Element "After${dot}Stale${dot}Sampled $summer") -and
+            (Find-Element 'Total memory') -and !(Find-Element 'Swap total')
+    }
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Reviewing saved Memory started a terminal session' }
     (Wait-CheckBox 'Changes only' On).Toggle()
     $null = Wait-Until 'clearing the filter restores unchanged rows in the same section' {
         Find-Element 'Swap total'
+    }
+    $staged = Find-Element 'OpenRouter request preview' $edit
+    if ($staged.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $draft) {
+        throw 'Changing the saved comparison filter rewrote the draft'
     }
     Set-NativeExpansion 'Memory' $false
     (Wait-CheckBox 'Changes only' Off).Toggle()
