@@ -56,7 +56,7 @@ function Close-Editor([string]$Choice, [string]$ExpectedDraft) {
 function Saved-Delimiters {
     return ([IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH) | ConvertFrom-Json).interaction.wordDelimiters
 }
-function Check-Word([string]$Needle, [string]$Expected) {
+function Check-Word([string]$Needle, [string]$Expected, [string]$Line) {
     # An existing UIA range keeps its original delimiters. Acquire the current
     # document on each attempt until the running pane exposes the new boundary.
     $text = Wait-Until "native SSH word '$Needle' expands to '$Expected'" {
@@ -69,25 +69,38 @@ function Check-Word([string]$Needle, [string]$Expected) {
             if ($word.GetText(-1) -ceq $Expected) { $provider }
         }
     }
-    $request = Join-Path $State 'double-click'
+    $gesture = if ($Line) { 'triple-click' } else { 'double-click' }
+    $request = Join-Path $State $gesture
     $pending = Join-Path $State 'pending-click'
     [IO.File]::WriteAllText($pending, $Needle, $utf8)
     [IO.File]::Move($pending, $request)
-    $null = Wait-Until "completed double-click selects '$Expected'" {
+    $null = Wait-Until "completed $gesture selects the expected text at '$Needle'" {
         $selection = @($text.GetSelection())
-        !(Test-Path -LiteralPath $request) -and $selection.Count -eq 1 -and $selection[0].GetText(-1) -ceq $Expected
+        if ((Test-Path -LiteralPath $request) -or $selection.Count -ne 1) { return }
+        $selected = $selection[0].GetText(-1)
+        if ($Line) { return $selected.TrimEnd(' ') -ceq $Line }
+        $selected -ceq $Expected
     }
     $session = (Control @('list')).sessions | Where-Object id -eq $pane
     if (!$session.active -or $session.connection_generation -ne $generation) { throw 'Editing word delimiters replaced or deactivated the SSH pane' }
 }
 
-$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh','--cols','100') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $pane = ((Control @('list')).sessions | Where-Object label -eq 'palette-ssh').id
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15','word-fixture-ready')
-    $generation = ((Control @('list')).sessions | Where-Object id -eq $pane).connection_generation
+    $session = (Control @('list')).sessions | Where-Object id -eq $pane
+    $generation = $session.connection_generation
+    # Single-cell targets cannot straddle a wrap. Alternate word and line
+    # selections so a stale UIA range cannot satisfy the next check.
+    $fill = 'x' * 100
+    $wrapped = "Q${fill}Y${fill}Z"
+    if ($session.cols -ge $wrapped.Length) { throw 'Fixture needs a word wider than the pane' }
+    Check-Word 'Q' $wrapped
+    Check-Word 'Y' $wrapped -Line "left:${wrapped}:right"
+    Check-Word 'Z' $wrapped
     Check-Word 'alpha' 'alpha'
     $editor = Edit-Delimiters
     $default = $editor.Current.Value

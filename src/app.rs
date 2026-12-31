@@ -18,7 +18,7 @@ use w11term::{
     credential_vault::CredentialRef,
     interaction::{
         Link, MultiLinePasteWarning, Point, Selection, TabNumbers, TabPlacement, TabSwitcherMode,
-        TabWidth, ToolbarMode, link_at, safe_terminal_url, safe_url, word_range,
+        TabWidth, ToolbarMode, link_at, safe_terminal_url, safe_url,
     },
     options::{
         AgentPipe, Authentication, ColorScheme, CommandNotifications, LocalOptions,
@@ -3404,18 +3404,7 @@ impl TerminalApp {
                             frame.alternate,
                         )
                     };
-                    selection.dragging = true;
-                    selection.update(point);
-                    if clicks == 2 {
-                        let range = word_range(&frame, point, &preferences.word_delimiters);
-                        selection.anchor.col = range.start;
-                        selection.end.col = range.end.saturating_sub(1);
-                        selection.active = true;
-                    } else if clicks == 3 {
-                        selection.anchor.col = 0;
-                        selection.end.col = frame.cols.saturating_sub(1);
-                        selection.active = true;
-                    }
+                    selection.begin_drag(&frame, point, clicks, &preferences.word_delimiters);
                     selection.observe(&frame);
                     *tab.selection.borrow_mut() = Some(selection);
                     tab.surface.invalidator.invalidate();
