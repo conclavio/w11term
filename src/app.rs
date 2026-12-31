@@ -1552,6 +1552,7 @@ fn tab_menu_message(label: String) -> Message {
         "Focus above" => Message::PaneNeighbor(Direction::Up),
         "Focus below" => Message::PaneNeighbor(Direction::Down),
         "Focus previous pane" => Message::Shortcut(Shortcut::FocusPreviousPane),
+        "Focus last-used split" => Message::Shortcut(Shortcut::FocusLastUsedSplit),
         "Resize left" => Message::Shortcut(Shortcut::ResizePane(Direction::Left)),
         "Resize right" => Message::Shortcut(Shortcut::ResizePane(Direction::Right)),
         "Resize up" => Message::Shortcut(Shortcut::ResizePane(Direction::Up)),
@@ -1700,7 +1701,7 @@ struct CaretMenuBinding {
     broadcast: Option<pane_broadcast::Action>,
     close_offers: bulk_tab_close::Offers,
     recordings: recordings::Choices,
-    previous: Option<previous_pane::Target>,
+    previous: previous_pane::Targets,
     forward: Option<local_forwards::Origin>,
     directory_split: Option<directory_split::Origin>,
     shared_ssh: Option<directory_split::SharedSshOrigin>,
@@ -5252,7 +5253,7 @@ impl TerminalApp {
         exited: Option<ExitedPane>,
         arrangement: PaneArrangement,
         directory_split: Option<directory_split::Origin>,
-        previous: Option<previous_pane::Target>,
+        previous: previous_pane::Targets,
         recordings: recordings::Choices,
     ) -> Callback<String> {
         let pane = self.tabs.active().and_then(AppTab::pane_id);
@@ -5412,7 +5413,12 @@ impl TerminalApp {
                 Message::Shortcut(Shortcut::MovePaneToNewWindow) => {
                     Message::MovePaneToNewWindow(pane)
                 }
-                Message::Shortcut(Shortcut::FocusPreviousPane) => previous_pane::message(previous),
+                Message::Shortcut(Shortcut::FocusPreviousPane) => {
+                    previous_pane::message(previous.window)
+                }
+                Message::Shortcut(Shortcut::FocusLastUsedSplit) => {
+                    previous_pane::message(previous.split)
+                }
                 Message::Shortcut(Shortcut::RenamePane) => tab_title::show_pane(pane.zip(group)),
                 Message::Shortcut(Shortcut::SwapPane(direction)) => offered.message(direction),
                 Message::Shortcut(Shortcut::SwapWithLargestSplit) => offered.swap_largest(),
@@ -5526,7 +5532,7 @@ impl TerminalApp {
         let exited = self.tabs.active().and_then(AppTab::exited_pane);
         let arrangement = self.pane_arrangement();
         let directory_split = self.directory_split_origin();
-        let previous = previous_pane::target(&self.tabs);
+        let previous = previous_pane::Targets::new(&self.tabs);
         let recordings = self.recording_choices();
         let menu_callback = self.caret_menu_callback(
             context,
@@ -5871,7 +5877,7 @@ impl TerminalApp {
         can_restart: bool,
         arrangement: &PaneArrangement,
         directory: Option<&directory_split::Origin>,
-        previous: Option<previous_pane::Target>,
+        previous: previous_pane::Targets,
         recordings: recordings::Choices,
         surface: PaneMenu,
     ) -> Vec<MenuItem> {
@@ -6020,13 +6026,7 @@ impl TerminalApp {
                     close_item("close-tabs-right", bulk_tab_close::Scope::Right),
                 ],
             ),
-            self.pane_menu(
-                can_restart,
-                arrangement,
-                directory,
-                previous.is_some(),
-                surface,
-            ),
+            self.pane_menu(can_restart, arrangement, directory, previous, surface),
             MenuItem::submenu(
                 "window-options",
                 "Window",
@@ -6385,9 +6385,10 @@ impl TerminalApp {
         can_restart: bool,
         arrangement: &PaneArrangement,
         directory: Option<&directory_split::Origin>,
-        can_focus_previous: bool,
+        previous: previous_pane::Targets,
         surface: PaneMenu,
     ) -> MenuItem {
+        let can_focus_previous = previous.window.is_some();
         let binding = KeyAction::FocusPreviousPane.binding();
         let previous_item = self.binding_menu_enabled(
             binding.id,
@@ -6454,7 +6455,7 @@ impl TerminalApp {
         }
         items.push(self.move_pane_menu(arrangement, surface));
         if self.active_layout_is_split() {
-            items.push(self.pane_navigation_menu(previous_item));
+            items.push(self.pane_navigation_menu(previous_item, previous.split.is_some()));
         } else if can_focus_previous || surface == PaneMenu::Palette {
             items.push(previous_item);
         }
@@ -6635,8 +6636,12 @@ impl TerminalApp {
         MenuItem::submenu("pane-relocate", "Move and swap", items)
     }
 
-    fn pane_navigation_menu(&self, previous_item: MenuItem) -> MenuItem {
-        let mut items = vec![previous_item];
+    fn pane_navigation_menu(&self, previous_item: MenuItem, can_focus_split: bool) -> MenuItem {
+        let binding = KeyAction::FocusLastUsedSplit.binding();
+        let mut items = vec![
+            previous_item,
+            self.binding_menu_enabled(binding.id, binding.label, binding.action, can_focus_split),
+        ];
         for (key, action) in [
             ("left", KeyAction::FocusLeft),
             ("right", KeyAction::FocusRight),
@@ -8854,7 +8859,7 @@ impl Component for TerminalApp {
                 }
             }
             Message::FocusPreviousPane(target) => {
-                if previous_pane::target(&self.tabs) == Some(target) {
+                if target.is_current(&self.tabs) {
                     self.focus_previous_pane(target, context);
                 }
             }
@@ -9368,6 +9373,11 @@ impl Component for TerminalApp {
                 }
                 Shortcut::FocusPreviousPane => {
                     if let Some(target) = previous_pane::target(&self.tabs) {
+                        self.focus_previous_pane(target, context);
+                    }
+                }
+                Shortcut::FocusLastUsedSplit => {
+                    if let Some(target) = previous_pane::split_target(&self.tabs) {
                         self.focus_previous_pane(target, context);
                     }
                 }

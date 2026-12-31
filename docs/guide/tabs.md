@@ -134,6 +134,8 @@ You can also type a split number and correct it with Backspace. Enter focuses th
 
 Use **Focus next split** and **Focus previous split** in the command palette to visit every pane in the current tab in sidebar order. Both wrap at the ends. Zoom stays on as you move, so you can inspect each shell at full size. Neither command has a default shortcut. Assign keys in **Settings → Keyboard** or use `focus_next_split` and `focus_previous_split` in your shortcut settings.
 
+Use **Panes → Focus and resize → Focus last-used split** to toggle between the last two shells you used in this tab. For example, you can check a different tab, return to your editor, then jump straight back to its log pane. Zoom stays on. Find the command in the palette or assign `focus_last_used_split` under **Settings → Keyboard**.
+
 **Panes → Focus previous pane** returns to the last terminal pane you used in this window, including a pane in another tab. Invoke it again to switch back. For example, you can alternate between an SSH editor and a PowerShell build. From Settings, the action returns to the terminal you just left. Find it in the command palette or assign a shortcut under **Settings → Keyboard**. In split tabs it lives under **Panes → Focus and resize**.
 
 For an earlier shell, choose **Recently used panes…** in the command palette. The list shows previously focused terminals in this window, newest first. The current pane is omitted. Preview a result with the arrow keys, then press **Enter** to switch to it or **Esc** to keep working where you are. Previewing a pane leaves the order unchanged. [Filter recent panes](search.md#recently-used-panes)

@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_previous_pane":"F6","close_pane":"F9","pane_picker":"F14","find_recent_panes":"F8"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_previous_pane":"F6","focus_last_used_split":"F13","close_pane":"F9","pane_picker":"F14","find_recent_panes":"F8"}}')
 $profiles = Join-Path $State 'profiles.json'
 $button = [System.Windows.Automation.ControlType]::Button
 $menu = [System.Windows.Automation.ControlType]::MenuItem
@@ -26,6 +26,13 @@ function Shell-Witness([int]$Pane, [string]$Role, [string]$Stage, [switch]$Initi
 function Previous([int]$Expected) {
     Press-Key 0x75 # F6
     Wait-Focus $Expected
+}
+function Wait-ZoomedSplit([int]$Pane) {
+    Wait-Focus $Pane
+    $view = Control @('get-tab-layout','--pane',"$Pane")
+    if (!$view.selected -or !$view.zoomed -or $view.tab_id -ne $origin.tab_id -or $view.focused_pane -ne $Pane) {
+        throw "Last-used split did not keep pane $Pane zoomed in the original SSH tab"
+    }
 }
 function Get-RecentQuery {
     $editor = Wait-PickerEditor 'Find pane' 'recent panes'
@@ -120,6 +127,36 @@ try {
     $field.SetValue("is:recent Window $($origin.window_id) Tab 1")
     Wait-RecentPanes @('Tab 1 / pane 2')
     Press-Key 13
+    Wait-Focus $split
+
+    # A (SSH), B and C share the first tab. D is the PowerShell in its own tab.
+    Run-Palette 'Split right with Palette PowerShell'
+    $third = Wait-Until 'third split beside the first PowerShell' {
+        $p = (Control @('list')).sessions | Where-Object {
+            $_.active -and $_.tab_id -eq $origin.tab_id -and $_.id -notin @($ssh,$split)
+        }
+        if ($p) { $p.id }
+    }
+    $null = Control @('wait-for-text','--pane',"$third",'--timeout','15','PS ')
+    $tree = Control @('get-tab-layout','--pane',"$third")
+    $order = @($tree.layout | Where-Object kind -eq 'pane' | ForEach-Object { $_.pane })
+    if (($order -join ',') -ne "$ssh,$split,$third") { throw "Unexpected split order: $order" }
+
+    # Visit A, C, D and return to C with the window-wide previous-pane action.
+    # At C, layout order points back to B, window history to D, and tab history to A.
+    foreach ($target in @($ssh,$third,$tab)) {
+        $null = Control @('focus-pane','--pane',"$target")
+        Wait-Focus $target
+    }
+    Previous $third
+    $null = Control @('zoom-pane','--pane',"$third",'--on')
+    Wait-ZoomedSplit $third
+    Run-Palette 'Focus last-used split    F13'
+    Wait-ZoomedSplit $ssh
+    Press-Key 0x7c # F13 toggles back to C without sending input to SSH.
+    Wait-ZoomedSplit $third
+    $null = Control @('zoom-pane','--pane',"$third",'--off')
+    $null = Control @('close-pane','--pane',"$third")
     Wait-Focus $split
 
     # Closing the active split promotes its SSH neighbor. Its previous live
