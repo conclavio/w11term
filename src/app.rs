@@ -9065,7 +9065,7 @@ impl Component for TerminalApp {
                     }
                 }
                 Shortcut::CopyMode => {
-                    self.open_copy_mode();
+                    self.open_copy_mode(true);
                 }
                 Shortcut::SelectAll => self.select_all(self.paste_origin(), context),
                 // Keyboard and menu dispatch bind these actions to the original pane.

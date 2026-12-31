@@ -402,6 +402,14 @@ impl Selection {
             && self.cols == frame.cols
             && self.survives_scrollback_clear(frame)
     }
+    pub(crate) fn can_adjust(&self, frame: &Snapshot) -> bool {
+        self.can_copy(frame)
+            && !self.dragging
+            && !self.end_exclusive
+            && self.observed_screen == Some(frame.into())
+            && self.anchor.col < frame.cols
+            && self.end.col < frame.cols
+    }
     pub fn text(&self, frame: &Snapshot, trim_block: bool) -> String {
         self.text_bounded(frame, trim_block, usize::MAX)
             .expect("unlimited selection")

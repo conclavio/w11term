@@ -288,6 +288,27 @@ impl CopyMode {
         }
     }
 
+    /// Hand a finished pointer or accessibility selection to the keyboard.
+    /// Keep the orientation, including the active corner of a rectangle.
+    pub fn from_selection(frame: &Snapshot, selection: &Selection) -> Option<Self> {
+        if frame.prompt.is_some() || !selection.can_adjust(frame) {
+            return None;
+        }
+        let mut mode = Self::new(frame);
+        let shape = if selection.block {
+            Shape::Block
+        } else {
+            Shape::Character
+        };
+        mode.anchor = Some((selection.anchor, shape));
+        mode.cursor = selection.end;
+        if !mode.valid(frame) {
+            return None;
+        }
+        mode.reveal_cursor(frame);
+        Some(mode)
+    }
+
     /// Use the exact occurrence from the displayed scan, even if the user has
     /// scrolled it offscreen. A pending rescan has no current line target.
     pub fn from_find_match(frame: &Snapshot) -> Option<Self> {
@@ -705,6 +726,85 @@ mod tests {
     }
     fn view(t: &TerminalState, offset: usize) -> Snapshot {
         Snapshot::capture(t, None, 1, offset, String::new(), 0)
+    }
+
+    #[test]
+    fn copy_mode_keeps_reversed_wrapped_selection_and_reveals_the_active_end() {
+        let term = terminal("12foobarXYZ!\r\nrow3\r\nrow4\r\nrow5");
+        let earlier = view(&term, usize::MAX);
+        let mut selection = Selection::new(Point { row: 1, col: 2 }, false, false);
+        selection.update(Point { row: 0, col: 2 });
+        selection.observe(&earlier);
+        selection.finish_drag();
+        let frame = view(&term, 0);
+        assert!(frame.first_stable_row > selection.end.row);
+        let mut mode = CopyMode::from_selection(&frame, &selection).unwrap();
+        assert_eq!(mode.top, 0);
+        assert_eq!(mode.original_top, None);
+        assert_eq!(mode.cursor, selection.end);
+        let read = |mode: &CopyMode| {
+            selected_text(&term, 0, mode.screen, mode.selection().unwrap(), true).unwrap()
+        };
+        assert_eq!(read(&mode), "foobarXYZ");
+        mode.navigate(Right, &earlier);
+        assert_eq!(read(&mode), "oobarXYZ");
+        mode.navigate(SwapEnds, &earlier);
+        mode.navigate(Left, &earlier);
+        assert_eq!(read(&mode), "oobarXY");
+    }
+
+    #[test]
+    fn copy_mode_keeps_block_corners_and_the_original_scroll_position() {
+        let term = terminal("ABCDE\r\nFGHIJ\r\nKLMNO\r\nPQRST");
+        let frame = view(&term, 1);
+        let mut selection = Selection::new(Point { row: 0, col: 3 }, true, false);
+        selection.update(Point { row: 1, col: 1 });
+        selection.finish_drag();
+        selection.observe(&frame);
+        let mut mode = CopyMode::from_selection(&frame, &selection).unwrap();
+        assert_eq!(mode.original_top, Some(0));
+        assert_eq!(mode.cursor, selection.end);
+        assert!(mode.instructions().contains("Rectangular selection"));
+        mode.navigate(SwapEnds, &frame);
+        assert_eq!(mode.cursor, selection.anchor);
+        mode.navigate(Right, &frame);
+        let adjusted = mode.selection().unwrap();
+        assert!(adjusted.block);
+        assert_eq!(
+            selected_text(&term, 0, mode.screen, adjusted, true).unwrap(),
+            "BCDE\r\nGHIJ"
+        );
+    }
+
+    #[test]
+    fn copy_mode_rejects_unfinished_outdated_or_unavailable_selections() {
+        let term = terminal("one\r\ntwo\r\nthree");
+        let frame = view(&term, 0);
+        let mut selection = Selection::new(Point { row: 0, col: 0 }, false, false);
+        selection.update(Point { row: 1, col: 2 });
+        selection.observe(&frame);
+        let accepts =
+            |frame: &Snapshot, s: &Selection| CopyMode::from_selection(frame, s).is_some();
+        assert!(!accepts(&frame, &selection));
+        selection.finish_drag();
+        assert!(accepts(&frame, &selection));
+        let mut changed = frame.clone();
+        changed.connection_generation += 1;
+        assert!(!accepts(&changed, &selection));
+        let mut changed = frame.clone();
+        changed.row_epoch += 1;
+        assert!(!accepts(&changed, &selection));
+        let mut changed = frame.clone();
+        changed.oldest_stable_row = 1;
+        assert!(!accepts(&changed, &selection));
+        selection.end.col = frame.cols;
+        assert!(!accepts(&frame, &selection));
+        selection.end.col = 1;
+        selection.end_exclusive = true;
+        assert!(!accepts(&frame, &selection));
+        selection.end_exclusive = false;
+        selection.active = false;
+        assert!(!accepts(&frame, &selection));
     }
 
     #[test]

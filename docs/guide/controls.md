@@ -108,6 +108,8 @@ The clipboard gets one fenced `text` block containing only your selection. It ke
 
 ## Keyboard copy mode
 
+To fine-tune a selection made with the mouse or a screen reader, press **Ctrl+Shift+X**. The cursor starts at the end you last moved. Use the arrows to adjust it, press **x** to switch ends, then **y** to copy. Rectangles keep their shape. Entering copy mode leaves the clipboard alone, even with copy-on-select enabled.
+
 In **Keyboard copy mode**, press **s** to save the selection as text, **p** to pin it or **d** to compare it with the reference. These keys also work after **Select all terminal text**. Each action reads the full selected range, including offscreen rows, and honors rectangular selection padding. If the terminal changes the selected rows before capture, select them again. Saving accepts up to 32 MiB. Pinning and comparing accept up to 256 KiB per selection.
 
 **Ctrl+Shift+X** or **More → Panes → Input → Keyboard copy mode** lets you select text in the focused pane while its session continues running. Move with the arrow keys or **h/j/k/l**, page with **Page Up/Down**, use **Home/End** or **0/$** for the edges of a row, and **g/G** or **Ctrl+Home/End** for the ends of retained history. Press **v** for character selection or **Shift+V** for whole rows, then **y** or **Enter** to copy plain text. Soft-wrapped rows join in character and line selections. **Esc** cancels and restores your previous viewport. Inside an alternate screen the current grid is available. Remap the activation shortcut under **Settings → Keyboard**.

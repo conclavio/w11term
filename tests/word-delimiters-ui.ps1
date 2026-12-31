@@ -56,6 +56,16 @@ function Close-Editor([string]$Choice, [string]$ExpectedDraft) {
 function Saved-Delimiters {
     return ([IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH) | ConvertFrom-Json).interaction.wordDelimiters
 }
+function Wait-CopyRange([string]$Expected) {
+    $null = Wait-Until "keyboard copy mode selects '$Expected'" {
+        if (!(Copy-ModeOpen)) { return }
+        $document = Find-Element ('Terminal ' + [char]0xb7 + ' palette-ssh') ([System.Windows.Automation.ControlType]::Document)
+        if (!$document) { return }
+        $text = $document.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+        $ranges = @($text.GetSelection())
+        $ranges.Count -eq 1 -and $ranges[0].GetText(-1) -ceq $Expected
+    }
+}
 function Check-Word([string]$Needle, [string]$Expected, [string]$DragTo,
                     [string]$SelectedText = $Expected, [switch]$Line) {
     # An existing UIA range keeps its original delimiters. Acquire the current
@@ -106,6 +116,15 @@ try {
     # Land inside the adjacent word in both directions, then cross a hard break.
     Check-Word 'rv' 'srv' -DragTo 'lpha' -SelectedText 'srv/alpha'
     Check-Word 'bin' 'bin' -DragTo 'pha' -SelectedText 'alpha/bin'
+    Press-Key 0x78 # F9 enters copy mode with the reverse mouse selection.
+    Wait-CopyRange 'alpha/bin'
+    Press-Key 0x27 # Right trims the active left edge.
+    Wait-CopyRange 'lpha/bin'
+    Press-Key 0x58 # x swaps ends, then Left trims the right edge.
+    Press-Key 0x25
+    Wait-CopyRange 'lpha/bi'
+    Press-Key 27
+    $null = Wait-Until 'leave copy mode before the next pointer gesture' { !(Copy-ModeOpen) }
     Check-Word 'Y' $wrapped -Line -DragTo 'fixture' -SelectedText "left:${wrapped}:right`r`nword-fixture-ready"
     Check-Word 'alpha' 'alpha'
     $editor = Edit-Delimiters

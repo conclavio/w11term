@@ -137,6 +137,18 @@ try {
     Check-Find $prior $true 2
     Hide-Find
     Select-Span $needle -Wrapped
+    Press-Key 0x78 # F9 takes over the wrapped UI Automation selection.
+    $null = Wait-Until 'copy mode keeps the complete accessible range' {
+        (Copy-ModeOpen) -and (Selection-Text) -ceq $needle
+    }
+    Press-Key 0x25 # Left trims the final exclamation mark.
+    $null = Wait-Until 'trim the end of the accessible range' {
+        (Selection-Text) -ceq $needle.Substring(0, $needle.Length - 1)
+    }
+    Press-Key 27
+    $null = Wait-Until 'leave copy mode after adjusting the accessible range' { !(Copy-ModeOpen) }
+    Assert-ClipboardUntouched
+    Select-Span $needle -Wrapped
     Press-Key 0x7d # F14 keeps the soft-wrapped selection highlighted.
     Run-Palette 'Clear pane highlights    F15'
     Wait-Focus $remote
