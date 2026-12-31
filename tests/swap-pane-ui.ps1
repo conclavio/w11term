@@ -146,6 +146,21 @@ function Wait-SplitMap([int]$Selected, [switch]$ClickFirst) {
         }
     }
 }
+function Preview-LeftSplit {
+    # Start at SSH (3). Left skips Upper (2), and Right returns via the longer shared edge.
+    Press-Key 0x25
+    $null = Wait-Until 'Left reaches the full-height split' { Find-Element 'Split 1 of 3' }
+    Press-Key 0x27
+    $null = Wait-Until 'Right picks the taller SSH split' { Find-Element 'Split 3 of 3' }
+    # Up can only reach Upper if Right stayed at the edge instead of wrapping to 1.
+    Press-Key 0x27
+    Press-Key 0x26
+    $null = Wait-Until 'Right stays at the edge and Up reaches Upper' { Find-Element 'Split 2 of 3' }
+    Press-Key 0x28
+    $null = Wait-Until 'Down returns to SSH' { Find-Element 'Split 3 of 3' }
+    Press-Key 0x09
+    $null = Wait-Until 'Tab still wraps to the left' { Find-Element 'Split 1 of 3' }
+}
 function Assert-NoLeftNeighbor {
     $label = 'Swap pane left'
     $field = Open-Palette $label
@@ -208,7 +223,7 @@ foreach ($recipe in @('original','swapped')) {
                 (Find-Element 'Swap with split visually' ([System.Windows.Automation.ControlType]::Text)) -and
                     (Find-Element 'Cancel split swap') -and (Find-Element 'Split 3 of 3')
             }
-            Press-Key 0x31
+            if ($cancel) { Preview-LeftSplit } else { Press-Key 0x31 }
             $null = Wait-Until 'split 1 is previewed' { Find-Element 'Split 1 of 3' }
             Wait-SplitFocus $ssh
             if ((Control @('get-tab-layout','--pane',"$ssh")).layout_revision -ne $prior.layout_revision) {
@@ -274,6 +289,10 @@ foreach ($recipe in @('original','swapped')) {
         $null = Control @('zoom-pane','--pane',"$ssh",'--on')
         Wait-SplitFocus $ssh -Zoomed
         Press-Key 0x7e
+        Wait-SplitMap 3
+        Preview-LeftSplit
+        Wait-SplitFocus $ssh -Zoomed
+        Press-Key 0x27 # Return to SSH using the underlying layout even while zoomed.
         Wait-SplitMap 3 -ClickFirst # The other panes remain selectable while zoomed.
         Wait-SplitFocus $lower -Zoomed
         Press-Key 0x7d # F14 wraps to SSH without leaving zoom.
