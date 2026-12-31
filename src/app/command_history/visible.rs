@@ -280,6 +280,37 @@ mod tests {
     }
 
     #[test]
+    fn insert_in_view_requires_the_visible_capture_to_have_a_reviewable_line() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut term = w11term::terminal::create(TerminalSize::default(), tx);
+        let frame = |term: &wezterm_term::Terminal| {
+            let mut frame = Snapshot::capture(term, None, 0, 0, String::new(), 0);
+            frame.connection_generation = 7;
+            frame
+        };
+        let mode = InView::InsertCommand;
+        assert_eq!(mode.target(&frame(&term)), None);
+        term.advance_bytes(b"\x1b]133;C;cmdline_url=report%20--all\x07down\x1b]133;D;3\x07\r\n");
+        let current = frame(&term);
+        let link = mode.target(&current).unwrap();
+        assert_eq!(
+            w11term::session::ClipboardPaste::recall_line(&current, link),
+            Some("report --all")
+        );
+        for command in ["", "one%0Atwo", "a%E2%80%8Bb"] {
+            term.advance_bytes(
+                format!("\x1b]133;C;cmdline_url={command}\x07another\x1b]133;D;0\x07\r\n")
+                    .as_bytes(),
+            );
+            let next = frame(&term);
+            assert_ne!(next.command_in_view().unwrap().id, link.id);
+            assert!(mode.target(&next).is_none());
+        }
+        term.advance_bytes(b"\x1b[?1049h");
+        assert!(mode.target(&frame(&term)).is_none());
+    }
+
+    #[test]
     fn collecting_in_view_follows_the_visible_completion_and_connection() {
         let (tx, _) = tokio::sync::mpsc::unbounded_channel();
         let mut term = w11term::terminal::create(TerminalSize::default(), tx);

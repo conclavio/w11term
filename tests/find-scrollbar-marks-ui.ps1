@@ -12,7 +12,7 @@ $env:W11TERM_UI_SMOKE = '1'
 $env:W11TERM_SCROLLBAR_SMOKE = $State
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'clipboard.txt'
 $profiles = Join-Path $State 'profiles.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_left":"F4","focus_right":"F10","find":"F6","next_failed_command":"F9","previous_failed_command":"F8","previous_command_output":"F1","next_command_output":"F2","inspect_command_in_view":"F13","copy_command_in_view":"F14","copy_command_output_in_view":"F15","save_command_output_in_view":"F16","copy_command_markdown_in_view":"F17"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_left":"F4","focus_right":"F10","find":"F6","next_failed_command":"F9","previous_failed_command":"F8","previous_command_output":"F1","next_command_output":"F2","inspect_command_in_view":"F13","copy_command_in_view":"F14","copy_command_output_in_view":"F15","save_command_output_in_view":"F16","copy_command_markdown_in_view":"F17","insert_command_in_view":"F18"}}')
 $edit = [System.Windows.Automation.ControlType]::Edit
 $statusId = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty,'find-status')
 
@@ -203,7 +203,8 @@ try {
     Invoke-PaletteResult "$saveLabel    F16"
     $dialog = Wait-OwnedDialog $title
     $path = Join-Path $State 'earlier command.txt'
-    $suggestion = "pane-$ssh-command-$($captures[2].id).txt"
+    $report = $captures | Where-Object command -CEQ 'report --all' | Select-Object -First 1
+    $suggestion = "pane-$ssh-command-$($report.id).txt"
     $null = Wait-Until 'the suggested file identifies the selected pane and capture' {
         [FixtureDialog]::SetTimestampedFilename($dialog, $path, $suggestion)
     }
@@ -230,11 +231,13 @@ try {
     Confirm-CommandInView 'report --all' 'exit 0' 'line 060 succeeded'
     Press-Key 0x71
     $null = Wait-Until 'the next output includes failures' { (Top-Of-Ssh) -ceq 'line 135 failed' }
+    Press-Key 0x81 # F18 cannot fall back to a newer line for a capture without a command.
     Press-Key 0x7d # The shell did not report a command here.
     $field = Open-Palette 'Open command in view'
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Open command in view')
     Invoke-PaletteResult 'Open command in view    F13'
-    Confirm-CommandInView "Command $($captures[1].id)" 'exit 17' 'line 135 failed'
+    $failure = $captures | Where-Object exit_code -eq 17 | Select-Object -First 1
+    Confirm-CommandInView "Command $($failure.id)" 'exit 17' 'line 135 failed'
     if (([string](Read-ClipboardFixture)).Replace([string][char]13,'') -cne $expected) {
         throw 'A missing command line overwrote the previous copy'
     }
@@ -259,6 +262,53 @@ try {
     Press-Key 0x77
     $null = Wait-Until 'previous failure returns after a keyboard jump' { (Top-Of-Ssh) -ceq 'line 040 failed' }
     Assert-Unmarked $ssh $true
+
+    Press-Key 0x71 # F2 returns to the earlier successful report.
+    $null = Wait-Until 'the insertion target is the scrolled report' { (Top-Of-Ssh) -ceq 'line 060 succeeded' }
+    Run-Palette 'Broadcast typing to panes'
+    $stop = 'Stop broadcasting typing'
+    $button = [System.Windows.Automation.ControlType]::Button
+    $null = Wait-Until 'broadcast active' { Find-Element $stop $button }
+    Press-Key 0x81 # Never insert while broadcasting.
+    Run-Palette 'Enable read-only pane input'
+    $null = Wait-Until 'locking SSH stops broadcast' {
+        ((Control @('list')).sessions | Where-Object id -eq $ssh).read_only -and !(Find-Element $stop $button)
+    }
+    Press-Key 0x81 # Never insert while read-only.
+    Run-Palette 'Disable read-only pane input'
+    $null = Wait-Until 'writable again with the same report still in view' {
+        !((Control @('list')).sessions | Where-Object id -eq $ssh).read_only -and (Top-Of-Ssh) -ceq 'line 060 succeeded'
+    }
+    Press-Key 0x81
+    try {
+        $null = Wait-Until 'F18 returns to the live prompt with the earlier command' {
+            $doc = Find-Element ('Terminal ' + [char]0xb7 + ' palette-ssh') ([System.Windows.Automation.ControlType]::Document)
+            if ($doc) {
+                $pattern = $doc.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+                $pattern.GetVisibleRanges()[0].GetText(-1).Contains('line 200> report --all')
+            }
+        }
+    } catch {
+        $live = (Control @('get-text','--pane',"$ssh")).text -split '\r?\n' | Select-Object -Last 6
+        $labels = (Get-NativeTextLabels | Select-Object -First 12) -join ' | '
+        throw "$_ Live: [$($live -join ' | ')]. Viewport: [$(Top-Of-Ssh)]. Labels: $labels"
+    }
+    # The echo peer redraws an empty prompt without a command completion.
+    $esc = [char]27
+    Send-Bytes $ssh ($esc + '[2K' + $esc + '[1G' + $esc + ']133;A' + [char]7 + 'live> ' + $esc + ']133;B' + [char]7)
+    $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15','live>')
+    $insert = 'Insert command in view'
+    $field = Open-Palette $insert
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($insert)
+    Invoke-PaletteResult "$insert    F18"
+    $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15','live> status --brief')
+    Wait-Focus $ssh
+    $afterInsert = (Control @('list-commands','--pane',"$ssh")).commands
+    if (($afterInsert | ConvertTo-Json -Compress) -cne ($captures | ConvertTo-Json -Compress) -or
+        (Read-ClipboardFixture) -cne 'line 135 failed') {
+        throw 'Inserting a command changed the retained command history or clipboard'
+    }
+
     Press-Key 0x75 # F6 opens Find.
     $field = Wait-Until 'Find field' { Find-Element 'Find in scrollback' $edit }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('rail-witness')

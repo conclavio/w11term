@@ -4259,13 +4259,22 @@ async fn native_find_scrollbar_marks_show_the_current_result_and_clear_with_find
             61 => String::new(),
             62 => "end of output\x1b]133;D;0\x07".to_owned(),
             155 => format!("\x1b]133;C\x07line {row:03} unknown\x1b]133;D\x07"),
+            196 => "\x1b]133;C;cmdline_url=older\x07line 196\x1b]133;D;0\x07".to_owned(),
+            198 => "\x1b]133;C;cmdline_url=status%20--brief\x07line 198\x1b]133;D;0\x07".to_owned(),
+            200 => "\x1b]133;A\x07line 200> \x1b]133;B\x07".to_owned(),
             _ => format!("line {row:03}"),
         })
         .collect::<Vec<_>>();
     let history = format!("\x1b[H\x1b[2J\x1b[3J{}", lines.join("\r\n"));
     run_palette_fixture(
         "find-scrollbar-marks-ui.ps1",
-        b"\x1b[?1049h\x1b[Halt-screen-ready\x1b[?1049lmark-search-closed",
+        concat!(
+            "report --all",
+            "\x1b[2K\x1b[1G\x1b]133;A\x07live> \x1b]133;B\x07", // explicit prompt redraw from the fixture
+            "status --brief",
+            "\x1b[?1049h\x1b[Halt-screen-ready\x1b[?1049lmark-search-closed",
+        )
+        .as_bytes(),
         Some(&history),
     )
     .await;
@@ -5379,6 +5388,10 @@ async fn run_palette_fixture(script: &str, expected_input: &[u8], history: Optio
     let state = tempfile::tempdir().unwrap();
     let trace = remote.path().join("keyboard-input.bin");
     fs::write(&trace, []).unwrap();
+    if script == "find-scrollbar-marks-ui.ps1" {
+        // Toggling broadcast resizes the grid. Keep the OSC 133 prompt at the cursor.
+        fs::write(remote.path().join("quiet-resize"), []).unwrap();
+    }
     if let Some(history) = history {
         fs::write(remote.path().join("copy-history.vt"), history).unwrap();
     }

@@ -242,6 +242,7 @@ pub enum TabSidebarWidth {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InView {
     Open,
+    InsertCommand,
     CopyCommand,
     CopyOutput,
     CopyMarkdown,
@@ -255,6 +256,7 @@ impl InView {
     pub fn action(self) -> Action {
         match self {
             Self::Open => Action::InspectCommand,
+            Self::InsertCommand => Action::InsertCommandInView,
             Self::CopyCommand => Action::CopyCommandInView,
             Self::CopyOutput => Action::CopyCommandOutputInView,
             Self::CopyMarkdown => Action::CopyCommandMarkdownInView,
@@ -3585,6 +3587,7 @@ impl From<Action> for Shortcut {
             Action::FindClosedPane => Self::FindClosedPane,
             Action::FindCommandHistory => Self::FindCommandHistory,
             Action::InspectCommand => Self::CommandInView(InView::Open, None),
+            Action::InsertCommandInView => Self::CommandInView(InView::InsertCommand, None),
             Action::CopyCommandInView => Self::CommandInView(InView::CopyCommand, None),
             Action::CopyCommandOutputInView => Self::CommandInView(InView::CopyOutput, None),
             Action::CopyCommandMarkdownInView => Self::CommandInView(InView::CopyMarkdown, None),
@@ -4273,6 +4276,58 @@ mod tests {
             assert!(state.handle(&find_key(WM_KEYDOWN, key, scan, false)));
             assert!(state.handle(&find_key(WM_KEYUP, key, scan, false)));
         }
+        assert!(input.try_recv().is_err());
+    }
+
+    #[test]
+    fn insert_command_in_view_binds_the_visible_capture_once_without_sending_the_key() {
+        let _scope = WindowScope::default().enter();
+        let _keys = unmodified_keyboard();
+        let bindings: Shortcuts =
+            serde_json::from_str(r#"{"insert_command_in_view":"F2"}"#).unwrap();
+        assert_eq!(InView::InsertCommand.action(), Action::InsertCommandInView);
+        let (writer, _) = mpsc::unbounded_channel();
+        let mut terminal = w11term::terminal::create(
+            wezterm_term::TerminalSize {
+                cols: 32,
+                rows: 5,
+                ..Default::default()
+            },
+            writer,
+        );
+        let blank = w11term::terminal::Snapshot::capture(&terminal, None, 1, 0, String::new(), 0);
+        let frames = FrameStore::new(blank);
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State {
+            target: Some(Target {
+                sender,
+                frames: frames.clone(),
+            }),
+            keymap: bindings.keymap().unwrap(),
+            ..State::new(move |shortcut| seen.borrow_mut().push(shortcut))
+        };
+        assert!(state.handle(&find_key(WM_KEYDOWN, 0x71, 0x3c, false)));
+        assert!(state.handle(&find_key(WM_KEYUP, 0x71, 0x3c, false)));
+        assert!(actions.borrow().is_empty());
+
+        terminal.advance_bytes(
+            b"\x1b]133;A\x07$ \x1b]133;B\x07id -u\r\n\x1b]133;C\x070\r\n\x1b]133;D;0\x07",
+        );
+        let mut frame =
+            w11term::terminal::Snapshot::capture(&terminal, None, 2, 0, String::new(), 0);
+        frame.connection_generation = 7;
+        let link = frame.command_in_view().unwrap();
+        frames.publish(frame);
+        for repeated in [false, true] {
+            assert!(state.handle(&find_key(WM_KEYDOWN, 0x71, 0x3c, repeated)));
+        }
+        assert!(state.handle(&find_key(WM_KEYUP, 0x71, 0x3c, false)));
+        assert_eq!(
+            *actions.borrow(),
+            [Shortcut::CommandInView(InView::InsertCommand, Some(link))]
+        );
         assert!(input.try_recv().is_err());
     }
 

@@ -16,6 +16,8 @@ Choose **Previous command output** or **Next command output** from the command p
 
 Choose **Open command in view** in the palette to inspect that output in **Command history**. In scrollback it selects the first visible command, including one whose output began above the top row. At the live edge it selects the newest visible completion. **Return to pane** restores the original scroll position. The optional shortcut is `inspect_command_in_view`.
 
+To retry a visible command with different arguments, choose **Insert command in view**. It uses the same selection rule, returns to the live prompt and inserts the recorded line at the cursor. Check the line and press Enter yourself to run it. The clipboard stays unchanged. This requires a retained single-line command, a writable idle shell and broadcast typing off. Assign `insert_command_in_view` under **Settings → Keyboard** to do it in one keystroke.
+
 When several commands are visible, **middle-click** an output row to open that command in history. If commands share a row, the newest one wins. This requires retained shell integration markers. Applications that request mouse input keep their middle button.
 
 On a writable direct SSH pane, choose **Add command output in view to SSH scratchpad**. Review the preselected capture and choose **Add to scratchpad**. The recorded command line starts unchecked. If you already collected the output, this opens the edited copy directly. **Back** returns to the same pane and scroll position. Assign `collect_command_in_view` for keyboard access.
