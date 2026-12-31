@@ -74,20 +74,56 @@ impl Selection {
 }
 
 impl FindSelection {
-    pub fn current(&self, frame: &Snapshot) -> bool {
-        let visible = frame.first_stable_row..frame.first_stable_row + frame.rows.len() as isize;
-        let mutable_start = self.first.max(self.live_top);
-        let hidden_mutable = mutable_start <= self.last
-            && !(visible.contains(&mutable_start) && visible.contains(&self.last));
-        self.screen == frame.into()
-            && (!hidden_mutable || frame.seqno <= self.seqno)
-            && self.first >= frame.oldest_stable_row
-            && self.last
-                < frame.first_stable_row + (frame.scroll_offset + frame.rows.len()) as isize
-            && frame.rows.iter().enumerate().all(|(index, line)| {
-                let row = frame.first_stable_row + index as isize;
-                !(self.first..=self.last).contains(&row) || line.current_seqno() <= self.seqno
+    // Word boundaries are resolved on the worker, including soft wraps
+    // outside the viewport. Apply the same visibility and revision checks
+    // as a UI selection from the original frame.
+    pub(crate) fn word(
+        screen: ScreenId,
+        seqno: usize,
+        cols: usize,
+        start: super::Point,
+        end: super::Point,
+    ) -> Option<Self> {
+        if end.row.abs_diff(start.row) > MAX_QUERY_BYTES {
+            return None;
+        }
+        let rows = (start.row..=end.row)
+            .map(|row| {
+                let left = if row == start.row { start.col } else { 0 };
+                let right = if row == end.row { end.col + 1 } else { cols };
+                (left..right, None)
             })
+            .collect();
+        Some(Self {
+            screen,
+            seqno,
+            first: start.row,
+            last: end.row,
+            live_top: start.row,
+            rows,
+        })
+    }
+
+    // If the left edge is on the trailing half of a wide cell, the literal
+    // scanner records its leading column.
+    pub(crate) fn first_cell(&self, terminal: &TerminalState) -> Option<super::Point> {
+        let screen = terminal.screen();
+        let line = screen
+            .physical_lines()
+            .nth(screen.stable_row_to_phys(self.first)?)?;
+        let left = self.rows.first()?.0.start;
+        let cell = line
+            .visible_cells()
+            .find(|cell| cell.cell_index() + cell.width() > left)?;
+        Some(super::Point {
+            row: self.first,
+            col: cell.cell_index(),
+        })
+    }
+
+    pub fn current(&self, frame: &Snapshot) -> bool {
+        self.screen == frame.into()
+            && frame.rows_current(self.first, self.last, self.live_top, self.seqno)
     }
 
     pub(crate) fn read(&self, terminal: &TerminalState, generation: u64) -> Option<String> {
@@ -116,6 +152,30 @@ impl FindSelection {
             append_visible_span(&mut query, line, span, MAX_QUERY_BYTES)?;
         }
         (!query.is_empty()).then_some(query)
+    }
+}
+
+impl Snapshot {
+    // A hidden row from the mutable part of the old screen cannot be
+    // revalidated after output arrives. Retained history stays usable.
+    pub(crate) fn rows_current(
+        &self,
+        first: isize,
+        last: isize,
+        live_top: isize,
+        seqno: usize,
+    ) -> bool {
+        let visible = self.first_stable_row..self.first_stable_row + self.rows.len() as isize;
+        let mutable_start = first.max(live_top);
+        let hidden_mutable =
+            mutable_start <= last && !(visible.contains(&mutable_start) && visible.contains(&last));
+        (!hidden_mutable || self.seqno <= seqno)
+            && first >= self.oldest_stable_row
+            && last < visible.end + self.scroll_offset as isize
+            && self.rows.iter().enumerate().all(|(index, line)| {
+                let row = self.first_stable_row + index as isize;
+                !(first..=last).contains(&row) || line.current_seqno() <= seqno
+            })
     }
 }
 

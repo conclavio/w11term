@@ -2287,7 +2287,7 @@ pub enum Message {
         Result<w11term::copy_mode::CopyMode, &'static str>,
     ),
     CopyWordResult(TabId, u64, Option<w11term::copy_mode::WordTarget>),
-    CopyMatchResult(TabId, u64, Option<w11term::search::LineTarget>),
+    CopyMatchResult(TabId, u64, Result<w11term::search::CopyMatch, &'static str>),
     CopyMarkResult(TabId, u64, bool),
     Pointer(TabId, PointerEventInfo, MouseEventKind),
     RenderError(TabId, String),
