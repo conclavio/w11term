@@ -32,6 +32,32 @@ pub(super) const STALE: &str = "Results changed. Try again.";
 pub(super) const PARTIAL: &str = "Regex skipped long lines. Use a literal search to include them.";
 
 impl Search {
+    /// Recheck the selected occurrence against the same screen the worker
+    /// searched before mapping it to the immutable command output.
+    pub(crate) fn command_output_range(
+        &self,
+        term: &Terminal,
+        target: LineTarget,
+        id: u64,
+    ) -> Option<std::ops::Range<usize>> {
+        if target.alternate || self.line_target(term) != Some(target) {
+            return None;
+        }
+        let original = term
+            .command_history()
+            .iter()
+            .find(|entry| entry.id == id)?
+            .output
+            .as_ref()
+            .ok()?;
+        term.screen().command_output_range(
+            id,
+            original,
+            (target.start.row, target.start.col),
+            (target.end.row, target.end.col),
+        )
+    }
+
     pub(super) fn line_target(&self, term: &Terminal) -> Option<LineTarget> {
         if !self.open
             || term.synchronized_output()
@@ -314,6 +340,55 @@ impl Search {
 mod tests {
     use super::*;
     use crate::search::{LIMIT, MAX_REGEX_LINE_BYTES, tests::screen};
+
+    #[test]
+    fn command_output_range_tracks_the_selected_occurrence_and_rejects_overwrites() {
+        let mut term = screen(24, 3, "$ \x1b]133;C\x07hit old hit\x1b]133;D;0\x07> ");
+        let mut search = Search::default();
+        search.configure("hit".into(), true, &term, 0);
+        let first = search.line_target(&term).unwrap();
+        assert_eq!(search.command_output_range(&term, first, 1), Some(0..3));
+        search.navigate(1, &term, 0);
+        let second = search.line_target(&term).unwrap();
+        assert_eq!(search.command_output_range(&term, first, 1), None);
+        assert_eq!(search.command_output_range(&term, second, 1), Some(8..11));
+        assert_eq!(search.command_output_range(&term, second, 2), None);
+
+        // Replace "old" without erasing the OSC markers. A substring search
+        // would incorrectly link this new middle hit to the frozen output.
+        term.advance_bytes("\x1b[1;7Hhit");
+        assert_eq!(search.command_output_range(&term, second, 1), None);
+        search.refresh(&term, 0);
+        search.jump_to_edge(false, &term, 0);
+        search.navigate(1, &term, 0);
+        let rewritten = search.line_target(&term).unwrap();
+        assert_eq!(rewritten.start, Point { row: 0, col: 6 });
+        assert_eq!(search.command_output_range(&term, rewritten, 1), None);
+    }
+
+    #[test]
+    fn command_output_range_counts_masked_bytes_and_crlf_but_not_padding_or_soft_wraps() {
+        let term = screen(
+            8,
+            4,
+            concat!(
+                "$ \x1b]133;C\x07a   \r\n",
+                "x\x1b[8myz\x1b[28m12345abc雪\x1b]133;D;0\x07"
+            ),
+        );
+        let output = term.last_command().unwrap().output.as_ref().unwrap();
+        assert_eq!(output, "a\r\nx  12345abc雪");
+        let mut search = Search::default();
+        search.configure("x  1".into(), true, &term, 0);
+        let masked = search.line_target(&term).unwrap();
+        assert_eq!(search.command_output_range(&term, masked, 1), Some(3..7));
+
+        search.configure("5abc雪".into(), true, &term, 0);
+        let wrapped = search.line_target(&term).unwrap();
+        assert_eq!(wrapped.start, Point { row: 1, col: 7 });
+        assert_eq!(wrapped.end, Point { row: 2, col: 4 });
+        assert_eq!(search.command_output_range(&term, wrapped, 1), Some(10..17));
+    }
 
     #[test]
     fn copy_navigation_checks_destination_rows_without_rescanning_new_output() {

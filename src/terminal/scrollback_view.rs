@@ -531,6 +531,40 @@ impl Snapshot {
         self.retained_command_link(id)
     }
 
+    /// Resolve the exact selected Find occurrence, even after scrolling away.
+    /// Unlike a row click there is no nearest-command fallback.
+    pub fn command_for_find_match(&self) -> Option<crate::events::CommandLink> {
+        if self.alternate || self.prompt.is_some() {
+            return None;
+        }
+        let search = self.search.as_ref()?;
+        // The worker withholds this target while a new scan is pending.
+        // A capped list of other hits doesn't invalidate this occurrence.
+        let hit = search.line_target?;
+        let crate::search::MatchText::Complete(text) = search.matched_text.as_ref()? else {
+            return None;
+        };
+        let first = (hit.start.row, hit.start.col);
+        let last = (hit.end.row, hit.end.col);
+        // Find's last cell is inclusive. The OSC 133 end is exclusive.
+        // Reject even partial overlap with a second capture after cursor motion.
+        let mut overlaps = self.command_output_spans.iter().filter(|span| {
+            span.start <= last && span.end.is_some_and(|end| span.start < end && first < end)
+        });
+        let span = overlaps.next()?;
+        if overlaps.next().is_some() || first < span.start || last >= span.end? {
+            return None;
+        }
+        let link = crate::events::CommandLink {
+            generation: self.connection_generation,
+            id: span.id,
+        };
+        // A direct overwrite can leave the marker coordinates intact.
+        // Check the original spelling, not the user's case-folded query or regex.
+        let output = self.command_for_link(link)?.output.as_ref().ok()?;
+        output.contains(text.as_ref()).then_some(link)
+    }
+
     /// Pick a completion covering this specific visible row. If several
     /// commands share a row, the latest one owns the click.
     pub fn command_on_row(&self, row: isize) -> Option<crate::events::CommandLink> {

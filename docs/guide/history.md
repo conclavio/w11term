@@ -16,6 +16,8 @@ Choose **Previous command output** or **Next command output** from the command p
 
 Choose **Open command in view** in the palette to inspect that output in **Command history**. In scrollback it selects the first visible command, including one whose output began above the top row. At the live edge it selects the newest visible completion. **Return to pane** restores the original scroll position. The optional shortcut is `inspect_command_in_view`.
 
+While [Find](search.md) has focus, **F8** and `inspect_command_in_view` open the command that produced the selected match. This works even when several commands are visible. **Return to pane** restores Find with the same query and result.
+
 To retry a visible command with different arguments, choose **Insert command in view**. It uses the same selection rule, returns to the live prompt and inserts the recorded line at the cursor. Check the line and press Enter yourself to run it. The clipboard stays unchanged. This requires a retained single-line command, a writable idle shell and broadcast typing off. Assign `insert_command_in_view` under **Settings → Keyboard** to do it in one keystroke.
 
 When several commands are visible, **middle-click** an output row to open that command in history. If commands share a row, the newest one wins. This requires retained shell integration markers. Applications that request mouse input keep their middle button.
