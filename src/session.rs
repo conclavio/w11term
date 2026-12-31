@@ -243,9 +243,10 @@ pub enum Command {
     ScrollRange(RangeScrollRequest),
     StepCopyMatch {
         screen: crate::copy_mode::ScreenId,
-        from: crate::search::LineTarget,
+        lifetime: std::sync::Weak<()>,
+        from: crate::search::CopyLookup,
         direction: isize,
-        reply: tokio::sync::oneshot::Sender<Option<crate::search::LineTarget>>,
+        reply: tokio::sync::oneshot::Sender<Result<crate::search::CopyMatch, &'static str>>,
     },
     CopyWord {
         screen: crate::copy_mode::ScreenId,
@@ -2040,13 +2041,13 @@ async fn run(
                         }
                         Ok(())
                     }
-                    Some(Command::StepCopyMatch { screen, from, direction, reply }) => {
-                        if !reply.is_closed() {
-                            let hit = if screen.matches(&terminal, connection_generation)
-                                && !playback.as_ref().is_some_and(|reader| reader.in_group) {
-                                search.step_copy_match(&terminal, from, direction)
+                    Some(Command::StepCopyMatch { screen, lifetime, from, direction, reply }) => {
+                        let cancelled = || lifetime.strong_count() == 0 || reply.is_closed();
+                        if !cancelled() {
+                            let hit = if playback.as_ref().is_some_and(|reader| reader.in_group) {
+                                Err("Terminal output is updating · Try again")
                             } else {
-                                None
+                                from.resolve(&search, &terminal, connection_generation, screen, direction, cancelled)
                             };
                             let _ = reply.send(hit);
                         }

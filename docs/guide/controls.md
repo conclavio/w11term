@@ -125,6 +125,8 @@ To skip indentation and trailing spaces on the current screen row, press **Shift
 
 In copy mode, **w** or **Ctrl+Right** moves to the next word start, **b** or **Ctrl+Left** moves to the previous word start, and **e** moves to the next word end. The **Word selection delimiters** setting controls where punctuation splits a word.
 
+Press `*` (Shift+8 or numpad multiply) or `#` (Shift+3) to jump to the next or previous occurrence of your selection. With no selection, this searches for the word under the cursor. The search is literal and case-sensitive. Select up to 4 KiB on one logical line, including soft wraps. Use **n** and **Shift+N** to continue, or **3n** to jump three matches. Navigation wraps within the first 10,000 hits. Leaving copy mode discards this search and keeps your previous Find query and clipboard intact.
+
 On a parenthesis, square bracket or brace, press **%** (Shift+5) or **t** to jump to its partner. Press **v**, **%**, **y** to copy a whole nested block. Matching follows visible brackets in either direction across wraps and scrollback, including brackets inside quotes. A missing or mismatched partner leaves the cursor and selection in place and cancels queued keys. Each scan covers up to 4,096 rows, 262,144 cells and 256 nesting levels.
 
 From inside a pair or on either bracket, press **u** to select the contents without surrounding whitespace or **Shift+U** to include the brackets. A count selects an enclosing level. For example, in `{[one], (two)}` with the cursor on `two`, **u** selects `two`, **Shift+U** selects `(two)` and **2u** selects `[one], (two)`. A missing level or empty inner selection clears the old selection.

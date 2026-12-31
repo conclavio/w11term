@@ -2,7 +2,7 @@
 //! even when the renderer reorders a row for bidirectional display.
 use crate::{
     interaction::{Point, Selection},
-    search::LineTarget,
+    search::{CopyLookup, CopyMatch, LineTarget},
     terminal::Snapshot,
 };
 use wezterm_term::{KeyModifiers as Mods, TerminalState};
@@ -79,6 +79,7 @@ pub enum CopyKey {
     SelectPair { around: bool },
     SelectQuote { around: bool },
     FindMatch { previous: bool },
+    Occurrence { previous: bool },
     Jump { mark: Mark, previous: bool },
     Character,
     Line,
@@ -148,6 +149,9 @@ impl CopyKey {
             0x55 => SelectPair { around: shift },
             0x51 => SelectQuote { around: shift },
             0x4e => FindMatch { previous: shift },
+            0x38 if shift => Occurrence { previous: false },
+            0x6a => Occurrence { previous: false },
+            0x33 if shift => Occurrence { previous: true },
             0xdb | 0xdd => Jump {
                 mark: if shift { Mark::Failure } else { Mark::Output },
                 previous: vk == 0xdb,
@@ -186,6 +190,7 @@ impl CopyKey {
                 | Self::SwapEnds
                 | Self::SelectOutput
                 | Self::SelectWord { .. }
+                | Self::Occurrence { .. }
                 | Self::MatchBracket
                 | Self::SelectPair { .. }
                 | Self::SelectQuote { .. }
@@ -259,7 +264,7 @@ pub struct CopyMode {
     pub top: isize,
     pub original_top: Option<isize>,
     anchor: Option<(Point, Shape)>,
-    find_hit: Option<LineTarget>,
+    find_hit: Option<CopyMatch>,
 }
 
 impl CopyMode {
@@ -318,20 +323,42 @@ impl CopyMode {
     }
 
     pub fn find_hit(&self) -> Option<LineTarget> {
-        self.find_hit
+        self.find_hit.as_ref().map(|current| current.hit)
     }
 
-    pub fn select_match(&mut self, hit: LineTarget, frame: &Snapshot) -> bool {
-        let bottom =
-            frame.first_stable_row + frame.scroll_offset as isize + frame.rows.len() as isize;
-        if frame.prompt.is_some()
-            || !self.valid(frame)
-            || hit.start.row < frame.oldest_stable_row
-            || hit.end.row >= bottom
-        {
+    pub fn match_lookup(
+        &self,
+        fresh: bool,
+        frame: &Snapshot,
+        delimiters: impl FnOnce() -> String,
+    ) -> Result<CopyLookup, &'static str> {
+        if !fresh {
+            return self
+                .find_hit
+                .clone()
+                .map(CopyLookup::Step)
+                .ok_or("Start with * or #, or select a match from Find");
+        }
+        if let Some(selection) = self.selection() {
+            return selection
+                .find_target(frame)
+                .map(CopyLookup::Selection)
+                .ok_or("Select text on one logical line");
+        }
+        Ok(CopyLookup::Word {
+            cursor: self.cursor,
+            seqno: frame.seqno,
+            delimiters: delimiters(),
+        })
+    }
+
+    pub fn select_match(&mut self, result: impl Into<CopyMatch>, frame: &Snapshot) -> bool {
+        let result = result.into();
+        let hit = result.hit;
+        if frame.prompt.is_some() || !self.valid(frame) || !result.current(frame) {
             return false;
         }
-        self.find_hit = Some(hit);
+        self.find_hit = Some(result);
         self.anchor = Some((hit.start, Shape::Character));
         self.cursor = hit.end;
         self.reveal_cursor(frame);
@@ -413,7 +440,7 @@ impl CopyMode {
     }
 
     pub fn instructions(&self) -> String {
-        if let Some(hit) = self.find_hit
+        if let Some(hit) = self.find_hit()
             && self.anchor == Some((hit.start, Shape::Character))
             && self.cursor == hit.end
         {
@@ -542,6 +569,7 @@ impl CopyMode {
             | SelectPair { .. }
             | SelectQuote { .. }
             | FindMatch { .. }
+            | Occurrence { .. }
             | SelectOutput
             | ToggleBookmark
             | Analyze
@@ -841,6 +869,120 @@ mod tests {
         assert_eq!(mode.cursor.row, 2);
         assert_eq!(read(&mode), "ID-雪");
         assert_eq!(mode.original_top, None);
+    }
+
+    #[test]
+    fn occurrence_keys_keep_counts_and_do_not_repeat_the_scan_while_held() {
+        for (vk, mods, previous) in [
+            (0x38, Mods::SHIFT, false),
+            (0x33, Mods::SHIFT, true),
+            (0x6a, Mods::NONE, false),
+        ] {
+            let key = Occurrence { previous };
+            assert_eq!(CopyKey::from_vk(vk, mods), Some(key));
+            assert!(!key.repeats());
+            assert_eq!(CopyKey::from_vk(vk, mods | Mods::CTRL), None);
+            assert_eq!(CopyKey::from_vk(vk, mods | Mods::ALT), None);
+        }
+        assert_eq!(CopyKey::from_vk(0x33, Mods::NONE), Some(Digit(3)));
+        assert_eq!(CopyKey::from_vk(0x38, Mods::NONE), Some(Digit(8)));
+    }
+
+    #[test]
+    fn occurrence_search_uses_the_word_then_steps_without_changing_find() {
+        let mut term = terminal("ID/1\r\nid/2\r\nID/3\r\nID/4");
+        let frame = view(&term, usize::MAX);
+        let mut find = crate::search::Search::default();
+        find.configure_with_mode("id/[13]".into(), false, true, &term, 1);
+        find.open = false;
+        let mut mode = CopyMode::new(&frame);
+        mode.move_to(Point { row: 0, col: 1 }, &frame);
+        let source = mode.match_lookup(true, &frame, || "/".into()).unwrap();
+        let hit = source
+            .resolve(&find, &term, 0, mode.screen, -1, || false)
+            .unwrap();
+        assert!(mode.select_match(hit, &frame));
+        assert_eq!(mode.cursor, Point { row: 3, col: 1 });
+        assert!(mode.instructions().contains("Match 3 / 3"));
+        let again = mode.match_lookup(false, &frame, String::new).unwrap();
+        let hit = again
+            .resolve(&find, &term, 0, mode.screen, 2, || false)
+            .unwrap();
+        assert!(mode.select_match(hit, &frame));
+        assert_eq!(mode.cursor, Point { row: 2, col: 1 });
+        assert_eq!(find.query, "id/[13]");
+        assert!(!find.open);
+        let again = mode.match_lookup(false, &frame, String::new).unwrap();
+        term.advance_bytes("\rXX");
+        assert!(
+            again
+                .resolve(&find, &term, 0, mode.screen, 1, || false)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn occurrence_result_rejects_a_rewritten_destination_before_queued_copy() {
+        let mut term = terminal("ID\r\nID");
+        let frame = view(&term, 0);
+        let mut mode = CopyMode::new(&frame);
+        mode.move_to(Point { row: 0, col: 0 }, &frame);
+        let from = mode.match_lookup(true, &frame, String::new).unwrap();
+        let hit = from
+            .resolve(
+                &crate::search::Search::default(),
+                &term,
+                0,
+                mode.screen,
+                1,
+                || false,
+            )
+            .unwrap();
+        term.advance_bytes("\rXX");
+        assert!(!mode.select_match(hit, &view(&term, 0)));
+        assert!(mode.selection().is_none());
+    }
+
+    #[test]
+    fn occurrence_search_handles_reversed_wraps_and_rejects_invalid_seeds() {
+        let mut term = terminal("12345ID-雪!\r\nID-雪!\r\nID-雪!");
+        let frame = view(&term, usize::MAX);
+        let find = crate::search::Search::default();
+        let mut mode = CopyMode::new(&frame);
+        mode.anchor = Some((Point { row: 1, col: 2 }, Shape::Character));
+        mode.cursor = Point { row: 0, col: 5 };
+        let lookup = || mode.match_lookup(true, &frame, String::new).unwrap();
+        let hit = lookup()
+            .resolve(&find, &term, 0, mode.screen, 1, || false)
+            .unwrap();
+        assert_eq!(hit.hit.start, Point { row: 2, col: 0 });
+        assert_eq!(hit.hit.total, 3);
+        assert!(
+            lookup()
+                .resolve(&find, &term, 1, mode.screen, 1, || false)
+                .is_err()
+        );
+        assert!(
+            lookup()
+                .resolve(&find, &term, 0, mode.screen, 1, || true)
+                .is_err()
+        );
+        for (text, last) in [
+            ("x\x1b[8my\x1b[28m\r\nxy\r\nxy", Point { row: 0, col: 1 }),
+            ("x\r\ny\r\nxy", Point { row: 1, col: 0 }),
+            ("once", Point { row: 0, col: 3 }),
+        ] {
+            term = terminal(text);
+            let frame = view(&term, 0);
+            let mut mode = CopyMode::new(&frame);
+            mode.anchor = Some((Point { row: 0, col: 0 }, Shape::Character));
+            mode.cursor = last;
+            let from = mode.match_lookup(true, &frame, String::new).unwrap();
+            assert!(
+                from.resolve(&find, &term, 0, mode.screen, 1, || false)
+                    .is_err()
+            );
+        }
     }
 
     #[test]

@@ -14,6 +14,8 @@ mod copy_match;
 pub use copy_match::MatchText;
 mod copy_lines;
 pub use copy_lines::{LineRequest, LineTarget};
+mod occurrences;
+pub use occurrences::{CopyLookup, CopyMatch};
 mod values;
 pub use values::{ValueCount, ValueSet};
 mod line_watch;

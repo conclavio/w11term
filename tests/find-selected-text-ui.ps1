@@ -7,7 +7,7 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'clipboard-write'
 $profiles = Join-Path $State 'profiles.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"hint_patterns":[{"name":"Ticket","regex":"Issue\\.\\[.\\]\\+/n+/end!"}],"shortcuts":{"keyboard_hints":"F8","find":"F6","find_all_panes":"F13","command_palette":"F7","copy_mode":"F9","focus_left":"F4","focus_right":"F10","toggle_selection_highlight":"F14","clear_pane_highlights":"F15"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"hint_patterns":[{"name":"Ticket","regex":"Issue\\.\\[.\\]\\+/n+/end!"}],"shortcuts":{"keyboard_hints":"F8","find":"F6","find_previous":"F16","find_all_panes":"F13","command_palette":"F7","copy_mode":"F9","focus_left":"F4","focus_right":"F10","toggle_selection_highlight":"F14","clear_pane_highlights":"F15"}}')
 $textPattern = [System.Windows.Automation.TextPattern]::Pattern
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
 $togglePattern = [System.Windows.Automation.TogglePattern]::Pattern
@@ -83,6 +83,13 @@ function Selection-Text {
     $provider = Provider
     if ($provider) { @($provider.GetSelection() | ForEach-Object { $_.GetText(-1) }) -join '' }
 }
+function Wait-Occurrence([string]$Text, [int]$Index, [int]$Total) {
+    $null = Wait-Until "literal occurrence $Index / $Total in copy mode" {
+        !(Field) -and (Selection-Text) -ceq $Text -and
+            ((Get-NativeTextLabels) -like "Copy mode*Match $Index / $Total *")
+    }
+    Assert-ClipboardUntouched
+}
 function Select-Span([string]$Start, [string]$End = '', [switch]$Wrapped) {
     $first = Wait-Until "accessible text range '$Start'" {
         $provider = Provider
@@ -149,10 +156,26 @@ try {
     $null = Wait-Until 'copy mode keeps the complete accessible range' {
         (Copy-ModeOpen) -and (Selection-Text) -ceq $needle
     }
+    # Exclude both the case variant and the regex-only lookalike.
+    Press-Key 0x6a # Numpad * starts with the next wrapped occurrence.
+    Wait-Occurrence $needle 2 2
+    Press-Key 0x4e # n wraps back to the first occurrence.
+    Wait-Occurrence $needle 1 2
     Press-Key 0x25 # Left trims the final exclamation mark.
     $null = Wait-Until 'trim the end of the accessible range' {
         (Selection-Text) -ceq $needle.Substring(0, $needle.Length - 1)
     }
+    # The cursor is now on the d in the first /end!. All four rows contain
+    # that word, so forward and backward moves have different destinations.
+    Press-Key 0x56 # v drops the selection but keeps the cursor.
+    Press-Key 0x6a # Numpad * searches for the word under the cursor.
+    Wait-Occurrence 'end' 2 4
+    Press-Key 0x7f # F16, remapped Find previous, follows the same scan.
+    Wait-Occurrence 'end' 1 4
+    Press-Key 0x7f
+    Wait-Occurrence 'end' 4 4
+    Press-Key 0x4e # n still goes forward after a backward step.
+    Wait-Occurrence 'end' 1 4
     Press-Key 27
     $null = Wait-Until 'leave copy mode after adjusting the accessible range' { !(Copy-ModeOpen) }
     Assert-ClipboardUntouched
@@ -163,6 +186,7 @@ try {
     if ((Selection-Text) -cne $needle -or (Field)) { throw 'Marking and clearing changed the selection or opened Find' }
     Check-WideFind $needle 3 # Literal dots and brackets, including the case variant.
     if ((Selection-Text) -cne $needle) { Select-Span $needle -Wrapped }
+    # Neither copy-mode occurrence search may replace the earlier regex.
     Press-Key 0x72 # F3 opens the prior search even with an eligible selection.
     Check-Find $prior $true 2
     $next = if ((Find-Status) -ceq '1 / 2') { '2 / 2' } else { '1 / 2' }

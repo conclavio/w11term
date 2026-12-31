@@ -77,6 +77,7 @@ pub(super) enum FindTarget {
 pub(super) struct ActiveCopy {
     pub pane: TabId,
     pub state: CopyMode,
+    match_lifetime: Arc<()>,
     pending: Option<Pending>,
     queued: VecDeque<CopyKey>,
     count: MotionCount,
@@ -160,7 +161,7 @@ impl ActiveCopy {
                 ("Mark", "m add or remove a bookmark at the copy cursor"),
                 (
                     "Find",
-                    "n next match · Shift+N previous · Start from a Find result",
+                    "* / # search selection or word · n next match · Shift+N previous",
                 ),
                 (
                     "Select",
@@ -320,6 +321,7 @@ impl TerminalApp {
         *self.copy_mode.borrow_mut() = Some(ActiveCopy {
             pane: id,
             state,
+            match_lifetime: Arc::new(()),
             pending: None,
             queued: VecDeque::new(),
             count: MotionCount::default(),
@@ -621,11 +623,25 @@ impl TerminalApp {
                     );
                     break;
                 }
-                CopyKey::FindMatch { previous } => {
-                    let Some(from) = mode.state.find_hit() else {
-                        mode.error = Some("Copy mode · Select a match from Find first".into());
-                        mode.queued.clear();
-                        break;
+                CopyKey::FindMatch { previous } | CopyKey::Occurrence { previous } => {
+                    let from = match mode.state.match_lookup(
+                        matches!(key, CopyKey::Occurrence { .. }),
+                        &frame,
+                        || {
+                            self.appearance
+                                .read()
+                                .unwrap()
+                                .interaction
+                                .word_delimiters
+                                .clone()
+                        },
+                    ) {
+                        Ok(from) => from,
+                        Err(reason) => {
+                            mode.error = Some(format!("Copy mode · {reason}"));
+                            mode.queued.clear();
+                            break;
+                        }
                     };
                     let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
                     mode.pending = Some(Pending::Match(request));
@@ -633,6 +649,7 @@ impl TerminalApp {
                     let count = count as isize;
                     let _ = tab.session.input.send(Command::StepCopyMatch {
                         screen: mode.state.screen,
+                        lifetime: Arc::downgrade(&mode.match_lifetime),
                         from,
                         direction: if previous { -count } else { count },
                         reply,
@@ -642,10 +659,10 @@ impl TerminalApp {
                             Message::CopyMatchResult(
                                 pane,
                                 request,
-                                result.blocking_recv().ok().flatten(),
+                                result.blocking_recv().unwrap_or(Err("Search interrupted")),
                             )
                         },
-                        Message::CopyMatchResult(pane, request, None),
+                        Message::CopyMatchResult(pane, request, Err("Search unavailable")),
                     );
                     break;
                 }
@@ -869,7 +886,7 @@ impl TerminalApp {
         &mut self,
         pane: TabId,
         request: u64,
-        hit: Option<w11term::search::LineTarget>,
+        hit: Result<w11term::search::CopyMatch, &'static str>,
         ctx: &ComponentContext<Self>,
     ) {
         let mut active = self.copy_mode.borrow_mut();
@@ -889,12 +906,14 @@ impl TerminalApp {
         let frame = tab.session.frames.load();
         let previous = mode.state.top;
         mode.pending = None;
-        if self.tabs.active_id() != Some(pane)
-            || !hit.is_some_and(|hit| mode.state.select_match(hit, &frame))
-        {
+        if let Err(reason) = hit.and_then(|hit| {
+            (self.tabs.active_id() == Some(pane) && mode.state.select_match(hit, &frame))
+                .then_some(())
+                .ok_or("Terminal changed · Try again")
+        }) {
             // Never let a queued copy, save or analysis use the old selection.
             mode.queued.clear();
-            mode.error = Some("Copy mode · Match unavailable · Reopen Find to refresh".into());
+            mode.error = Some(format!("Copy mode · {reason}"));
             if mode.find_origin.is_some() {
                 drop(active);
                 self.finish_copy_or_find(pane, None, ctx);
@@ -1087,6 +1106,7 @@ mod tests {
         let mut mode = ActiveCopy {
             pane: 2,
             state: CopyMode::new(&frame),
+            match_lifetime: Arc::new(()),
             pending: Some(Pending::Word(7)),
             queued: VecDeque::new(),
             count: MotionCount::default(),
@@ -1122,6 +1142,7 @@ mod tests {
         let mut mode = ActiveCopy {
             pane: 1,
             state: CopyMode::new(&frame),
+            match_lifetime: Arc::new(()),
             pending: Some(Pending::Word(17)),
             queued: VecDeque::new(),
             count: MotionCount::default(),

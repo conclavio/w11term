@@ -44,7 +44,7 @@ impl Search {
         self.target_at(self.selected?)
     }
 
-    fn target_at(&self, index: usize) -> Option<LineTarget> {
+    pub(super) fn target_at(&self, index: usize) -> Option<LineTarget> {
         let hit = self.matches.get(index)?;
         // The highlight stores exclusive right edges. Copy mode uses an
         // inclusive endpoint, even when the match ends on a different row.
