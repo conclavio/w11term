@@ -108,6 +108,14 @@ try {
     $null = Wait-Until 'close clicked source' { !(Find-Element 'Close editor' $button) -and !(Find-Element 'Resume draft' $button) }
     Close-FileDrawer
     Select-FileHint 0x41 'Enter copy*R reveal in SFTP*P preview text*L open log at line 11*src/trace.rs'
+    Press-Key 9 # Tab advances from the typed label to the image.
+    $null = Wait-Until 'next hint has its own preview action' {
+        (Get-NativeTextLabels) -like 'Enter copy*P preview image*src/chart.PNG'
+    }
+    Press-Key 0x25 # Left returns to the source diagnostic.
+    $null = Wait-Until 'previous hint restores the source line' {
+        (Get-NativeTextLabels) -like 'Enter copy*P preview text*L open log at line 11*src/trace.rs'
+    }
     Press-Key 0x50 # P
     $null = Wait-Until 'highlight line eleven with surrounding source' {
         (Find-Element $rustLocation) -and
