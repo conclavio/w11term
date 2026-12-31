@@ -220,7 +220,8 @@ struct LiveTab {
     selection: Rc<RefCell<Option<Selection>>>,
     hover: Rc<RefCell<Option<w11term::interaction::LinkSpans>>>,
     remote_mouse: RemoteMouse,
-    clicked_link: Option<pointer_links::Click>,
+    // Store the resolved destination only between press and release.
+    clicked_link: Option<Box<pointer_links::Click>>,
     last_click: Option<(Instant, Point, u8)>,
     scroll_direction: isize,
     scroll_tick: bool,
@@ -3364,7 +3365,8 @@ impl TerminalApp {
             MouseEventKind::Press if button == MouseButton::Middle => {
                 if !local_drag && modifiers.is_empty() {
                     tab.clicked_link =
-                        pointer_links::Click::command(tab.session.pane_id, &frame, &hit);
+                        pointer_links::Click::command(tab.session.pane_id, &frame, &hit)
+                            .map(Box::new);
                 }
             }
             MouseEventKind::Press if button == MouseButton::Right => {
@@ -3380,7 +3382,7 @@ impl TerminalApp {
                 if modifiers.contains(KeyModifiers::CTRL)
                     && let Some(link) = link
                 {
-                    tab.clicked_link = Some(link);
+                    tab.clicked_link = Some(Box::new(link));
                 } else {
                     let clicks = tab
                         .last_click
@@ -3434,7 +3436,7 @@ impl TerminalApp {
             }
             MouseEventKind::Release => {
                 tab.scroll_direction = 0;
-                let pressed = tab.clicked_link.take();
+                let pressed = tab.clicked_link.take().map(|click| *click);
                 let released = if matches!(pressed, Some(pointer_links::Click::Command { .. })) {
                     pointer_links::Click::command(tab.session.pane_id, &frame, &hit)
                 } else {

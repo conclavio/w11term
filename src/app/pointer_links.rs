@@ -1,6 +1,8 @@
-//! A path from an SSH grid only opens through that pane's SFTP session.
+//! File clicks use the same backend and directory rules as keyboard hints.
 use super::*;
+use keyboard_hints::Reveal;
 use w11term::{
+    copy_mode::ScreenId,
     hints::SourcePosition,
     interaction::{LinkSpans, PointerTarget, pointer_target},
     terminal::Snapshot,
@@ -16,21 +18,20 @@ pub(super) enum Click {
         row: isize,
         link: w11term::events::CommandLink,
     },
-    Sftp {
+    File {
         pane: u64,
-        generation: u64,
+        screen: ScreenId,
         start: Point,
-        directory: String,
-        name: Option<String>,
+        reveal: Reveal,
         position: Option<SourcePosition>,
     },
 }
 
 impl Click {
-    fn sftp(
+    fn file(
         pane: u64,
         frame: &Snapshot,
-        host: &str,
+        source: &Source,
         path: &str,
         position: Option<SourcePosition>,
         spans: &[(isize, std::ops::Range<usize>)],
@@ -41,14 +42,12 @@ impl Click {
             row: *row,
             col: span.start,
         };
-        let cwd = keyboard_hints::ssh_path_directory(frame, host, start);
-        let (directory, name) = keyboard_hints::reveal_path(path, cwd.as_deref())?;
-        Some(Self::Sftp {
+        let reveal = keyboard_hints::pointer_reveal(source, frame, start, path)?;
+        Some(Self::File {
             pane,
-            generation: frame.connection_generation,
+            screen: frame.into(),
             start,
-            directory,
-            name,
+            reveal,
             position,
         })
     }
@@ -80,17 +79,34 @@ impl Click {
                     app.open_command_history(pane, Some(link), context);
                 }
             }
-            Self::Sftp {
+            Self::File {
                 pane,
-                generation,
-                directory,
-                name,
+                screen,
+                reveal,
                 position,
                 ..
             } => {
-                if !app.can_open_window_dialog() || app.tabs.active_id() != app.tab_for_pane(pane) {
+                let Some(Page::Terminal(tab)) = app.tabs.active().map(|tab| &tab.page) else {
+                    return;
+                };
+                let frame = tab.session.frames.load();
+                if !app.can_open_window_dialog()
+                    || tab.session.pane_id != pane
+                    || frame.prompt.is_some()
+                    || ScreenId::from(frame.as_ref()) != screen
+                {
                     return;
                 }
+                let generation = frame.connection_generation;
+                let (directory, name) = match reveal {
+                    Reveal::Explorer(request) => {
+                        if matches!(tab.source, Source::Local(_)) {
+                            request.start(context);
+                        }
+                        return;
+                    }
+                    Reveal::Sftp(directory, name) => (directory, name),
+                };
                 let request = match (name, position) {
                     (Some(name), Some(number)) => {
                         let kind = file_drawer::DocumentView::File.preview(&name, Some(number));
@@ -141,8 +157,8 @@ pub(super) fn target(
     let paths = hit.inside
         && !frame.mouse_grabbed
         && (modifiers == KeyModifiers::CTRL
-            || matches!(tab.clicked_link, Some(Click::Sftp { .. })))
-        && matches!(tab.source, Source::Ssh(_));
+            || matches!(tab.clicked_link.as_deref(), Some(Click::File { .. })))
+        && matches!(tab.source, Source::Ssh(_) | Source::Local(_));
     match pointer_target(frame, point, detect, paths) {
         Some(PointerTarget::Url(link)) => Target::Url(link),
         Some(PointerTarget::Path {
@@ -150,20 +166,19 @@ pub(super) fn target(
             position,
             spans,
         }) => {
-            let Source::Ssh(ssh) = &tab.source else {
-                return Target::None;
-            };
             if frame.prompt.is_some()
-                || !tab.files.can_reveal_path()
-                || tab.session.ssh_connection_generation() != Some(frame.connection_generation)
-                || tab.browsing_sessions()
+                || (matches!(tab.source, Source::Ssh(_))
+                    && (!tab.files.can_reveal_path()
+                        || tab.session.ssh_connection_generation()
+                            != Some(frame.connection_generation)
+                        || tab.browsing_sessions()))
             {
                 return Target::None;
             }
-            let Some(click) = Click::sftp(
+            let Some(click) = Click::file(
                 tab.session.pane_id,
                 frame,
-                &ssh.host,
+                &tab.source,
                 &path,
                 position,
                 &spans,
@@ -216,18 +231,67 @@ mod tests {
         else {
             panic!("missing wrapped diagnostic");
         };
-        let click =
-            |frame: &Snapshot, host: &str| Click::sftp(7, frame, host, &path, position, &spans);
+        let click = |frame: &Snapshot, host: &str| {
+            let source = Source::Ssh(
+                serde_json::from_value(serde_json::json!({
+                    "host":host, "user":"ops", "auth":"none"
+                }))
+                .unwrap(),
+            );
+            Click::file(7, frame, &source, &path, position, &spans)
+        };
         let press = click(&frame, "build").unwrap();
         assert!(matches!(
             &press,
-            Click::Sftp { generation: 4, start, directory, name: Some(file), position: Some(number), .. }
+            Click::File { start, reveal: Reveal::Sftp(directory, Some(file)), position: Some(number), .. }
                 if *start == (Point { row, col: 0 }) && directory == "/old/src"
                     && file == "界.rs" && number.to_string() == "12:3"
         ));
         assert!(click(&frame, "other").is_none());
         frame.connection_generation += 1;
         assert!(click(&frame, "build").unwrap() != press);
+    }
+
+    #[test]
+    fn local_diagnostic_click_checks_the_screen_path_and_pane_on_release() {
+        let source = Source::Local(
+            serde_json::from_value(serde_json::json!({
+                "executable":"powershell.exe"
+            }))
+            .unwrap(),
+        );
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut term = w11term::terminal::create(Default::default(), tx);
+        term.advance_bytes(concat!(
+            "\x1b]7;file:///C:/old\x07\x1b]133;C\x07src/a.rs:17:3\x1b]133;D;1\x07",
+            "\x1b]7;file:///D:/new\x07"
+        ));
+        let mut frame = Snapshot::capture(&term, None, 1, 0, String::new(), 0);
+        let point = Point { row: 0, col: 10 };
+        let Some(PointerTarget::Path {
+            path,
+            position,
+            spans,
+        }) = pointer_target(&frame, point, true, true)
+        else {
+            panic!("missing local diagnostic");
+        };
+        let click = |frame: &Snapshot, pane, path: &str| {
+            Click::file(pane, frame, &source, path, position, &spans)
+        };
+        let press = click(&frame, 7, &path).unwrap();
+        assert!(matches!(
+            &press,
+            Click::File { reveal: Reveal::Explorer(keyboard_hints::ExplorerReveal::Location(explorer::Location::Drive(file))), .. }
+                if file == std::path::Path::new(r"C:\old\src\a.rs")
+        ));
+        assert!(click(&frame, 7, &path).unwrap() == press);
+        assert!(click(&frame, 8, &path).unwrap() != press);
+        assert!(click(&frame, 7, "src/b.rs").unwrap() != press);
+        assert!(click(&frame, 7, r"\\other\share\file").is_none());
+        assert!(Click::file(7, &frame, &Source::Demo, &path, position, &spans).is_none());
+        frame.connection_generation += 1;
+        assert!(click(&frame, 7, &path).is_none_or(|new| new != press));
     }
 
     #[test]

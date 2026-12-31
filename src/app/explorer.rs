@@ -23,6 +23,7 @@ use windows::{
     core::{PCWSTR, w},
 };
 
+#[derive(PartialEq, Eq)]
 pub(super) enum Location {
     Drive(PathBuf),
     Wsl(PathBuf),

@@ -146,11 +146,13 @@ With a selection active, press **a** to start an editable [analysis](analysis.md
 
 ## Keyboard hints and links
 
+In PowerShell and named WSL panes, **Ctrl+click** a path to select it in File Explorer. For a diagnostic such as `src/main.rs:12:8`, click the filename or the line number. Explorer selects the file without running it. WSL uses the pane's distribution to translate Linux paths.
+
 In an SSH pane, hold **Ctrl** and move over a path to underline it. Click `/etc/hosts` to select it in [Files](files.md) or `src/main.rs:12:8` to preview line 12 and keep column 8 for [Copy location and VS Code](edit.md). A trailing slash opens the folder itself. The click uses SFTP on the same login and sends no shell command.
 
 With [shell integration](integration.md), Ctrl+click and keyboard hints use the directory reported when a completed command started. If you build in `/srv/a`, then change to `/srv/b`, a link to `src/main.rs` in that build’s output still opens `/srv/a/src/main.rs`. A missing or invalid directory report for that command leaves the relative path available to copy. Absolute paths need no report.
 
-Mouse-aware terminal applications keep their own clicks. Use keyboard hints there, or when you want to choose an action explicitly. **Settings → Detect URLs and SSH paths** controls automatic mouse detection. Explicit OSC 8 links keep priority.
+Mouse-aware terminal applications keep their own clicks. Use keyboard hints there, or when you want to choose an action explicitly. **Settings → Detect URLs and file paths** controls automatic mouse detection. Explicit OSC 8 links keep priority.
 
 **Ctrl+Shift+H** or **More → Panes → Input → Keyboard hints** freezes the focused viewport and labels its URLs and file paths. Type the letters shown beside a target. **Enter** opens a URL or copies a path, **C** copies either, **Backspace** edits the label, and **Esc** returns to the live pane. URLs use the same link rules as Ctrl+click, including OSC 8 hyperlinks. Paths can include quoted spaces and soft wraps. Keyboard hints and selected paths recognize `src/main.rs:12:8`, MSBuild locations such as `src/App.cs(12,8)`, and Python traceback frames such as `File "src/task runner.py", line 12, in check`. Copying or revealing a file hint uses the filename alone. The SSH preview and log viewer use the reported line.
 
