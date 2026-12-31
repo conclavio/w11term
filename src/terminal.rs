@@ -744,7 +744,8 @@ impl Snapshot {
         selected: crate::events::CommandLink,
     ) -> impl DoubleEndedIterator<Item = &Arc<wezterm_term::CompletedCommand>> {
         let current = self.command_for_link(selected);
-        self.matching_runs(
+        Self::matching_runs(
+            &self.command_history,
             selected.id,
             current.and_then(|entry| entry.command.as_deref()),
             current.and_then(|entry| entry.reported_directory.as_deref()),
@@ -752,13 +753,13 @@ impl Snapshot {
     }
 
     fn matching_runs<'a>(
-        &'a self,
+        history: &'a std::collections::VecDeque<Arc<wezterm_term::CompletedCommand>>,
         through: u64,
         command: Option<&'a str>,
         directory: Option<&'a str>,
     ) -> impl DoubleEndedIterator<Item = &'a Arc<wezterm_term::CompletedCommand>> {
         let command = command.filter(|text| !text.trim().is_empty());
-        self.command_history.iter().filter(move |entry| {
+        history.iter().filter(move |entry| {
             command.is_some()
                 && entry.id <= through
                 && entry.reported_directory.as_deref() == directory
@@ -778,8 +779,18 @@ impl Snapshot {
         {
             return None;
         }
-        let earlier = self.matching_runs(
-            self.latest_command_id,
+        Self::running_baseline(&self.command_history, running)
+    }
+
+    /// The inspector can read both values directly from the same live parser
+    /// even when synchronized output is holding the displayed frame.
+    pub(crate) fn running_baseline(
+        history: &std::collections::VecDeque<Arc<wezterm_term::CompletedCommand>>,
+        running: &wezterm_term::RunningCommand,
+    ) -> Option<crate::command_timing::RunBaseline> {
+        let earlier = Self::matching_runs(
+            history,
+            running.id.checked_sub(1)?,
             running.command.as_deref(),
             running.reported_directory.as_deref(),
         );

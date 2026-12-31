@@ -47,6 +47,29 @@ impl CommandStatus {
     }
 }
 
+pub(super) fn baseline_json(
+    stats: Option<crate::command_timing::RunBaseline>,
+    elapsed_ms: Option<u64>,
+) -> Value {
+    // Preserve exact integer milliseconds for odd sample counts, and the
+    // half-millisecond midpoint when the two middle values differ by an odd amount.
+    let milliseconds = |twice: i128| {
+        if twice % 2 == 0 {
+            json!(twice / 2)
+        } else {
+            json!(twice as f64 / 2.0)
+        }
+    };
+    json!({
+        "count": stats.map_or(0, |b| b.count),
+        "median_ms": stats.map(|b| milliseconds(b.twice_median_ms as i128)),
+        "delta_ms": stats.zip(elapsed_ms).map(|(b,ms)| milliseconds(b.twice_delta_ms(ms))),
+        "nearest_id": stats.map(|b| b.nearest_id),
+        "fastest_id": stats.map(|b| b.fastest_id),
+        "slowest_id": stats.map(|b| b.slowest_id),
+    })
+}
+
 impl Registry {
     pub(super) async fn list_commands(&self, pane: u64, status: CommandStatus) -> Result<Value> {
         let (frame, _) = Self::capture(&self.pane(pane)?).await?;
@@ -109,26 +132,9 @@ impl Registry {
             !runs.is_empty(),
             "The selected capture has no recorded command line"
         );
-        let stats = frame.command_run_baseline(link);
-        // Preserve exact integer milliseconds for odd sample counts, and the
-        // half-millisecond midpoint when the two middle values differ by an odd amount.
-        let milliseconds = |twice: i128| {
-            if twice % 2 == 0 {
-                json!(twice / 2)
-            } else {
-                json!(twice as f64 / 2.0)
-            }
-        };
         Ok(json!({
             "pane": pane, "connection_generation": connection_generation, "id": id, "runs":runs,
-            "baseline": {
-                "count": stats.map_or(0, |b| b.count),
-                "median_ms": stats.map(|b| milliseconds(b.twice_median_ms as i128)),
-                "delta_ms": stats.zip(selected.timing.duration_ms).map(|(b,ms)| milliseconds(b.twice_delta_ms(ms))),
-                "nearest_id": stats.map(|b| b.nearest_id),
-                "fastest_id": stats.map(|b| b.fastest_id),
-                "slowest_id": stats.map(|b| b.slowest_id),
-            }
+            "baseline": baseline_json(frame.command_run_baseline(link), selected.timing.duration_ms),
         }))
     }
 
@@ -349,6 +355,24 @@ async fn reply_command(
 mod tests {
     use super::*;
     use crate::{options::Source, session::Session};
+
+    #[test]
+    fn inspector_and_history_use_the_same_exact_median_and_signed_delta() {
+        let baseline = crate::command_timing::RunBaseline::from_earlier(
+            [(2, Some(0), Some(4)), (3, Some(0), Some(7))].into_iter(),
+        );
+        let before = baseline_json(baseline, Some(4));
+        assert_eq!(before["median_ms"], 5.5);
+        assert_eq!(before["delta_ms"], -1.5);
+        assert_eq!(before["nearest_id"], 3);
+        assert_eq!(baseline_json(baseline, Some(6))["delta_ms"], 0.5);
+        assert!(baseline_json(baseline, None)["delta_ms"].is_null());
+        assert_eq!(
+            baseline_json(None, Some(400)),
+            json!({"count":0, "median_ms":null, "delta_ms":null,
+                "nearest_id":null, "fastest_id":null, "slowest_id":null})
+        );
+    }
 
     fn pane(bytes: &str) -> (Registry, Session) {
         let session = Session::start_sized(

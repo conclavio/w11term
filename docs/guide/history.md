@@ -164,6 +164,8 @@ After an established SSH connection ends, **Disconnects** shows how many times t
 
 When shell integration reports a command start, the inspector shows the running command, its starting directory when available, and a live elapsed time. A matching directory appears only once. If the shell reports a new directory, both are shown. The control reply supplies the full shell-reported command line and its capture ID. When the command finishes, look up that ID in command history.
 
+For a repeat command, **Earlier successes** shows the median and number of timed successes for that exact command and starting directory in this pane and connection. Once the current run passes that median, the inspector shows how much longer it has taken. The line only appears when there are earlier timings to compare.
+
 ## Find and interrupt running commands
 
 Choose **Find running commands…** from More or the command palette to see active shell captures across the window, longest-running first. Search by command, starting directory, pane name, profile, or SSH address. **Enter** focuses the source pane, and **Esc** returns to the original pane. The list refreshes while open and removes completed or disconnected commands.

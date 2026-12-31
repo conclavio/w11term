@@ -19,6 +19,7 @@ mod matching_lines;
 pub(super) mod navigation;
 pub(super) mod pages;
 mod runs;
+pub(super) use runs::running_baseline_label;
 mod setup;
 mod visible;
 pub use compare::Request as CompareRequest;

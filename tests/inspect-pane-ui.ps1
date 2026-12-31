@@ -172,6 +172,14 @@ try {
             ($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $text) |
                 Where-Object { $_.Current.Name -match '^Elapsed   [1-9][0-9]* s$' } | Select-Object -First 1)
     }
+    if ($running.baseline.count -ne 0 -or (Get-NativeTextLabels) -like 'Earlier successes   *') {
+        throw 'An initial command unexpectedly reported earlier successes'
+    }
+    foreach ($field in 'median_ms','delta_ms','nearest_id','fastest_id','slowest_id') {
+        if (!$running.baseline.PSObject.Properties[$field] -or $null -ne $running.baseline.$field) {
+            throw "Expected a null $field before the first timed success"
+        }
+    }
     $later = 'file://127.0.0.1/after'
     Set-RemoteModes "$esc]7;$later$bell$esc[?1049h"
     $null = Wait-Until 'alternate screen keeps the outer command and its starting directory' {
@@ -195,6 +203,37 @@ try {
             $list.commands[0].started_unix_ms -eq $running.started_unix_ms
     }
     Assert-StaleOutput $remote $running.start_token
+    # A short successful run followed by an idle repeat lets the live timer pass its median.
+    Set-RemoteModes "$esc]133;C;cmdline_url=timing%20fixture$bell$esc]133;D;0$bell"
+    Report-CommandStart 'timing fixture'
+    $repeat = Wait-Until 'the inspector shows the repeat running over its earlier median' {
+        $r = (Inspect).running_command
+        if ($r.command -ceq 'timing fixture' -and $r.baseline.count -eq 1 -and $r.baseline.delta_ms -gt 0 -and
+            (Get-NativeTextLabels | Where-Object {
+                $_ -clike 'Earlier successes   Median *' -and $_ -clike '*1 timed*' -and $_ -clike '*over median*'
+            })) { $r }
+    }
+    Set-RemoteModes "$esc]133;D;0$bell"
+    $null = Wait-Until 'finish clears the live median' {
+        !(Inspect).running_command -and !((Get-NativeTextLabels) -like 'Earlier successes   *')
+    }
+    $history = Control @('command-runs','--pane',"$remote",'--connection-generation',"$($initial.connection_generation)",
+        '--id',"$($repeat.id)")
+    $reference, $completed = $history.runs
+    if ($history.runs.Count -ne 2 -or $completed.id -ne $repeat.id -or $null -eq $reference.duration_ms -or
+        $null -eq $completed.duration_ms -or $repeat.baseline.median_ms -ne $reference.duration_ms -or
+        $repeat.baseline.delta_ms -ne ($repeat.elapsed_ms - $reference.duration_ms) -or
+        $history.baseline.delta_ms -ne ($completed.duration_ms - $reference.duration_ms)) {
+        throw 'Live timing or completed duration did not use the earlier successful run'
+    }
+    if ($history.baseline.count -ne 1 -or $history.baseline.median_ms -ne $reference.duration_ms) {
+        throw 'The baseline changed when the repeat finished'
+    }
+    foreach ($field in 'nearest_id','fastest_id','slowest_id') {
+        if ($repeat.baseline.$field -ne $reference.id -or $history.baseline.$field -ne $reference.id) {
+            throw "Expected live and completed $field to identify the earlier success"
+        }
+    }
     Invoke-Button (Wait-Until 'close inspector' { Find-Element 'Close terminal inspector' $button })
     $null = Wait-Until 'GUI inspection closed before inspecting the hidden tab' { !(Find-Element 'Close terminal inspector') }
 
@@ -491,7 +530,7 @@ try {
         $observed.inspector_rows = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$text) |
             ForEach-Object { $_.Current.Name } | Where-Object {
                 $_ -like 'Text area *' -or $_ -like 'In-band resize *' -or $_ -like '*SSH*' -or
-                $_ -like '*Ctrl+C*' -or $_ -like '*interrupt*'
+                $_ -like 'Earlier successes *' -or $_ -like 'Elapsed *' -or $_ -like '*Ctrl+C*' -or $_ -like '*interrupt*'
             })
         $observed.peer_interrupts = Count-PeerInterrupts
         $observed.title_controls = @(

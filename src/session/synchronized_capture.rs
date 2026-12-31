@@ -17,7 +17,7 @@ fn inspection_directory_follows_live_reports_only_for_the_current_shell() {
     let events = crate::events::Events::default();
     let slot = ssh::ShareSlot::default();
     let read = |term: &wezterm_term::Terminal, generation| {
-        PaneInspection::read(term, generation, &slot, &events, None).0
+        PaneInspection::read(term, generation, &slot, &events, None, &Default::default()).0
     };
     events.command_stream(Some(7));
     assert!(read(&term, 7).reported_directory.is_none());
@@ -30,6 +30,13 @@ fn inspection_directory_follows_live_reports_only_for_the_current_shell() {
     );
     assert!(pending.running_command.is_none());
     assert!(read(&term, 8).reported_directory.is_none());
+    term.advance_bytes(
+        b"\x1b]133;C;cmdline_url=make\x07\x1b]133;D;0\x07\x1b]133;C;cmdline_url=make\x07",
+    );
+    let repeat = read(&term, 7);
+    assert!(repeat.modes.synchronized);
+    assert_eq!(repeat.running_baseline.unwrap().count, 1);
+    assert!(read(&term, 8).running_baseline.is_none());
     term.advance_bytes(b"\x1b[?2026l");
     assert_eq!(
         read(&term, 7).reported_directory,
@@ -37,6 +44,7 @@ fn inspection_directory_follows_live_reports_only_for_the_current_shell() {
     );
     events.command_stream(None);
     assert!(read(&term, 7).reported_directory.is_none());
+    assert!(read(&term, 7).running_baseline.is_none());
 }
 
 #[tokio::test(start_paused = true)]
