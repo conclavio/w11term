@@ -1,6 +1,7 @@
 use super::*;
 use command_history::filters::Filters;
 pub(super) mod directory;
+pub(super) mod watch_group;
 use command_palette::{CommandId, Row, Search, query::Query};
 use tokio::sync::oneshot::{self, error::TryRecvError};
 use w11term::{

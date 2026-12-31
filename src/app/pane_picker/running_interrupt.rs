@@ -163,7 +163,13 @@ impl Picker {
                 .into()
         });
         StackPanel::new().spacing(4.0).children((
-            self.running_command_watch_button(app, ctx),
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(4.0)
+                .children((
+                    self.running_command_watch_button(app, ctx),
+                    self.matching_watch_menu(app, ctx),
+                )),
             self.running_output_view(app, ctx),
             interrupt,
             status,

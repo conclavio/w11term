@@ -20,6 +20,35 @@ function Send-PeerOutput([string]$Witness) {
     $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$encoded)
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','10',$Witness)
 }
+function Start-BackgroundCheck([string]$Name) {
+    $pane = (Control @('open','--profile','Palette PowerShell')).pane
+    $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15','PS ')
+    # The ordinary PowerShell fixture has no shell hook. Report input and output
+    # boundaries explicitly, then keep the process busy until the pane is closed.
+    $osc = [string][char]27 + ']133;'
+    $bell = [char]7
+    $markers = $osc + 'A' + $bell + 'job> ' + $osc + 'B' + $bell + $Name + [Environment]::NewLine +
+        $osc + 'C;cmdline_url=' + $Name + $bell
+    $data = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($markers))
+    $line = "[Console]::Write([Text.Encoding]::ASCII.GetString([Convert]::FromBase64String('$data'))); Start-Sleep 300" + [char]13
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($line))
+    $null = Control @('send-text','--pane',"$pane",'--no-paste','--base64',$encoded)
+    $null = Wait-Until "running background command $Name" {
+        (Control @('inspect','--pane',"$pane")).running_command.command -ceq $Name
+    }
+    return $pane
+}
+function Show-BackgroundChecks([string]$Filter) {
+    $query.SetValue("is:$Filter watch-batch-")
+    $flag = if ($Filter -eq 'watched') { "Watched $dot " } else { '' }
+    $null = Wait-Until "both local commands in is:$Filter and no SSH build" {
+        $rows = @(Get-PickerRows '^Pane \d+ .*    .* s$')
+        $rows.Count -eq 2 -and ($rows -match "^Pane $one .* watch-batch-one    $flag\d+ s$") -and
+            ($rows -match "^Pane $two .* watch-batch-two    $flag\d+ s$") -and
+            (Find-Element $bulk -Visible)
+    }
+    Wait-Focus $local
+}
 function Assert-CompletionCodes([object[]]$Expected) {
     $journal = (Control @('events','--pane',"$remote",'--since',"$since",'--timeout','0')).journal
     $events = @($journal.events | Where-Object kind -ceq 'command-finished')
@@ -236,6 +265,42 @@ try {
     $null = Wait-Until 'the SSH notification is armed again' { Find-Element $cancelSelected }
     Press-Key 0x1b
     $null = Wait-Until 'close the notification picker' { !(Find-Element 'Search running commands') }
+    Wait-Focus $local
+
+    # Leave the SSH build watched while manipulating only the two matching jobs.
+    $one = Start-BackgroundCheck 'watch-batch-one'
+    $two = Start-BackgroundCheck 'watch-batch-two'
+    Wait-Focus $local
+    Run-Palette ('Find running commands' + [char]0x2026)
+    $field = Wait-PickerEditor 'Search running commands' 'bulk notifications'
+    $query = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $bulk = 'Matching command notifications'
+    $armBoth = 'Notify when 2 commands finish'
+    $cancelBoth = 'Cancel 2 command notifications'
+    $menu = [System.Windows.Automation.ControlType]::MenuItem
+    Show-BackgroundChecks 'unwatched'
+    Invoke-Button (Find-Element $bulk -Visible)
+    $null = Wait-Until 'open the matching notifications menu' { Find-Element $armBoth $menu -Visible }
+    # A live elapsed-time refresh must leave this flyout usable without reopening it.
+    $clock = "^Pane $one .* watch-batch-one    \d+ s$"
+    $beforeTick = Wait-Until 'elapsed time with the menu open' { Get-PickerRows $clock }
+    Invoke-Button (Wait-Until 'notify both jobs after the next running-command tick' {
+        $row = Get-PickerRows $clock
+        if ($row -and $row -cne $beforeTick) { Find-Element $armBoth $menu -Visible }
+    })
+    $null = Wait-Until 'bulk watch empties the unwatched results' { Find-Element 'No matching running commands' }
+    Show-BackgroundChecks 'watched'
+    Invoke-NativeFlyoutAction $bulk $cancelBoth $cancelBoth -VisibleItem
+    $null = Wait-Until 'bulk cancel empties the watched results' { Find-Element 'No matching running commands' }
+    Show-BackgroundChecks 'unwatched'
+    $query.SetValue('is:watched build')
+    $null = Wait-Until 'the unrelated SSH notification remains armed' {
+        (Find-Element $cancelSelected) -and !(Find-Element $bulk)
+    }
+    Press-Key 0x1b
+    $null = Wait-Until 'dismiss the bulk notification picker' { !(Find-Element 'Search running commands') }
+    Wait-Focus $local
+    foreach ($pane in @($one,$two)) { $null = Control @('close-pane','--pane',"$pane") }
     Wait-Focus $local
 
     Send-PeerOutput 'first-complete'

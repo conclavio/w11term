@@ -2071,6 +2071,7 @@ pub enum Message {
     PickerFuzzy(Arc<()>, bool),
     RunningInterrupt(pane_picker::RunningInterruptAction),
     WatchRunningCommand(Arc<()>, u64, w11term::events::RunningCommandTarget, bool),
+    WatchMatchingCommands(Arc<pane_picker::WatchBatch>, bool),
     CopyRunningCommand(Arc<()>, u64, w11term::events::RunningCommandTarget),
     RunningDirectory(pane_picker::RunningDirectoryAction),
     WindowHistory(pane_picker::WindowHistoryAction),
@@ -7307,6 +7308,7 @@ impl Component for TerminalApp {
                 | Message::PickerFuzzy(..)
                 | Message::RunningInterrupt(..)
                 | Message::WatchRunningCommand(..)
+                | Message::WatchMatchingCommands(..)
                 | Message::CopyRunningCommand(..)
                 | Message::WindowHistory(..)
                 | Message::QuickConnect(
@@ -7655,6 +7657,9 @@ impl Component for TerminalApp {
             }
             Message::WatchRunningCommand(launch, pane, target, armed) => {
                 self.watch_selected_running_command(&launch, pane, target, armed);
+            }
+            Message::WatchMatchingCommands(batch, arm) => {
+                self.watch_matching_commands(&batch, arm, context);
             }
             Message::CopyRunningCommand(launch, pane, target) => {
                 self.copy_running_command(&launch, pane, target, context);
