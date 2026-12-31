@@ -83,27 +83,23 @@ impl HintBackend {
     // Resolve just the selected label, once, against its frozen frame. Two
     // identical paths in that frame can come from different build trees.
     fn for_hint(source: &Source, frame: &Snapshot, hint: &Hint) -> Self {
-        let report = frame.reported_directory.as_deref();
-        match source {
-            Source::Ssh(ssh) => Self::ssh(frame, &ssh.host, hint),
-            Source::Local(shell) if let Some(distribution) = shell.wsl_distribution() => {
-                Self::Wsl {
-                    executable: shell.executable.clone(),
-                    distribution: distribution.into(),
-                    directory: directory_split::reported_wsl_directory(report, distribution),
-                }
-            }
-            Source::Local(_) => Self::Local(directory_split::reported_local_directory(report)),
-            _ => Self::Other,
-        }
-    }
-
-    fn ssh(frame: &Snapshot, host: &str, hint: &Hint) -> Self {
         let start = Point {
             row: frame.first_stable_row.saturating_add_unsigned(hint.row),
             col: hint.col,
         };
-        Self::Ssh(ssh_path_directory(frame, host, start))
+        let report = || frame.path_directory_report(start);
+        match source {
+            Source::Ssh(ssh) => Self::Ssh(ssh_path_directory(frame, &ssh.host, start)),
+            Source::Local(shell) if let Some(distribution) = shell.wsl_distribution() => {
+                Self::Wsl {
+                    executable: shell.executable.clone(),
+                    distribution: distribution.into(),
+                    directory: directory_split::reported_wsl_directory(report(), distribution),
+                }
+            }
+            Source::Local(_) => Self::Local(directory_split::reported_local_directory(report())),
+            _ => Self::Other,
+        }
     }
 
     fn reveal_instruction(&self, target: &Target) -> &'static str {
@@ -477,7 +473,13 @@ mod tests {
     use super::*;
 
     fn ssh_file(frame: &Snapshot, hint: &Hint) -> Option<(String, String)> {
-        match HintBackend::ssh(frame, "build", hint).resolve(&hint.target)? {
+        let source = Source::Ssh(
+            serde_json::from_value(serde_json::json!({
+                "host": "build", "user": "ops", "auth": "none"
+            }))
+            .unwrap(),
+        );
+        match HintBackend::for_hint(&source, frame, hint).resolve(&hint.target)? {
             Reveal::Sftp(dir, Some(name)) => Some((dir, name)),
             _ => None,
         }
@@ -557,6 +559,69 @@ mod tests {
             ssh_file(&live, &hints::viewport(&live, true)[0]),
             Some(("/another/src".into(), "b.rs".into()))
         );
+    }
+
+    #[test]
+    fn local_hints_resolve_identical_paths_against_each_completed_command() {
+        let source = Source::Local(
+            serde_json::from_value(serde_json::json!({
+                "executable": "powershell.exe"
+            }))
+            .unwrap(),
+        );
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut term = w11term::terminal::create(Default::default(), tx);
+        term.advance_bytes(concat!(
+            "\x1b]133;C\x07src/a.rs:1\x1b]133;D;1\x07 ",
+            "\x1b]7;file:///C:/first%20tree\x07\x1b]133;C\x07src/a.rs:2\x1b]133;D;1\x07 ",
+            "\x1b]7;file:///D:/second\x07\x1b]133;C\x07src/a.rs:3\x1b]133;D;0\x07 ",
+            "\x1b]7;file:///C:/current\x07src/a.rs",
+        ));
+        let frame = Snapshot::capture(&term, None, 1, 0, String::new(), 0);
+        let entries = hints::viewport(&frame, true);
+        assert_eq!(entries.len(), 4);
+        let resolve =
+            |hint: &Hint| HintBackend::for_hint(&source, &frame, hint).resolve(&hint.target);
+        assert!(resolve(&entries[0]).is_none());
+        for (hint, expected) in entries[1..].iter().zip([
+            r"C:\first tree\src\a.rs",
+            r"D:\second\src\a.rs",
+            r"C:\current\src\a.rs",
+        ]) {
+            assert!(matches!(resolve(hint),
+                Some(Reveal::Explorer(ExplorerReveal::Location(explorer::Location::Drive(path))))
+                if path == Path::new(expected)
+            ));
+        }
+    }
+
+    #[test]
+    fn wsl_hints_check_the_original_distribution_even_after_changing_directory() {
+        let source = Source::Local(
+            serde_json::from_value(serde_json::json!({
+                "executable": "wsl.exe", "args": ["-d", "Ubuntu"]
+            }))
+            .unwrap(),
+        );
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut term = w11term::terminal::create(Default::default(), tx);
+        term.advance_bytes(concat!(
+            "\x1b]7;file://wsl.localhost/Debian/project\x07\x1b]133;C\x07src/a.rs\x1b]133;D;0\x07 ",
+            "\x1b]7;file://wsl.localhost/Ubuntu/first%20tree\x07\x1b]133;C\x07src/a.rs\x1b]133;D;0\x07 ",
+            "\x1b]7;file://wsl.localhost/Ubuntu/second\x07src/a.rs",
+        ));
+        let frame = Snapshot::capture(&term, None, 1, 0, String::new(), 0);
+        let entries = hints::viewport(&frame, true);
+        assert_eq!(entries.len(), 3);
+        let resolve =
+            |hint: &Hint| HintBackend::for_hint(&source, &frame, hint).resolve(&hint.target);
+        assert!(resolve(&entries[0]).is_none());
+        for (hint, expected) in entries[1..].iter().zip(["/first tree", "/second"]) {
+            assert!(matches!(resolve(hint),
+                Some(Reveal::Explorer(ExplorerReveal::Wsl { distribution, directory: Some(directory), path, .. }))
+                if distribution == "Ubuntu" && directory == expected && path == "./src/a.rs"
+            ));
+        }
     }
 
     #[test]

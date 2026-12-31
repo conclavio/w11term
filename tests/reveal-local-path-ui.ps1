@@ -172,12 +172,32 @@ try {
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','45','PS ')
     Send-PowerShellLine 'Set-Location -LiteralPath $env:W11TERM_HINT_CWD'
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15',('[pilot] ' + [char]0x96ea + '>'))
-    Send-PowerShellLine '[Console]::Write(([string][char]27 + "[2J" + [char]27 + "[H")); Write-Output ($env:W11TERM_HINT_TEXT + ":12:8 hint-" + "ready")'
-    $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15',($env:W11TERM_HINT_TEXT + ':12:8 hint-ready'))
+    # Scroll earlier prompt paths out of hint mode without erasing the OSC 133
+    # output start with ED 2. Only the original directory can resolve this path.
+    $diagnostic = '[Console]::Write([Environment]::NewLine * [Console]::WindowHeight); Write-Output ($env:W11TERM_HINT_TEXT + ":12:8 hint-" + "ready")'
+    $expected = $env:W11TERM_HINT_TEXT + ':12:8 hint-ready'
+    Send-PowerShellLine $diagnostic
+    $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15',$expected)
+    $change = 'Set-Location -LiteralPath ..'
+    Send-PowerShellLine $change
+    $history = Wait-Until 'PowerShell returns to the profile folder after printing the diagnostic' {
+        $m = Control @('inspect','--pane',"$pane")
+        if ($m.running_command -or !$m.reported_directory -or
+            ![IO.File]::Exists((Join-Path ([Uri]$m.reported_directory).LocalPath 'profiles.json'))) { return }
+        $h = Control @('list-commands','--pane',"$pane")
+        if ($h.commands.Count -ge 2 -and $h.commands[0].command -ceq $change) { $h }
+    }
+    $saved = $history.commands[1]
+    if ($saved.command -cne $diagnostic -or !$saved.output_available -or !$saved.reported_directory -or
+        ![IO.File]::Exists([IO.Path]::Combine(([Uri]$saved.reported_directory).LocalPath, $leaf, $proof))) {
+        throw 'The completed diagnostic lost its original working directory or output'
+    }
+    $entry = Control @('get-command','--pane',"$pane",'--id',"$($saved.id)",'--connection-generation',"$($history.connection_generation)")
+    if (!$entry.output -or !$entry.output.Contains($expected)) { throw 'The diagnostic was outside the saved command output' }
     Press-Key 0x77 # F8 opens hints
     $dot = ' ' + [char]0xb7 + ' '
     $null = Wait-Until 'viewport hints' { Find-HintText '^Type a hint label' }
-    Press-Key 0x41 # the diagnostic starts the first visible row
+    Press-Key 0x41 # the diagnostic is the first visible path
     $legend = 'Enter copy' + $dot + 'R reveal in File Explorer' + $dot + 'Esc cancel   ' + $env:W11TERM_HINT_TEXT
     $null = Wait-Until 'local reveal action for a diagnostic path without its line and column' { Find-Element $legend }
     Press-Key 0x52
