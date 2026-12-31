@@ -368,6 +368,7 @@ pub enum Shortcut {
     FocusPane(Direction),
     CycleSplit { previous: bool },
     ChooseSplit,
+    SwapWithSplit,
     FocusPreviousPane,
     FocusUnread { previous: bool },
     FocusWaiting { previous: bool },
@@ -3011,7 +3012,7 @@ impl State {
                 }
                 self.swallowed.insert(slot);
                 if message.lParam.0 & (1 << 30) == 0 {
-                    if matches!(shortcut, Shortcut::ChooseSplit) {
+                    if matches!(shortcut, Shortcut::ChooseSplit | Shortcut::SwapWithSplit) {
                         self.switcher_trigger = SwitchTrigger::SplitMap;
                         self.switcher = true;
                     }
@@ -3454,6 +3455,7 @@ impl From<Action> for Shortcut {
             Action::FocusNextSplit => Self::CycleSplit { previous: false },
             Action::FocusPreviousSplit => Self::CycleSplit { previous: true },
             Action::ChooseSplit => Self::ChooseSplit,
+            Action::SwapWithSplit => Self::SwapWithSplit,
             Action::FocusNextUnread => Self::FocusUnread { previous: false },
             Action::FocusPreviousUnread => Self::FocusUnread { previous: true },
             Action::FocusNextWaiting => Self::FocusWaiting { previous: false },

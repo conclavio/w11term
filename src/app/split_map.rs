@@ -3,7 +3,14 @@ use super::*;
 use crate::input::SwitchJump;
 use w11term::{diagnostic_text::approval_text_preview, pane_layout::Layout};
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Mode {
+    Focus,
+    Swap,
+}
+
 pub(super) struct SplitMap {
+    mode: Mode,
     ticket: Arc<()>,
     group: TabId,
     revision: u64,
@@ -25,6 +32,7 @@ impl SplitMap {
         let order = layout.leaves();
         let index = order.iter().position(|&id| id == focus)?;
         Some(Self {
+            mode: Mode::Focus,
             ticket: Arc::new(()),
             group,
             revision: tabs.layout_revision(group)?,
@@ -36,16 +44,38 @@ impl SplitMap {
         })
     }
 
+    pub(super) fn for_swap<T>(tabs: &Tabs<T>) -> Option<Self> {
+        if tabs.zoomed() {
+            return None;
+        }
+        Some(Self {
+            mode: Mode::Swap,
+            ..Self::open(tabs)?
+        })
+    }
+
+    pub(super) fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub(super) fn destination(&self) -> Option<TabId> {
+        self.target()
+            .filter(|&id| self.mode != Mode::Swap || id != self.focus)
+    }
+
     // A divider can be moved and restored before a queued click arrives.
     pub(super) fn valid<T>(&self, tabs: &Tabs<T>) -> bool {
         tabs.active_group_id() == Some(self.group)
+            && (self.mode != Mode::Swap || !tabs.zoomed())
             && tabs.active_id() == Some(self.focus)
             && tabs.layout_revision(self.group) == Some(self.revision)
             && tabs.active_layout() == Some(&self.layout)
     }
 
     pub(super) fn clicked(&self, ticket: &Arc<()>, id: TabId) -> bool {
-        Arc::ptr_eq(ticket, &self.ticket) && self.order.contains(&id)
+        Arc::ptr_eq(ticket, &self.ticket)
+            && self.order.contains(&id)
+            && (self.mode != Mode::Swap || id != self.focus)
     }
 
     fn highlighted(&self) -> Option<usize> {
@@ -101,6 +131,7 @@ impl SplitMap {
         let width = (app.width - 56.0).clamp(1.0, 720.0);
         let height = (app.window_height - 112.0 - 56.0 * scale).clamp(1.0, 400.0);
         let highlight = self.highlighted();
+        let swapping = self.mode == Mode::Swap;
         let status = match highlight {
             Some(index) => format!("Split {} of {}", index + 1, self.order.len()),
             None => format!("No split {}", self.digits),
@@ -110,7 +141,11 @@ impl SplitMap {
             .column_spacing(10.0)
             .children((
                 TextBlock::new()
-                    .text("Choose split visually")
+                    .text(if swapping {
+                        "Swap with split visually"
+                    } else {
+                        "Choose split visually"
+                    })
                     .vertical_alignment(VerticalAlignment::Center)
                     .font_weight(FontWeight::SEMI_BOLD)
                     .text_trimming(TextTrimming::CharacterEllipsis),
@@ -118,11 +153,15 @@ impl SplitMap {
                     .grid_column(1)
                     .vertical_alignment(VerticalAlignment::Center)
                     .text(status),
-                title_tools::button("Cancel split selection")
-                    .grid_column(2)
-                    .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::CancelTab)))
-                    .content(FontIcon::new().glyph("\u{e711}"))
-                    .tooltip_with(title_tools::below("Cancel · Esc")),
+                title_tools::button(if swapping {
+                    "Cancel split swap"
+                } else {
+                    "Cancel split selection"
+                })
+                .grid_column(2)
+                .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::CancelTab)))
+                .content(FontIcon::new().glyph("\u{e711}"))
+                .tooltip_with(title_tools::below("Cancel · Esc")),
             ));
 
         let mut number = 0;
@@ -130,6 +169,7 @@ impl SplitMap {
         let grid = diagram(&self.layout, [width, height], &mut |id, [w, h]| {
             number += 1;
             let selected = highlight == Some(number - 1);
+            let source = swapping && id == self.focus;
             let Some(entry) = app.tabs.get(id) else {
                 return View::empty();
             };
@@ -148,6 +188,7 @@ impl SplitMap {
                     ButtonStyle::Default
                 })
                 .automation_id(format!("split-map-{number}"))
+                .is_enabled(!source)
                 .min_width(0.0)
                 .min_height(0.0)
                 .margin(2.0)
@@ -165,7 +206,11 @@ impl SplitMap {
             }
             if selected {
                 button = button.automation_item_status("Selected");
-                preview.clone_from(&detail);
+                if source {
+                    preview = format!("{detail} · Choose another split");
+                } else {
+                    preview.clone_from(&detail);
+                }
             }
             let roomy = h >= 68.0 * scale && w >= 72.0 * scale;
             let caption = if roomy {
@@ -209,7 +254,11 @@ impl SplitMap {
                             .text(preview)
                             .text_trimming(TextTrimming::CharacterEllipsis),
                         TextBlock::new()
-                            .text("Tab or ↑ ↓ to preview  ·  Type a number  ·  Enter to focus  ·  Esc to cancel")
+                            .text(if swapping {
+                                "Tab or ↑ ↓ to preview  ·  Type a number  ·  Enter to swap  ·  Esc to cancel"
+                            } else {
+                                "Tab or ↑ ↓ to preview  ·  Type a number  ·  Enter to focus  ·  Esc to cancel"
+                            })
                             .font_size(12.0)
                             .opacity(0.78)
                             .text_trimming(TextTrimming::CharacterEllipsis),
@@ -254,6 +303,26 @@ fn diagram(tree: &Layout, size: [f64; 2], tile: &mut impl FnMut(TabId, [f64; 2])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swap_map_requires_another_visible_split_and_rejects_stale_clicks() {
+        let mut tabs = Tabs::default();
+        let left = tabs.insert(());
+        let right = tabs.split(left, (), Axis::Columns).unwrap();
+        let mut map = SplitMap::for_swap(&tabs).unwrap();
+        assert_eq!(map.target(), Some(right));
+        assert_eq!(map.destination(), None);
+        assert!(!map.clicked(&map.ticket, right));
+        assert!(map.clicked(&map.ticket, left));
+        assert!(!map.clicked(&Arc::new(()), left));
+        map.jump(SwitchJump::Digit(1));
+        assert_eq!(map.destination(), Some(left));
+        assert_eq!(tabs.active_id(), Some(right));
+        assert!(tabs.toggle_zoom());
+        assert!(!map.valid(&tabs));
+        assert!(SplitMap::for_swap(&tabs).is_none());
+        assert!(SplitMap::open(&tabs).is_some());
+    }
 
     #[test]
     fn the_map_shows_all_splits_in_layout_order_while_zoomed() {

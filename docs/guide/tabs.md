@@ -202,6 +202,8 @@ To monitor an SSH or local shell, choose **More → Panes → Input → Enable r
 
 To trade places with a neighboring pane in the same tab, choose **More → Panes → Move and swap → Swap pane left**, **right**, **up**, or **down**. Focus follows your shell. Both panes keep their sessions and IDs, and the dividers stay in place. When two panes share an edge with yours, the action uses the same neighbor as directional focus. Unzoom to swap panes. All four actions are searchable in the command palette and can be assigned shortcuts under **Settings → Keyboard**.
 
+Choose **Swap with split visually** in the command palette to exchange places with any other pane in the tab, even across several dividers. The dimmed tile marks your current pane. Click a destination, or preview it by number and press Enter. Esc cancels. Your shell keeps focus in its new position. **Undo pane layout** restores the swap in one step. Restore zoomed panes before swapping. The optional shortcut is `swap_with_split`.
+
 In a split tab, the **Pane layout** toolbar menu offers **Zoom pane**. It becomes **Restore panes** while the focused pane is zoomed. All of these actions are also in the command palette.
 
 Use **Pane layout → Pane text size** or search the command palette for **Increase pane text size** or **Decrease pane text size** to change the focused pane's font size. It follows the pane between tabs and windows and applies to previews and PNG captures. Saved workspaces, duplicated tabs, and reopened panes and tabs keep explicit adjustments. **Reset pane text size** uses the profile or window default again.

@@ -589,23 +589,34 @@ impl<T> Tabs<T> {
     }
 
     pub fn swap_panes(&mut self, target: PaneSwap) -> bool {
-        if self.pane_swap(target.direction) != Some(target) {
-            return false;
-        }
-        let index = self.active_index().expect("validated tab is active");
+        self.pane_swap(target.direction) == Some(target)
+            && self.swap_with_split(target.neighbor).is_some()
+    }
+
+    /// Exchange the focused pane with any other leaf in its unzoomed tab.
+    /// Keep focus on the same session and return both panes that need resizing.
+    pub fn swap_with_split(&mut self, target: TabId) -> Option<[TabId; 2]> {
+        let index = self.active_index()?;
         let group = &mut self.groups[index];
+        let source = group.focused;
+        if group.zoomed || source == target {
+            return None;
+        }
+        group.layout.bounds(source)?;
+        group.layout.bounds(target)?;
         group.history.record(Arc::new(group.layout.clone()));
         group.layout.replace_leaves(&mut |id| {
-            if id == target.source {
-                target.neighbor
-            } else if id == target.neighbor {
-                target.source
+            if id == source {
+                target
+            } else if id == target {
+                source
             } else {
                 id
             }
         });
-        true
+        Some([source, target])
     }
+
     pub fn toggle_zoom(&mut self) -> bool {
         self.active_id()
             .and_then(|entry| self.set_zoom(entry, !self.zoomed()))
@@ -1741,6 +1752,68 @@ mod tests {
         let reverse = tabs.pane_swap(Direction::Left).unwrap();
         assert!(tabs.swap_panes(reverse));
         assert_eq!(tabs.active_layout(), Some(&before));
+    }
+
+    #[test]
+    fn swapping_across_a_middle_split_is_one_undoable_layout_edit() {
+        let mut tabs = Tabs::default();
+        let left = tabs.insert("SSH");
+        let middle = tabs.split(left, "logs", Axis::Columns).unwrap();
+        let right = tabs.split(middle, "PowerShell", Axis::Columns).unwrap();
+        assert!(tabs.initialize_ratio(&[], 0.375));
+        assert!(tabs.initialize_ratio(&[true], 0.625));
+        let before = tabs.active_layout().unwrap().clone();
+        let neighbor = tabs.pane_swap(Direction::Left).unwrap();
+        assert_eq!(neighbor.panes(), [right, middle]);
+
+        assert_eq!(tabs.swap_with_split(left), Some([right, left]));
+        let after = tabs.active_layout().unwrap().clone();
+        assert_eq!(after.leaves(), [right, middle, left]);
+        assert_eq!(after.bounds(left), before.bounds(right));
+        assert_eq!(after.bounds(middle), before.bounds(middle));
+        assert_eq!(after.bounds(right), before.bounds(left));
+        assert_eq!(tabs.active_id(), Some(right));
+        assert_eq!(tabs.active(), Some(&"PowerShell"));
+        assert!(!tabs.swap_panes(neighbor));
+
+        let undo = tabs
+            .pane_restore(LayoutDirection::Undo)
+            .unwrap()
+            .measure(9.0, |_, _| Some((500.0, 40.0)))
+            .unwrap();
+        assert!(tabs.balance_panes(undo));
+        assert_eq!(tabs.active_layout(), Some(&before));
+        assert_eq!(tabs.active_id(), Some(right));
+        assert!(tabs.pane_restore(LayoutDirection::Undo).is_none());
+        let redo = tabs.pane_restore(LayoutDirection::Redo).unwrap();
+        assert!(tabs.swap_with_split(right).is_none());
+        assert_eq!(tabs.pane_restore(LayoutDirection::Redo), Some(redo));
+        assert_eq!(tabs.swap_with_split(middle), Some([right, middle]));
+        assert!(tabs.pane_restore(LayoutDirection::Redo).is_none());
+    }
+
+    #[test]
+    fn invalid_split_targets_leave_the_focused_tab_and_history_unchanged() {
+        let mut tabs = Tabs::default();
+        assert_eq!(tabs.swap_with_split(0), None);
+        let other_tab = tabs.insert("other tab");
+        let left = tabs.insert("left");
+        let closed = tabs.split(left, "closed", Axis::Rows).unwrap();
+        assert_eq!(tabs.remove(closed), Some("closed"));
+        let right = tabs.split(left, "right", Axis::Columns).unwrap();
+        let group = tabs.active_group_id().unwrap();
+        let revision = tabs.layout_revision(group);
+        let before = tabs.active_layout().unwrap().clone();
+        for target in [closed, other_tab, right] {
+            assert_eq!(tabs.swap_with_split(target), None);
+        }
+        assert!(tabs.toggle_zoom());
+        assert_eq!(tabs.swap_with_split(left), None);
+        assert!(tabs.toggle_zoom());
+        assert_eq!(tabs.active_id(), Some(right));
+        assert_eq!(tabs.active_layout(), Some(&before));
+        assert_eq!(tabs.layout_revision(group), revision);
+        assert!(tabs.pane_restore(LayoutDirection::Undo).is_none());
     }
 
     #[test]
