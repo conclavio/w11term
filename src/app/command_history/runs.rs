@@ -40,6 +40,36 @@ fn baseline(baseline: Option<RunBaseline>, selected: Option<u64>) -> String {
     )
 }
 
+pub(super) fn timings_tsv(frame: &Snapshot, selected: CommandLink) -> Option<String> {
+    use std::fmt::Write;
+
+    let mut runs = frame.command_runs(selected).peekable();
+    runs.peek()?;
+    // Only cells derived from numbers or fixed labels belong in the table.
+    // Command text, paths and output can contain tabs, newlines or formulas.
+    let mut table =
+        String::from("Capture\tFinished (local)\tExit code\tElapsed (ms)\tOutput available\r\n");
+    for entry in runs {
+        let finished =
+            format_local_time(entry.timing.finished_unix_ms, "%Y-%m-%d %H:%M:%S%.3f %:z")
+                .unwrap_or_default();
+        let exit = entry.exit_code.map(|n| n.to_string()).unwrap_or_default();
+        let elapsed = entry
+            .timing
+            .duration_ms
+            .map(|n| n.to_string())
+            .unwrap_or_default();
+        let available = if entry.output.is_ok() { "Yes" } else { "No" };
+        write!(
+            table,
+            "{}\t{finished}\t{exit}\t{elapsed}\t{available}\r\n",
+            entry.id
+        )
+        .expect("writing to a String");
+    }
+    Some(table)
+}
+
 fn columns([id, finished, status, elapsed, action]: [String; 5]) -> View {
     let cell = |text, column| {
         TextBlock::new()
@@ -141,25 +171,46 @@ pub(super) fn view(
     app: &TerminalApp,
     pane: u64,
     token: &Arc<CommandLink>,
+    feedback: &str,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     let back = token.clone();
-    let request =
-        move |request| Message::History(Action::InPane(pane, HistoryAction::Compare(request)));
-    let header = Grid::new()
-        .columns([GridLength::STAR, GridLength::Auto])
-        .children((
-            TextBlock::new().font_size(24.).text("Run history"),
-            Button::new()
-                .grid_column(1)
-                .on_click(ctx.callback(move |_| request(CompareRequest::CloseRuns(back.clone()))))
-                .content("Back to command history"),
-        ));
+    let copy = token.clone();
     let frame = app.review_history_frame(pane);
     let runs: Vec<_> = frame
         .iter()
         .flat_map(|frame| frame.command_runs(**token))
         .collect();
+    let request =
+        move |request| Message::History(Action::InPane(pane, HistoryAction::Compare(request)));
+    let header = Grid::new()
+        .columns([
+            GridLength::Auto,
+            GridLength::STAR,
+            GridLength::Auto,
+            GridLength::Auto,
+        ])
+        .column_spacing(8.)
+        .children((
+            TextBlock::new().font_size(24.).text("Run history"),
+            TextBlock::new()
+                .grid_column(1)
+                .text(feedback)
+                .text_wrapping(TextWrapping::Wrap)
+                .vertical_alignment(VerticalAlignment::Center),
+            Border::new()
+                .grid_column(2)
+                .content(title_tools::toolbar_button(
+                    "Copy run timings as TSV",
+                    "\u{e8c8}",
+                    !runs.is_empty(),
+                    ctx.callback(move |_| request(CompareRequest::CopyRuns(copy.clone()))),
+                )),
+            Button::new()
+                .grid_column(3)
+                .on_click(ctx.callback(move |_| request(CompareRequest::CloseRuns(back.clone()))))
+                .content("Back to command history"),
+        ));
     let line = |text: String| {
         TextBlock::new()
             .text(text)
@@ -278,6 +329,60 @@ pub(super) fn view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_run_table_keeps_zeroes_and_omits_missing_or_private_fields() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let terminal = w11term::terminal::create(TerminalSize::default(), tx);
+        let mut frame = Snapshot::capture(&terminal, None, 1, 0, String::new(), 0);
+        let make = |id, exit_code, elapsed| {
+            let mut entry = CompletedCommand {
+                id,
+                start_token: None,
+                finished_at: std::time::Instant::now(),
+                timing: Default::default(),
+                command: Some("=private\tcommand".into()),
+                reported_directory: Some(Arc::from("file://host/private")),
+                output: if id == 1 {
+                    Err("lost")
+                } else {
+                    Ok("private output".into())
+                },
+                exit_code,
+            };
+            entry.timing.finished_unix_ms = u64::MAX;
+            entry.timing.duration_ms = elapsed;
+            Arc::new(entry)
+        };
+        frame.command_history = Arc::new(
+            [
+                make(1, None, None),
+                make(2, Some(0), Some(0)),
+                make(3, Some(1), Some(11)),
+            ]
+            .into(),
+        );
+        let link = CommandLink {
+            generation: frame.connection_generation,
+            id: 2,
+        };
+        let table = timings_tsv(&frame, link).unwrap();
+        assert_eq!(
+            table,
+            "Capture\tFinished (local)\tExit code\tElapsed (ms)\tOutput available\r\n1\t\t\t\tNo\r\n2\t\t0\t0\tYes\r\n"
+        );
+        assert!(
+            timings_tsv(
+                &frame,
+                CommandLink {
+                    generation: link.generation + 1,
+                    ..link
+                }
+            )
+            .is_none()
+        );
+        assert!(timings_tsv(&frame, CommandLink { id: 4, ..link }).is_none());
+    }
 
     #[test]
     fn command_run_baseline_uses_only_timed_successes_and_keeps_midpoints() {

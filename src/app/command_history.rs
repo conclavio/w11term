@@ -875,10 +875,14 @@ pub(super) fn comparison_timing(times: [Option<u64>; 2]) -> String {
 }
 
 pub(super) fn timestamp_label(ms: u64) -> Option<String> {
+    format_local_time(ms, "%Y-%m-%d %H:%M:%S %:z")
+}
+
+fn format_local_time(ms: u64, format: &str) -> Option<String> {
     let time = chrono::DateTime::from_timestamp_millis(i64::try_from(ms).ok()?)?;
     Some(
         time.with_timezone(&chrono::Local)
-            .format("%Y-%m-%d %H:%M:%S %:z")
+            .format(format)
             .to_string(),
     )
 }
@@ -1623,7 +1627,9 @@ impl TerminalApp {
         if history.runs.is_some() && history.comparison.is_none() {
             // Events from the hidden history list must not change the selection.
             if let HistoryAction::Compare(
-                request @ (CompareRequest::CloseRuns(_) | CompareRequest::CompareRun(..)),
+                request @ (CompareRequest::CloseRuns(_)
+                | CompareRequest::CompareRun(..)
+                | CompareRequest::CopyRuns(_)),
             ) = action
             {
                 self.history_compare(id, pane, request, ctx);
@@ -2042,7 +2048,7 @@ impl TerminalApp {
             return self.history_comparison_view(page, comparison, ctx);
         }
         if let Some(runs) = &page.runs {
-            return runs::view(self, page.pane, runs, ctx);
+            return runs::view(self, page.pane, runs, &page.feedback, ctx);
         }
         let pane = page.pane;
         let action = move |request| Message::History(Action::InPane(pane, request));

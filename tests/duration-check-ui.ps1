@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'timings.tsv'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7"}}')
 $profiles = Join-Path $State 'profiles.json'
 $peer = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
@@ -214,6 +215,18 @@ try {
         Invoke-Button (Find-Element 'Back to run history' $button)
     }
     $null = Wait-Until 'run table restored' { (Find-Element 'Compare with a successful run' $button).Current.IsEnabled }
+
+    $table = "Capture`tFinished (local)`tExit code`tElapsed (ms)`tOutput available`r`n"
+    foreach ($run in $quick, $slow, $failed, $latest) {
+        $finished = [DateTimeOffset]::FromUnixTimeMilliseconds($run.finished_unix_ms).ToLocalTime()
+        $local = $finished.ToString('yyyy-MM-dd HH:mm:ss.fff zzz', [Globalization.CultureInfo]::InvariantCulture)
+        $table += "$($run.id)`t$local`t$($run.exit_code)`t$($run.duration_ms)`tYes`r`n"
+    }
+    Invoke-Button (Find-Element 'Copy run timings as TSV' $button)
+    $null = Wait-Until 'copied only the four timing rows and their header' {
+        [string]::Equals((Read-ClipboardFixture), $table, [StringComparison]::Ordinal) -and
+            (Find-Element 'Copied run timings' ([System.Windows.Automation.ControlType]::Text))
+    }
 } finally {
     [IO.File]::Delete($laterGate)
     [IO.File]::Delete($gate)
