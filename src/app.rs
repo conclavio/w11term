@@ -1557,6 +1557,7 @@ fn tab_menu_message(label: String) -> Message {
         "Resize up" => Message::Shortcut(Shortcut::ResizePane(Direction::Up)),
         "Resize down" => Message::Shortcut(Shortcut::ResizePane(Direction::Down)),
         "Swap pane left" => Message::Shortcut(Shortcut::SwapPane(Direction::Left)),
+        "Swap with largest split" => Message::Shortcut(Shortcut::SwapWithLargestSplit),
         "Swap pane right" => Message::Shortcut(Shortcut::SwapPane(Direction::Right)),
         "Swap pane up" => Message::Shortcut(Shortcut::SwapPane(Direction::Up)),
         "Swap pane down" => Message::Shortcut(Shortcut::SwapPane(Direction::Down)),
@@ -1738,6 +1739,7 @@ struct PaneArrangement {
     presets: Vec<(Arrangement, PaneBalance)>,
     rotation: Option<PaneRotation>,
     left: Option<PaneSwap>,
+    largest: Option<PaneSwap>,
     right: Option<PaneSwap>,
     up: Option<PaneSwap>,
     down: Option<PaneSwap>,
@@ -1764,6 +1766,7 @@ impl PaneArrangement {
             undo: None,
             redo: None,
             left: tabs.pane_swap(Direction::Left),
+            largest: tabs.largest_split_swap(),
             rotation: tabs.pane_rotation(),
             right: tabs.pane_swap(Direction::Right),
             up: tabs.pane_swap(Direction::Up),
@@ -1824,6 +1827,11 @@ impl PaneArrangement {
 
     fn message(&self, direction: Direction) -> Message {
         self.get(direction)
+            .map_or(Message::ControlIdle, Message::SwapPanes)
+    }
+
+    fn swap_largest(&self) -> Message {
+        self.largest
             .map_or(Message::ControlIdle, Message::SwapPanes)
     }
 }
@@ -5407,6 +5415,7 @@ impl TerminalApp {
                 Message::Shortcut(Shortcut::FocusPreviousPane) => previous_pane::message(previous),
                 Message::Shortcut(Shortcut::RenamePane) => tab_title::show_pane(pane.zip(group)),
                 Message::Shortcut(Shortcut::SwapPane(direction)) => offered.message(direction),
+                Message::Shortcut(Shortcut::SwapWithLargestSplit) => offered.swap_largest(),
                 Message::Shortcut(Shortcut::RotateSplit) => offered.rotate(),
                 Message::Shortcut(Shortcut::BalancePanes) => offered.balance(),
                 Message::Shortcut(Shortcut::ApplyWorkspaceLayout) => offered.saved_layout(),
@@ -6613,6 +6622,7 @@ impl TerminalApp {
                 (KeyAction::SwapPaneRight, arrangement.right),
                 (KeyAction::SwapPaneUp, arrangement.up),
                 (KeyAction::SwapPaneDown, arrangement.down),
+                (KeyAction::SwapWithLargestSplit, arrangement.largest),
             ] {
                 let binding = action.binding();
                 items.push(if target.is_some() {
@@ -6745,6 +6755,10 @@ impl Component for TerminalApp {
                     .map_or(Message::ControlIdle, |menu| {
                         menu.arrangement.message(direction)
                     }),
+                Shortcut::SwapWithLargestSplit => shortcut_menu
+                    .borrow()
+                    .as_ref()
+                    .map_or(Message::ControlIdle, |menu| menu.arrangement.swap_largest()),
                 Shortcut::RotateSplit => shortcut_menu
                     .borrow()
                     .as_ref()
@@ -9313,6 +9327,7 @@ impl Component for TerminalApp {
                 Shortcut::ResizePane(direction) => self.keyboard_resize(direction),
                 // The native shortcut and palette bind both panes before dispatch.
                 Shortcut::SwapPane(_)
+                | Shortcut::SwapWithLargestSplit
                 | Shortcut::RotateSplit
                 | Shortcut::BalancePanes
                 | Shortcut::ApplyWorkspaceLayout
@@ -11949,6 +11964,16 @@ mod profile_ui_tests {
         let third = tabs.split(second, (), Axis::Rows).unwrap();
         tabs.select(second);
         let arrangement = PaneArrangement::for_tab(&tabs);
+        let action = KeyAction::SwapWithLargestSplit;
+        assert_eq!(Shortcut::from(action), Shortcut::SwapWithLargestSplit);
+        assert!(matches!(
+            tab_menu_message(format!("{}    F17", action.binding().label)),
+            Message::Shortcut(Shortcut::SwapWithLargestSplit)
+        ));
+        let Message::SwapPanes(largest) = arrangement.swap_largest() else {
+            unreachable!()
+        };
+        assert_eq!(largest.panes(), [second, first]);
         for (action, direction, available) in [
             (KeyAction::SwapPaneLeft, Direction::Left, true),
             (KeyAction::SwapPaneRight, Direction::Right, false),

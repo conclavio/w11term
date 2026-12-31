@@ -2160,6 +2160,13 @@ impl TerminalApp {
                         row.id = CommandId::SwapPanes(target);
                     }
                 }
+                Shortcut::SwapWithLargestSplit => {
+                    if let Some(target) = arrangement.largest {
+                        row.id = CommandId::SwapPanes(target);
+                    } else {
+                        row.enabled = false;
+                    }
+                }
                 Shortcut::RotateSplit => {
                     if let Some(target) = &arrangement.rotation {
                         row.id = CommandId::RotateSplit(target.clone());

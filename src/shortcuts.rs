@@ -21,6 +21,7 @@ pub enum Action {
     FocusPreviousSplit,
     ChooseSplit,
     SwapWithSplit,
+    SwapWithLargestSplit,
     FocusNextUnread,
     FocusPreviousUnread,
     FocusNextWaiting,
@@ -222,6 +223,13 @@ pub const BINDINGS: &[Binding] = &[
         SwapWithSplit,
         "swap_with_split",
         "Swap with split visually",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        SwapWithLargestSplit,
+        "swap_with_largest_split",
+        "Swap with largest split",
         0,
         Mods::NONE,
     ),
@@ -969,6 +977,7 @@ impl Action {
                 | FocusPreviousSplit
                 | ChooseSplit
                 | SwapWithSplit
+                | SwapWithLargestSplit
                 | ResizeLeft
                 | ResizeRight
                 | ResizeUp
@@ -1721,6 +1730,7 @@ mod tests {
             FocusPreviousSplit,
             ChooseSplit,
             SwapWithSplit,
+            SwapWithLargestSplit,
             SwapPaneLeft,
             SwapPaneRight,
             SwapPaneUp,

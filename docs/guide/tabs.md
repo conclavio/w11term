@@ -204,6 +204,8 @@ To monitor an SSH or local shell, choose **More → Panes → Input → Enable r
 
 To trade places with a neighboring pane in the same tab, choose **More → Panes → Move and swap → Swap pane left**, **right**, **up**, or **down**. Focus follows your shell. Both panes keep their sessions and IDs, and the dividers stay in place. When two panes share an edge with yours, the action uses the same neighbor as directional focus. Unzoom to swap panes. All four actions are searchable in the command palette and can be assigned shortcuts under **Settings → Keyboard**.
 
+To bring a small log or shell into the largest space, choose **Swap with largest split** in the command palette or **More → Panes → Move and swap**. Focus stays with your session and the dividers stay in place. The command uses pane area, taking the first largest pane in layout order on a tie. It is unavailable while zoomed or when your pane is already one of the largest. **Undo pane layout** reverses the swap. You can assign `swap_with_largest_split` under **Settings → Keyboard**.
+
 Choose **Swap with split visually** in the command palette to exchange places with any other pane in the tab, even across several dividers. The dimmed tile marks your current pane. Click a destination, or preview it with the same arrow keys, Tab or a split number and press Enter. Esc cancels. Your shell keeps focus in its new position. **Undo pane layout** restores the swap in one step. Restore zoomed panes before swapping. The optional shortcut is `swap_with_split`.
 
 In a split tab, the **Pane layout** toolbar menu offers **Zoom pane**. It becomes **Restore panes** while the focused pane is zoomed. All of these actions are also in the command palette.

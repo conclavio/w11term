@@ -528,6 +528,22 @@ impl Layout {
         true
     }
 
+    /// Largest pane strictly bigger than the source, preferring layout order on ties.
+    pub fn largest_split_target(&self, source: u64) -> Option<u64> {
+        let area = |b: Bounds| (b.right - b.left) * (b.bottom - b.top);
+        let mut largest = area(self.bounds(source)?);
+        let mut target = None;
+        self.visit(Bounds::FULL, &mut |id, bounds| {
+            let candidate = area(bounds);
+            // Equal thirds can differ by a few rounding steps in normalized coordinates.
+            if candidate > largest + 16.0 * f64::EPSILON {
+                largest = candidate;
+                target = Some(id);
+            }
+        });
+        target
+    }
+
     /// Focus the pane with the greatest shared edge in the chosen direction.
     /// Ties prefer the closest center, then layout order (top or left first).
     pub fn neighbor(&self, target: u64, direction: Direction) -> Option<u64> {
@@ -862,6 +878,36 @@ mod tests {
         let singleton = remaining.remove(2).unwrap();
         assert_eq!(singleton.bounds(3), Some(Bounds::FULL));
         assert_eq!(singleton.remove(3), None);
+    }
+
+    #[test]
+    fn largest_split_uses_area_across_both_axes_and_rejects_missing_sources() {
+        let mut layout = Layout::Leaf(1);
+        assert_eq!(layout.largest_split_target(1), None);
+        assert!(layout.split(1, 2, Axis::Columns));
+        assert!(layout.split(2, 3, Axis::Rows));
+        assert!(layout.set_ratio(&[], 0.375));
+        assert!(layout.set_ratio(&[true], 0.3125));
+        // The lower right pane is larger even than the full-height left pane.
+        assert_eq!(layout.largest_split_target(1), Some(3));
+        assert_eq!(layout.largest_split_target(2), Some(3));
+        assert_eq!(layout.largest_split_target(3), None);
+        assert_eq!(layout.largest_split_target(4), None);
+    }
+
+    #[test]
+    fn largest_split_keeps_equal_panes_in_place_and_breaks_ties_by_layout_order() {
+        let mut layout = Layout::Leaf(8);
+        assert!(layout.split(8, 4, Axis::Columns));
+        assert!(layout.split(4, 2, Axis::Columns));
+        assert!(layout.set_ratio(&[], 1.0 / 3.0));
+        for id in layout.leaves() {
+            assert_eq!(layout.largest_split_target(id), None);
+        }
+        assert!(layout.split(2, 1, Axis::Rows));
+        assert_eq!(layout.largest_split_target(2), Some(8));
+        assert_eq!(layout.largest_split_target(1), Some(8));
+        assert_eq!(layout.largest_split_target(4), None);
     }
 
     #[test]
