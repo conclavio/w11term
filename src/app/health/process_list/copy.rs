@@ -1,21 +1,9 @@
 //! Plain-text snapshot of the displayed process table, across all its pages.
 use super::*;
-use w11term::{clipboard, diagnostic_text::approval_text};
+use w11term::clipboard;
 
 fn field(value: Option<impl ToString>) -> String {
     value.map(|v| v.to_string()).unwrap_or_default()
-}
-
-pub(super) fn name_cell(name: &str) -> String {
-    let mut name = approval_text(name);
-    // Keep remote names in a single text cell when pasted into a spreadsheet.
-    if name
-        .trim_start()
-        .starts_with(['=', '+', '-', '@', '"', '＝', '＋', '－', '＠'])
-    {
-        name.insert(0, '\'');
-    }
-    name
 }
 
 impl Browser {
@@ -78,7 +66,7 @@ impl Browser {
                 scan.to_owned(),
                 row.pid.to_string(),
                 field(row.parent_pid),
-                name_cell(&row.name),
+                spreadsheet_cell(&row.name),
                 field(row.state),
                 field(row.cpu.map(|n| format!("{}.{}", n / 10, n % 10))),
                 row.resident.to_string(),
@@ -229,10 +217,10 @@ mod tests {
     #[test]
     fn copy_escapes_remote_cells_and_refuses_an_oversized_table() {
         for name in ["=1+2", " +cmd", " -A", "@name", "\"quoted", "＝sum"] {
-            assert_eq!(name_cell(name), format!("'{name}"));
+            assert_eq!(spreadsheet_cell(name), format!("'{name}"));
         }
-        assert_eq!(name_cell("normal worker"), "normal worker");
-        let cell = name_cell("one\ttwo\r\nthree\u{202e}");
+        assert_eq!(spreadsheet_cell("normal worker"), "normal worker");
+        let cell = spreadsheet_cell("one\ttwo\r\nthree\u{202e}");
         assert!(!cell.contains(['\t', '\r', '\n', '\u{202e}']));
         let mut list = Browser {
             rows: [row(9, &"x".repeat(clipboard::MAX_TEXT), 50, None)].into(),

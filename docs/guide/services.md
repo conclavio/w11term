@@ -13,6 +13,10 @@ Open **SSH Health** from the tab menu, then choose **Systemd services**. The vie
 
 Before a deployment, choose **Use service list as baseline** beside the count. The pin covers every unit in the completed list, including other pages and filtered rows. Refresh the list, then select **Changes only**. The totals cover the full comparison. Search and status filters narrow the displayed results. **All states** includes read-only entries for units no longer listed. Absence from the two systemd queries alone does not establish that a unit was deleted.
 
+Choose **Copy service table** beside the pin to paste the filtered results into a spreadsheet. The tab-separated text includes every page in the current sort order and the time of the reading in your Windows time zone. With a baseline pinned, it also includes the earlier reading time, previous states and a change note. A unit no longer listed has blank current fields. New units have blank previous fields.
+
+Copy uses the loaded list without another SSH request. If a refresh fails, copy stays disabled until the next successful reading. If the table exceeds 1 MiB, narrow the filter and try again.
+
 Each row shows changes to load, activity, substate or unit file state. **Start time changed** means both readings reported different start or activation timestamps. A missing timestamp does not count as a restart. The pin stays on this SSH connection across successful refreshes and sibling shells. A failed refresh leaves the previous result in place. **Clear service list baseline** returns to the current list.
 
 After a refresh, use **Journal between service lists** beside a service to read its journal for the comparison window. This works even for a unit that disappeared. **Find nearest log entry…** offers **Before** and **After** at the exact Windows receipt times. The query includes both boundary seconds. Adjust the range if the server clock differs. **Back to services** restores the filtered comparison.

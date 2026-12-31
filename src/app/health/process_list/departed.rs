@@ -170,7 +170,7 @@ impl List {
             text.push_str(&format!(
                 "\r\n{}\t{}\t{}\t{}",
                 row.pid,
-                copy::name_cell(&row.name),
+                spreadsheet_cell(&row.name),
                 row.bytes,
                 row.status()
             ));
