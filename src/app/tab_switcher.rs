@@ -4,11 +4,29 @@ use super::*;
 use crate::input::SwitchJump;
 use std::ops::Range;
 
+pub(super) enum WindowSwitcher {
+    Tabs(TabSwitcher),
+    Splits(split_map::SplitMap),
+}
+
+impl WindowSwitcher {
+    pub(super) fn reconcile<T>(&mut self, tabs: &Tabs<T>) -> bool {
+        match self {
+            Self::Tabs(s) => s.reconcile(tabs),
+            Self::Splits(map) => map.valid(tabs),
+        }
+    }
+}
+
 impl TerminalApp {
     pub(super) fn jump_switcher(&mut self, jump: SwitchJump) {
-        let capacity = Layout::for_window(self).capacity;
-        if let Some(switcher) = &mut self.switcher {
-            switcher.jump(jump, capacity, &self.tabs);
+        if let Some(WindowSwitcher::Splits(map)) = &mut self.switcher {
+            map.jump(jump);
+        } else {
+            let capacity = Layout::for_window(self).capacity;
+            if let Some(WindowSwitcher::Tabs(s)) = &mut self.switcher {
+                s.jump(jump, capacity, &self.tabs);
+            }
         }
     }
 }

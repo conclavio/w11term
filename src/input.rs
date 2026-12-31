@@ -367,6 +367,7 @@ pub enum Shortcut {
     CopyCurrentDirectory,
     FocusPane(Direction),
     CycleSplit { previous: bool },
+    ChooseSplit,
     FocusPreviousPane,
     FocusUnread { previous: bool },
     FocusWaiting { previous: bool },
@@ -949,11 +950,15 @@ impl KeyboardBridge {
             }
         });
     }
-    pub fn set_switcher(&self, visible: bool) {
+    pub fn set_switcher(&self, mode: SwitcherInput) {
+        let visible = !matches!(mode, SwitcherInput::Closed);
         let _native = self.scope.enter();
         with_input(|i| {
             if let Some(s) = i.borrow_mut().as_mut() {
                 s.switcher = visible;
+                if matches!(mode, SwitcherInput::Splits) {
+                    s.switcher_trigger = SwitchTrigger::SplitMap;
+                }
                 if visible {
                     s.cancel_recording();
                     ime::cancel();
@@ -2804,6 +2809,12 @@ impl State {
         }
         let mods = modifiers();
         if self.switcher {
+            if matches!(
+                message.message,
+                WM_CHAR | WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR
+            ) {
+                return true;
+            }
             if matches!(message.message, WM_KEYUP | WM_SYSKEYUP)
                 && self.switcher_trigger.released(slot, mods)
             {
@@ -2816,7 +2827,14 @@ impl State {
                 let binding = self.keymap.resolve(vk, mods, false, unsafe {
                     GetKeyState(VK_RMENU.0 as i32) < 0
                 });
-                let shortcut = match (binding, vk) {
+                let map = matches!(self.switcher_trigger, SwitchTrigger::SplitMap);
+                let shortcut = match (binding.filter(|_| !map), vk) {
+                    (_, 0x09) if map && mods.contains(KeyModifiers::SHIFT) => {
+                        Some(Shortcut::PreviousTab)
+                    }
+                    (_, 0x09) if map => Some(Shortcut::NextTab),
+                    (_, 0x25) if map => Some(Shortcut::PreviousTab),
+                    (_, 0x27) if map => Some(Shortcut::NextTab),
                     (Some(Action::PreviousTab), _) => Some(Shortcut::PreviousTab),
                     (Some(Action::NextTab), _) => Some(Shortcut::NextTab),
                     (_, 0x26) => Some(Shortcut::PreviousTab),
@@ -2845,13 +2863,18 @@ impl State {
                     {
                         return true;
                     }
-                    if matches!(shortcut, Shortcut::CancelTab | Shortcut::CommitTab) {
+                    // Invalid split numbers stay in the selector. Wait for
+                    // the view to confirm a valid Enter before releasing input.
+                    if matches!(shortcut, Shortcut::CancelTab)
+                        || (!map && matches!(shortcut, Shortcut::CommitTab))
+                    {
                         self.switcher = false;
                     }
                     (self.shortcut)(shortcut);
                     return true;
                 }
                 // Other keys belong to the switcher until it commits or cancels.
+                self.swallowed.insert(slot);
                 return true;
             }
         }
@@ -2988,6 +3011,10 @@ impl State {
                 }
                 self.swallowed.insert(slot);
                 if message.lParam.0 & (1 << 30) == 0 {
+                    if matches!(shortcut, Shortcut::ChooseSplit) {
+                        self.switcher_trigger = SwitchTrigger::SplitMap;
+                        self.switcher = true;
+                    }
                     if matches!(
                         shortcut,
                         Shortcut::CommandPalette
@@ -3426,6 +3453,7 @@ impl From<Action> for Shortcut {
             Action::FocusPreviousPane => Self::FocusPreviousPane,
             Action::FocusNextSplit => Self::CycleSplit { previous: false },
             Action::FocusPreviousSplit => Self::CycleSplit { previous: true },
+            Action::ChooseSplit => Self::ChooseSplit,
             Action::FocusNextUnread => Self::FocusUnread { previous: false },
             Action::FocusPreviousUnread => Self::FocusUnread { previous: true },
             Action::FocusNextWaiting => Self::FocusWaiting { previous: false },
@@ -3554,8 +3582,15 @@ impl From<Action> for Shortcut {
     }
 }
 
+pub enum SwitcherInput {
+    Closed,
+    Tabs,
+    Splits,
+}
+
 #[derive(Clone, Copy)]
 enum SwitchTrigger {
+    SplitMap,
     Modifier(KeyModifiers),
     Key(KeySlot),
 }
@@ -3568,6 +3603,7 @@ impl SwitchTrigger {
     }
     fn released(self, slot: KeySlot, mods: KeyModifiers) -> bool {
         match self {
+            Self::SplitMap => false,
             Self::Key(key) => key == slot,
             Self::Modifier(flag) => {
                 !mods.contains(flag)
@@ -4990,6 +5026,56 @@ mod tests {
         expected.push(Shortcut::CommitTab);
         assert_eq!(*actions.borrow(), expected);
         assert!(input.try_recv().is_err());
+    }
+
+    #[test]
+    fn split_map_waits_for_confirmation_and_consumes_local_keys() {
+        let _scope = WindowScope::default().enter();
+        let _keys = preserve_keyboard_state();
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let pane = Session::start(Source::Demo);
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State {
+            target: Some(Target {
+                sender,
+                frames: pane.frames.clone(),
+            }),
+            keymap: serde_json::from_str::<Shortcuts>(r#"{"choose_split":"F8"}"#)
+                .unwrap()
+                .keymap()
+                .unwrap(),
+            ..State::new(move |s| seen.borrow_mut().push(s))
+        };
+        for (key, scan) in [
+            (0x77, 0x42),
+            (0x41, 0x1e),
+            (0x09, 0x0f),
+            (0x31, 0x02),
+            (0x0d, 0x1c),
+            (0x32, 0x03),
+            (0x1b, 0x01),
+        ] {
+            assert!(state.handle(&find_key(WM_KEYDOWN, key, scan, false)));
+            if key == 0x31 {
+                assert!(state.handle(&find_key(WM_CHAR, key, scan, false)));
+            }
+            assert!(state.handle(&find_key(WM_KEYUP, key, scan, false)));
+        }
+        assert_eq!(
+            *actions.borrow(),
+            [
+                Shortcut::ChooseSplit,
+                Shortcut::NextTab,
+                Shortcut::SwitchJump(SwitchJump::Digit(1)),
+                Shortcut::CommitTab,
+                Shortcut::SwitchJump(SwitchJump::Digit(2)),
+                Shortcut::CancelTab,
+            ]
+        );
+        assert!(input.try_recv().is_err());
+        assert!(!state.switcher);
     }
 
     #[test]

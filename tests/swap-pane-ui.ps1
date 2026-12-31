@@ -7,7 +7,7 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
 $workspaces = Join-Path $env:W11TERM_DATA_DIR 'workspaces.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","swap_pane_up":"F8","focus_right":"F9","focus_down":"F10","focus_up":"F4","focus_left":"F6","focus_next_split":"F13","focus_previous_split":"F14"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","swap_pane_up":"F8","focus_right":"F9","focus_down":"F10","focus_up":"F4","focus_left":"F6","focus_next_split":"F13","focus_previous_split":"F14","choose_split":"F15"}}')
 
 function Read-Layout {
     $panes = @((Control @('list')).sessions)
@@ -114,6 +114,38 @@ function Wait-SplitFocus([int]$Pane, [switch]$Zoomed) {
         throw "Unexpected tab, focus or zoom after cycling to pane ${Pane}: $($tab | ConvertTo-Json -Compress -Depth 5)"
     }
 }
+function Wait-SplitMap([int]$Selected, [switch]$ClickFirst) {
+    # The first swap puts Lower on the left, Upper above SSH on the right.
+    $titles = @('Lower PowerShell','Upper PowerShell','palette-ssh')
+    $status = if ($Selected) { "Split $Selected of 3" } else { 'No split 7' }
+    $null = Wait-Until "visible nested split map with $status" {
+        try {
+            if (!(Find-Element $status ([System.Windows.Automation.ControlType]::Text) -Visible)) { return }
+            $bounds = ([System.Windows.Automation.AutomationElement]::FromHandle($window)).Current.BoundingRectangle
+            $tiles = @()
+            foreach ($n in 1..3) {
+                $name = "Split $n $([char]0xb7) $($titles[$n-1])"
+                $tile = Find-Element $name ([System.Windows.Automation.ControlType]::Button) -Visible
+                if (!$tile -or !$tile.Current.IsEnabled -or $tile.Current.AutomationId -cne "split-map-$n" -or
+                    ($n -eq $Selected -and $tile.Current.ItemStatus -cne 'Selected')) { return }
+                $rect = $tile.Current.BoundingRectangle
+                if ($rect.Width -le 0 -or $rect.Height -le 0 -or !$bounds.Contains($rect)) { return }
+                $tiles += $tile
+            }
+            $left,$top,$bottom = $tiles | ForEach-Object { $_.Current.BoundingRectangle }
+            if ($left.Right -gt $top.Left -or $left.Right -gt $bottom.Left -or $top.Bottom -gt $bottom.Top -or
+                [Math]::Abs($top.Left - $bottom.Left) -gt 2 -or [Math]::Abs($top.Right - $bottom.Right) -gt 2 -or
+                [Math]::Abs($left.Top - $top.Top) -gt 2 -or [Math]::Abs($left.Bottom - $bottom.Bottom) -gt 2) { return }
+            # Allow for the tile gutters and pixel rounding at different DPIs.
+            if ([Math]::Abs($left.Width / ($left.Width + $top.Width) - 0.375) -gt 0.04 -or
+                [Math]::Abs($top.Height / ($top.Height + $bottom.Height) - 0.3125) -gt 0.04) { return }
+            if ($ClickFirst) { Invoke-Button $tiles[0] }
+            $true
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
 function Assert-NoLeftNeighbor {
     $label = 'Swap pane left'
     $field = Open-Palette $label
@@ -179,8 +211,41 @@ foreach ($recipe in @('original','swapped')) {
         Press-Key 0x7c
         Wait-SplitFocus $ssh
 
+        # Preview on SSH so the fixture's exact input trace also catches any
+        # arrows, digits, Enter or Escape accidentally delivered to the shell.
+        Run-Palette 'Choose split visually    F15'
+        Wait-SplitMap 3
+        Press-Key 0x26 # Up previews Upper without moving focus.
+        Wait-SplitMap 2
+        Wait-SplitFocus $ssh
+        Press-Key 0x0d
+        Wait-SplitFocus $upper
+        Press-Key 0x7c # F13 returns to SSH
+        Wait-SplitFocus $ssh
+
+        Press-Key 0x7e # F15
+        Wait-SplitMap 3
+        Press-Key 0x37
+        Wait-SplitMap 0
+        Press-Key 0x0d # No split 7. Keep the picker open.
+        Wait-SplitFocus $ssh
+        Wait-SplitMap 0
+        Press-Key 0x08
+        Wait-SplitMap 3
+        Press-Key 0x31
+        Wait-SplitMap 1
+        Wait-SplitFocus $ssh
+        Press-Key 0x1b
+        $null = Wait-Until 'Escape dismisses the map' { !(Find-Element 'Cancel split selection') }
+        Wait-SplitFocus $ssh
+
         # Zoom follows each split, including the reverse wrap from Lower to SSH.
         $null = Control @('zoom-pane','--pane',"$ssh",'--on')
+        Wait-SplitFocus $ssh -Zoomed
+        Press-Key 0x7e
+        Wait-SplitMap 3 -ClickFirst # The other panes remain selectable while zoomed.
+        Wait-SplitFocus $lower -Zoomed
+        Press-Key 0x7d # F14 wraps to SSH without leaving zoom.
         Wait-SplitFocus $ssh -Zoomed
         Run-Palette 'Focus previous split    F14'
         Wait-SplitFocus $upper -Zoomed

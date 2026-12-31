@@ -1,5 +1,7 @@
 use crate::{
-    input::{InView, KeyboardBridge, MarkAction, PickerStage, SearchField, Shortcut},
+    input::{
+        InView, KeyboardBridge, MarkAction, PickerStage, SearchField, Shortcut, SwitcherInput,
+    },
     renderer::{Metrics, PADDING, Renderer, STATUS_HEIGHT},
 };
 use anyhow::Context as _;
@@ -143,6 +145,7 @@ mod scrollback_bar;
 mod session_browser;
 mod sftp_transfers;
 mod sidebar_resize;
+mod split_map;
 #[cfg(feature = "ui-smoke")]
 mod split_smoke;
 mod ssh_report;
@@ -167,7 +170,7 @@ mod windows_release;
 pub use tab_windows::WindowLaunch;
 mod workspace_view;
 use pane_view::PaneSurface;
-use tab_switcher::TabSwitcher;
+use tab_switcher::{TabSwitcher, WindowSwitcher};
 
 #[derive(Clone, Default)]
 struct Login {
@@ -1939,7 +1942,7 @@ pub struct TerminalApp {
     pointer_over: Option<TabId>,
     overlay_visible: Cell<bool>,
     mru_groups: Vec<TabId>,
-    switcher: Option<TabSwitcher>,
+    switcher: Option<WindowSwitcher>,
     picker: Option<pane_picker::Picker>,
     last_picker_reconnect: std::collections::BTreeSet<u64>,
     recent_palette_actions: command_palette::RecentActions,
@@ -2245,6 +2248,7 @@ pub enum Message {
     TabNumbers(Option<usize>),
     ToolbarMode(Option<usize>),
     PickTab(TabId),
+    ChooseSplit(Arc<()>, TabId),
     SelectSidebarTab(TabId),
     ExpandSidebarTab(TabId, bool),
     SidebarPane(tab_sidebar::Target, tab_sidebar::PaneAction),
@@ -3156,6 +3160,10 @@ impl TerminalApp {
         Ok(())
     }
     fn switch_tabs(&mut self, delta: isize, context: &ComponentContext<Self>) {
+        if let Some(WindowSwitcher::Splits(map)) = &mut self.switcher {
+            map.step(delta);
+            return;
+        }
         let mode = self
             .appearance
             .read()
@@ -3168,21 +3176,48 @@ impl TerminalApp {
             return;
         }
         if self.switcher.is_none() {
-            self.switcher = TabSwitcher::open(&self.tabs, mode, &self.mru_groups);
+            self.switcher =
+                TabSwitcher::open(&self.tabs, mode, &self.mru_groups).map(WindowSwitcher::Tabs);
         }
-        if let Some(switcher) = &mut self.switcher {
+        if let Some(WindowSwitcher::Tabs(switcher)) = &mut self.switcher {
             switcher.step(delta);
         }
-        self.keyboard.set_switcher(self.switcher.is_some());
+        self.sync_switcher_input();
+    }
+    fn sync_switcher_input(&self) {
+        self.keyboard.set_switcher(match self.switcher {
+            Some(WindowSwitcher::Tabs(_)) => SwitcherInput::Tabs,
+            Some(WindowSwitcher::Splits(_)) => SwitcherInput::Splits,
+            None => SwitcherInput::Closed,
+        });
     }
     fn finish_switcher(&mut self, commit: bool, context: &ComponentContext<Self>) {
-        if let Some(switcher) = self.switcher.take()
-            && commit
-            && let Some(target) = switcher.target(&self.tabs)
+        if commit
+            && let Some(WindowSwitcher::Splits(map)) = &self.switcher
+            && map.valid(&self.tabs)
+            && map.target().is_none()
         {
-            self.select_switched_group(target, context);
+            return;
         }
-        self.keyboard.set_switcher(false);
+        let switcher = self.switcher.take();
+        self.sync_switcher_input();
+        if !commit {
+            return;
+        }
+        match switcher {
+            Some(WindowSwitcher::Tabs(switcher)) => {
+                if let Some(target) = switcher.target(&self.tabs) {
+                    self.select_switched_group(target, context);
+                }
+            }
+            Some(WindowSwitcher::Splits(map)) if map.valid(&self.tabs) => {
+                if let Some(target) = map.target() {
+                    self.tabs.select(target);
+                    self.activate(context);
+                }
+            }
+            _ => {}
+        }
     }
     fn select_switched_group(&mut self, group: TabId, context: &ComponentContext<Self>) {
         if let Some(focused) = tab_title::switcher_leaf(&self.tabs.headers(), group) {
@@ -9257,6 +9292,17 @@ impl Component for TerminalApp {
                 Shortcut::FocusPane(direction) => {
                     self.update(Message::PaneNeighbor(direction), context)
                 }
+                Shortcut::ChooseSplit => {
+                    if self.switcher.is_none()
+                        && self.picker.is_none()
+                        && self.can_open_window_dialog()
+                    {
+                        self.switcher =
+                            split_map::SplitMap::open(&self.tabs).map(WindowSwitcher::Splits);
+                    }
+                    // Release the eager input guard even on a single pane.
+                    self.sync_switcher_input();
+                }
                 Shortcut::CycleSplit { previous } => {
                     if self.tabs.cycle_split(previous) {
                         self.activate(context);
@@ -9877,9 +9923,19 @@ impl Component for TerminalApp {
                 }
             }
             Message::PickTab(group) => {
-                if self.switcher.as_ref().is_some_and(|s| s.contains(group)) {
+                if matches!(&self.switcher, Some(WindowSwitcher::Tabs(s)) if s.contains(group)) {
                     self.finish_switcher(false, context);
                     self.select_switched_group(group, context);
+                }
+            }
+            Message::ChooseSplit(ticket, id) => {
+                if let Some(WindowSwitcher::Splits(map)) = &self.switcher
+                    && map.valid(&self.tabs)
+                    && map.clicked(&ticket, id)
+                {
+                    self.finish_switcher(false, context);
+                    self.tabs.select(id);
+                    self.activate(context);
                 }
             }
             Message::CaptureLost(id) => {
@@ -10424,6 +10480,11 @@ impl Component for TerminalApp {
         self.reconcile_broadcast();
         self.reconcile_triage_trace();
         self.reconcile_health(context);
+        if let Some(WindowSwitcher::Splits(map)) = &self.switcher
+            && (!map.valid(&self.tabs) || !self.can_open_window_dialog() || self.picker.is_some())
+        {
+            self.finish_switcher(false, context);
+        }
         let filter = self
             .triage
             .keyboard_search()
@@ -10756,7 +10817,10 @@ impl Component for TerminalApp {
         if let Some(switcher) = &self.switcher {
             views.push(KeyedView::new(
                 "switcher",
-                switcher.view(self, &search_tabs, &connections, context),
+                match switcher {
+                    WindowSwitcher::Tabs(s) => s.view(self, &search_tabs, &connections, context),
+                    WindowSwitcher::Splits(map) => map.view(self, context),
+                },
             ));
         }
         if let Some(picker) = &self.picker {
