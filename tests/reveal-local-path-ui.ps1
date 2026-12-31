@@ -231,7 +231,7 @@ try {
     $null = Wait-Until 'local reveal action for a diagnostic path without its line and column' { Find-Element $legend }
     Press-Key 0x41
     $null = Wait-Until 'copy the original absolute location even before the file exists' {
-        (Read-ClipboardFixture) -eq ($target + ':12:8') -and !(Find-Element $legend)
+        (Read-ClipboardFixture) -ceq ($reported + ':12:8') -and !(Find-Element $legend)
     }
     if ([IO.File]::Exists($env:W11TERM_TEST_EXPLORER_TRACE)) { throw 'Copy opened Explorer' }
     Press-Key 0x77
