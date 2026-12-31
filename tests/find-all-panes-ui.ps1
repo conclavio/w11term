@@ -422,6 +422,35 @@ try {
     $contextMenu = 'With context (2 lines each side)'
     $crlf = [string][char]13 + [char]10
     $valuesMenu = 'Only matching text'
+    # The optional last column is empty on the second hit. Preserve that tab and the original case.
+    $tableQuery = '(?<site>fleet\.target)(?: (?<dir>north))?'
+    (Find-Edit 'Find in scrollback').GetCurrentPattern($valuePattern).SetValue($tableQuery)
+    Wait-LocalStatus '2 / 2'
+    Invoke-NativeFlyoutAction 'Find copy options' 'Copy capture table' -Anchor $copyAnchor -Submenu $valuesMenu -VisibleItem
+    Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Capture table copied')
+    $captureTable = "site`tdir", "Fleet.Target`tnorth", "FLEET.TARGET`t" -join $crlf
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $captureTable) {
+        throw 'Expected named columns and both SSH matches with a blank final capture'
+    }
+    Assert-Query (Find-Edit 'Find in scrollback') $tableQuery
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'save captures sentinel')
+    Invoke-NativeFlyoutAction 'Find copy options' ('Save capture table' + [char]0x2026) -Anchor $copyAnchor -Submenu $valuesMenu -VisibleItem
+    $dialog = Wait-OwnedDialog 'Save capture table'
+    $captureName = "pane-$remote-captures.tsv"
+    Set-ExportFixtureName $dialog $captureName
+    $null = Wait-Until 'save the capture table' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $capturePath = Join-Path $State $captureName
+    $null = Wait-Until 'capture table file' { [IO.File]::Exists($capturePath) }
+    if ([IO.File]::ReadAllText($capturePath) -cne $captureTable -or
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'save captures sentinel') {
+        throw 'Saving the capture table changed the clipboard or did not match the copied TSV'
+    }
+    Wait-Focus $remote
+    $field = Find-Edit 'Find in scrollback'
+    Assert-Query $field $tableQuery
+    $field.GetCurrentPattern($valuePattern).SetValue($regex)
+    Wait-LocalStatus '2 / 2'
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
     $values = 'Fleet.Target north' + $crlf + 'FLEET.TARGET south'
     $groupMenu = @($valuesMenu, 'Group 1')
     Invoke-NativeFlyoutAction 'Find copy options' 'Copy group 1' -Anchor $copyAnchor -Submenu $groupMenu -VisibleItem

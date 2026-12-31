@@ -212,6 +212,9 @@ impl Subject {
             Self::DockerUsageComparisonMarkdown => "Docker usage comparison Markdown".into(),
             Self::Scrollback(pane) => format!("scrollback for pane {pane}"),
             Self::MatchingLines(origin, _) => format!("matching lines from pane {}", origin.pane),
+            Self::FindValues(origin, _, w11term::search::ValueSet::Table) => {
+                format!("capture table from pane {}", origin.pane)
+            }
             Self::FindValues(origin, _, _) => format!("matching text from pane {}", origin.pane),
             Self::CountTable { changes: true, .. } => "Find count changes".into(),
             Self::CountTable { changes: false, .. } => "Find counts".into(),
@@ -371,6 +374,12 @@ impl Subject {
                     w11term::search::ValueSet::Unique(group) => format!("unique-group-{group}"),
                     w11term::search::ValueSet::Counts(0) => "match-counts".to_owned(),
                     w11term::search::ValueSet::Counts(group) => format!("group-{group}-counts"),
+                    w11term::search::ValueSet::Table => {
+                        return Some(file_picker::Purpose::CaptureTable(format!(
+                            "pane-{}-captures.tsv",
+                            origin.pane
+                        )));
+                    }
                 };
                 file_picker::Purpose::FindValues(format!("pane-{}-{name}.txt", origin.pane))
             }

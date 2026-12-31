@@ -9,6 +9,18 @@ pub fn approval_text(text: &str) -> String {
     escape_display(text, approval_requires_escape)
 }
 
+/// Keep untrusted terminal or host text in one literal spreadsheet cell.
+pub fn spreadsheet_cell(text: &str) -> String {
+    let mut cell = approval_text(text);
+    if cell
+        .trim_start()
+        .starts_with(['=', '+', '-', '@', '"', '＝', '＋', '－', '＠'])
+    {
+        cell.insert(0, '\'');
+    }
+    cell
+}
+
 /// Keep model replies readable and copyable as multiline text while exposing
 /// invisible formatting characters, including tags and direction overrides.
 pub fn approval_reply_text(text: &str) -> String {
