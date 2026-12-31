@@ -3146,8 +3146,13 @@ try {
         if ($all.Count -ne 3 -or @($all | Where-Object { $_.window_id -eq $anchor.window_id -and $_.tab_id -eq $anchor.tab_id }).Count -ne 3) {
             throw 'The last pane did not join the selected tab'
         }
-        Type-In $origin 'only-pane-moved/'
-        Expect-Text $ssh.id 'only-pane-moved/'
+        # The previous probes are on this same logical line. The narrower
+        # destination can wrap the echo, and wait-for-text joins rows with LF.
+        # The fixture separately checks the complete SSH input byte for byte.
+        $marker = 'only-pane-moved/'
+        Type-In $origin $marker
+        $pattern = $marker.ToCharArray() -join '\n?'
+        $null = Control @('wait-for-text','--pane',"$($ssh.id)",'--timeout','15','--regex',$pattern)
         $last = $origin
     } elseif ($FirstClose -eq 'TextSearch') {
         $lineBreak = [string][char]13 + [char]10

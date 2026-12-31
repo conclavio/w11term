@@ -259,6 +259,11 @@ async fn run(first_close: &str, expected_wire: &[u8]) {
     }
     let trace = remote.path().join("keyboard-input.bin");
     fs::write(&trace, []).unwrap();
+    if first_close == "PaneMove" {
+        // The new split can negotiate its PTY size while the test types.
+        // Keep resize diagnostics out of the per-keystroke echo stream.
+        fs::write(remote.path().join("quiet-resize"), []).unwrap();
+    }
     let grid_trace = remote.path().join("pty-grid-trace");
     let mut profiles = json!({"profiles":{
         "window-ssh": ssh,
