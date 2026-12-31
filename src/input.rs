@@ -267,6 +267,7 @@ impl InView {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkAction {
+    Line(bool),
     Toggle,
     Bookmark(bool),
     CommandOutput(bool),
@@ -276,6 +277,15 @@ pub enum MarkAction {
 impl MarkAction {
     pub fn command(self, frame: &w11term::terminal::Snapshot) -> Option<Command> {
         match self {
+            Self::Line(older) => {
+                let view = frame.scrollback_view()?;
+                let room = if older {
+                    view.top > view.oldest
+                } else {
+                    view.top < view.live
+                };
+                room.then_some(Command::Scroll(if older { 1 } else { -1 }))
+            }
             Self::Toggle => frame
                 .bookmark_target()
                 .map(Command::ToggleScrollbackBookmark),
@@ -3011,7 +3021,9 @@ impl State {
                     self.switcher = true;
                 }
                 self.swallowed.insert(slot);
-                if message.lParam.0 & (1 << 30) == 0 {
+                if message.lParam.0 & (1 << 30) == 0
+                    || matches!(shortcut, Shortcut::ScrollMark(MarkAction::Line(_)))
+                {
                     if matches!(shortcut, Shortcut::ChooseSplit | Shortcut::SwapWithSplit) {
                         self.switcher_trigger = SwitchTrigger::SplitMap;
                         self.switcher = true;
@@ -3546,6 +3558,8 @@ impl From<Action> for Shortcut {
             Action::ExplainCommandInView => Self::CommandInView(InView::Explain, None),
             Action::CollectCommandInView => Self::CommandInView(InView::Collect, None),
             Action::ToggleBookmark => Self::ScrollMark(MarkAction::Toggle),
+            Action::ScrollUpLine => Self::ScrollMark(MarkAction::Line(true)),
+            Action::ScrollDownLine => Self::ScrollMark(MarkAction::Line(false)),
             Action::PreviousBookmark => Self::ScrollMark(MarkAction::Bookmark(true)),
             Action::NextBookmark => Self::ScrollMark(MarkAction::Bookmark(false)),
             Action::PreviousCommandOutput => Self::ScrollMark(MarkAction::CommandOutput(true)),
@@ -4170,6 +4184,58 @@ mod tests {
         assert!(matches!(input.try_recv(), Ok(Command::Focus(false))));
         assert!(state.handle(&find_key(WM_KEYUP, 0x78, 0x43, false)));
         assert_eq!(*actions.borrow(), [Shortcut::FindSelect]);
+        assert!(input.try_recv().is_err());
+    }
+
+    #[test]
+    fn single_line_scroll_repeats_in_the_focused_pane_and_stops_at_edges() {
+        let _scope = WindowScope::default().enter();
+        let _keys = unmodified_keyboard();
+        let mut bindings = Shortcuts::default();
+        bindings
+            .set(Action::ScrollUpLine, Some("F9".parse().unwrap()))
+            .unwrap();
+        bindings
+            .set(Action::ScrollDownLine, Some("F10".parse().unwrap()))
+            .unwrap();
+        let pane = Session::start(Source::Demo);
+        let mut frame = (*pane.frames.load()).clone();
+        frame.first_stable_row = 10;
+        frame.oldest_stable_row = 0;
+        frame.scroll_offset = 0;
+        assert!(MarkAction::Line(false).command(&frame).is_none());
+        assert!(matches!(
+            MarkAction::Line(true).command(&frame),
+            Some(Command::Scroll(1))
+        ));
+        frame.first_stable_row = 0;
+        frame.scroll_offset = 10;
+        assert!(MarkAction::Line(true).command(&frame).is_none());
+        frame.first_stable_row = 5;
+        frame.scroll_offset = 5;
+        let frames = FrameStore::new(frame.clone());
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let mut state = State {
+            target: Some(Target {
+                sender,
+                frames: frames.clone(),
+            }),
+            keymap: bindings.keymap().unwrap(),
+            ..State::new(|_| panic!("Scrolling should stay local to the pane"))
+        };
+        for (key, scan, delta) in [(0x78, 0x43, 1), (0x79, 0x44, -1)] {
+            for repeat in [false, true] {
+                assert!(state.handle(&find_key(WM_KEYDOWN, key, scan, repeat)));
+                assert!(matches!(input.try_recv(), Ok(Command::Scroll(n)) if n == delta));
+            }
+            assert!(state.handle(&find_key(WM_KEYUP, key, scan, false)));
+        }
+        frame.alternate = true;
+        frames.publish(frame);
+        for (key, scan) in [(0x78, 0x43), (0x79, 0x44)] {
+            assert!(state.handle(&find_key(WM_KEYDOWN, key, scan, false)));
+            assert!(state.handle(&find_key(WM_KEYUP, key, scan, false)));
+        }
         assert!(input.try_recv().is_err());
     }
 

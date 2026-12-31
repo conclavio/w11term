@@ -9,7 +9,7 @@ $env:W11TERM_UI_SMOKE = '1'
 $env:W11TERM_SCROLLBAR_SMOKE = $State
 $gate = [IO.File]::ReadAllText((Join-Path $State 'output-gate'))
 $profiles = Join-Path $State 'profiles.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_left":"F6","focus_right":"F8"},"interaction":{"copyOnSelect":false}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_left":"F6","focus_right":"F8","scroll_up_line":"F9","scroll_down_line":"F10"},"interaction":{"copyOnSelect":false}}')
 $esc = [char]27
 $no = [System.Windows.Automation.ScrollAmount]::NoAmount
 
@@ -75,6 +75,40 @@ try {
         $top = Top-WireRow $document
         $top -gt 60 -and $top -lt 130 -and [Math]::Abs($scroll.Current.VerticalScrollPercent - 50) -le 1
     }
+    $middle = Top-WireRow $document
+    Press-Key 0x78 # F9 scrolls the focused pane up one line.
+    $null = Wait-Until 'SSH moves up exactly one row' { (Top-WireRow $document) -eq ($middle - 1) }
+
+    Press-Key 0x77
+    Wait-Focus $local
+    $localDoc = Reader 'Palette PowerShell'
+    if ((Visible $localDoc) -cne $localBefore) { throw 'SSH line scrolling moved PowerShell' }
+    if ($localBefore -notmatch '^local-row-(\d{3})') { throw 'Expected a numbered PowerShell row' }
+    $previous = 'local-row-{0:D3}' -f ([int]$Matches[1] - 1)
+    Press-Key 0x78
+    $null = Wait-Until 'PowerShell moves up exactly one row' { (Visible $localDoc).StartsWith($previous) }
+
+    Press-Key 0x75
+    Wait-Focus $ssh
+    $document = Reader 'palette-ssh'
+    if ((Top-WireRow $document) -ne ($middle - 1)) { throw 'PowerShell line scrolling moved SSH' }
+    Run-Palette 'Scroll down one line    F10'
+    Wait-Focus $ssh
+    $document = Reader 'palette-ssh'
+    $null = Wait-Until 'palette restores the original SSH row' { (Top-WireRow $document) -eq $middle }
+
+    Press-Key 0x77
+    Wait-Focus $local
+    $localDoc = Reader 'Palette PowerShell'
+    if (!(Visible $localDoc).StartsWith($previous)) { throw 'SSH palette action moved PowerShell' }
+    Press-Key 0x79 # F10 returns to live PowerShell output.
+    $null = Wait-Until 'PowerShell returns to the original viewport' { (Visible $localDoc) -ceq $localBefore }
+    Press-Key 0x75
+    Wait-Focus $ssh
+    $document = Reader 'palette-ssh'
+    $scroll = $document.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+    if ((Top-WireRow $document) -ne $middle) { throw 'PowerShell line down moved SSH' }
+
     $contextLabel = 'Jump to command output ' + [char]0xb7 + ' fixture build'
     $contextButton = [System.Windows.Automation.ControlType]::Button
     Invoke-Button (Wait-Until 'command context for the numbered output' {
@@ -130,6 +164,9 @@ try {
         (Visible $document).Contains('alternate-proof') -and !$scroll.Current.VerticallyScrollable -and
             $scroll.Current.VerticalScrollPercent -eq -1 -and $scroll.Current.VerticalViewSize -eq 100
     }
+    # The fixture checks the exact SSH input stream, including here where scrolling is unavailable.
+    Press-Key 0x78
+    Press-Key 0x79
     $refused = $false
     try { $scroll.SetScrollPercent(-1, 0) } catch [System.Management.Automation.MethodInvocationException] { $refused = $true }
     if (!$refused -or !(Visible $document).Contains('alternate-proof')) { throw 'Alternate screen accepted a scrollback request' }

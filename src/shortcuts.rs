@@ -102,6 +102,8 @@ pub enum Action {
     FindClosedPane,
     FindCommandHistory,
     ToggleBookmark,
+    ScrollUpLine,
+    ScrollDownLine,
     PreviousBookmark,
     NextBookmark,
     PreviousCommandOutput,
@@ -657,6 +659,20 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        ScrollUpLine,
+        "scroll_up_line",
+        "Scroll up one line",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        ScrollDownLine,
+        "scroll_down_line",
+        "Scroll down one line",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         PreviousBookmark,
         "previous_bookmark",
         "Previous bookmark",
@@ -990,6 +1006,8 @@ impl Action {
                 | PasteOneLine
                 | ClearScrollback
                 | ToggleBookmark
+                | ScrollUpLine
+                | ScrollDownLine
                 | PreviousBookmark
                 | NextBookmark
                 | PreviousCommandOutput
@@ -1440,6 +1458,8 @@ mod tests {
     fn marks_and_failed_command_shortcuts_are_opt_in_and_scoped_to_their_view() {
         for action in [
             ToggleBookmark,
+            ScrollUpLine,
+            ScrollDownLine,
             PreviousBookmark,
             NextBookmark,
             PreviousCommandOutput,

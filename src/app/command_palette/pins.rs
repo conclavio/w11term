@@ -113,6 +113,12 @@ impl Row {
             CommandId::CommandInView(operation, _) => operation.action().binding().id,
             CommandId::CommandReferenceInView(action) => action.identity(),
             CommandId::CompareRunInView(target) => target.identity(),
+            CommandId::ScrollMark(_, MarkAction::Line(true)) => {
+                KeyAction::ScrollUpLine.binding().id
+            }
+            CommandId::ScrollMark(_, MarkAction::Line(false)) => {
+                KeyAction::ScrollDownLine.binding().id
+            }
             CommandId::ScrollMark(_, MarkAction::Toggle) => KeyAction::ToggleBookmark.binding().id,
             CommandId::ScrollMark(_, MarkAction::Bookmark(true)) => {
                 KeyAction::PreviousBookmark.binding().id
