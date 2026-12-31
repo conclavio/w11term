@@ -154,6 +154,7 @@ impl ActiveCopy {
                     "Page Up/Down · g G first/last row · Home/End edges · Shift skips blanks",
                 ),
                 ("Jump", "[ ] outputs · { } failures · , . bookmarks"),
+                ("Retrace", "Ctrl+O or - back · Ctrl+I or = forward"),
                 (
                     "Pairs",
                     "% or t jump · u brackets · q quotes · Shift includes delimiters",
@@ -368,6 +369,7 @@ impl TerminalApp {
         }
         let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
         mode.pending = Some(Pending::SelectAll(request));
+        mode.state.begin_jump(&tab.session.frames.load());
         mode.help_open = false;
         mode.queued.clear();
         mode.count = MotionCount::default();
@@ -423,15 +425,12 @@ impl TerminalApp {
             return;
         }
         match result {
-            Ok(mut selected) if selected.valid(&frame) => {
-                // Preserve the viewport and its restore position when a user
-                // selects everything after navigating in keyboard copy mode.
-                selected.original_top = mode.state.original_top;
-                selected.top = mode.state.top.max(frame.oldest_stable_row);
-                mode.state = selected;
+            Ok(selected) if selected.valid(&frame) => {
+                mode.state.replace_with_all(selected, &frame);
                 mode.pending = None;
             }
             outcome => {
+                mode.state.cancel_jump();
                 let requested_find = mode.find_origin.is_some();
                 mode.pending = Some(Pending::Stopped);
                 mode.queued.clear();
@@ -592,6 +591,25 @@ impl TerminalApp {
                 continue;
             };
             match key {
+                CopyKey::History { forward } => {
+                    if !mode.state.retrace(forward, count, &frame) {
+                        mode.queued.clear();
+                        mode.error = Some(
+                            if forward {
+                                "Copy mode · No newer jump"
+                            } else {
+                                "Copy mode · No earlier jump"
+                            }
+                            .into(),
+                        );
+                        if mode.find_origin.is_some() {
+                            drop(active);
+                            self.finish_copy_or_find(pane, None, ctx);
+                            return;
+                        }
+                        break;
+                    }
+                }
                 CopyKey::ToggleBookmark => {
                     let Some(target) = frame.copy_bookmark_target(mode.state.cursor) else {
                         mode.error = Some(
@@ -645,6 +663,7 @@ impl TerminalApp {
                     };
                     let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
                     mode.pending = Some(Pending::Match(request));
+                    mode.state.begin_jump(&frame);
                     let (reply, result) = tokio::sync::oneshot::channel();
                     let count = count as isize;
                     let _ = tab.session.input.send(Command::StepCopyMatch {
@@ -681,6 +700,9 @@ impl TerminalApp {
                     };
                     let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
                     mode.pending = Some(Pending::Word(request));
+                    if key == CopyKey::MatchBracket {
+                        mode.state.begin_jump(&frame);
+                    }
                     let (reply, result) = tokio::sync::oneshot::channel();
                     let _ = tab.session.input.send(Command::CopyWord {
                         screen: mode.state.screen,
@@ -912,6 +934,7 @@ impl TerminalApp {
                 .ok_or("Terminal changed · Try again")
         }) {
             // Never let a queued copy, save or analysis use the old selection.
+            mode.state.cancel_jump();
             mode.queued.clear();
             mode.error = Some(format!("Copy mode · {reason}"));
             if mode.find_origin.is_some() {
@@ -955,12 +978,13 @@ impl TerminalApp {
         let frame = tab.session.frames.load();
         let Some(target) = target.filter(|target| {
             let first = match target {
-                WordTarget::Move(point) => point.row,
+                WordTarget::Move(point) | WordTarget::Bracket(point) => point.row,
                 WordTarget::Select { start, .. } => start.row,
                 WordTarget::NoSelection(_) | WordTarget::Unavailable(_) => mode.state.cursor.row,
             };
             frame.prompt.is_none() && mode.state.valid(&frame) && first >= frame.oldest_stable_row
         }) else {
+            mode.state.cancel_jump();
             let requested_find = mode.find_origin.is_some();
             mode.queued.clear();
             mode.pending = Some(Pending::Stopped);
@@ -975,7 +999,7 @@ impl TerminalApp {
         // The worker can have read output that WinUI has yet to paint. Wait for
         // its frame rather than clamping this destination to an unrelated row.
         let last = match target {
-            WordTarget::Move(point) => point.row,
+            WordTarget::Move(point) | WordTarget::Bracket(point) => point.row,
             WordTarget::Select { end, .. } => end.row,
             WordTarget::NoSelection(_) | WordTarget::Unavailable(_) => mode.state.cursor.row,
         };
@@ -988,6 +1012,7 @@ impl TerminalApp {
         let previous = mode.state.top;
         mode.state.apply_word_target(target, &frame);
         if let WordTarget::NoSelection(reason) | WordTarget::Unavailable(reason) = target {
+            mode.state.cancel_jump();
             tab.surface.invalidator.invalidate();
             // Don't let queued copy, review or Find use the previous range.
             mode.queued.clear();

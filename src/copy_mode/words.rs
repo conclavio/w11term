@@ -21,6 +21,7 @@ pub enum WordAction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WordTarget {
     Move(Point),
+    Bracket(Point),
     Select { start: Point, end: Point },
     NoSelection(&'static str),
     Unavailable(&'static str),
@@ -59,6 +60,11 @@ impl super::CopyMode {
     pub fn apply_word_target(&mut self, target: WordTarget, frame: &super::Snapshot) {
         match target {
             WordTarget::Move(point) => self.move_to(point, frame),
+            WordTarget::Bracket(point) => {
+                let from = self.jump_source(frame);
+                self.move_to(point, frame);
+                self.remember(from);
+            }
             WordTarget::Select { start, end } => {
                 self.anchor = Some((start, super::Shape::Character));
                 self.cursor = end;

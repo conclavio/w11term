@@ -48,7 +48,7 @@ pub(super) fn jump(terminal: &TerminalState, cursor: Point) -> Option<WordTarget
         return Some(WordTarget::Unavailable("Move to a bracket and try again"));
     };
     Some(match mate(terminal, cursor, origin, !start.opening) {
-        Some(point) => WordTarget::Move(point),
+        Some(point) => WordTarget::Bracket(point),
         None => WordTarget::Unavailable("No matching bracket within the scan limits"),
     })
 }
