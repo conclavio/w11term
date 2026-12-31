@@ -3361,7 +3361,7 @@ impl TerminalApp {
                 inspector.clear_pointer();
             }
         }
-        let (link, spans) = target.into_parts();
+        let (link, spans) = target.into_parts(tab, &frame, modifiers);
         if *tab.hover.borrow() != spans {
             *tab.hover.borrow_mut() = spans;
             tab.surface.invalidator.invalidate();

@@ -11,6 +11,8 @@ mod automatic;
 mod control;
 pub(super) mod overview;
 mod save;
+mod web;
+pub(super) use web::LoopbackUrl;
 
 pub(super) const LABEL: &str = "Forward a local port…";
 const TITLE: &str = "Local port forwards";
@@ -419,6 +421,7 @@ pub(super) struct Panel {
     preset_button: RefCell<Option<View>>,
     draft: Draft,
     previous: Option<Draft>,
+    url: Option<Arc<LoopbackUrl>>,
     feedback: String,
 }
 
@@ -439,6 +442,7 @@ impl Panel {
             preset_button: RefCell::default(),
             draft: Draft::default(),
             previous: None,
+            url: None,
             feedback: String::new(),
         }
     }
@@ -459,6 +463,7 @@ impl Panel {
 
     fn choose_preset(&mut self, ports: (u16, u16)) {
         if self.presets.iter().any(|preset| preset.ports() == ports) {
+            self.url = None;
             self.draft.local = ports.0.to_string();
             self.draft.remote = ports.1.to_string();
             self.feedback.clear();
@@ -507,9 +512,14 @@ impl Panel {
     }
 }
 
+pub enum Seed {
+    Listener(NonZeroU16),
+    Web(Arc<LoopbackUrl>),
+}
+
 pub enum Action {
     SavePreset(TabId, Origin, u64, String),
-    Open(Origin, Option<NonZeroU16>),
+    Open(Origin, Option<Seed>),
     Panel(TabId, Origin, Edit),
     Retry(TabId, Origin, (u16, u16)),
     OpenOverview,
@@ -525,6 +535,7 @@ pub enum Edit {
     Start { local: u16, remote: u16 },
     Stop(u64),
     Copy(u64),
+    CopyUrl(u64, Arc<LoopbackUrl>),
     Refresh,
     Back,
 }
@@ -776,7 +787,10 @@ impl TerminalApp {
         port: NonZeroU16,
         ctx: &ComponentContext<Self>,
     ) {
-        self.forward_action(Action::Open(Origin { pane, generation }, Some(port)), ctx);
+        self.forward_action(
+            Action::Open(Origin { pane, generation }, Some(Seed::Listener(port))),
+            ctx,
+        );
     }
 
     pub(super) fn watch_forward_panel(&mut self, ctx: &ComponentContext<Self>) {
@@ -856,7 +870,7 @@ impl TerminalApp {
                 self.save_forward_preset(id, origin, route, &profile, ctx);
                 return;
             }
-            Action::Open(origin, port) => {
+            Action::Open(origin, seed) => {
                 if self.forward_origin() != Some(origin) {
                     return;
                 }
@@ -888,12 +902,19 @@ impl TerminalApp {
                 } else {
                     self.tabs.insert(fresh)
                 };
-                if let Some(port) = port
-                    && let Page::LocalForwards(panel) =
-                        &mut self.tabs.get_mut(manager).unwrap().page
-                {
-                    panel.prepare_listener(port);
-                    self.preserve_health_for_capture(health::Capture::Forward(manager));
+                if let Page::LocalForwards(panel) = &mut self.tabs.get_mut(manager).unwrap().page {
+                    panel.url = None;
+                    match seed {
+                        Some(Seed::Listener(port)) => {
+                            panel.prepare_listener(port);
+                            self.preserve_health_for_capture(health::Capture::Forward(manager));
+                        }
+                        Some(Seed::Web(url)) => {
+                            panel.prepare_listener(url.remote());
+                            panel.url = Some(url);
+                        }
+                        None => {}
+                    }
                 }
                 self.sync_selection(ctx);
                 self.activate(ctx);
@@ -937,6 +958,9 @@ impl TerminalApp {
             return;
         }
         if matches!(action, Edit::Back) {
+            if let Page::LocalForwards(panel) = &mut self.tabs.get_mut(id).unwrap().page {
+                panel.url = None;
+            }
             if self.health_forward_active(id) {
                 self.health_action(health::Action::ReturnFromCapture, ctx);
                 return;
@@ -959,6 +983,22 @@ impl TerminalApp {
         let Some(source) = self.forward_source(origin) else {
             return;
         };
+        if let Edit::CopyUrl(key, ref link) = action {
+            let Page::Terminal(tab) = &self.tabs.get(source).unwrap().page else {
+                return;
+            };
+            if let Some(feedback) = tab
+                .forwards
+                .entries
+                .iter()
+                .find(|r| r.id == key)
+                .and_then(|route| panel.copy_forwarded_url(route, link))
+                && let Page::LocalForwards(current) = &mut self.tabs.get_mut(id).unwrap().page
+            {
+                current.feedback = feedback;
+            }
+            return;
+        }
         let Page::LocalForwards(panel) = &mut self.tabs.get_mut(id).unwrap().page else {
             return;
         };
@@ -966,6 +1006,7 @@ impl TerminalApp {
             Edit::Restore => {
                 if let Some(previous) = panel.previous.take() {
                     panel.draft = previous;
+                    panel.url = None;
                     panel.feedback.clear();
                 }
                 return;
@@ -975,6 +1016,9 @@ impl TerminalApp {
                 return;
             }
             Edit::Remote(text) => {
+                if text != panel.draft.remote {
+                    panel.url = None;
+                }
                 panel.draft.remote = text;
                 panel.feedback.clear();
                 return;
@@ -1048,6 +1092,20 @@ impl TerminalApp {
         if let Some(tab) = source {
             let draft = &panel.draft;
             let validation = draft.ports();
+            if let Some(url) = &panel.url {
+                let forwarded = tab.forwards.entries.iter().any(|r| {
+                    r.generation == origin.generation
+                        && r.handle.remote_port() == url.remote().get()
+                        && !r.stopping
+                        && r.handle.status().running
+                });
+                items.push(KeyedView::new(
+                    "web-link",
+                    TextBlock::new()
+                        .text(url.description(forwarded))
+                        .text_wrapping(TextWrapping::Wrap),
+                ));
+            }
             if let Some(picker) = panel.preset_picker(id, ctx) {
                 items.push(KeyedView::new("presets", picker));
             }
@@ -1161,6 +1219,7 @@ impl TerminalApp {
                                 .is_enabled(status.running && !route.stopping)
                                 .on_click(ctx.callback(move |_| action(Edit::Copy(key))))
                                 .content("Copy address"),
+                            panel.url_button(id, route, ctx),
                             self.save_forward_button(id, origin, tab, route, ctx),
                             Button::new()
                                 .automation_name(format!("Stop forwarding port {local}"))

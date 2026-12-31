@@ -4,9 +4,10 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 . (Join-Path $PSScriptRoot 'support/forward-http.ps1')
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-forward'
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_left":"F6","close_pane":"F9"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_left":"F6","keyboard_hints":"F8","close_pane":"F9"}}')
 $profiles = Join-Path $State 'profiles.json'
 $destination = [int][IO.File]::ReadAllText((Join-Path $State 'target-port'))
 $token = [IO.File]::ReadAllText((Join-Path $State 'token'))
@@ -40,10 +41,25 @@ function Wait-RoutePreview([string]$WindowsEndpoint) {
         $start -and $start.Current.IsEnabled -and (Find-Element $route $text)
     }
 }
+function Open-UrlForward([uint32]$Key, [string]$Suffix) {
+    Press-Key 0x77 # F8
+    $null = Wait-Until 'keyboard hints' { (Get-NativeTextLabels) -like 'Type a hint label*' }
+    Press-Key $Key
+    $null = Wait-Until "URL actions for $Suffix" {
+        (Get-NativeTextLabels) | Where-Object {
+            $_.StartsWith('Enter open') -and $_.EndsWith("http://localhost:$destination$Suffix")
+        }
+    }
+    Press-Key 0x54 # T
+    $null = Wait-Until 'the forwarding manager' { Find-Element 'Local port forwards' $text }
+}
 function Start-Forward {
     Field 'Remote localhost port' "$destination"
     Field 'Windows local port' ''
     Wait-RoutePreview '127.0.0.1 (automatic port)'
+    Submit-Forward
+}
+function Submit-Forward {
     Click 'Start forwarding'
     Wait-Until 'ephemeral listener and its remote loopback endpoint' {
         foreach ($entry in (Window-Elements $button)) {
@@ -145,11 +161,50 @@ try {
     Expect-Refused $port
     $second = (Control @('open','--profile','palette-ssh','--activate')).pane
     $null = Control @('wait-for-text','--pane',"$second",'--timeout','15','ready')
+    # Only the second SSH login uses a shell. Its greeting contains two
+    # distinct links to the same service, with no URL sent as shell input.
+    $null = Control @('wait-for-text','--pane',"$second",'--timeout','15',"http://localhost:$destination/status")
+    $secondGeneration = (Control @('wait-ssh-connected','--pane',"$second")).connection_generation
+    $list = @('list-local-forwards','--pane',"$second",'--connection-generation',"$secondGeneration")
     Wait-Focus $second
-    Run-Palette $action
-    $port = Start-Forward
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before hint')
+    Open-UrlForward 0x41 '/demo?q=a%20b#hash'
+    Wait-RoutePreview '127.0.0.1 (automatic port)'
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    if ((Find-Element 'Remote localhost port' $edit).GetCurrentPattern($value).Current.Value -cne "$destination" -or
+        (Find-Element 'Windows local port' $edit).GetCurrentPattern($value).Current.Value -cne '') {
+        throw 'The URL did not prefill just the remote port'
+    }
+    if (@((Control $list).forwards).Count -or (Read-ClipboardFixture) -cne 'before hint') {
+        throw 'Selecting a URL started a listener or changed the clipboard'
+    }
+    $port = Submit-Forward
+    $routes = (Control $list).forwards
+    if ($routes.Count -ne 1 -or $routes[0].local_port -ne $port -or $routes[0].remote_port -ne $destination) {
+        throw 'Starting the draft did not create exactly one matching listener'
+    }
+    $listener = $routes[0].id
+    Click "Copy forwarded URL for port $port"
+    $null = Wait-Until 'the URL retains its path, encoded query and fragment' {
+        (Read-ClipboardFixture) -ceq "http://127.0.0.1:$port/demo?q=a%20b#hash"
+    }
+    Click "Copy Windows address for port $port"
+    $null = Wait-Until 'the address is still just host and port' {
+        (Read-ClipboardFixture) -ceq "127.0.0.1:$port"
+    }
     $held = Open-Client $port
     Confirm-HttpEcho $held
+    Click 'Back to terminal'
+    Wait-Focus $second
+    Open-UrlForward 0x42 '/status'
+    Click "Copy forwarded URL for port $port"
+    $null = Wait-Until 'the second link uses the existing listener and its own path' {
+        (Read-ClipboardFixture) -ceq "http://127.0.0.1:$port/status"
+    }
+    $routes = (Control $list).forwards
+    if ($routes.Count -ne 1 -or $routes[0].id -ne $listener -or $routes[0].stopping -or $routes[0].active_clients -ne 1) {
+        throw 'Opening the second link disturbed the active listener'
+    }
     $null = Control @('send-text','--pane',"$second",'--no-paste','--base64','BA==')
     Expect-Closed $held
     Expect-Refused $port

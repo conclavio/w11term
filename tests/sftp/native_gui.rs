@@ -4005,6 +4005,11 @@ async fn native_local_forward_stops_clients_and_expires_with_its_ssh_pane() {
         root.path().join("forward-refuse").to_str().unwrap(),
     )
     .unwrap();
+    fs::write(
+        root.path().join("copy-history.vt"),
+        format!("http://localhost:{port}/demo?q=a%20b#hash\r\nhttp://localhost:{port}/status\r\n"),
+    )
+    .unwrap();
     drive_mixed_gui("ssh-local-forward-ui.ps1", &ssh, state.path());
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(5), service)

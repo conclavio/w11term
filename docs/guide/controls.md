@@ -153,6 +153,8 @@ With a selection active, press **a** to start an editable [analysis](analysis.md
 
 ## Keyboard hints and links
 
+In an SSH pane, **Ctrl+Shift+click** an HTTP or HTTPS link to `localhost` or `127.0.0.1` to [review a local port forward](remote-sessions.md#forward-a-local-port). In Keyboard hints, select that link and press **T**. Choose **Copy forwarded URL** on a running listener to keep the path, query and fragment. Ordinary **Ctrl+click** and **Enter** still open the original URL.
+
 Open **Keyboard hints** with **Ctrl+Shift+H**. Use **Tab** or **Shift+Tab** to step through the labels in either direction. The arrow keys work too. For a dense screen, type part of a label first to cycle through just the matches. **Backspace** returns to that filtered list. Moving between hints never opens a link or copies anything.
 
 To copy several hints, select a label and press **Space** to mark it. Move with **Tab** or the arrows, then press **Space** again to add or remove a mark. Marked labels are teal and underlined. The banner shows the count. With marks set, **C** on a selected label or **Enter** copies all marked targets in screen order, one per line. This also works when the highlighted label is a URL. **Esc** discards the marks without changing the clipboard.
