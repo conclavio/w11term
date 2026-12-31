@@ -4,7 +4,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 
-function Set-Reading([int]$Tick, [int]$Kills, [string]$Pressure = '0.50') {
+function Set-Reading([int]$Tick, [int]$Kills, [string]$Pressure = '0.50', [int]$ReceiveDrops = 9) {
     $data = @(
         'w11term-health-v1',
         "boot-id`t9bad41f7-3825-4cc5-b7e9-28eba53a1615",
@@ -24,6 +24,9 @@ function Set-Reading([int]$Tick, [int]$Kills, [string]$Pressure = '0.50') {
         # Two MiB unused, but one MiB reserved.
         "space-inodes`t8388608`t6291456`t1048576`t4096`t512`t/db files",
         "pressure`tio`tfull avg10=$Pressure avg60=3.00 avg300=2.00 total=550",
+        "network`tbr0`t2`t1000`t2000`t$Tick`t0`t0`t0",
+        "network`teth0`t7`t3000`t4000`t4`t$ReceiveDrops`t6`t8",
+        "network-end`t$Tick`tcomplete",
         'end'
     )
     [IO.File]::WriteAllText((Join-Path $fixture 'health-sample'), (($data -join [char]10) + [char]10))
@@ -182,6 +185,32 @@ try {
         $reply.result.hit.basis_points -ne 75 -or $report.pressure.io_full_percent[0] -ne 0.75 -or
         $report.sampled_at -ne $reply.result.sampled_at) {
         throw 'Expected the snapshot from the second consecutive matching observation'
+    }
+
+    # Both interfaces change. Only eth0's new drop belongs to this wait.
+    Remove-Item -LiteralPath (Join-Path $fixture 'health-ready'), (Join-Path $fixture 'health-release')
+    $log = Join-Path $State 'packet-wait.json'
+    $path = Join-Path $State 'packet snapshot.json'
+    $argsList = @('--pid',"$($app.Id)") + $wait + @('--metric','packet-problems','--interface','eth0','--timeout','18','--output-file',('"' + $path + '"'))
+    $job = Start-Process -FilePath $Cli -ArgumentList $argsList -WindowStyle Hidden -RedirectStandardOutput $log -PassThru
+    $null = Wait-Until 'baseline packet counters' { Test-Path (Join-Path $fixture 'health-ready') }
+    Set-Reading 115 6 -ReceiveDrops 10
+    [IO.File]::WriteAllText((Join-Path $fixture 'health-release'), '')
+    if (!$job.WaitForExit(21000)) { throw 'The packet wait never completed' }
+    $job.WaitForExit()
+    $reply = [IO.File]::ReadAllText($log) | ConvertFrom-Json
+    $hit = $reply.result.hit
+    if (!$reply.ok -or $reply.result.samples -ne 2 -or $hit.metric -cne 'packet-problems' -or
+        $hit.ifindex -ne 7 -or $hit.receive_drops -ne 1 -or $hit.receive_errors -ne 0 -or
+        $hit.transmit_drops -ne 0 -or $hit.transmit_errors -ne 0 -or
+        (($hit.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'ifindex,metric,receive_drops,receive_errors,transmit_drops,transmit_errors') {
+        throw "Expected only the selected interface's counter increases and index. $($reply | ConvertTo-Json -Compress)"
+    }
+    $report = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+    $link = $report.network.interfaces | Where-Object name -eq 'eth0'
+    if ($report.sampled_at -ne $reply.result.sampled_at -or $link.packet_problems.state -cne 'counted' -or
+        $link.packet_problems.receive_drops -ne $hit.receive_drops) {
+        throw 'The saved snapshot lost the matching packet interval'
     }
     Wait-Focus $local
     $events = Control @('events','--pane',"$remote",'--kind','ssh-health-spike','--timeout','0')

@@ -131,6 +131,8 @@ pub struct WaitForSshHealth {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mount: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_basis_points: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at_most: Option<u64>,
@@ -171,6 +173,7 @@ impl WaitForSshHealth {
             "mount" | "mount-free" => Metric::Mount(DiskUnit::Space, None),
             "mount-inodes" | "mount-free-inodes" => Metric::Mount(DiskUnit::Inodes, None),
             "oom" => Metric::Oom,
+            "packet-problems" => Metric::PacketProblems(None),
             "cpu-some" => Metric::Pressure(PressureSeries::CpuSome),
             "memory-some" => Metric::Pressure(PressureSeries::MemorySome),
             "memory-full" => Metric::Pressure(PressureSeries::MemoryFull),
@@ -187,6 +190,26 @@ impl WaitForSshHealth {
         } else {
             ensure!(self.mount.is_none(), "--mount requires a mount metric");
         }
+        if matches!(metric, Metric::PacketProblems(_)) {
+            let name = self
+                .interface
+                .as_deref()
+                .context("Provide --interface with the exact Linux interface name")?;
+            // Match /proc/net/dev literally. Neither "any" nor a number is a
+            // capture selector here, and the name never enters a shell command.
+            ensure!(
+                (1..=15).contains(&name.len())
+                    && !matches!(name, "." | "..")
+                    && !name.contains(['/', ':'])
+                    && !name.chars().any(|c| c.is_control() || c.is_whitespace()),
+                "Invalid --interface name. Use a Linux device name of 1 to 15 bytes"
+            );
+        } else {
+            ensure!(
+                self.interface.is_none(),
+                "--interface requires --metric packet-problems"
+            );
+        }
         let limit = if matches!(self.metric.as_str(), "mount-free" | "mount-free-inodes") {
             ensure!(
                 self.limit_basis_points.is_none(),
@@ -196,14 +219,24 @@ impl WaitForSshHealth {
                 self.at_most
                     .context("Provide --at-most for free mount capacity")?,
             )
+        } else if matches!(metric, Metric::Oom | Metric::PacketProblems(_)) {
+            ensure!(
+                self.limit_basis_points.is_none() && self.at_most.is_none(),
+                "Omit --at-least and --at-most for --metric {}",
+                self.metric
+            );
+            ensure!(
+                self.consecutive.is_none_or(|count| count == 1),
+                "Omit --consecutive for --metric {}",
+                self.metric
+            );
+            Limit::BasisPoints(0)
         } else {
             ensure!(
                 self.at_most.is_none(),
                 "--at-most requires --metric mount-free or mount-free-inodes"
             );
             Limit::BasisPoints(match (metric, self.limit_basis_points) {
-                (Metric::Oom, None) => 0,
-                (Metric::Oom, Some(_)) => anyhow::bail!("A new OOM kill does not take a threshold"),
                 (Metric::Pressure(_), Some(n @ 1..=10000)) => n,
                 (Metric::Pressure(_), _) => {
                     anyhow::bail!("Provide --at-least from 0.01 to 100 percent for pressure")
@@ -214,10 +247,6 @@ impl WaitForSshHealth {
         };
         let streak = Streak::new(self.consecutive.unwrap_or(1))?;
         if streak.required() > 1 {
-            ensure!(
-                metric != Metric::Oom,
-                "A new OOM kill is an event. Omit --consecutive"
-            );
             // The first CPU reading is a baseline. Gauges can match immediately.
             let intervals = u64::from(streak.required() - 1)
                 + u64::from(matches!(metric, Metric::Cpu | Metric::Core));
@@ -941,6 +970,7 @@ impl Registry {
                 Duration::from_secs(request.timeout_seconds),
                 processes,
                 request.mount.as_deref(),
+                request.interface.as_deref(),
             )
             .await?;
         let mut result = json!({

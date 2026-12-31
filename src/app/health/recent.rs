@@ -164,6 +164,12 @@ impl Panel {
         if !held && !saved.history.fresh_at(Instant::now()) {
             saved.reading = None;
         }
+        self.network_history = saved.network;
+        if let Some(trigger) = spike
+            && let Some(reading) = &saved.reading
+        {
+            self.show_packet_spike(trigger, &reading.snapshot);
+        }
         self.reading = saved.reading.map(|reading| *reading);
         self.history = saved.history;
         self.sampling = saved.sampling;
@@ -179,7 +185,6 @@ impl Panel {
         if !held {
             self.sampling.resume();
         }
-        self.network_history = saved.network;
         self.disk_history = saved.disk;
         self.inventory_preferences = saved.lists;
         self.process_preferences = saved.processes;

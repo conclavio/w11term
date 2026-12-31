@@ -65,6 +65,10 @@ To ignore short spikes, change **First match** to **2**, **3**, **6** or **12 in
 
 You can also watch total CPU, RAM, swap or root filesystem usage. The limits use the same whole percentages as the display. **New OOM kill** checks for an increase in the Linux counter on the same boot. Missing measurements and old peaks in history cannot trigger a watch. It uses regular Health samples, including manual refreshes, and can miss a spike between samples.
 
+To catch intermittent packet loss, choose **New packet errors or drops**, select an interface by name and Linux index, then choose **Watch**. The first sample sets a baseline. The next increase in receive or transmit errors or drops freezes Health and opens the interface’s history under **Network**. A missing reading, a counter reset or a gap of ten seconds or more requires two comparable readings. The watch stays tied to the same boot, name and index. If the device is replaced, select it again.
+
+Choose **Capture packets on …** beside the frozen reading to review a new capture on that interface when supported. Captures start only after approval, so they can help investigate a recurrence. **Watch for next health spike** takes a new baseline to exclude activity during the pause.
+
 Choose **Root inodes used** to catch a filesystem filling up with small files while plenty of disk space remains. It watches the visible mount at `/`. Choose **≥ 95%** for an early warning or **≥ 100%** to pause only when no inodes remain free. The watch shows **No reading** when the server omits a usable inode count. **Root disk used** continues to check space in bytes.
 
 For a separate volume, select **Mount disk used** or **Mount inodes used**. Choose the mount point and its Linux ID from the list. Only mounts with a reading for the selected metric appear. The watch follows that mount across samples, including while watching across tabs. A missing or replaced mount cannot trigger the watch or clear an existing alert. If you remount a volume, select it again to watch the new mount.

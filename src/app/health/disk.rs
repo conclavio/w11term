@@ -544,7 +544,7 @@ impl Navigation {
     ) -> View {
         let health = &app.health;
         if health.inline_scan_watch().is_some() {
-            return StackPanel::new().keyed_children(health.spike_view(ctx));
+            return StackPanel::new().keyed_children(health.spike_view(app, ctx));
         }
         let watch = if self.can_watch(health) {
             let ticket = self.ticket.clone();
