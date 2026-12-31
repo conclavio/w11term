@@ -459,6 +459,91 @@ fn command_on_row_selects_the_exact_visible_output_not_the_viewport_default() {
     assert!(capture(&term, 0).command_on_row(1).is_none());
 }
 
+fn find_frame(term: &Terminal, search: &crate::search::Search) -> Snapshot {
+    let mut frame = Snapshot::capture(term, None, 0, 0, String::new(), 0);
+    frame.connection_generation = 5;
+    frame.search = search.snapshot_for_frame(&frame, term);
+    frame
+}
+
+fn find_command(term: &Terminal, query: &str) -> Option<crate::events::CommandLink> {
+    let mut search = crate::search::Search::default();
+    search.configure(query.into(), false, term, 0);
+    let frame = find_frame(term, &search);
+    assert!(frame.search.as_ref().unwrap().line_target.is_some());
+    frame.command_for_find_match()
+}
+
+#[test]
+fn find_match_uses_the_exact_cells_between_prompts_and_adjacent_commands() {
+    let mut term = terminal(24, 4, 32);
+    term.advance_bytes(concat!(
+        "$ \x1b]133;C\x07Left\x1b]133;D;7\x07",
+        "\x1b]133;C\x07right\x1b]133;D;0\x07> ",
+    ));
+    let left = find_command(&term, "LEFT").unwrap();
+    assert_eq!((left.id, left.generation), (1, 5));
+    assert_eq!(find_command(&term, "right").unwrap().id, 2);
+    for query in ["$ ", "$ L", "tR", "t>", ">"] {
+        assert!(find_command(&term, query).is_none(), "{query}");
+    }
+}
+
+#[test]
+fn find_match_follows_soft_wraps_and_offscreen_hits_but_not_stale_scans() {
+    let mut term = terminal(8, 3, 32);
+    term.advance_bytes(concat!(
+        "$ \x1b]133;C\x07abcdefghij\x1b]133;D;0\x07\r\n",
+        "one\r\ntwo\r\nthree"
+    ));
+    let mut search = crate::search::Search::default();
+    search.configure_with_mode("f.hij".into(), true, true, &term, 0);
+    let frame = find_frame(&term, &search);
+    assert!(frame.command_in_view().is_none());
+    assert_eq!(frame.command_for_find_match().unwrap().id, 1);
+    term.advance_bytes("!");
+    assert!(
+        find_frame(&term, &search)
+            .command_for_find_match()
+            .is_none()
+    );
+    assert_eq!(find_command(&term, "fghij").unwrap().id, 1);
+    for _ in 0..64 {
+        term.advance_bytes("\x1b]133;C\x07\x1b]133;D;0\x07");
+    }
+    assert!(find_command(&term, "fghij").is_none());
+}
+
+#[test]
+fn find_match_accepts_a_capped_list_but_requires_the_complete_selected_text() {
+    let mut term = terminal(128, 4, 128);
+    term.advance_bytes(format!(
+        "\x1b]133;C\x07{}\x1b]133;D;0\x07",
+        "x".repeat(10_001)
+    ));
+    let mut search = crate::search::Search::default();
+    search.configure("x".into(), true, &term, 0);
+    let mut frame = find_frame(&term, &search);
+    assert!(frame.search.as_ref().unwrap().truncated);
+    assert_eq!(frame.command_for_find_match().unwrap().id, 1);
+    frame.search.as_mut().unwrap().matched_text = Some(crate::search::MatchText::TooLong);
+    assert!(frame.command_for_find_match().is_none());
+}
+
+#[test]
+fn find_match_refuses_rewritten_overlapping_and_unfinished_captures() {
+    let mut term = terminal(20, 3, 32);
+    term.advance_bytes("\x1b]133;C\x07abcde\x1b]133;D;0\x07\rXYZ");
+    assert!(find_command(&term, "XYZ").is_none());
+    term.advance_bytes("\r\x1b]133;C\x07abc\x1b]133;D;0\x07");
+    assert!(find_command(&term, "abc").is_none());
+    assert!(find_command(&term, "bcd").is_none());
+    term.advance_bytes("\r\n\x1b]133;C\x07running");
+    assert!(find_command(&term, "running").is_none());
+    term.advance_bytes("\x1b[?1049h\x1b[Habcde");
+    assert!(find_command(&term, "abcde").is_none());
+}
+
 #[test]
 fn command_in_view_follows_visible_output_spans_and_never_falls_back_offscreen() {
     let mut term = terminal(18, 3, 32);

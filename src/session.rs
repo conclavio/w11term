@@ -287,6 +287,11 @@ pub enum Command {
         tokio::sync::oneshot::Sender<Option<String>>,
     ),
     SearchClose,
+    SearchCommand {
+        target: crate::search::LineTarget,
+        link: crate::events::CommandLink,
+        reply: tokio::sync::oneshot::Sender<Option<std::ops::Range<usize>>>,
+    },
     SearchReadCounts {
         target: crate::search::LineTarget,
         group: usize,
@@ -2243,6 +2248,17 @@ async fn run(
                         scroll_offset=search.jump_to_edge(newest,&terminal,scroll_offset);Ok(())
                     }
                     Some(Command::SearchClose) => {search.open=false;Ok(())}
+                    Some(Command::SearchCommand { target, link, reply }) => {
+                        if !reply.is_closed() {
+                            let range = if connection_generation == link.generation {
+                                search.command_output_range(&terminal, target, link.id)
+                            } else {
+                                None
+                            };
+                            let _ = reply.send(range);
+                        }
+                        Ok(())
+                    }
                     Some(Command::SearchReadCounts { target, group, reply }) => {
                         if !reply.is_closed() {
                             let result = search.inspect_values(&terminal, target, group, || reply.is_closed());

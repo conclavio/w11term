@@ -6721,6 +6721,7 @@ impl Component for TerminalApp {
                 | Shortcut::FindMark
                 | Shortcut::FindCopy
                 | Shortcut::FindSelect
+                | Shortcut::FindInspect(_)
                 | Shortcut::FindList { .. }
                 | Shortcut::FindNext
                 | Shortcut::FindPrevious
@@ -9508,6 +9509,7 @@ impl Component for TerminalApp {
                 Shortcut::FindMark => self.bookmark_find(None, context),
                 Shortcut::FindCopy => self.copy_find_match(None, context),
                 Shortcut::FindSelect => self.select_find_match(None),
+                Shortcut::FindInspect(target) => self.inspect_find_match(target, context),
                 Shortcut::FindList { preview } => self.open_find_list(preview, context),
                 Shortcut::FindNext => self.find(false, Some(FindMove::Step(1)), context),
                 Shortcut::FindPrevious => self.find(false, Some(FindMove::Step(-1)), context),

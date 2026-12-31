@@ -311,6 +311,25 @@ try {
 
     Press-Key 0x75 # F6 opens Find.
     $field = Wait-Until 'Find field' { Find-Element 'Find in scrollback' $edit }
+    # Both outputs are at the live edge. Find must use the selected text's
+    # OSC 133 output span even with a later command in the same viewport.
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $field.GetCurrentPattern($value).SetValue('line 196')
+    try {
+        $null = Wait-Until 'single match for older command output' { (Status) -ceq '1 / 1' }
+        $null = Wait-PickerEditor 'Find in scrollback' 'inspect the older output'
+    } catch {
+        throw "$_ Find status [$(Status)]. Viewport [$(Top-Of-Ssh)]. Query [$($field.GetCurrentPattern($value).Current.Value)]"
+    }
+    Press-Key 0x7c # F13 inspects the command behind this match.
+    $selected = 'Selected, older ' + [char]0xb7 + ' exit 0'
+    $null = Wait-Until 'history selects older instead of status --brief' { Find-Element $selected $button }
+    Invoke-Button (Wait-Until 'return from the linked command' { Find-Element 'Return to pane' $button })
+    Wait-Focus $ssh
+    $field = Wait-PickerEditor 'Find in scrollback' 'return from command history'
+    $null = Wait-Until 'Find retains the query and current result on the original pane' {
+        $field.GetCurrentPattern($value).Current.Value -ceq 'line 196' -and (Status) -ceq '1 / 1'
+    }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('rail-witness')
     $current = [int](Wait-Until 'three hits in SSH history' {
         $label = Status
@@ -318,6 +337,13 @@ try {
     })
     Assert-Marks $ssh $current
     Assert-Unmarked $localPane $true
+    Press-Key 0x7c # None of the rail-witness rows belongs to a retained command.
+    $notice = "$current / 3 " + [char]0xb7 + ' No retained command covers this match.'
+    $null = Wait-Until 'unlinked text stays in Find with an explanation' {
+        (Status) -ceq $notice -and !(Find-Element 'Return to pane' $button) -and
+            (Find-Element 'Find in scrollback' $edit).Current.HasKeyboardFocus
+    }
+    Wait-Focus $ssh
     Press-Key 0x72 # F3 moves the current result.
     $next = $current % 3 + 1
     $null = Wait-Until "next result $next / 3" { (Status) -ceq "$next / 3" }

@@ -430,6 +430,7 @@ pub enum Shortcut {
     FindMark,
     FindCopy,
     FindSelect,
+    FindInspect(Option<w11term::search::LineTarget>),
     FindList { preview: bool },
     FindPrevious,
     FindEdge { newest: bool },
@@ -1903,6 +1904,7 @@ impl State {
             .or_else(|| match self.keymap.resolve(vk, mods, true, right_alt)? {
                 Action::ToggleBookmark => Some(Shortcut::FindMark),
                 Action::CopyMode => Some(Shortcut::FindSelect),
+                Action::InspectCommand => Some(Shortcut::FindInspect(None)),
                 _ => None,
             })
     }
@@ -2955,6 +2957,7 @@ impl State {
                             (true, 0x73, KeyModifiers::NONE) => {
                                 Some(Shortcut::FindList { preview: true })
                             }
+                            (true, 0x77, KeyModifiers::NONE) => Some(Shortcut::FindInspect(None)),
                             (true, 0x26 | 0x28, KeyModifiers::NONE) => {
                                 Some(Shortcut::FindHistory { older: vk == 0x26 })
                             }
@@ -3022,6 +3025,7 @@ impl State {
                         | Shortcut::FindMark
                         | Shortcut::FindCopy
                         | Shortcut::FindSelect
+                        | Shortcut::FindInspect(_)
                         | Shortcut::FindList { .. }
                         | Shortcut::FindNext
                         | Shortcut::FindPrevious
@@ -3045,6 +3049,17 @@ impl State {
                                 FindPress::Held
                             };
                         self.find_keys.insert(slot, press);
+                        // Keep the selected occurrence even if another F3 or a repaint
+                        // reaches the app before it processes this key.
+                        let shortcut = if let Shortcut::FindInspect(_) = shortcut {
+                            Shortcut::FindInspect(
+                                self.target
+                                    .as_ref()
+                                    .and_then(|t| t.frames.load().search.as_ref()?.line_target),
+                            )
+                        } else {
+                            shortcut
+                        };
                         (self.shortcut)(shortcut);
                     }
                     return true;
@@ -4153,6 +4168,47 @@ mod tests {
         assert!(state.handle(&f4(WM_KEYDOWN, false)));
         assert!(state.handle(&f4(WM_KEYUP, false)));
         assert_eq!(actions.take(), [Shortcut::FindNext]);
+        assert!(input.try_recv().is_err());
+    }
+
+    #[test]
+    fn find_inspect_is_local_once_and_yields_to_an_explicit_find_binding() {
+        let _scope = WindowScope::default().enter();
+        let _keys = unmodified_keyboard();
+        let pane = Session::start(Source::Demo);
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State {
+            target: Some(Target {
+                sender,
+                frames: pane.frames.clone(),
+            }),
+            search: true,
+            find_field_focused: true,
+            ..State::new(move |s| seen.borrow_mut().push(s))
+        };
+        let f8 = |msg, repeat| find_key(msg, 0x77, 0x42, repeat);
+        assert!(state.handle(&f8(WM_KEYDOWN, false)));
+        assert!(state.handle(&f8(WM_KEYDOWN, true)));
+        assert!(state.handle(&f8(WM_KEYUP, false)));
+        assert_eq!(actions.take(), [Shortcut::FindInspect(None)]);
+        let mut bindings = Shortcuts::default();
+        bindings
+            .set(Action::FindNext, Some("F8".parse().unwrap()))
+            .unwrap();
+        bindings
+            .set(Action::InspectCommand, Some("F13".parse().unwrap()))
+            .unwrap();
+        state.keymap = bindings.keymap().unwrap();
+        assert!(state.handle(&f8(WM_KEYDOWN, false)));
+        assert!(state.handle(&f8(WM_KEYUP, false)));
+        assert!(state.handle(&find_key(WM_KEYDOWN, 0x7c, 0x64, false)));
+        assert!(state.handle(&find_key(WM_KEYUP, 0x7c, 0x64, false)));
+        assert_eq!(
+            actions.take(),
+            [Shortcut::FindNext, Shortcut::FindInspect(None)]
+        );
         assert!(input.try_recv().is_err());
     }
 

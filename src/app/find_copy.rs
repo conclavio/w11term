@@ -1,4 +1,5 @@
 use super::*;
+use w11term::events::CommandLink;
 use w11term::search::{LineRequest, LineTarget, MatchText, ValueSet};
 use w11term::terminal::Snapshot;
 
@@ -23,6 +24,8 @@ pub enum Delivery {
 }
 
 pub enum Action {
+    Inspect(Offer),
+    Located(Offer, u64, CommandLink, Option<std::ops::Range<usize>>),
     Browse(Offer, usize),
     Counts(
         Offer,
@@ -61,6 +64,7 @@ impl Component for LineMenu {
     fn view(&self, input: &MenuInput, _: &mut ViewContext<Self>) -> View {
         const LINE: &str = "Copy current line";
         const SELECT: &str = "Select match in copy mode";
+        const INSPECT: &str = "Open command for match";
         const ALL: &str = "Copy all matching lines";
         const SAVE: &str = "Save all matching lines…";
         const EACH: &str = "Copy each match";
@@ -155,6 +159,7 @@ impl Component for LineMenu {
         }
         let mut items = vec![
             MenuItem::item("select", SELECT),
+            MenuItem::item("inspect", INSPECT),
             MenuItem::item("line", LINE),
             MenuItem::item("all", ALL),
             MenuItem::item("save", SAVE),
@@ -200,7 +205,7 @@ impl Component for LineMenu {
             .height(32.0)
             .is_enabled(offer.is_some())
             .content(TextBlock::new().text("▾").tooltip_with(title_tools::below(
-                "Select, copy, save, compare or analyze matches",
+                "Select, inspect, copy, save, compare or analyze matches",
             )))
             .menu(Menu::new(
                 items,
@@ -214,6 +219,10 @@ impl Component for LineMenu {
                     }
                     let (request, with_context) = match label.as_str() {
                         SELECT => return Message::SelectFindMatch(offer),
+                        INSPECT => {
+                            offer.follow_up = None;
+                            return Message::CopyFindLines(Action::Inspect(offer));
+                        }
                         LINE => (LineRequest::CopyCurrent, false),
                         ALL => (LineRequest::CopyAll, false),
                         SAVE => (LineRequest::SaveAll, false),
@@ -318,9 +327,37 @@ impl TerminalApp {
         self.invalidator.invalidate();
     }
 
+    pub(super) fn inspect_find_match(
+        &mut self,
+        target: Option<LineTarget>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let (
+            Some(target),
+            Some(origin),
+            Some(AppTab {
+                page: Page::Terminal(tab),
+                ..
+            }),
+        ) = (target, self.paste_origin(), self.tabs.active())
+        else {
+            return;
+        };
+        let offer = Offer {
+            origin,
+            epoch: tab.find.epoch,
+            target,
+            follow_up: None,
+            reference: None,
+        };
+        self.copy_find_lines(Action::Inspect(offer), ctx);
+    }
+
     pub(super) fn copy_find_lines(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let offer = match &action {
-            Action::Request(offer, ..)
+            Action::Inspect(offer)
+            | Action::Located(offer, ..)
+            | Action::Request(offer, ..)
             | Action::Ready(offer, ..)
             | Action::Browse(offer, ..)
             | Action::Counts(offer, ..) => *offer,
@@ -340,15 +377,19 @@ impl TerminalApp {
         ) && !self.can_start_analysis();
         let follow_up_changed =
             offer.follow_up.is_some() && self.terminal_text_follow_up() != offer.follow_up;
-        let dialog_blocked = matches!(
-            action,
-            Action::Request(_, LineRequest::PinAll | LineRequest::CompareAll, _)
-                | Action::Ready(_, Delivery::Excerpt { .. }, ..)
-                | Action::Browse(..)
-                | Action::Counts(..)
-        ) && (!self.can_open_window_dialog()
-            || self.export.pending.is_some()
-            || self.switcher.is_some());
+        let inspecting = matches!(action, Action::Inspect(_) | Action::Located(..));
+        let unsaved = inspecting && self.has_pending_history_save(offer.origin.pane);
+        let dialog_blocked = (inspecting
+            || matches!(
+                action,
+                Action::Request(_, LineRequest::PinAll | LineRequest::CompareAll, _)
+                    | Action::Ready(_, Delivery::Excerpt { .. }, ..)
+                    | Action::Browse(..)
+                    | Action::Counts(..)
+            ))
+            && (!self.can_open_window_dialog()
+                || self.export.pending.is_some()
+                || self.switcher.is_some());
         let Some(active) = self.tabs.get_mut(id) else {
             return;
         };
@@ -367,8 +408,11 @@ impl TerminalApp {
             return;
         };
         let changed = "Results changed. Try again.";
+        let missing = "No retained command covers this match.";
         let notice = match action {
-            Action::Ready(_, _, serial, _) | Action::Counts(_, _, serial, _)
+            Action::Ready(_, _, serial, _)
+            | Action::Counts(_, _, serial, _)
+            | Action::Located(_, serial, ..)
                 if serial != tab.find.copy_serial =>
             {
                 return;
@@ -380,6 +424,53 @@ impl TerminalApp {
             }
             _ if follow_up_changed => "Conversation changed. Choose the lines again.",
             _ if review_blocked || dialog_blocked => "Finish the active review or dialog first.",
+            _ if unsaved => "Finish the pending command save first.",
+            Action::Inspect(_) => {
+                tab.find.copy_serial += 1;
+                let serial = tab.find.copy_serial;
+                if let Some(link) = frame.command_for_find_match() {
+                    let (reply, rx) = tokio::sync::oneshot::channel();
+                    if tab
+                        .session
+                        .input
+                        .send(Command::SearchCommand {
+                            target: offer.target,
+                            link,
+                            reply,
+                        })
+                        .is_err()
+                    {
+                        "Pane closed"
+                    } else {
+                        ctx.spawn_background(move |_| {
+                            let range = rx.blocking_recv().ok().flatten();
+                            Message::CopyFindLines(Action::Located(offer, serial, link, range))
+                        });
+                        return;
+                    }
+                } else {
+                    missing
+                }
+            }
+            Action::Located(_, _, link, Some(range))
+                if frame.command_for_find_match() == Some(link) =>
+            {
+                tab.find.copy_notice = None;
+                drop(frame);
+                let hit = command_history::OutputHit {
+                    range,
+                    position: None,
+                };
+                self.open_command_history_preview(
+                    offer.origin.pane,
+                    Some(link),
+                    Some(Box::new(hit)),
+                    None,
+                    ctx,
+                );
+                return;
+            }
+            Action::Located(..) => missing,
             Action::Browse(_, group) => {
                 tab.find.copy_serial += 1;
                 let serial = tab.find.copy_serial;

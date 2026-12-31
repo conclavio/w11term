@@ -447,6 +447,77 @@ impl Screen {
             .stable_row_to_phys(start_row)
             .ok_or("Command output left scrollback")?;
         let end = self.phys_row(end_row);
+        self.read_command_text((start, start_col), (end, end_col), kind, |_, _, _| {})
+    }
+
+    /// Map inclusive Find cells to a UTF-8 byte range in one frozen OSC 133
+    /// output. Direct writes may leave both markers in place, so verify the
+    /// whole capture, even if the same text occurs elsewhere in it.
+    pub fn command_output_range(
+        &self,
+        id: u64,
+        original: &str,
+        first: (StableRowIndex, usize),
+        last: (StableRowIndex, usize),
+    ) -> Option<Range<usize>> {
+        let span = self.retained_command_outputs().find(|span| span.id == id)?;
+        let end = span.end?;
+        if first < span.start || first > last || last >= end {
+            return None;
+        }
+        let right = last.1.checked_add(1)?;
+        let mut from = None;
+        let mut to = None;
+        let current = self
+            .read_command_text(
+                (self.stable_row_to_phys(span.start.0)?, span.start.1),
+                (self.stable_row_to_phys(end.0)?, end.1),
+                CommandText::Output,
+                |row, cols, bytes| {
+                    // Only revisit the two boundary rows. Bytes exclude discarded
+                    // right padding and CRLF, and include masked cells as spaces.
+                    let stable = self.phys_to_stable_row_index(row);
+                    if stable != first.0 && stable != last.0 {
+                        return;
+                    }
+                    let mut offset = bytes.start;
+                    for cell in self.lines[row]
+                        .visible_cells()
+                        .skip_while(|c| c.cell_index() < cols.start)
+                        .take_while(|c| c.cell_index() < cols.end)
+                    {
+                        let next = offset
+                            + if cell.attrs().invisible() {
+                                cell.width()
+                            } else {
+                                cell.str().len()
+                            };
+                        if next > bytes.end {
+                            break;
+                        }
+                        // Neither endpoint can split a wide grapheme.
+                        if (stable, cell.cell_index()) == first {
+                            from = Some(offset);
+                        }
+                        if stable == last.0 && cell.cell_index() + cell.width() == right {
+                            to = Some(next);
+                        }
+                        offset = next;
+                    }
+                },
+            )
+            .ok()?;
+        let range = from?..to?;
+        (current == original && !range.is_empty()).then_some(range)
+    }
+
+    fn read_command_text(
+        &self,
+        (start, start_col): (PhysRowIndex, usize),
+        (end, end_col): (PhysRowIndex, usize),
+        kind: CommandText,
+        mut row_bytes: impl FnMut(PhysRowIndex, Range<usize>, Range<usize>),
+    ) -> Result<String, &'static str> {
         if (start, start_col) > (end, end_col) || end >= self.lines.len() {
             return Err("Command output is no longer on screen");
         }
@@ -458,6 +529,7 @@ impl Screen {
         };
         let mut output = String::new();
         for row in start..=end {
+            let row_start = output.len();
             let line = &self.lines[row];
             let first = if row == start { start_col } else { 0 };
             let last = if row == end {
@@ -494,16 +566,18 @@ impl Screen {
                 pending_spaces = 0;
                 output.push_str(cell.str());
             }
+            if !hard_break && pending_spaces != 0 {
+                if output.len() + pending_spaces > max_bytes {
+                    return Err("Command output exceeds the 1 MiB clipboard limit");
+                }
+                output.extend(std::iter::repeat_n(' ', pending_spaces));
+            }
+            row_bytes(row, first..last, row_start..output.len());
             if hard_break {
                 if output.len() + 2 > max_bytes {
                     return Err("Command output exceeds the 1 MiB clipboard limit");
                 }
                 output.push_str("\r\n");
-            } else if pending_spaces != 0 {
-                if output.len() + pending_spaces > max_bytes {
-                    return Err("Command output exceeds the 1 MiB clipboard limit");
-                }
-                output.extend(std::iter::repeat_n(' ', pending_spaces));
             }
         }
         Ok(output)
