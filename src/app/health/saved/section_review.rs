@@ -1,6 +1,6 @@
 use super::*;
 use w11term::diagnostic_text::approval_reply_text;
-use w11term::openrouter::{HARD_INPUT, Task};
+use w11term::openrouter::HARD_INPUT;
 
 impl TerminalApp {
     pub(in crate::app::health) fn review_saved_health_section(
@@ -8,6 +8,7 @@ impl TerminalApp {
         visit: &Arc<()>,
         index: usize,
         filtered: bool,
+        target: Option<openrouter_assistance::QuoteTarget>,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(ViewState::Ready {
@@ -28,7 +29,7 @@ impl TerminalApp {
             return;
         }
         if let Some(text) = section_text(&loaded.document, index, filtered) {
-            self.review_detached_text(Task::HealthSection, text, ctx);
+            self.stage_health_section(visit, target, text, ctx);
         }
     }
 }

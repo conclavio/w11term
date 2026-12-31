@@ -218,3 +218,50 @@ fn native_health_interval_review_freezes_only_the_chosen_measurements() {
     super::super::drive_gui("health-interval-analysis-ui.ps1", dir);
     server.join().unwrap();
 }
+
+#[test]
+#[ignore = "adds a second saved SSH Health section to a reviewed offline conversation"]
+fn native_saved_health_section_follow_up_sends_only_the_reviewed_cpu_attachment() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    let snapshot = json!({
+        "kind":"w11term-ssh-health","schema_version":1,
+        "endpoint":{"user":"private-user","host":"private-host","port":2222},
+        "sampled_at":"2026-01-01T00:07:40Z","stale":false,"uptime_seconds":100,
+        "load_average":{"one_minute":0.5,"five_minutes":0.5,"fifteen_minutes":0.5},
+        "cpu":{"total_percent":62,"logical_cpus":[{"id":0,"percent":97},{"id":1,"percent":27}]},
+        "memory":{
+            "total_bytes":8388608,"available_bytes":6291456,"used_bytes":2097152,
+            "free_bytes":6291456,"cache_bytes":0,"buffers_bytes":0,
+            "in_use_excluding_cache_bytes":2097152,"swap_total_bytes":0,"swap_free_bytes":0
+        },
+        "pressure":{"windows_seconds":[10,60,300]},"mounts":[],"processes":{"state":"not_requested"}
+    });
+    fs::write(dir.join("private-health.json"), snapshot.to_string()).unwrap();
+    drive_approved_reviews(
+        dir,
+        "health-section-analysis-ui.ps1",
+        ["Memory received", "Edited CPU received"],
+        |index, request| {
+            let messages = request["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), if index == 0 { 3 } else { 6 });
+            let memory = messages[1]["content"].as_str().unwrap();
+            assert!(memory.contains("6.0 MiB available of 8.0 MiB"));
+            assert!(!memory.contains("CPU 0") && !memory.contains("private-"));
+            if index == 1 {
+                assert_eq!(
+                    messages[3],
+                    json!({"role":"assistant","content":"Memory received"})
+                );
+                let cpu = messages[4]["content"].as_str().unwrap();
+                assert_eq!(messages[4]["role"], "user");
+                assert!(cpu.contains("CPU 0 at 97% after editing"), "{cpu}");
+                for hidden in ["CPU 1", "MiB", "private-", "discarded edit"] {
+                    assert!(!cpu.contains(hidden), "{cpu}");
+                }
+                assert_eq!(messages[5]["content"], "How do these readings relate?");
+            }
+        },
+    );
+}

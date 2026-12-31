@@ -330,26 +330,46 @@ impl ViewState {
                         caption("No differences in the readings"),
                     ));
                 }
+                let follow_up = app.health_section_follow_up(visit);
+                let can_review = export_idle && app.can_start_analysis();
                 rows.extend(sections.map(|(index, section)| {
                     let visit = visit.clone();
                     let content = if expanded[index] {
-                        let origin = visit.clone();
                         let filtered = *changes_only;
-                        let review = comparison_button(
-                            &format!("Review {} section", section.title),
-                            "\u{e8f2}",
-                            export_idle && app.can_start_analysis(),
+                        let action = |route| {
+                            let origin = visit.clone();
                             ctx.callback(move |_| {
                                 Message::Health(Action::ReviewSavedSection(
                                     origin.clone(),
                                     index,
                                     filtered,
+                                    route,
                                 ))
-                            }),
+                            })
+                        };
+                        let review = comparison_button(
+                            &format!("Review {} section", section.title),
+                            "\u{e8f2}",
+                            can_review,
+                            action(None),
                         );
+                        let tools = if let Some((target, enabled)) = follow_up {
+                            let attach = comparison_button(
+                                &format!("Attach {} section to follow-up", section.title),
+                                "\u{e723}",
+                                can_review && enabled,
+                                action(Some(target)),
+                            );
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(4.0)
+                                .children((attach, review))
+                        } else {
+                            review
+                        };
                         StackPanel::new()
                             .spacing(4.0)
-                            .children((review, section_rows(section, filtered)))
+                            .children((tools, section_rows(section, filtered)))
                     } else {
                         View::empty()
                     };

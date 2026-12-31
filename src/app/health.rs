@@ -193,7 +193,12 @@ pub enum Action {
     ExportSavedComparison(Arc<()>),
     SaveComparisonArchive(Arc<()>),
     SavedExpanded(Arc<()>, usize, bool),
-    ReviewSavedSection(Arc<()>, usize, bool),
+    ReviewSavedSection(
+        Arc<()>,
+        usize,
+        bool,
+        Option<openrouter_assistance::QuoteTarget>,
+    ),
     SavedChangesOnly(Arc<()>, bool),
     SavedLoaded(Arc<()>, Result<Option<Box<saved::Loaded>>, String>),
     SavedHistoryLoaded(
@@ -1737,8 +1742,8 @@ impl TerminalApp {
             Action::SaveComparisonArchive(visit) => {
                 self.save_health_comparison_archive(&visit, ctx)
             }
-            Action::ReviewSavedSection(visit, index, filtered) => {
-                self.review_saved_health_section(&visit, index, filtered, ctx)
+            Action::ReviewSavedSection(visit, index, filtered, target) => {
+                self.review_saved_health_section(&visit, index, filtered, target, ctx)
             }
             Action::SavedExpanded(visit, index, open) => {
                 if let Some(saved::ViewState::Ready {
