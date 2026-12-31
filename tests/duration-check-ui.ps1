@@ -23,11 +23,15 @@ function Assert-RunFields($Record, [hashtable]$Expected) {
         if ($names -cnotcontains $key -or $value -ne $wanted -or
             ($wanted -is [bool] -and $value -isnot [bool]) -or
             ($null -ne $wanted -and $wanted -isnot [bool] -and
-                $value -isnot [long] -and $value -isnot [int] -and $value -isnot [double])) {
+                $value -isnot [long] -and $value -isnot [int] -and $value -isnot [double] -and $value -isnot [decimal])) {
             throw "Expected command-runs field '$key' to be '$wanted' with its JSON type"
         }
     }
 }
+
+# Windows PowerShell 5.1 parses a fractional JSON number as Decimal.
+# Exercise both halves even when the real captures land on a whole millisecond.
+Assert-RunFields ('{"median_ms":376.5,"delta_ms":-0.5}' | ConvertFrom-Json) @{ median_ms = 376.5; delta_ms = -0.5 }
 
 function Assert-RunHistory($Selected, [array]$ExpectedRuns, [hashtable]$Baseline) {
     $result = Control @('command-runs','--pane',"$pane",'--connection-generation',"$generation",'--id',"$($Selected.id)")
