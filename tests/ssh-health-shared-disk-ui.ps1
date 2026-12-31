@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+. (Join-Path $PSScriptRoot 'support/directory-actions.ps1')
 
 $keymap.shortcuts.ssh_health = 'F13'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
@@ -121,6 +122,28 @@ function Wait-ChildScan {
         $up -and $up.Current.IsEnabled -and (Find-Element '/data archive/logs') -and
             (Find-Element 'Partial disk scan') -and (Find-Element 'Scan directory old' $button)
     }
+}
+
+function Test-ScanShell {
+    $source = Sessions | Where-Object active
+    # The live prompt reports a different folder from the scanned path.
+    $null = Control @('send-text','--pane',"$($source.id)",'--no-paste','report-current')
+    Wait-Text $source.id 'current-reported'
+    $shellMenu = 'Open shell in scanned directory'
+    $scroll = @{ scroll = $null }
+    $reveal = { Move-NativeControlIntoView (Find-Element $shellMenu $button) $scroll -HalfPage }
+    $choice = Get-NativeMenuAction $shellMenu 'New tab' -Reveal $reveal -VisibleItem
+    Start-Sleep -Milliseconds 1150
+    if ($choice.Current.IsOffscreen -or !$choice.Current.IsEnabled) { throw 'Disk shell menu closed during a sample' }
+    Invoke-Button $choice
+    $child = Wait-DirectoryChild $source 3 'tab'
+    Wait-Text $child.id 'workspace-command-started'
+    Wait-Focus $child.id
+    Send-Remote $child.id 'disk-shell-live'
+    Wait-ChildScan
+    $null = Control @('close-pane','--pane',"$($child.id)")
+    Wait-Focus $source.id
+    Wait-ChildScan
 }
 
 function Wait-InodeRoot {
@@ -282,6 +305,7 @@ try {
     Wait-Focus $first
     Invoke-DiskAction 'Scan directory logs'
     Wait-ChildScan
+    Test-ScanShell
     Test-ScanWatch '5 GiB' '1000 B available now' 'Go back in active view'
     Wait-ChildScan
     Invoke-DiskAction 'Largest files'

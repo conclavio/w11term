@@ -416,13 +416,20 @@ pub(super) fn button(label: &str, glyph: &str, enabled: bool, action: Callback<(
         .tooltip_with(title_tools::below(label))
 }
 
+#[derive(Clone, PartialEq)]
+pub(super) enum ShellDirectory {
+    Process,
+    Service(String),
+    Scan,
+}
+
 // A live sample must not rebuild an open menu, but a new inspection or
 // changing the source pane must retire it, even within one SSH login.
 #[derive(Clone)]
 struct ShellInput {
     owner: Arc<()>,
     origin: directory_split::SharedSshOrigin,
-    configured_directory: Option<String>,
+    directory: ShellDirectory,
     sender: LocalSender<Message>,
 }
 
@@ -430,7 +437,7 @@ impl PartialEq for ShellInput {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.owner, &other.owner)
             && self.origin == other.origin
-            && self.configured_directory == other.configured_directory
+            && self.directory == other.directory
     }
 }
 
@@ -439,13 +446,13 @@ struct ShellMenu;
 pub(super) fn shell_menu(
     owner: &Arc<()>,
     origin: directory_split::SharedSshOrigin,
-    configured_directory: Option<&str>,
+    directory: ShellDirectory,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
     View::component::<ShellMenu>(ShellInput {
         owner: owner.clone(),
         origin,
-        configured_directory: configured_directory.map(str::to_owned),
+        directory,
         sender: ctx.sender(),
     })
 }
@@ -472,15 +479,19 @@ impl Component for ShellMenu {
         let ShellInput {
             owner,
             origin,
-            configured_directory,
+            directory,
             sender,
         } = input.clone();
-        let button = if configured_directory.is_some() {
-            const LABEL: &str = "Open shell in configured working directory";
-            title_tools::button(LABEL).content(
+        let label = match &directory {
+            ShellDirectory::Service(_) => Some("Open shell in configured working directory"),
+            ShellDirectory::Scan => Some("Open shell in scanned directory"),
+            ShellDirectory::Process => None,
+        };
+        let button = if let Some(label) = label {
+            title_tools::button(label).content(
                 FontIcon::new()
                     .glyph("\u{e756}")
-                    .tooltip_with(title_tools::below(LABEL)),
+                    .tooltip_with(title_tools::below(label)),
             )
         } else {
             title_tools::button("Working directory shell options")
@@ -492,18 +503,22 @@ impl Component for ShellMenu {
         button.menu(Menu::new(
             shell_items(),
             sender.callback(move |label: String| {
-                shell_placement(&label).map_or(Message::ControlIdle, |destination| {
-                    match &configured_directory {
-                        Some(path) => inventory::message(inventory::Action::OpenServiceDirectory(
+                shell_placement(&label).map_or(Message::ControlIdle, |destination| match &directory
+                {
+                    ShellDirectory::Service(path) => {
+                        inventory::message(inventory::Action::OpenServiceDirectory(
                             owner.clone(),
                             path.clone(),
                             Some((origin, destination)),
-                        )),
-                        None => Message::Health(Action::InspectedShell(
-                            owner.clone(),
-                            origin,
-                            destination,
-                        )),
+                        ))
+                    }
+                    ShellDirectory::Scan => Message::Health(Action::Disk(disk::Action::Shell(
+                        owner.clone(),
+                        origin,
+                        destination,
+                    ))),
+                    ShellDirectory::Process => {
+                        Message::Health(Action::InspectedShell(owner.clone(), origin, destination))
                     }
                 })
             }),
@@ -519,7 +534,7 @@ pub(super) fn toolbar(
 ) -> View {
     let [memory, threads, io] = process_inspection::buttons(owner, ctx);
     let shell = if let Some((origin, _)) = app.inspected_shell_target(owner) {
-        let options = shell_menu(owner, origin, None, ctx);
+        let options = shell_menu(owner, origin, ShellDirectory::Process, ctx);
         let owner = owner.clone();
         let right = button(
             "Open shell in working directory",
