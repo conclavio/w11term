@@ -55,7 +55,7 @@ After a complete or partial scan in **Disk** or **Disk I/O**, choose the folder 
 You can also drop a `.w11diff` onto **Diagnostics overview** or use
 **Open saved diagnostic…** to [review a file or pane comparison](text.md#compare-pane-text).
 
-**Recent files** in **Diagnostics overview** remembers the last 12 Linux triage reports, folded CPU profiles, packet captures, or syscall trace sets opened or saved in the Windows app. The list survives app restarts. Use the file actions menu to **Pin** up to 12 entries in a separate section. **Unpin** moves an entry back to recent files. **Copy path** copies the full Windows path. For split syscall traces, **Copy paths** copies one path per line in the original selection order, and reopening loads the same set. Packet captures reopen in the capture panel, where you can choose **Open in Wireshark**. **Forget** removes the entry from the list and leaves the artifact on disk.
+**Recent files** in **Diagnostics overview** remembers the last 12 Linux triage reports, fleet batch summaries, folded CPU profiles, packet captures, or syscall trace sets opened or saved in the Windows app. The list survives app restarts. Use the file actions menu to **Pin** up to 12 entries in a separate section. **Unpin** moves an entry back to recent files. **Copy path** copies the full Windows path. For split syscall traces, **Copy paths** copies one path per line in the original selection order, and reopening loads the same set. Packet captures reopen in the capture panel, where you can choose **Open in Wireshark**. **Forget** removes the entry from the list and leaves the artifact on disk.
 
 **Recent comparisons** remembers the last eight comparisons of saved sources across app restarts. Choose a comparison to reopen its original Before and After files or Working and Failing trace sets. The viewer verifies any associated capture reports when reopening. Open the row's **Comparison actions** and choose **Forget comparison** to remove it from the list and keep its files and their individual history entries.
 
@@ -65,7 +65,7 @@ Choose **Compare from Diagnostics history…** in the command palette to select 
 
 When you save a syscall capture report in the viewer, verify a report, or launch with one, the trace's history entry remembers the report path. Reopening the trace or comparing it from history checks the report again. If a remembered report is missing or differs from the trace, the trace opens with a warning and the comparison export records it for that run. Restoring the report or verifying a new one makes its coverage available again.
 
-Choose **Use as baseline** on a saved CPU profile, triage report, or syscall trace. Then choose **Compare with baseline** on another entry of the same kind to open the two files directly in their comparison viewer. The baseline is the Before or Working side. The selection stays in the current window until you replace it, choose **Clear baseline**, or remove the entry from the list.
+Choose **Use as baseline** on a saved CPU profile, triage report, fleet batch summary, or syscall trace. Then choose **Compare with baseline** on another entry of the same kind to open the two files directly in their comparison viewer. The baseline is the Before or Working side. The selection stays in the current window until you replace it, choose **Clear baseline**, or remove the entry from the list.
 
 Open **More → Diagnostics → Diagnostics overview** or search for **Diagnostics overview** in the command palette. The overview shows the connected SSH endpoint for the focused pane and updates when you switch panes. Use its entries to open Linux performance triage, CPU flame graph, packet capture, or the syscall trace viewer. The tools retain their direct command-palette entries.
 
@@ -73,7 +73,7 @@ Use **Back** in the triage, flame graph, or packet capture panel to return to th
 
 In **Diagnostics overview**, choose **Open saved diagnostic…** or drop files into the labelled area. The overview recognizes `.folded`, `.collapsed`, triage `.json`, `.pcap`, `.pcapng`, `.cap`, `.strace`, and split `name.PID` traces. Select one saved file or all the parts of a single split trace. Each viewer validates the file before adding it to recent diagnostics.
 
-Choose **More diagnostic file actions → Compare saved diagnostics…** to browse for two CPU profiles, Linux triage reports, packet captures, or syscall traces. Pick the baseline first. It becomes **Before** in a CPU, triage, or packet comparison and **Working** in a syscall comparison. For a split trace, select all the files for that run in its dialog. Cancel either dialog to return to the overview. For files already in **Recent files** or **Pinned files**, choose **Use as baseline** on one file, then **Compare with baseline** on another of the same type.
+Choose **More diagnostic file actions → Compare saved diagnostics…** to browse for two CPU profiles, Linux triage reports, fleet batch summaries, packet captures, or syscall traces. Pick the baseline first. It becomes **Before** in a CPU, triage, or packet comparison and **Working** in a syscall comparison. For a split trace, select all the files for that run in its dialog. Cancel either dialog to return to the overview. For files already in **Recent files** or **Pinned files**, choose **Use as baseline** on one file, then **Compare with baseline** on another of the same type.
 
 Recent and pinned CPU profiles remember capture reports you save or successfully verify, including reports verified from a comparison. Reopening a profile or comparing it from the list checks the report against the loaded folded stacks again. If the report is missing or no longer matches, the graph or comparison still opens and shows a warning for the affected recording. Use **Verify capture report…** or the corresponding comparison button to associate a replacement report.
 
@@ -96,6 +96,7 @@ To start in the comparison view, supply the Before or Working files with the `--
 ```powershell
 .\w11term.exe --open-cpu-profile '.\before.folded' --compare-with '.\after.folded'
 .\w11term.exe --open-triage-report '.\before.json' --compare-with '.\after.json'
+.\w11term.exe --open-triage-batch '.\before\summary.json' --compare-with '.\after\summary.json'
 .\w11term.exe --open-packet-capture '.\before.pcap' --compare-with '.\after.pcapng'
 .\w11term.exe --open-syscall-trace '.\working.321' --open-syscall-trace '.\working.322' --compare-with '.\failing.411' --compare-with '.\failing.412'
 ```

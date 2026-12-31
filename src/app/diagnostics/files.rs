@@ -598,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_renamed_triage_batch_for_opening_only() -> Result<()> {
+    fn recognizes_renamed_triage_batches_on_both_sides_but_rejects_mixed_inputs() -> Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path().join("incident.json");
         std::fs::write(
@@ -607,7 +607,20 @@ mod tests {
         )?;
         let artifact = picked_artifact(vec![path.clone()], DiagnosticStage::Open)?.unwrap();
         assert_eq!(artifact.kind, Kind::TriageBatch);
-        assert!(picked_artifact(vec![path], DiagnosticStage::Baseline).is_err());
+        let baseline = picked_artifact(vec![path.clone()], DiagnosticStage::Baseline)?.unwrap();
+        assert_eq!(baseline.kind, Kind::TriageBatch);
+        assert_eq!(
+            picked_artifact(
+                vec![path.clone()],
+                DiagnosticStage::Candidate(baseline.kind)
+            )?
+            .unwrap()
+            .kind,
+            Kind::TriageBatch
+        );
+        assert!(
+            picked_artifact(vec![path], DiagnosticStage::Candidate(Kind::TriageReport)).is_err()
+        );
         Ok(())
     }
 

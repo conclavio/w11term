@@ -16,7 +16,7 @@ pub(super) const HELP: &str = concat!(
     "Syscall capture reports: [--working-report PATH] [--failing-report PATH]\n",
     "CPU or packet capture reports: [--before-report PATH] [--after-report PATH]\n",
     "Open one triage report with --kind triage-report [--check ID [--line N [--stream stdout|stderr]]].\n",
-    "Open a Linux triage batch with --kind triage-batch and one --file PATH for its manifest.\n",
+    "Open or compare saved batches with --kind triage-batch --file SUMMARY [--compare-with AFTER_SUMMARY].\n",
     "Open a single SSH log snapshot with --kind health-log [--line N | --at-time TIME].\n",
     "Open an archived log with --kind health-log-comparison --side before|after [--line N | --at-time TIME].",
 );
@@ -204,8 +204,8 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
     ensure!(!paths.is_empty(), "Provide at least one --file PATH");
     let kind = kind.context("Provide --kind")?;
     ensure!(
-        kind != Kind::TriageBatch || (paths.len() == 1 && compare_with.is_empty()),
-        "Open a Linux triage batch with one --file PATH"
+        kind != Kind::TriageBatch || (paths.len() == 1 && compare_with.len() <= 1),
+        "Use one --file PATH and at most one --compare-with PATH for Linux triage batches"
     );
     let single = paths.len() == 1 && compare_with.is_empty();
     ensure!(
@@ -312,7 +312,7 @@ mod tests {
     }
 
     #[test]
-    fn open_diagnostic_sends_one_triage_batch_manifest() -> Result<()> {
+    fn open_diagnostic_sends_one_triage_batch_manifest_per_side() -> Result<()> {
         let base = [
             "--window",
             "7",
@@ -329,10 +329,24 @@ mod tests {
             value["artifact"]["paths"],
             serde_json::to_value([path::absolute("manifest.json")?])?
         );
-        assert!(!Kind::TriageBatch.supports_comparison());
-        for extra in [["--file", "other.json"], ["--compare-with", "other.json"]] {
-            assert!(parse(base.into_iter().chain(extra).map(str::to_owned)).is_err());
+        let pair = base.into_iter().chain(["--compare-with", "after.json"]);
+        let value = serde_json::to_value(parse(pair.clone().map(str::to_owned))?)?;
+        assert_eq!(
+            value["compare_with"],
+            serde_json::to_value([path::absolute("after.json")?])?
+        );
+        assert_eq!(value["artifact"]["kind"], "triage-batch");
+        for flag in ["--file", "--compare-with"] {
+            assert!(parse(pair.clone().chain([flag, "extra.json"]).map(str::to_owned)).is_err());
         }
+        assert!(
+            parse(
+                base.into_iter()
+                    .chain(["--check", "vmstat"])
+                    .map(str::to_owned)
+            )
+            .is_err()
+        );
         Ok(())
     }
 

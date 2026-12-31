@@ -192,6 +192,14 @@ fn side(label: &str, target: Option<&TriageBatchTarget>) -> View {
     )
 }
 
+pub(super) enum Pair {
+    ChooseAfter {
+        before: Arc<TriageBatch>,
+        owner: usize,
+    },
+    Saved([PathBuf; 2]),
+}
+
 impl Panel {
     pub(super) fn load_batch(&mut self, batch: Arc<TriageBatch>) {
         self.restore_batch(BatchView::new(batch));
@@ -218,29 +226,56 @@ impl Panel {
         });
     }
 
-    pub(super) fn compare_batch(
+    pub(in crate::app) fn compare_saved_batches(
         &mut self,
-        before: Arc<TriageBatch>,
-        owner: usize,
+        paths: [PathBuf; 2],
         ctx: &ComponentContext<TerminalApp>,
-    ) {
-        let ticket = self.begin("Choosing the After Linux triage batch…");
+    ) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        self.compare_batch(Pair::Saved(paths), ctx);
+        true
+    }
+
+    pub(super) fn compare_batch(&mut self, pair: Pair, ctx: &ComponentContext<TerminalApp>) {
+        let ticket = self.begin(match pair {
+            Pair::ChooseAfter { .. } => "Choosing the After Linux triage batch…",
+            Pair::Saved(_) => "Comparing saved Linux triage batches…",
+        });
         let rejected = message(Action::Finished(
             ticket.clone(),
-            Err("Triage batch picker unavailable".into()),
+            Err("Triage batch comparison worker unavailable".into()),
         ));
         ctx.spawn_background_with_rejection(
             move |scope| {
                 let result = (|| -> anyhow::Result<_> {
-                    let purpose =
-                        file_picker::Purpose::CompareTriageBatch(before.path().to_owned());
-                    let Some(selected) = file_picker::pick(owner, purpose)? else {
+                    if scope.is_cancelled() {
                         return Ok(None);
+                    }
+                    let (before, after) = match pair {
+                        Pair::ChooseAfter { before, owner } => {
+                            let purpose =
+                                file_picker::Purpose::CompareTriageBatch(before.path().to_owned());
+                            let Some(selected) = file_picker::pick(owner, purpose)? else {
+                                return Ok(None);
+                            };
+                            (before, selected.path)
+                        }
+                        Pair::Saved([path, after]) => {
+                            let before = TriageBatch::load(&path).with_context(|| {
+                                format!("Opening Before batch {}", path.display())
+                            })?;
+                            (Arc::new(before), after)
+                        }
                     };
                     if scope.is_cancelled() {
                         return Ok(None);
                     }
-                    let after = Arc::new(TriageBatch::load(&selected.path)?);
+                    let after = Arc::new(
+                        TriageBatch::load(&after)
+                            .with_context(|| format!("Opening After batch {}", after.display()))?,
+                    );
                     let comparison = TriageBatchComparison::new(before, after)?;
                     Ok(Some(Outcome::ComparedBatches(Arc::new(comparison))))
                 })()

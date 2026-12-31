@@ -330,6 +330,42 @@ try {
             (Find-Element $failureText) -and (Find-Element $afterFailure)
     }
     $null = Wait-Until 'the batch comparison joins reordered generations by normalized endpoint' $compared
+
+    # Compare the same two summary.json files in reverse via the pipe. Before
+    # determines both the host order and the spelling of the matched endpoint.
+    $pairReply = Control @('open-diagnostic','--window',"$windowId",'--kind','triage-batch',
+        '--file',$afterSummaryPath,'--compare-with',$savedSummary)
+    if ($pairReply.kind -cne 'triage-batch' -or !$pairReply.comparison) {
+        throw 'The control pipe did not confirm opening the saved batch pair'
+    }
+    $reverseRows = @(
+        @{ Endpoint = $afterThirdEndpoint; Before = 'Collected'; After = 'Collected' },
+        @{ Endpoint = $endpoints[0]; Before = 'Collected'; After = 'Collected' },
+        @{ Endpoint = $afterOnly; Before = 'Failed'; After = 'Absent' },
+        @{ Endpoint = $endpoints[1]; Before = 'Absent'; After = 'Failed' }
+    )
+    $null = Wait-Until 'the pipe preserves the reversed batch order' {
+        (Find-Element 'Compared Linux triage batches') -and (Test-ComparedBatchRows $reverseRows)
+    }
+    Wait-Focus $local
+    Invoke-Button (Find-Element 'Back to batch' $button)
+    $null = Wait-Until 'Back opens the Before batch supplied by the pipe' {
+        (Find-Element 'Opened Linux triage batch') -and (Find-Element $afterFailure) -and
+            (Find-Element "Open report for $afterThirdEndpoint" $button)
+    }
+    Invoke-Button (Find-Element 'Return to diagnostics overview' $button)
+    $beforeLabel = "relocated saved fleet batch${separator}summary.json"
+    $afterLabel = "after batch inputs${separator}summary.json"
+    $reopen = "Reopen comparison Linux triage batches$separator"
+    $arrow = [char]0x2192
+    Invoke-Button (Wait-Until 'Recent comparisons distinguishes both batch folders and directions' {
+        $forward = Find-Element "$reopen$beforeLabel $arrow $afterLabel" $button
+        $reverse = Find-Element "$reopen$afterLabel $arrow $beforeLabel" $button
+        if ($forward -and $forward.Current.IsEnabled -and $reverse -and $reverse.Current.IsEnabled) { $forward }
+    })
+    $null = Wait-Until 'Recent comparisons restores the original batch order' $compared
+    Wait-Focus $local
+
     Invoke-NativeMenuAction 'Batch budget actions' "Check budgets$ellipsis"
     try {
         $dialog = Wait-OwnedDialog 'Choose Linux triage budget settings'
