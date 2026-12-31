@@ -56,7 +56,8 @@ function Close-Editor([string]$Choice, [string]$ExpectedDraft) {
 function Saved-Delimiters {
     return ([IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH) | ConvertFrom-Json).interaction.wordDelimiters
 }
-function Check-Word([string]$Needle, [string]$Expected, [string]$Line) {
+function Check-Word([string]$Needle, [string]$Expected, [string]$DragTo,
+                    [string]$SelectedText = $Expected, [switch]$Line) {
     # An existing UIA range keeps its original delimiters. Acquire the current
     # document on each attempt until the running pane exposes the new boundary.
     $text = Wait-Until "native SSH word '$Needle' expands to '$Expected'" {
@@ -72,14 +73,15 @@ function Check-Word([string]$Needle, [string]$Expected, [string]$Line) {
     $gesture = if ($Line) { 'triple-click' } else { 'double-click' }
     $request = Join-Path $State $gesture
     $pending = Join-Path $State 'pending-click'
-    [IO.File]::WriteAllText($pending, $Needle, $utf8)
+    $markers = if ($DragTo) { "$Needle`n$DragTo" } else { $Needle }
+    [IO.File]::WriteAllText($pending, $markers, $utf8)
     [IO.File]::Move($pending, $request)
     $null = Wait-Until "completed $gesture selects the expected text at '$Needle'" {
         $selection = @($text.GetSelection())
         if ((Test-Path -LiteralPath $request) -or $selection.Count -ne 1) { return }
         $selected = $selection[0].GetText(-1)
-        if ($Line) { return $selected.TrimEnd(' ') -ceq $Line }
-        $selected -ceq $Expected
+        if ($Line) { $selected = $selected -replace ' +(?=\r\n|$)', '' }
+        $selected -ceq $SelectedText
     }
     $session = (Control @('list')).sessions | Where-Object id -eq $pane
     if (!$session.active -or $session.connection_generation -ne $generation) { throw 'Editing word delimiters replaced or deactivated the SSH pane' }
@@ -99,8 +101,12 @@ try {
     $wrapped = "Q${fill}Y${fill}Z"
     if ($session.cols -ge $wrapped.Length) { throw 'Fixture needs a word wider than the pane' }
     Check-Word 'Q' $wrapped
-    Check-Word 'Y' $wrapped -Line "left:${wrapped}:right"
+    Check-Word 'Y' $wrapped -Line -SelectedText "left:${wrapped}:right"
     Check-Word 'Z' $wrapped
+    # Land inside the adjacent word in both directions, then cross a hard break.
+    Check-Word 'rv' 'srv' -DragTo 'lpha' -SelectedText 'srv/alpha'
+    Check-Word 'bin' 'bin' -DragTo 'pha' -SelectedText 'alpha/bin'
+    Check-Word 'Y' $wrapped -Line -DragTo 'fixture' -SelectedText "left:${wrapped}:right`r`nword-fixture-ready"
     Check-Word 'alpha' 'alpha'
     $editor = Edit-Delimiters
     $default = $editor.Current.Value
