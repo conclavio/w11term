@@ -10,6 +10,9 @@ use wezterm_term::CompletedCommand;
 pub enum CommandOutputReference {
     Previous,
     PreviousSuccess,
+    TimedRun {
+        choice: crate::command_timing::RunChoice,
+    },
     File {
         path: PathBuf,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -239,6 +242,21 @@ impl Registry {
                     pane: other,
                     generation: connection_generation,
                     entry,
+                })
+            }
+            CommandOutputReference::TimedRun { choice } => {
+                // Resolve on the selected frame. Unavailable output must fail
+                // the comparison rather than silently selecting another run.
+                let baseline = frame.command_run_baseline(selected).context(
+                    "No earlier timed successful run with the same command and directory is retained",
+                )?;
+                Reference::Live(Capture {
+                    pane,
+                    generation,
+                    entry: resolve(CommandLink {
+                        generation,
+                        id: baseline.capture_id(choice),
+                    })?,
                 })
             }
             kind @ (CommandOutputReference::Previous | CommandOutputReference::PreviousSuccess) => {

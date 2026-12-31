@@ -419,6 +419,18 @@ mod tests {
                 "baseline":{"count":1,"median_ms":start,"delta_ms":end-start,"nearest_id":1,"fastest_id":1,"slowest_id":1}
             })
         );
+        for choice in ["nearest-median", "fastest", "slowest"] {
+            let mut query = json!({"verb":"compare-command-output","pane":23,"id":4,
+                "connection_generation":generation,"against":{"kind":"timed-run","choice":choice}});
+            let report = execute(&registry, query.clone()).await.unwrap();
+            assert_eq!(report["before"]["id"], 1);
+            assert_eq!(report["duration_delta_ms"], end - start);
+            assert_eq!(report["output_matches"], true);
+            assert_eq!(report["matches"], false);
+            query["id"] = json!(1);
+            let error = execute(&registry, query).await.unwrap_err();
+            assert!(error.to_string().contains("earlier timed successful run"));
+        }
         for (id, login, expected) in [
             (6, generation, "no recorded command"),
             (66, generation, "not retained"),

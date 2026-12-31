@@ -4597,6 +4597,16 @@ async fn native_history_checks_command_duration_limits() {
         b"\x1b]133;D;0\x07timing-ready\r\n",
     )
     .unwrap();
+    fs::write(remote.path().join("hold-shell-output-start"), []).unwrap();
+    fs::write(
+        remote.path().join("deferred-output-start.vt"),
+        concat!(
+            "\x1b]133;A\x07$ \x1b]133;B\x07timing run\r\n\x1b]133;C\x07timing-failed\r\n\x1b]133;D;9\x07",
+            "\x1b]133;A\x07$ \x1b]133;B\x07timing run\r\n\x1b]133;C\x07timing-started\r\n\x1b]133;D;0\x07",
+            "timing-latest\r\n",
+        ),
+    )
+    .unwrap();
     drive_mixed_gui("duration-check-ui.ps1", &ssh, state.path());
     server.abort();
 }

@@ -1,13 +1,15 @@
 use super::*;
 use std::num::NonZeroU64;
+use w11term::command_timing::RunChoice;
 use w11term::control::{CommandOutputComparison, CommandOutputReference};
 use w11term::sftp::PaneTextSide;
 
 pub(super) const VERB: &str = "compare-command-output";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] compare-command-output --pane ID --connection-generation N --id ID ",
-    "(--previous | --previous-success | --against-id ID [--against-pane ID --against-connection-generation N] | --against-comparison PATH --side before|after | --against-file PATH [--expect-exit-code N]) ",
+    "(--previous | --previous-success | --against-run nearest-median|fastest|slowest | --against-id ID [--against-pane ID --against-connection-generation N] | --against-comparison PATH --side before|after | --against-file PATH [--expect-exit-code N]) ",
     "[--ignore-line-endings] [--ignore-timestamps] [--output-only] [--save-comparison PATH] [--require-match] [--max-duration-increase-ms N]\n",
+    "Use --against-run to choose an earlier timed success for the same command and directory. Ties use the newest capture.\n",
     "A duration limit implies --require-match. Missing timing exits 1. A change beyond the inclusive limit exits 2.\n",
     "Compare retained or saved captures without printing their contents. With --require-match a difference exits 2. Use --output-only to ignore exit codes. For a text file choose --output-only or --expect-exit-code N."
 );
@@ -92,6 +94,15 @@ pub(super) fn parse(
             "--against-connection-generation" if against_generation.is_none() => {
                 against_generation = Some(value()?.parse()?)
             }
+            "--against-run" if reference.is_none() => {
+                let choice = match value()?.as_str() {
+                    "nearest-median" => RunChoice::NearestMedian,
+                    "fastest" => RunChoice::Fastest,
+                    "slowest" => RunChoice::Slowest,
+                    _ => bail!("--against-run requires nearest-median, fastest or slowest"),
+                };
+                reference = Some(CommandOutputReference::TimedRun { choice });
+            }
             "--previous" if reference.is_none() => {
                 reference = Some(CommandOutputReference::Previous)
             }
@@ -132,7 +143,7 @@ pub(super) fn parse(
     ];
     ensure!(
         choices.into_iter().filter(|selected| *selected).count() == 1,
-        "choose one of --previous, --previous-success, --against-id, --against-comparison or --against-file"
+        "choose one of --previous, --previous-success, --against-run, --against-id, --against-comparison or --against-file"
     );
     ensure!(
         against_id.is_some() || (against_pane.is_none() && against_generation.is_none()),
@@ -206,6 +217,36 @@ mod tests {
                 .split_whitespace()
                 .map(String::from),
         )
+    }
+
+    #[test]
+    fn command_run_reference_requires_one_named_statistic() {
+        for choice in ["nearest-median", "fastest", "slowest"] {
+            let invocation = call(&format!(
+                "--against-run {choice} --max-duration-increase-ms 5"
+            ))
+            .unwrap();
+            assert_eq!(invocation.success_check, Some(SuccessCheck::TimedTextMatch));
+            let request = serde_json::to_value(invocation.request).unwrap();
+            assert_eq!(
+                request["against"],
+                serde_json::json!({"kind":"timed-run","choice":choice})
+            );
+            assert!(serde_json::from_value::<Request>(request).is_ok());
+        }
+        for tail in [
+            "--against-run",
+            "--against-run average",
+            "--against-run fastest --against-run slowest",
+            "--previous --against-run slowest",
+            "--against-run nearest-median --previous-success",
+            "--against-run fastest --against-id 1",
+            "--against-run fastest --against-comparison x --side before",
+            "--against-run slowest --against-file x --output-only",
+            "--against-run fastest --against-pane 3",
+        ] {
+            assert!(call(tail).is_err(), "{tail}");
+        }
     }
 
     #[test]

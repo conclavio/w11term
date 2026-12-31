@@ -151,11 +151,21 @@ Generation zero is valid. Pick one reference from the following options.
 | --- | --- |
 | `--previous` | Previous run of the exact same command in the same reported directory on this connection |
 | `--previous-success` | Most recent earlier run matching those conditions with exit code zero |
+| `--against-run nearest-median` | Earlier timed success closest to the median elapsed time |
+| `--against-run fastest` | Fastest earlier timed success |
+| `--against-run slowest` | Slowest earlier timed success |
 | `--against-id ID` | Specific retained capture on the same pane and connection |
 | `--against-id ID --against-pane P --against-connection-generation N` | Specific retained capture from a separate listing, including a different host |
 | `--against-comparison PATH --side before\|after` | Reference or current capture in an existing command comparison, even after its pane closes |
 | `--against-file PATH --expect-exit-code N` | Local UTF-8 reference and the expected numeric shell exit code |
 | `--against-file PATH --output-only` | Local UTF-8 reference, comparing the text alone |
+
+The three `--against-run` choices use the [same samples as run history](#inspect-repeated-runs).
+For example, if two earlier successes took 100 and 150 ms, their median is
+125 ms. Both runs are equally close, so the more recent one supplies the
+output, exit status and duration. The difference and any duration limit use
+that **actual run**. The pipe accepts `"against":{"kind":"timed-run","choice":"nearest-median"}`
+with the same choices. A missing baseline or unavailable chosen output is an error.
 
 For automatic selection, two missing directory reports match each other.
 The full command must be present, including its original case and whitespace.
