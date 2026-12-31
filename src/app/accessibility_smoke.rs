@@ -149,23 +149,26 @@ impl TerminalApp {
             if !request.is_file() {
                 continue;
             }
-            let needle = std::fs::read_to_string(&request).unwrap();
+            let markers = std::fs::read_to_string(&request).unwrap();
             let id = self.tabs.active_id().unwrap();
             let Page::Terminal(tab) = &self.tabs.get(id).unwrap().page else {
                 panic!("{gesture} requested outside fixture pane");
             };
             let frame = tab.session.frames.load();
-            let (row, col) = frame
-                .rows
-                .iter()
-                .enumerate()
-                .find_map(|(row, line)| {
-                    // Use ASCII markers that each fit on a single screen row.
-                    line.as_str().find(&needle).map(|col| (row, col))
-                })
-                .expect("requested text on the fixture's SSH pane");
+            let locate = |needle: &str| {
+                frame
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .find_map(|(row, line)| line.as_str().find(needle).map(|col| (row, col)))
+                    .expect("requested text on the fixture's SSH pane")
+            };
+            // A second ASCII marker drags the final press before releasing it.
+            let mut markers = markers.lines();
+            let mut point = locate(markers.next().unwrap());
+            let drag_to = markers.next().map(locate);
             let metrics = tab.surface.metrics.get();
-            let event = |pressed| PointerEventInfo {
+            let event = |(row, col): (usize, usize), pressed| PointerEventInfo {
                 x: (PADDING + (col as f32 + 0.5) * metrics.cell_width) as f64,
                 y: (PADDING + (row as f32 + 0.5) * metrics.cell_height) as f64,
                 is_left_button_pressed: pressed && !middle,
@@ -174,13 +177,18 @@ impl TerminalApp {
             };
             // Use the same pane-local callback as native pointer input. No
             // system cursor movement or input to another window is involved.
-            for _ in 0..clicks {
-                for (held, kind) in [
-                    (true, MouseEventKind::Press),
-                    (false, MouseEventKind::Release),
-                ] {
-                    self.pointer_with_modifiers(id, event(held), kind, modifiers, context);
+            let mut dispatch = |point, held, kind| {
+                self.pointer_with_modifiers(id, event(point, held), kind, modifiers, context);
+            };
+            for click in 1..=clicks {
+                dispatch(point, true, MouseEventKind::Press);
+                if click == clicks
+                    && let Some(target) = drag_to
+                {
+                    point = target;
+                    dispatch(point, true, MouseEventKind::Move);
                 }
+                dispatch(point, false, MouseEventKind::Release);
             }
             std::fs::remove_file(request).unwrap();
         }

@@ -332,7 +332,7 @@ impl LiveTab {
         }
         self.finish_mouse_leave();
         if let Some(selection) = self.selection.borrow_mut().as_mut() {
-            selection.dragging = false;
+            selection.finish_drag();
         }
         self.clicked_link = None;
         self.scroll_direction = 0;
@@ -3413,7 +3413,7 @@ impl TerminalApp {
             MouseEventKind::Move if pointer.is_left_button_pressed => {
                 if let Some(selection) = tab.selection.borrow_mut().as_mut().filter(|s| s.dragging)
                 {
-                    selection.update(point);
+                    selection.drag_to(&frame, point);
                     selection.observe(&frame);
                 }
                 tab.scroll_direction = if pointer.y < PADDING as f64 {
@@ -3443,7 +3443,7 @@ impl TerminalApp {
                 open = pressed.filter(|press| released.as_ref() == Some(press));
                 if let Some(selection) = tab.selection.borrow_mut().as_mut().filter(|s| s.dragging)
                 {
-                    selection.dragging = false;
+                    selection.finish_drag();
                     selection.observe(&frame);
                     should_copy = preferences.copy_on_select && selection.active;
                 }
@@ -8734,10 +8734,7 @@ impl Component for TerminalApp {
                                     frame.first_stable_row
                                         + frame.rows.len().saturating_sub(1) as isize
                                 };
-                                selection.update(Point {
-                                    row,
-                                    col: selection.end.col,
-                                });
+                                selection.scroll_drag_to(&frame, row);
                             }
                         }
                         if self.hints.borrow().as_ref().is_none_or(|h| h.pane != id) {

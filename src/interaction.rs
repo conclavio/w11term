@@ -229,6 +229,7 @@ pub struct Selection {
     pub alternate: bool,
     pub active: bool,
     pub dragging: bool,
+    unit_drag: Option<Box<UnitDrag>>,
     pub cols: usize,
     lines: BTreeMap<isize, Arc<wezterm_term::Line>>,
     clear_generation: Option<u64>,
@@ -244,6 +245,7 @@ impl Selection {
             alternate,
             active: false,
             dragging: true,
+            unit_drag: None,
             cols: 0,
             lines: BTreeMap::new(),
             clear_generation: None,
@@ -283,7 +285,7 @@ impl Selection {
         }
         if self.cols != 0 && self.cols != frame.cols {
             self.active = false;
-            self.dragging = false;
+            self.finish_drag();
             self.lines.clear();
         }
         self.cols = frame.cols;
@@ -297,6 +299,7 @@ impl Selection {
     }
     pub fn begin_drag(&mut self, frame: &Snapshot, point: Point, clicks: u8, delimiters: &str) {
         self.dragging = true;
+        self.unit_drag = None;
         self.update(point);
         let unit = match clicks {
             2 => ClickUnit::Word,
@@ -308,9 +311,53 @@ impl Selection {
             self.anchor.col = first.col;
         } else {
             self.anchor = first;
+            self.unit_drag = Some(Box::new(UnitDrag {
+                unit,
+                first,
+                last,
+                pointer_col: point.col,
+                delimiters: delimiters.into(),
+            }));
         }
         self.end = last;
         self.active = true;
+    }
+
+    pub fn finish_drag(&mut self) {
+        self.dragging = false;
+        self.unit_drag = None;
+    }
+
+    pub fn drag_to(&mut self, frame: &Snapshot, point: Point) {
+        if !self.dragging {
+            return;
+        }
+        let Some(origin) = &mut self.unit_drag else {
+            self.update(point);
+            return;
+        };
+        origin.pointer_col = point.col;
+        // Keep the original word or line selected even if the pointer
+        // jitters inside it or reverses direction across the press.
+        if point < origin.first {
+            self.anchor = origin.last;
+            self.end = origin.unit.bounds(frame, point, &origin.delimiters, true).0;
+        } else if point > origin.last {
+            self.anchor = origin.first;
+            self.end = origin.unit.bounds(frame, point, &origin.delimiters, true).1;
+        } else {
+            self.anchor = origin.first;
+            self.end = origin.last;
+        }
+    }
+
+    pub fn scroll_drag_to(&mut self, frame: &Snapshot, row: isize) {
+        // The pointer can be several cells away from a snapped word boundary.
+        let col = self
+            .unit_drag
+            .as_ref()
+            .map_or(self.end.col, |drag| drag.pointer_col);
+        self.drag_to(frame, Point { row, col });
     }
 
     pub fn update(&mut self, point: Point) {
@@ -600,6 +647,15 @@ fn logical_rows(frame: &Snapshot, index: usize) -> (usize, usize) {
 enum ClickUnit {
     Word,
     Line,
+}
+
+#[derive(Clone, Debug)]
+struct UnitDrag {
+    unit: ClickUnit,
+    first: Point,
+    last: Point,
+    pointer_col: usize,
+    delimiters: Box<str>,
 }
 
 impl ClickUnit {
@@ -1048,6 +1104,80 @@ mod tests {
         for clicks in [2, 3] {
             assert_eq!(select(&frame, 0, clicks, false), "two/t");
         }
+    }
+
+    #[test]
+    fn double_click_drag_keeps_the_whole_word_across_moves_and_reversals() {
+        let frame = screen(b"one/beta/three", 6);
+        let point = |row, col| Point {
+            row: frame.first_stable_row + row,
+            col,
+        };
+        let mut s = Selection::new(point(1, 0), false, false);
+        s.begin_drag(&frame, s.anchor, 2, "/");
+        s.observe(&frame);
+        for (to, expected) in [
+            (point(0, 5), "beta"),
+            (point(1, 3), "beta/three"),
+            (point(0, 2), "one/beta"),
+            (point(0, 3), "/beta"),
+            (point(1, 1), "beta"),
+            (point(2, 0), "beta/three"),
+        ] {
+            s.drag_to(&frame, to);
+            assert_eq!(s.text(&frame, true), expected);
+        }
+        s.finish_drag();
+        s.drag_to(&frame, point(0, 1));
+        assert_eq!(s.text(&frame, true), "beta/three");
+        // A subsequent single Shift-click extends from the anchor by cells.
+        s.begin_drag(&frame, point(1, 0), 1, "/");
+        s.drag_to(&frame, point(1, 3));
+        assert_eq!(s.text(&frame, true), "beta/t");
+    }
+
+    #[test]
+    fn triple_click_drag_reverses_by_logical_line() {
+        let frame = screen(b"top\r\nmiddle line\r\nbottom", 6);
+        let point = |row, col| Point {
+            row: frame.first_stable_row + row,
+            col,
+        };
+        let mut s = Selection::new(point(2, 2), false, false);
+        s.begin_drag(&frame, s.anchor, 3, "");
+        s.observe(&frame);
+        s.drag_to(&frame, point(1, 2));
+        assert_eq!(s.text(&frame, true), "middle line");
+        s.drag_to(&frame, point(3, 0));
+        assert_eq!(s.text(&frame, true), "middle line\r\nbottom");
+        s.drag_to(&frame, point(0, 2));
+        assert_eq!(s.text(&frame, true), "top\r\nmiddle line");
+    }
+
+    #[test]
+    fn word_auto_scroll_uses_the_pointer_column_and_rectangle_drags_stay_cell_based() {
+        let mut frame = screen(b"alpha\r\nlongword\r\nxx f yyy", 10);
+        let first = frame.first_stable_row;
+        let p = Point { row: first, col: 2 };
+        let mut s = Selection::new(p, false, false);
+        s.begin_drag(&frame, p, 2, "");
+        s.observe(&frame);
+        let to = Point {
+            row: first + 1,
+            col: 3,
+        };
+        s.drag_to(&frame, to);
+        assert_eq!(s.end.col, 7);
+        let mut block = Selection::new(p, true, false);
+        block.begin_drag(&frame, p, 2, "");
+        block.observe(&frame);
+        block.drag_to(&frame, to);
+        assert_eq!(block.text(&frame, true), "alph\r\nlong");
+        frame.rows.remove(0);
+        frame.first_stable_row += 1;
+        s.observe(&frame);
+        s.scroll_drag_to(&frame, first + 2);
+        assert_eq!(s.text(&frame, true), "alpha\r\nlongword\r\nxx f");
     }
 
     #[test]
