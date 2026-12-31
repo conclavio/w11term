@@ -59,6 +59,9 @@ $alphaTrace = $null
 $betaTrace = $null
 $waiting = $null
 $waitPath = Join-Path $State 'wait-alpha.json'
+# A local folder with the same name as beta's existing regular file.
+$collision = Join-Path $State 'picker\payload'
+$null = [IO.Directory]::CreateDirectory($collision)
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','first-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $alphaTrace = Open-PeerTraceReader (Join-Path $alphaRoot 'transfer-trace')
@@ -182,6 +185,33 @@ try {
     }
     Reject-TransferId $firstId
 
+    # Inspect the attempted download while beta is still transferring. The
+    # cancelled batch must not restart, and no queued file may be opened.
+    Click "Show remote source for transfer $firstId"
+    Wait-Focus $alpha
+    $null = Wait-Until 'cancelled download selected in the first drawer' {
+        $actions = Find-Element 'Selected entry actions' $button
+        (Find-Element '/shell directory' $text) -and $actions -and $actions.Current.IsEnabled
+    }
+    Invoke-SftpEntryAction "Properties$ellipsis"
+    $null = Wait-Until 'the attempted remote file is selected rather than the skipped item' {
+        $field = Find-Element 'File properties'
+        if ($field -and $field.Current.AutomationId -eq 'sftp-properties-text') {
+            $properties = $field.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+            $properties.DocumentRange.GetText(-1) -cmatch '(?m)^Path  /shell directory/bulk-alpha(?:\r|\n|$)'
+        }
+    }
+    Click 'Close properties'
+    $null = Wait-Until 'source properties closed' { !(Find-Element 'Close properties' $button) }
+    $active = @((Control @('sftp','list-transfers')).transfers)
+    $wire = [Text.Encoding]::UTF8.GetString((Read-PeerTrace $alphaTrace))
+    if ($active.Count -ne 1 -or $active[0].transfer_id -cne $secondId -or
+        $active[0].state -cne 'running' -or $active[0].progress.bytes -ne $betaBytes -or
+        [regex]::Matches($wire, 'OPEN /shell directory/bulk-alpha').Count -ne 1 -or
+        $wire.Contains('OPEN /shell directory/queued-alpha')) {
+        throw 'Inspecting a stopped item restarted the batch or disturbed the second transfer'
+    }
+    Run-PaletteAfterDialog 'SFTP transfers'
     Click "Open SFTP drawer for Pane $beta"
     Wait-Focus $beta
     $null = Wait-Until 'second transfer is visible in the originating drawer' { Find-Element 'Cancel transfer' $button }
@@ -224,8 +254,40 @@ try {
         (Find-Element '/shell directory/beta folder' $text) -and (Find-Element 'payload' $button)
     }
 
+    # A failed upload may have no new entry to select. Browse away before
+    # inspecting so that merely focusing the old drawer cannot pass this check.
+    Invoke-SftpFolderAction "Upload folder$ellipsis"
+    $dialog = Wait-Until 'owned upload folder picker' { Find-OwnedDialog 'Choose a folder to upload' }
+    Select-DialogItem $dialog 'payload'
+    $null = Wait-Until 'accept colliding upload folder' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $failureEvent = Wait-Until 'upload blocked by existing remote file' {
+        $events = (Control @('events','--pane',"$beta",'--since',"$($finished.sequence)",'--timeout','0')).journal.events
+        $events | Where-Object { $_.kind -ceq 'sftp-transfer' -and $_.data.outcome -ceq 'failed' }
+    }
+    if ($failureEvent.data.message -notmatch 'Could not upload folder /shell directory/beta folder/payload.*already exists') {
+        throw "Unexpected upload failure: $($failureEvent.data.message)"
+    }
+    $failedId = $failureEvent.data.transfer_id
+    $inspectAction = "Inspect destination folder for transfer $failedId"
+    Click 'Up'
+    $null = Wait-Until 'left the upload destination' { Find-Element 'beta folder/' $button }
+    Run-Palette 'SFTP transfers'
+    Set-NativeExpansion "Transfer item details for $failedId" $true
+    Click $inspectAction
+    Wait-Focus $beta
+    $null = Wait-Until 'failed upload opens its parent without selecting the colliding file' {
+        $actions = Find-Element 'Selected entry actions' $button
+        (Find-Element '/shell directory/beta folder' $text) -and (Find-Element 'payload' $button) -and
+            $actions -and !$actions.Current.IsEnabled
+    }
+
     $null = Control @('send-text','--pane',"$beta",'--no-paste','--base64','BA==')
     Run-Palette 'SFTP transfers'
+    $null = Wait-Until 'failed upload cannot inspect a disconnected transport' {
+        $inspect = Find-Element $inspectAction $button
+        $inspect -and !$inspect.Current.IsEnabled
+    }
+    Set-NativeExpansion "Transfer item details for $secondId" $true
     $null = Wait-Until 'completed history cannot browse a disconnected transport' {
         $remote = Find-Element $remoteAction $button
         $remote -and !$remote.Current.IsEnabled -and
@@ -262,10 +324,16 @@ try {
     $null = Wait-Until 'the history report has been published' { [IO.File]::Exists($reportPath) }
 
     $report = [IO.File]::ReadAllText($reportPath) | ConvertFrom-Json
-    if ($report.schema_version -ne 1 -or $report.transfers.Count -ne 2) {
-        throw 'Export did not capture both visible results exactly once'
+    if ($report.schema_version -ne 1 -or $report.transfers.Count -ne 3) {
+        throw 'Export did not capture all three results exactly once'
     }
-    $saved = $report.transfers[0]
+    $failed = $report.transfers[0]
+    if ($failed.transfer_id -cne $failedId -or $failed.outcome -cne 'failed' -or $failed.saved_download -or
+        $failed.details.stopped.remote -cne '/shell directory/beta folder/payload' -or
+        ![FixtureDialog]::SameDestination($collision, $failed.details.stopped.local)) {
+        throw 'The failed upload lost its original paths in the closed pane history'
+    }
+    $saved = $report.transfers[1]
     if ($saved.transfer_id -cne $secondId -or $saved.pane.id -ne $beta -or
         $saved.pane.label -cne 'second-ssh' -or $saved.ssh.host -cne $profile.host -or
         $saved.ssh.user -cne $profile.user -or $saved.ssh.port -ne $profile.port -or
@@ -276,12 +344,17 @@ try {
         $saved.details.completed[0].bytes_transferred -le 0) {
         throw "Unexpected completed transfer report: $($saved | ConvertTo-Json -Depth 8 -Compress)"
     }
-    $stopped = $report.transfers[1]
+    $stopped = $report.transfers[2]
     if ($stopped.transfer_id -cne $firstId -or $stopped.outcome -cne 'cancelled' -or !$stopped.background -or
         $stopped.finished_unix_ms -ne $cancelled[0].timestamp_ms -or $stopped.saved_download -or
         ![FixtureDialog]::SameDestination($alphaLocal, $stopped.details.stopped.local) -or
         $stopped.details.stopped.outcome -cne 'cancelled' -or $stopped.details.not_started -ne 1) {
         throw "Unexpected stopped transfer report: $($stopped | ConvertTo-Json -Depth 8 -Compress)"
+    }
+    Set-NativeExpansion "Transfer item details for $failedId" $true
+    $null = Wait-Until 'closed pane cannot inspect the failed upload' {
+        $inspect = Find-Element $inspectAction $button
+        $inspect -and !$inspect.Current.IsEnabled
     }
     Click $savedAction
     # Shell32 may wait for an Explorer instance on a private CI desktop.
