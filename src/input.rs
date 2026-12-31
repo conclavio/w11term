@@ -2392,7 +2392,7 @@ impl State {
                     } else if !repeat {
                         let mods = modifiers();
                         if !mods.intersects(KeyModifiers::CTRL | KeyModifiers::ALT)
-                            && matches!(vk, 0x41..=0x5a | 0x08 | 0x09 | 0x1b | 0x0d | 0x25..=0x28)
+                            && matches!(vk, 0x41..=0x5a | 0x08 | 0x09 | 0x1b | 0x0d | 0x20 | 0x25..=0x28)
                         {
                             (self.shortcut)(Shortcut::HintKey(vk, mods));
                         } else if let Some(action @ (Action::Find | Action::FindAllPanes)) =
@@ -6598,6 +6598,26 @@ mod tests {
             "picker input reached the shell"
         );
         state.local_mode = Some(LocalMode::Hints);
+        let toggles = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let got = toggles.clone();
+        state.shortcut = Box::new(move |event| got.borrow_mut().push(event));
+        for (message, repeat) in [
+            (WM_KEYDOWN, false),
+            (WM_CHAR, false),
+            (WM_KEYDOWN, true),
+            (WM_KEYUP, false),
+        ] {
+            assert!(state.handle(&MSG {
+                message,
+                wParam: WPARAM(0x20),
+                lParam: LPARAM(if repeat { 1 << 30 } else { 0 }),
+                ..Default::default()
+            }));
+        }
+        assert!(matches!(
+            toggles.borrow().as_slice(),
+            [Shortcut::HintKey(0x20, _)]
+        ));
         let hint = |msg, repeat| MSG {
             message: msg,
             wParam: WPARAM(b'C' as usize),

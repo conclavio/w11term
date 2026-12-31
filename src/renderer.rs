@@ -570,7 +570,7 @@ impl Renderer {
         &self,
         ctx: &DrawContext<'_>,
         frame: &Snapshot,
-        hints: impl Iterator<Item = &'a w11term::hints::Hint>,
+        hints: impl Iterator<Item = (&'a w11term::hints::Hint, bool)>,
     ) -> windows_canvas::Result<()> {
         let brush = ctx.create_solid_brush(ColorF::WHITE)?;
         let Metrics {
@@ -580,7 +580,7 @@ impl Renderer {
             rows,
             ..
         } = self.metrics;
-        for hint in hints.filter(|h| h.row < rows) {
+        for (hint, marked) in hints.filter(|(h, _)| h.row < rows) {
             let col = frame
                 .cell_map(hint.row)
                 .map_or(hint.col, |map| map.visual_grid(hint.col));
@@ -591,9 +591,19 @@ impl Renderer {
             let x = (PADDING + col as f32 * cell_width).min((ctx.width - width).max(0.0));
             let y = PADDING + hint.row as f32 * cell_height;
             let rect = Rect::from_xywh(x, y, width, cell_height);
-            brush.set_color(ColorF::new(1.0, 0.84, 0.4, 1.0));
+            brush.set_color(if marked {
+                ColorF::new(0.42, 0.94, 0.82, 1.0)
+            } else {
+                ColorF::new(1.0, 0.84, 0.4, 1.0)
+            });
             ctx.fill_rect(&rect, &brush);
             brush.set_color(ColorF::new(0.06, 0.08, 0.11, 1.0));
+            if marked {
+                ctx.fill_rect(
+                    &Rect::from_xywh(x, y + cell_height - 2.0, width, 2.0),
+                    &brush,
+                );
+            }
             ctx.draw_text(&hint.label, &self.bold, &rect, &brush);
         }
         Ok(())

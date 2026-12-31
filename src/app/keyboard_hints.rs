@@ -1,6 +1,7 @@
 use super::*;
 use file_drawer::DocumentView;
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -13,6 +14,8 @@ pub(super) struct Hints {
     pub pane: TabId,
     pub frame: Arc<Snapshot>,
     entries: Vec<Hint>,
+    // Indices in this frozen viewport preserve order and repeated paths.
+    marked: BTreeSet<usize>,
     prefix: String,
     selected: Option<(usize, HintBackend)>,
     opening_explorer: Option<PendingExplore>,
@@ -226,13 +229,37 @@ fn reveal_path(path: &str, cwd: Option<&str>) -> Option<(String, Option<String>)
 }
 
 impl Hints {
-    pub fn visible_labels(&self) -> impl Iterator<Item = &Hint> {
+    pub fn visible_labels(&self) -> impl Iterator<Item = (&Hint, bool)> {
         let prefix = self
             .selected()
             .map_or(&self.prefix, |(hint, _)| &hint.label);
         self.entries
             .iter()
-            .filter(move |h| h.label.starts_with(prefix))
+            .enumerate()
+            .filter_map(move |(index, hint)| {
+                let marked = self.marked.contains(&index);
+                (marked || hint.label.starts_with(prefix)).then_some((hint, marked))
+            })
+    }
+
+    fn marked_text(&self) -> anyhow::Result<String> {
+        let mut text = String::new();
+        for &index in &self.marked {
+            let value = self.entries[index].target.text();
+            let separator = if text.is_empty() { "" } else { "\r\n" };
+            anyhow::ensure!(
+                text.len() + separator.len() + value.len() <= w11term::clipboard::MAX_TEXT,
+                "Marked hints exceed 1 MiB. Unmark some with Space"
+            );
+            text.push_str(separator);
+            text.push_str(value);
+        }
+        Ok(text)
+    }
+
+    fn copies_marks(&self, vk: u32) -> bool {
+        // C is still a label letter when Backspace has cleared the current target.
+        !self.marked.is_empty() && (vk == 0x0d || (vk == 0x43 && self.selected.is_some()))
     }
 
     fn select(&mut self, source: &Source, index: usize) {
@@ -275,6 +302,13 @@ impl Hints {
         match vk {
             0x08 => self.backspace(),
             0x09 => self.cycle(source, mods.contains(KeyModifiers::SHIFT)),
+            0x20 if mods.is_empty() => {
+                if let Some(&(index, _)) = self.selected.as_ref()
+                    && !self.marked.insert(index)
+                {
+                    self.marked.remove(&index);
+                }
+            }
             0x25 | 0x26 => self.cycle(source, true),
             0x27 | 0x28 => self.cycle(source, false),
             _ => return false,
@@ -302,6 +336,29 @@ impl Hints {
         if let Some(message) = &self.message {
             return message.clone();
         }
+        if !self.marked.is_empty() {
+            let count = self.marked.len();
+            let Some(&(index, _)) = self.selected.as_ref() else {
+                return format!(
+                    "{count} marked · Type a hint label · Tab next · Enter copy marked · Esc cancel   {}",
+                    self.prefix
+                );
+            };
+            let action = if self.marked.contains(&index) {
+                "unmark"
+            } else {
+                "mark"
+            };
+            let hint = &self.entries[index];
+            let text = hint.target.text();
+            let end = text.floor_char_boundary(text.len().min(160));
+            let tail = if end < text.len() { "…" } else { "" };
+            return format!(
+                "{count} marked · Space {action} · Tab next · C or Enter copy marked · Esc cancel   {} · {}{tail}",
+                hint.label,
+                &text[..end]
+            );
+        }
         let Some((hint, backend)) = self.selected() else {
             return if self.entries.is_empty() {
                 "No matching hints in this pane · Esc close".into()
@@ -312,7 +369,7 @@ impl Hints {
                 )
             };
         };
-        const OPTIONS: &str = "F find · Shift+F all panes · V select · Esc cancel";
+        const OPTIONS: &str = "Space mark · F find · Shift+F all panes · V select · Esc cancel";
         match &hint.target {
             Target::Url(uri) => {
                 const PREVIEW_BYTES: usize = 160;
@@ -379,6 +436,7 @@ impl TerminalApp {
             pane: id,
             frame,
             entries,
+            marked: BTreeSet::new(),
             prefix: String::new(),
             selected: None,
             opening_explorer: None,
@@ -477,6 +535,18 @@ impl TerminalApp {
         h.message = None;
         if h.navigate(&tab.source, vk, mods) {
             tab.surface.invalidator.invalidate();
+            return;
+        }
+        if h.copies_marks(vk) {
+            if let Err(error) = h
+                .marked_text()
+                .and_then(|text| w11term::clipboard::write(&text))
+            {
+                h.message = Some(format!("Copy failed: {error} · Esc close"));
+                return;
+            }
+            drop(state);
+            self.close_hints();
             return;
         }
         let Some((hint, backend)) = h.selected() else {
@@ -622,12 +692,61 @@ mod tests {
         Hints {
             pane: 1,
             entries: hints::viewport(&frame, true),
+            marked: BTreeSet::new(),
             frame,
             prefix: String::new(),
             selected: None,
             opening_explorer: None,
             message: None,
         }
+    }
+
+    #[test]
+    fn marked_hints_keep_duplicate_targets_and_screen_order_through_navigation() {
+        let mut list = hint_list("build.rs https://example.org/file build.rs temp.txt");
+        assert_eq!(list.entries.len(), 4);
+        let press = |list: &mut Hints, key| {
+            assert!(list.navigate(&Source::Demo, key, KeyModifiers::NONE));
+        };
+        press(&mut list, 0x20);
+        assert!(!list.copies_marks(0x43));
+        list.select(&Source::Demo, 2);
+        press(&mut list, 0x20);
+        assert!(list.instructions().contains("Space unmark"));
+        press(&mut list, 0x25);
+        assert!(list.instructions().contains("Space mark"));
+        assert!(list.copies_marks(0x0d)); // a URL under the cursor must not open
+        press(&mut list, 0x20);
+        press(&mut list, 0x25);
+        press(&mut list, 0x20);
+        assert!(list.copies_marks(0x43));
+        assert_eq!(
+            list.visible_labels().filter(|(_, marked)| *marked).count(),
+            3
+        );
+        assert_eq!(
+            list.marked_text().unwrap(),
+            "build.rs\r\nhttps://example.org/file\r\nbuild.rs"
+        );
+        press(&mut list, 0x20);
+        list.backspace();
+        assert!(!list.copies_marks(0x43)); // C can select the third hint
+        assert!(list.copies_marks(0x0d));
+        assert_eq!(
+            list.marked_text().unwrap(),
+            "https://example.org/file\r\nbuild.rs"
+        );
+    }
+
+    #[test]
+    fn marked_hints_size_limit_counts_line_breaks_and_keeps_the_selection() {
+        let mut list = hint_list("a.txt b.txt");
+        list.marked.extend([0, 1]);
+        list.entries[0].target = Target::Path("a".repeat(w11term::clipboard::MAX_TEXT - 6));
+        assert!(list.marked_text().is_err());
+        assert_eq!(list.marked.len(), 2);
+        list.marked.remove(&1);
+        assert!(list.marked_text().is_ok());
     }
 
     #[test]

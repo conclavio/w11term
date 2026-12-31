@@ -6713,7 +6713,7 @@ impl TerminalApp {
                 self.update(tab_menu_message("Keyboard hints".into()), context);
                 assert!(self.hints.borrow().as_ref().is_some_and(|h| {
                     h.visible_labels()
-                        .any(|item| item.label == "a" && item.target.text() == "src/trace.rs")
+                        .any(|(item, _)| item.label == "a" && item.target.text() == "src/trace.rs")
                 }));
                 use windows::Win32::{
                     Foundation::{LPARAM, WPARAM},

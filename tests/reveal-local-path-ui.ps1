@@ -226,7 +226,7 @@ try {
     $dot = ' ' + [char]0xb7 + ' '
     $null = Wait-Until 'viewport hints' { Find-HintText '^Type a hint label' }
     Press-Key 0x41 # the diagnostic is the first visible path
-    $legend = 'Enter copy' + $dot + 'R reveal in File Explorer' + $dot + 'F find' + $dot + 'Shift+F all panes' + $dot + 'V select' + $dot + 'Esc cancel   ' + $env:W11TERM_HINT_TEXT
+    $legend = 'Enter copy' + $dot + 'R reveal in File Explorer' + $dot + 'Space mark' + $dot + 'F find' + $dot + 'Shift+F all panes' + $dot + 'V select' + $dot + 'Esc cancel   ' + $env:W11TERM_HINT_TEXT
     $null = Wait-Until 'local reveal action for a diagnostic path without its line and column' { Find-Element $legend }
     Press-Key 0x52
     $null = Wait-Until 'missing file error in hint mode' { Find-HintText '^Reveal failed' }
