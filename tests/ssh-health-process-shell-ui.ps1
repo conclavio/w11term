@@ -14,6 +14,14 @@ $shellMenu = 'Working directory shell options'
 $filesAction = 'Open working directory in Files'
 $executableAction = 'Show executable in Files'
 $target = Join-Path $fixture 'process-executable-target'
+$copyAll = 'Copy all arguments for shell'
+
+function Assert-DisabledVectorCopy {
+    $null = Wait-Until 'unsafe arguments block full copy even when hidden' {
+        $action = Find-Element $copyAll $button
+        $action -and !$action.Current.IsEnabled
+    }
+}
 
 function Set-ArgumentFilter([string]$Query) {
     $box = Wait-Until 'argument filter' {
@@ -45,6 +53,12 @@ function Test-InspectorShell([string]$Executable, [string]$Back, [string]$Marker
         (Find-Element $Executable) -and (Find-Element '/work area') -and
             (Find-Element $filesAction $button) -and (Find-Element $shellAction $button).Current.IsEnabled
     }
+    # WinUI calls a partially clipped icon visible. Reset any offset left by
+    # the previous argument page before checking both rows at the window DPI.
+    $scroll = Find-NativeVerticalScroll (Find-Element $shellAction $button)
+    if ($scroll -and $scroll.Current.VerticalScrollPercent -gt 0) {
+        $scroll.SetScrollPercent(-1, 0)
+    }
     $dpi = Assert-ProcessToolRow
     $null = Wait-Until 'destination caret fits beside the one-click split' {
         $main = Find-Element $shellAction $button -Visible
@@ -55,11 +69,26 @@ function Test-InspectorShell([string]$Executable, [string]$Back, [string]$Marker
         $b.Left -ge $a.Right -and [Math]::Abs($b.Top - $a.Top) -le 2 -and
             [Math]::Abs($b.Width - 20 * $dpi / 96) -le 2 -and [Math]::Abs($b.Height - $a.Height) -le 2
     }
+    # Both inspectors include argv[0]. Only the ordinary worker has a final empty argument.
+    $name = $Executable.Split('/')[-1]
+    $expected = "'$name' '--label' 'two words'"
+    $count = 3
+    if ($name -ceq 'worker') {
+        $expected += " ''"
+        $count = 4
+    }
+    $feedback = "Copied $count arguments for a POSIX shell"
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before full copy')
+    Click $copyAll
+    $null = Wait-Until "complete quoted arguments for $Executable" {
+        (Read-ClipboardFixture) -ceq $expected -and (Find-Element $feedback)
+    }
     Test-ArgumentCopy 2 'Copy value' 'two words'
-    $null = Wait-Until "argument copy feedback for $Executable" { Find-Element 'Copied argument 2' }
+    $null = Wait-Until "argument copy feedback for $Executable" {
+        (Find-Element 'Copied argument 2') -and !(Find-Element $feedback)
+    }
     [IO.File]::WriteAllText($target, $Executable)
     Click $executableAction
-    $name = $Executable.Split('/')[-1]
     $null = Wait-Until "SFTP selects $Executable without previewing it" {
         $actions = Find-Element 'Selected entry actions' $button
         (Find-Element '/usr/bin') -and (Find-Element $name $button) -and
@@ -131,6 +160,7 @@ try {
         (Find-Element 'Page 1 of 2') -and (Find-Element 'two words') -and
         (Find-Element 'Empty argument') -and !(Find-Element 'Copy argument 8' $button)
     }
+    Assert-DisabledVectorCopy # The newline and invalid UTF-8 are on page two.
     Test-ArgumentCopy 3 'Copy for shell' "''"
     Set-ArgumentFilter 'cfg'
     $null = Wait-Until 'fuzzy match across argument pages' {
@@ -141,6 +171,7 @@ try {
     $null = Wait-Until 'original index selected from the second page' {
         (Find-Element 'Copy argument 8' $button) -and !(Find-Element 'Argument 11 actions' $button)
     }
+    Assert-DisabledVectorCopy # The filter shows only a printable value.
     Test-ArgumentCopy 8 'Copy value' 'it''s $literal'
     Set-ArgumentFilter '#99'
     $null = Wait-Until 'empty filtered list has no old copy actions' {

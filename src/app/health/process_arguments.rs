@@ -1,4 +1,4 @@
-//! Show the captured argv vector without reconstructing a command line.
+//! Show captured argv values. Shell copies quote each value independently.
 //! Callbacks identify a snapshot and an index, never a copy of a possible secret.
 use super::*;
 use w11term::ssh::health::ProcessDetails;
@@ -9,11 +9,13 @@ mod path;
 const PAGE: usize = 8;
 const PLAIN: &str = "Copy value";
 const SHELL: &str = "Copy for shell";
+const ALL: &str = "Copy all arguments for shell";
 
 pub enum Edit {
     Page(usize),
     Filter(String),
     Copy(usize, Format),
+    CopyAll,
     Open(usize, path::Action),
     Shell(
         usize,
@@ -34,10 +36,29 @@ pub enum Format {
 pub(super) struct Listing {
     filter: filter::Filter,
     page: usize,
+    // Bound to one immutable capture. Never retain a second copy of argv.
+    printable: std::cell::OnceCell<bool>,
     status: Option<(std::sync::Weak<()>, String)>,
 }
 
 impl Listing {
+    fn copy_blocker(&self, args: &[Vec<u8>], truncated: bool) -> Option<&'static str> {
+        if truncated {
+            Some("The argument list was truncated")
+        } else if args.is_empty() {
+            Some("No arguments available")
+        } else if !self.filter.text.trim().is_empty() {
+            Some("Clear the filter to copy all arguments")
+        } else if !self
+            .printable
+            .get_or_init(|| args.iter().all(|raw| printable(raw).is_some()))
+        {
+            Some("One or more arguments contain escaped bytes")
+        } else {
+            None
+        }
+    }
+
     fn status(&self, owner: &Arc<()>) -> Option<&str> {
         self.status
             .as_ref()
@@ -57,6 +78,17 @@ fn copy_value(raw: &[u8], format: Format) -> Option<String> {
         Format::Plain => (!value.is_empty()).then(|| value.to_owned()),
         Format::Shell => w11term::ssh::posix_shell_argument(value).ok(),
     }
+}
+
+fn shell_arguments(args: &[Vec<u8>]) -> Option<String> {
+    let mut values = String::new();
+    for raw in args {
+        if !values.is_empty() {
+            values.push(' ');
+        }
+        values.push_str(&copy_value(raw, Format::Shell)?);
+    }
+    (!values.is_empty()).then_some(values)
 }
 
 pub(super) fn has_filter(details: &ProcessDetails) -> bool {
@@ -87,10 +119,29 @@ impl TerminalApp {
         let Some(args) = details.arguments.as_deref() else {
             return;
         };
+        if matches!(edit, Edit::CopyAll) {
+            if listing
+                .copy_blocker(args, details.arguments_truncated)
+                .is_some()
+            {
+                return;
+            }
+            let Some(value) = shell_arguments(args) else {
+                return;
+            };
+            let message = match w11term::clipboard::write(&value) {
+                Ok(()) if args.len() == 1 => "Copied 1 argument for a POSIX shell".into(),
+                Ok(()) => format!("Copied {} arguments for a POSIX shell", args.len()),
+                Err(error) => format!("Could not copy arguments · {error}"),
+            };
+            listing.status = Some((Arc::downgrade(owner), message));
+            return;
+        }
         let Listing {
             filter,
             page,
             status,
+            ..
         } = listing;
         match edit {
             Edit::Filter(query) if has_filter(details) && query != filter.text => {
@@ -176,7 +227,26 @@ pub(super) fn rows(
     } else {
         format!("Command arguments · {count}")
     };
-    let mut body = vec![KeyedView::new("argv-header", caption(&title))];
+    let blocker = listing.copy_blocker(args, details.arguments_truncated);
+    let visit = owner.clone();
+    let header = Grid::new()
+        .columns([GridLength::STAR, GridLength::Auto])
+        .column_spacing(8.0)
+        .children((
+            caption(&title).vertical_alignment(VerticalAlignment::Center),
+            title_tools::button(ALL)
+                .grid_column(1)
+                .is_enabled(blocker.is_none())
+                .on_click(ctx.callback(move |_| {
+                    Message::Health(Action::ProcessArguments(visit.clone(), Edit::CopyAll))
+                }))
+                .content(FontIcon::new().glyph("\u{e8c8}"))
+                .tooltip_with(title_tools::below(blocker.map_or_else(
+                    || format!("Copy all {total} arguments for a POSIX shell, including argument 0. Check for secrets before sharing."),
+                    str::to_owned,
+                ))),
+        ));
+    let mut body = vec![KeyedView::new("argv-header", header)];
     if has_filter(details) {
         let visit = owner.clone();
         body.push(KeyedView::new(
@@ -440,6 +510,44 @@ mod tests {
         ] {
             assert!(copy_value(raw, Format::Plain).is_none());
             assert!(copy_value(raw, Format::Shell).is_none());
+        }
+    }
+
+    #[test]
+    fn shell_copy_preserves_the_entire_vector_in_order_across_pages() {
+        let values = [
+            "./worker",
+            "two words",
+            "--opt",
+            "a'b",
+            "",
+            "a'b",
+            "雪",
+            "$HOME",
+            ";",
+            "",
+        ];
+        let args: Vec<_> = values.iter().map(|s| s.as_bytes().to_vec()).collect();
+        let mut listing = Listing::default();
+        assert_eq!(listing.copy_blocker(&args, false), None);
+        let text = shell_arguments(&args).unwrap();
+        assert_eq!(shlex::split(&text).unwrap(), values);
+        assert!(listing.copy_blocker(&args, true).is_some());
+        listing.filter = filter::Filter::new("#0".into(), &args);
+        assert!(listing.copy_blocker(&args, false).is_some());
+        listing.filter = filter::Filter::default();
+        assert!(listing.copy_blocker(&args, false).is_none());
+    }
+
+    #[test]
+    fn shell_copy_is_all_or_nothing_for_missing_or_unsafe_arguments() {
+        assert!(Listing::default().copy_blocker(&[], false).is_some());
+        assert!(shell_arguments(&[]).is_none());
+        for unsafe_arg in [b"hidden\nnext".as_slice(), b"\xff", "a\u{200b}b".as_bytes()] {
+            let mut args = vec![b"ok".to_vec(); PAGE];
+            args.push(unsafe_arg.to_vec());
+            assert!(Listing::default().copy_blocker(&args, false).is_some());
+            assert!(shell_arguments(&args).is_none());
         }
     }
 
