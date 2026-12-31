@@ -52,6 +52,18 @@ pub(super) use selection::Lookup;
 pub(super) const LABEL: &str = "SSH Health";
 const POLL: Duration = w11term::ssh::health::HISTORY_INTERVAL;
 
+/// Keep untrusted host text in one literal cell when pasted into a spreadsheet.
+fn spreadsheet_cell(text: &str) -> String {
+    let mut cell = w11term::diagnostic_text::approval_text(text);
+    if cell
+        .trim_start()
+        .starts_with(['=', '+', '-', '@', '"', '＝', '＋', '－', '＠'])
+    {
+        cell.insert(0, '\'');
+    }
+    cell
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Connection {
     pane: u64,

@@ -3,6 +3,7 @@
 use super::*;
 use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, BTreeSet};
+use w11term::clipboard;
 
 pub enum Edit {
     Pin,
@@ -25,6 +26,9 @@ pub(super) struct Settings {
 pub(super) struct Comparison {
     pub(super) settings: Settings,
     ticket: Arc<()>,
+    copy_current: bool,
+    copy_revision: Arc<()>,
+    copy_notice: Option<String>,
     at: Option<DateTime<Utc>>,
     notes: BTreeMap<String, String>,
     new: usize,
@@ -75,6 +79,19 @@ fn change(before: State<'_>, after: State<'_>) -> Option<String> {
 }
 
 impl Comparison {
+    pub(super) fn begin_refresh(&mut self) {
+        // Visiting a journal can clear the browser's error after a failed
+        // refresh. Only a fresh inventory should make the rows copyable again.
+        self.copy_current = false;
+        self.copy_notice = None;
+    }
+
+    pub(super) fn invalidate_copy(&mut self) {
+        // A filter or sort changes the table without changing the journal window.
+        self.copy_revision = Arc::new(());
+        self.copy_notice = None;
+    }
+
     fn window(&self, ticket: &Arc<()>) -> Option<(LogRange, log::Anchors)> {
         let before = self.settings.pinned.as_ref()?.at;
         let after = self.at?;
@@ -85,6 +102,7 @@ impl Comparison {
     }
 
     pub(super) fn loaded(&mut self, rows: &[Row]) {
+        self.copy_current = true;
         self.at = Some(Utc::now());
         self.compare(rows);
     }
@@ -145,7 +163,99 @@ impl Comparison {
     }
 }
 
+fn service_cells(service: Option<&Service>) -> [String; 5] {
+    let runtime = service.and_then(|s| s.runtime.as_ref());
+    [
+        runtime.map(|s| s.load.as_str()),
+        runtime.map(|s| s.active.as_str()),
+        runtime.map(|s| s.sub.as_str()),
+        service.and_then(|s| s.installed.as_deref()),
+        runtime.map(|s| s.description.as_str()),
+    ]
+    .map(|value| spreadsheet_cell(value.unwrap_or_default()))
+}
+
 impl Browser {
+    fn can_copy_services(&self) -> bool {
+        self.live_services()
+            && self.service_diff.copy_current
+            && self.started
+            && !self.pending()
+            && matches!(self.inventory_refresh, InventoryRefresh::Idle)
+            && self.error.is_none()
+            && self.action_review.is_none()
+            && !self.matches.is_empty()
+    }
+
+    fn service_table_text(&self, revision: &Arc<()>) -> Result<String, &'static str> {
+        let diff = &self.service_diff;
+        if !Arc::ptr_eq(revision, &diff.copy_revision) {
+            return Err("The service list changed. Copy again.");
+        }
+        if !self.can_copy_services() {
+            return Err("No current service rows to copy");
+        }
+        let checked = inspection::local_time(diff.at.ok_or("No service reading to copy")?);
+        let baseline = diff
+            .settings
+            .pinned
+            .as_ref()
+            .map(|pin| (pin, inspection::local_time(pin.at)));
+        let mut text =
+            String::from("Checked at\tUnit\tLoad\tActive\tSubstate\tUnit file\tDescription");
+        if baseline.is_some() {
+            text.push_str("\tPinned at\tChange\tBefore load\tBefore active\tBefore substate\tBefore unit file\tBefore description");
+        }
+        for &index in &self.matches {
+            let row = diff.display_row(&self.rows, index);
+            let mut cells = vec![checked.clone(), spreadsheet_cell(&row.name)];
+            // A missing display row carries its old Service for filtering. Only
+            // the live list can supply values for the current columns.
+            let current = self.rows.get(index).and_then(|r| r.service.as_deref());
+            cells.extend(service_cells(current));
+            if let Some((pin, pinned)) = &baseline {
+                let change = if current.is_none() {
+                    "No longer listed"
+                } else {
+                    diff.note(row).unwrap_or("Unchanged")
+                };
+                cells.push(pinned.clone());
+                cells.push(spreadsheet_cell(change));
+                cells.extend(service_cells(pin.services.get(&row.name).map(Arc::as_ref)));
+            }
+            text.push_str("\r\n");
+            text.push_str(&cells.join("\t"));
+            if text.len() > clipboard::MAX_TEXT {
+                return Err("Service table exceeds 1 MiB. Narrow the filter and copy again.");
+            }
+        }
+        Ok(text)
+    }
+
+    pub(super) fn copy_service_table(&mut self, visit: &Arc<()>, revision: &Arc<()>) {
+        if !Arc::ptr_eq(visit, &self.visit) || !self.can_copy_services() {
+            return;
+        }
+        self.service_diff.copy_notice = Some(match self.service_table_text(revision) {
+            Ok(text) => match clipboard::write(&text) {
+                Ok(()) => match self.matches.len() {
+                    1 => "Copied 1 service row".into(),
+                    n => format!("Copied {n} service rows"),
+                },
+                Err(error) => format!("Could not copy service table · {error}"),
+            },
+            Err(message) => message.into(),
+        });
+    }
+
+    pub(super) fn service_copy_notice(&self) -> Option<KeyedView> {
+        self.service_diff
+            .copy_notice
+            .as_deref()
+            .filter(|_| self.can_copy_services())
+            .map(|text| KeyedView::new("service-copy", caption(text)))
+    }
+
     pub(super) fn with_service_interval(
         &self,
         item: View,
@@ -327,13 +437,29 @@ impl Browser {
                 ))
             }),
         );
+        let visit = self.visit.clone();
+        let revision = diff.copy_revision.clone();
+        let copy = saved::comparison_button(
+            "Copy service table",
+            "\u{e8c8}",
+            self.can_copy_services(),
+            ctx.callback(move |_| {
+                message(Action::CopyServiceTable(visit.clone(), revision.clone()))
+            }),
+        );
         Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .columns([
+                GridLength::STAR,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+            ])
             .column_spacing(4.0)
             .children((
                 count.vertical_alignment(VerticalAlignment::Center),
                 toggle,
                 Border::new().grid_column(2).content(pin),
+                Border::new().grid_column(3).content(copy),
             ))
     }
 
@@ -406,6 +532,133 @@ mod tests {
                 .is_some()
             );
         }
+    }
+
+    #[test]
+    fn service_copy_follows_filter_and_sort_across_all_pages() {
+        let mut prefs = Preferences::default();
+        let mut list = prefs.open(Kind::Systemd);
+        list.started = true;
+        let names: Vec<_> = (0..=PAGE)
+            .map(|n| format!("worker{n:02}.service"))
+            .collect();
+        list.set_rows(
+            names
+                .iter()
+                .rev()
+                .map(|name| service(name, "enabled"))
+                .chain([service("hidden.service", "enabled")])
+                .collect(),
+        );
+        let original = list.service_diff.copy_revision.clone();
+        list.filter_selection("worker".into());
+        assert!(list.service_table_text(&original).is_err());
+        let filtered = list.service_diff.copy_revision.clone();
+        list.edit_listing(
+            Action::ServiceOrder(list.visit.clone(), ServiceOrder::Name),
+            &mut prefs,
+        );
+        assert!(list.service_table_text(&filtered).is_err());
+        let sorted = list.service_diff.copy_revision.clone();
+        list.edit_listing(Action::Page(list.visit.clone(), 1), &mut prefs);
+        assert_eq!(list.page, 1);
+        let text = list.service_table_text(&sorted).unwrap();
+        assert!(!text.contains("Pinned at"));
+        let copied: Vec<_> = text
+            .lines()
+            .skip(1)
+            .map(|row| row.split('\t').nth(1).unwrap())
+            .collect();
+        assert_eq!(copied, names);
+        list.set_rows(vec![service("worker00.service", "disabled")]);
+        assert!(list.service_table_text(&sorted).is_err());
+        list.copy_service_table(&Arc::new(()), &sorted);
+        assert!(list.service_diff.copy_notice.is_none());
+        list.copy_service_table(&list.visit.clone(), &sorted);
+        assert_eq!(
+            list.service_diff.copy_notice.as_deref(),
+            Some("The service list changed. Copy again.")
+        );
+        list.error = Some("refresh failed".into());
+        assert!(!list.can_copy_services());
+        list.error = None;
+        list.started = false;
+        assert!(matches!(
+            list.next_request(),
+            Some(Request::Inventory(Kind::Systemd))
+        ));
+        list.return_to_listing();
+        assert!(!list.can_copy_services());
+        list.set_rows(vec![service("worker00.service", "active")]);
+        assert!(list.can_copy_services());
+    }
+
+    #[test]
+    fn service_copy_keeps_baseline_and_current_values_separate() {
+        let mut prefs = Preferences::default();
+        let mut list = prefs.open(Kind::Systemd);
+        list.started = true;
+        list.set_rows(vec![
+            service("old.service", "enabled"),
+            service("same.service", "enabled"),
+            service("changed.service", "disabled"),
+        ]);
+        edit(&mut list, &mut prefs, Edit::Pin);
+        list.set_rows(vec![
+            service("new.service", "enabled"),
+            service("same.service", "enabled"),
+            service("changed.service", "enabled"),
+        ]);
+        let original = list.service_diff.copy_revision.clone();
+        edit(&mut list, &mut prefs, Edit::ChangesOnly(true));
+        assert!(list.service_table_text(&original).is_err());
+        let text = list
+            .service_table_text(&list.service_diff.copy_revision)
+            .unwrap();
+        let lines: Vec<Vec<_>> = text
+            .lines()
+            .map(|line| line.split('\t').collect())
+            .collect();
+        assert_eq!(lines.len(), 4);
+        assert!(lines.iter().all(|line| line.len() == 14));
+        assert_eq!(lines[1][1], "new.service");
+        assert_eq!(lines[1][8], "Newly listed");
+        assert!(lines[1][9..].iter().all(|cell| cell.is_empty()));
+        assert_eq!(lines[2][1], "changed.service");
+        assert_eq!((lines[2][5], lines[2][12]), ("enabled", "disabled"));
+        assert_eq!(lines[3][1], "old.service");
+        assert!(lines[3][2..7].iter().all(|cell| cell.is_empty()));
+        assert_eq!((lines[3][8], lines[3][12]), ("No longer listed", "enabled"));
+        list.filter_selection("absent".into());
+        assert!(!list.can_copy_services());
+    }
+
+    #[test]
+    fn service_copy_escapes_remote_cells_and_rejects_oversized_tables() {
+        let mut list = Browser::new(Kind::Systemd);
+        list.started = true;
+        list.set_rows(vec![service(
+            "-worker.service",
+            " =1+2\tnew\r\nrow\u{202e}",
+        )]);
+        let text = list
+            .service_table_text(&list.service_diff.copy_revision)
+            .unwrap();
+        assert_eq!(text.lines().count(), 2);
+        let cells: Vec<_> = text.lines().nth(1).unwrap().split('\t').collect();
+        assert_eq!(cells.len(), 7);
+        assert_eq!(cells[1], "'-worker.service");
+        assert!(cells[5].starts_with("' =1+2"));
+        assert!(!cells[5].contains('\u{202e}'));
+        list.set_rows(vec![service(
+            "big.service",
+            &"x".repeat(clipboard::MAX_TEXT),
+        )]);
+        assert!(
+            list.service_table_text(&list.service_diff.copy_revision)
+                .unwrap_err()
+                .contains("1 MiB")
+        );
     }
 
     #[test]

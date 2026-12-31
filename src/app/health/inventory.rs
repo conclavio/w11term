@@ -1057,6 +1057,7 @@ pub enum Action {
     ServiceListing(Arc<()>, bool),
     ServiceStatus(Arc<()>, ServiceStatus),
     ServiceComparison(Arc<()>, Arc<()>, service_changes::Edit),
+    CopyServiceTable(Arc<()>, Arc<()>),
     ServiceInterval(Arc<()>, Arc<()>, ServiceUnit),
     ServiceOrder(Arc<()>, ServiceOrder),
     HostJournal(Arc<()>, HostJournal),
@@ -1997,6 +1998,9 @@ impl Browser {
             } else {
                 Request::Inventory(self.kind)
             };
+            if matches!(request, Request::Inventory(Kind::Systemd)) {
+                self.service_diff.begin_refresh();
+            }
             self.started = true;
             Some(request)
         } else if std::mem::take(&mut self.boots.requested) {
@@ -2118,6 +2122,9 @@ impl Browser {
 
     fn update_matches(&mut self) {
         let current = self.kind == Kind::Systemd && !self.lists_journal_services();
+        if current {
+            self.service_diff.invalidate_copy();
+        }
         let filter = filter::Filter::new(self.kind, &self.query);
         self.matches = self
             .rows
@@ -3688,6 +3695,7 @@ impl Browser {
                 self.service_count(count, ctx),
             ));
             body.extend(self.service_summary());
+            body.extend(self.service_copy_notice());
         } else {
             body.push(KeyedView::new("count", count));
         }
@@ -4479,6 +4487,9 @@ impl TerminalApp {
                 browser.inventory_refresh.retry();
                 browser.started = false;
                 browser.action_review = None;
+            }
+            Action::CopyServiceTable(visit, revision) if self.health.connection.is_some() => {
+                browser.copy_service_table(&visit, &revision);
             }
             Action::Filter(..)
             | Action::ServiceStatus(..)
