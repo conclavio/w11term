@@ -86,6 +86,12 @@ async fn exercise(scenario: Scenario) {
     let recheck = matches!(scenario, Scenario::Recheck);
     let initial = matches!(scenario, Scenario::Initial);
     let standalone = matches!(scenario, Scenario::Standalone { .. });
+    let use_folder = matches!(
+        scenario,
+        Scenario::Standalone {
+            missing_default: false
+        }
+    );
     let transports = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, channels, server) =
         fixture_counting_accepts(false, 2, transports.clone()).await
@@ -167,6 +173,19 @@ async fn exercise(scenario: Scenario) {
             fs::write(peer.join("missing-provider"), []).unwrap();
         }
     }
+    if use_folder {
+        fs::write(
+            peer.join("copy-history.vt"),
+            "\x1b]7;file://foreign.invalid/srv/foreign\x07foreign-osc-ready\r\n",
+        )
+        .unwrap();
+        fs::write(peer.join("hold-shell-output"), []).unwrap();
+        fs::write(
+            peer.join("deferred-output.vt"),
+            "\x1b]7;file://127.0.0.1/srv/Operator%27s%20folder\x07source-folder-ready\r\n",
+        )
+        .unwrap();
+    }
     if initial {
         fs::write(peer.join("scratchpad-initial"), []).unwrap();
     }
@@ -221,9 +240,14 @@ async fn exercise(scenario: Scenario) {
             channels.load(Ordering::Relaxed),
             if standalone { 2 } else { 3 }
         );
+        let expected = if use_folder {
+            crate::Peer::FOLDER_UPTIME
+        } else {
+            b"uptime -p"
+        };
         assert_eq!(
             fs::read(peer.join("scratchpad-exec")).unwrap(),
-            b"uptime -p\n"
+            [expected, b"\n"].concat()
         );
     } else if recheck {
         assert_eq!(channels.load(Ordering::Relaxed), 3);
@@ -263,6 +287,8 @@ async fn exercise(scenario: Scenario) {
 }
 
 impl crate::Peer {
+    pub(crate) const FOLDER_UPTIME: &[u8] = b"cd '/srv/Operator'\\''s folder' || exit 1\nuptime -p";
+
     pub(crate) fn inspected_scratchpad_exec(
         &mut self,
         c: ChannelId,
@@ -520,6 +546,7 @@ fn serve(listener: TcpListener, root: &Path, scenario: Scenario) -> TcpListener 
                         .contains("SSH scratchpad")
                 );
                 assert!(!payload.contains("palette-ssh") && !payload.contains("127.0.0.1"));
+                assert!(!payload.contains("/srv/") && !payload.contains("foreign.invalid"));
                 "SSH scratchpad"
             } else {
                 "Reviewed report excerpt"

@@ -1009,6 +1009,9 @@ function Read-ScratchpadPreview([string]$AutomationId = 'scratchpad-match-previe
 
 function Test-StandaloneScratchpad {
     $action = 'Open SSH scratchpad' + [char]0x2026
+    $folder = 'Use source shell folder'
+    $guard = "cd '/srv/Operator'\''s folder' || exit 1"
+    if (!$missingProvider) { Wait-Text $ssh 'foreign-osc-ready' }
     Run-Palette $action
     $null = Wait-Until 'a blank check review without a terminal capture or API key' {
         (Find-Element 'SSH scratchpad' ([System.Windows.Automation.ControlType]::TabItem)) -and
@@ -1023,9 +1026,14 @@ function Test-StandaloneScratchpad {
     $null = Wait-Until 'returning to a review keeps the unsent command' {
         (Read-AnalysisField 'Scratchpad command') -ceq 'uptime -p'
     }
+    if (Find-Element $folder $button) { throw 'A foreign or missing directory enabled the folder action' }
     Click 'Cancel'
     $null = Control @('focus-pane','--pane',"$ssh")
     Wait-Focus $ssh
+    if (!$missingProvider) {
+        [IO.File]::Delete((Join-Path $peer 'hold-shell-output'))
+        Wait-Text $ssh 'source-folder-ready'
+    }
     $sets = Join-Path $env:W11TERM_DATA_DIR 'saved-check-sets.json'
     $null = [IO.Directory]::CreateDirectory($env:W11TERM_DATA_DIR)
     [IO.File]::WriteAllText($sets, '[{"name":"Service pair","commands":["systemctl status {{unit}}","journalctl -u {{unit}}"]},{"name":"Boot duration","commands":["uptime -p"]}]')
@@ -1049,6 +1057,25 @@ function Test-StandaloneScratchpad {
         (Read-AnalysisField 'Scratchpad command') -ceq 'uptime -p' -and
             !(Find-Element 'Scratchpad command 2' $edit) -and (Find-Element 'Run on SSH' $button)
     }
+    if (!$missingProvider) {
+        foreach ($attempt in 1..2) {
+            Click $folder
+            $null = Wait-Until 'the review quotes the SSH folder once and guards the original check' {
+                $check = (Read-AnalysisField 'Scratchpad command') -replace '\r\n?', [char]10
+                $check -ceq ($guard + [char]10 + 'uptime -p') -and
+                    !(Find-Element $folder $button).Current.IsEnabled -and
+                    (Find-Element 'Undo replacement' $button) -and (Find-Element 'Run on SSH' $button).Current.IsEnabled
+            }
+            if ($attempt -eq 1) {
+                Click 'Undo replacement'
+                $null = Wait-Until 'undo restores just the original saved check' {
+                    (Read-AnalysisField 'Scratchpad command') -ceq 'uptime -p' -and
+                        (Find-Element $folder $button).Current.IsEnabled
+                }
+            }
+        }
+    }
+    if ([IO.File]::ReadAllText((Join-Path $peer 'keyboard-input.bin'))) { throw 'The review typed into the terminal' }
     if ([IO.File]::ReadAllText($trace)) { throw 'An SSH command ran before approval' }
     [IO.File]::WriteAllText((Join-Path $peer 'first-run'), '')
     Click 'Run on SSH'
@@ -1086,6 +1113,10 @@ function Test-StandaloneScratchpad {
     $copy = Wait-Until 'only the explicitly included result is editable' {
         $text = Read-AnalysisField 'Scratchpad results'
         if ($text.Contains('uptime-result') -and !(Find-Element 'Edit terminal text' $button)) { $text }
+    }
+    if (!$missingProvider) {
+        if (!$copy.Contains($guard)) { throw 'The reviewed command was missing from the editable result' }
+        $copy = $copy.Replace($guard, '[folder omitted]')
     }
     Set-Field 'Scratchpad results' ($copy.Replace('uptime-result', '[masked reading]'))
     Set-Field 'Question or context (optional)' 'Compare the two readings'

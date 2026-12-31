@@ -4140,7 +4140,7 @@ impl server::Handler for Peer {
                 ),
                 b"vmstat 1 5" => ("sample-run", "vmstat-private\x1b[0m", 0),
                 b"mpstat 1 5" => ("partial-run", "mpstat-private\x1b[0m", 0),
-                b"uptime -p" => ("first-run", "uptime-result\n", 0),
+                b"uptime -p" | Self::FOLDER_UPTIME => ("first-run", "uptime-result\n", 0),
                 b"df -h" => ("second-run", "disk-result\n", 7),
                 _ => {
                     s.channel_failure(c)?;
