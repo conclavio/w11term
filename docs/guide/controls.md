@@ -148,6 +148,8 @@ With a selection active, press **a** to start an editable [analysis](analysis.md
 
 Open **Keyboard hints** with **Ctrl+Shift+H**. Use **Tab** or **Shift+Tab** to step through the labels in either direction. The arrow keys work too. For a dense screen, type part of a label first to cycle through just the matches. **Backspace** returns to that filtered list. Moving between hints never opens a link or copies anything.
 
+After choosing a hint, press **F** to find it in scrollback or **Shift+F** to find it across panes. Your assigned Find shortcuts also work. Search uses the literal pattern match, filename without line numbers, or visible link caption. The clipboard stays unchanged. A hint longer than 4 KiB stays selected so you can choose another action.
+
 In PowerShell and named WSL panes, **Ctrl+click** a path to select it in File Explorer. For a diagnostic such as `src/main.rs:12:8`, click the filename or the line number. Explorer selects the file without running it. WSL uses the pane's distribution to translate Linux paths.
 
 In an SSH pane, hold **Ctrl** and move over a path to underline it. Click `/etc/hosts` to select it in [Files](files.md) or `src/main.rs:12:8` to preview line 12 and keep column 8 for [Copy location and VS Code](edit.md). A trailing slash opens the folder itself. The click uses SFTP on the same login and sends no shell command.

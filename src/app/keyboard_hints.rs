@@ -312,21 +312,22 @@ impl Hints {
                 )
             };
         };
+        const OPTIONS: &str = "F find · Shift+F all panes · Esc cancel";
         match &hint.target {
             Target::Url(uri) => {
                 const PREVIEW_BYTES: usize = 160;
                 let end = uri.floor_char_boundary(uri.len().min(PREVIEW_BYTES));
                 let tail = if end < uri.len() { "…" } else { "" };
-                format!("Enter open · C copy · Esc cancel   {}{tail}", &uri[..end])
+                format!("Enter open · C copy · {OPTIONS}   {}{tail}", &uri[..end])
             }
             target @ Target::Path(path) => {
                 let actions = backend.reveal_instruction(target);
                 if let Some(line) = hint.position
                     && matches!(backend.resolve(target), Some(Reveal::Sftp(_, Some(_))))
                 {
-                    return format!("Enter copy{actions} at line {line} · Esc cancel   {path}");
+                    return format!("Enter copy{actions} at line {line} · {OPTIONS}   {path}");
                 }
-                format!("Enter copy{actions} · Esc cancel   {path}")
+                format!("Enter copy{actions} · {OPTIONS}   {path}")
             }
             target @ Target::Pattern { name, text } => {
                 let action = if target.pattern_url().is_some() {
@@ -334,7 +335,7 @@ impl Hints {
                 } else {
                     backend.reveal_instruction(target)
                 };
-                format!("{name} · Enter copy{action} · Esc cancel   {text}")
+                format!("{name} · Enter copy{action} · {OPTIONS}   {text}")
             }
         }
     }
@@ -406,6 +407,44 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn find_hint(&mut self, all_panes: bool, context: &ComponentContext<Self>) {
+        let mut state = self.hints.borrow_mut();
+        let Some(hints) = state.as_mut() else { return };
+        let Some((hint, _)) = hints.selected() else {
+            return;
+        };
+        let Some(Page::Terminal(tab)) = self.tabs.active().map(|tab| &tab.page) else {
+            return;
+        };
+        if hints.opening_explorer.is_some()
+            || self.picker.is_some()
+            || tab.find.open
+            || !tab.find_available()
+        {
+            return;
+        }
+        if self.tabs.active_id() != Some(hints.pane)
+            || tab.session.frames.load().connection_generation != hints.frame.connection_generation
+        {
+            drop(state);
+            self.close_hints();
+            return;
+        }
+        let Some(query) = hint.find_text(&hints.frame) else {
+            hints.message = Some("Find needs a single line of up to 4 KiB · Esc close".into());
+            return;
+        };
+        let id = hints.pane;
+        drop(state);
+        self.close_hints();
+        if all_panes {
+            self.find_hint_in_all_panes(query, context);
+        } else if let Some(Page::Terminal(tab)) = self.tabs.get_mut(id).map(|tab| &mut tab.page) {
+            tab.find.set_literal(query);
+            self.show_find(false, None, None, context);
+        }
+    }
+
     pub(super) fn hint_key(
         &mut self,
         vk: u32,
@@ -457,6 +496,11 @@ impl TerminalApp {
         let target = &hint.target;
         let mut reveal = None;
         match (vk, target) {
+            (0x46, _) => {
+                drop(state);
+                self.find_hint(mods.contains(KeyModifiers::SHIFT), context);
+                return;
+            }
             (0x0d, Target::Url(uri)) => Self::open_terminal_link(uri),
             (0x4f, Target::Pattern { .. }) => {
                 let Some(uri) = target.pattern_url() else {

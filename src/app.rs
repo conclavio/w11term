@@ -443,11 +443,15 @@ impl Find {
         if !self.open || self.epoch != epoch {
             return false;
         }
+        self.set_literal(seed);
+        true
+    }
+
+    fn set_literal(&mut self, seed: String) {
         self.history.reset(false);
         self.query = seed;
         self.regex = false;
         self.whole_word = false;
-        true
     }
 
     fn matches(&self, result: &w11term::search::SearchSnapshot) -> bool {
@@ -9082,6 +9086,7 @@ impl Component for TerminalApp {
                 Shortcut::CopyKey(key) => self.copy_key(key, context),
                 Shortcut::KeyboardHints => self.open_hints(),
                 Shortcut::HintKey(key, mods) => self.hint_key(key, mods, context),
+                Shortcut::HintFind { all_panes } => self.find_hint(all_panes, context),
                 Shortcut::PickerFillSavedCommand => {
                     self.accept_picker(pane_picker::CommandAction::FillSavedCommand, context)
                 }

@@ -508,6 +508,7 @@ pub enum Shortcut {
     PickerPlace(Direction),
     KeyboardHints,
     HintKey(u32, KeyModifiers),
+    HintFind { all_panes: bool },
     CopyMode,
     SelectAll,
     CopyKey(w11term::copy_mode::CopyKey),
@@ -2363,12 +2364,20 @@ impl State {
                             }
                             (self.shortcut)(Shortcut::CopyKey(key));
                         }
-                    } else if !repeat
-                        && matches!(vk, 0x41..=0x5a | 0x08 | 0x09 | 0x1b | 0x0d | 0x25..=0x28)
-                    {
+                    } else if !repeat {
                         let mods = modifiers();
-                        if !mods.intersects(KeyModifiers::CTRL | KeyModifiers::ALT) {
+                        if !mods.intersects(KeyModifiers::CTRL | KeyModifiers::ALT)
+                            && matches!(vk, 0x41..=0x5a | 0x08 | 0x09 | 0x1b | 0x0d | 0x25..=0x28)
+                        {
                             (self.shortcut)(Shortcut::HintKey(vk, mods));
+                        } else if let Some(action @ (Action::Find | Action::FindAllPanes)) =
+                            self.keymap.resolve(vk, mods, true, unsafe {
+                                GetKeyState(VK_RMENU.0 as i32) < 0
+                            })
+                        {
+                            (self.shortcut)(Shortcut::HintFind {
+                                all_panes: action == Action::FindAllPanes,
+                            });
                         }
                     }
                     return true;

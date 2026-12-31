@@ -7,7 +7,7 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'clipboard-write'
 $profiles = Join-Path $State 'profiles.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"find":"F6","find_all_panes":"F13","command_palette":"F7","copy_mode":"F9","focus_left":"F4","focus_right":"F10","toggle_selection_highlight":"F14","clear_pane_highlights":"F15"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"hint_patterns":[{"name":"Ticket","regex":"Issue\\.\\[.\\]\\+/n+/end!"}],"shortcuts":{"keyboard_hints":"F8","find":"F6","find_all_panes":"F13","command_palette":"F7","copy_mode":"F9","focus_left":"F4","focus_right":"F10","toggle_selection_highlight":"F14","clear_pane_highlights":"F15"}}')
 $textPattern = [System.Windows.Automation.TextPattern]::Pattern
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
 $togglePattern = [System.Windows.Automation.TogglePattern]::Pattern
@@ -33,6 +33,14 @@ function Find-Status {
 function Show-Find {
     Press-Key 0x75 # Remapped Find (F6), including in keyboard copy mode.
     $null = Wait-Until 'Find edit field' { Field }
+}
+function Select-TicketHint {
+    Press-Key 0x77
+    $null = Wait-Until 'keyboard hint labels' { (Get-NativeTextLabels) -like 'Type a hint label*' }
+    Press-Key 9
+    $null = Wait-Until 'wrapped custom hint with search actions' {
+        (Get-NativeTextLabels) -like 'Ticket * F find * Shift+F all panes *'
+    }
 }
 function Check-WideFind([string]$Query, [int]$Count) {
     Press-Key 0x7c # F13, remapped Find in all panes
@@ -239,6 +247,12 @@ try {
     foreach ($key in 0x47,0x24,0x56) { Press-Key $key }
     foreach ($i in 1..6) { Press-Key 0x27 }
     Check-WideFind 'KEY[42]' 1
+    Select-TicketHint
+    Press-Key 0x46 # F searches the selected hint, preserving Match case.
+    Check-Find $needle $false 2
+    Hide-Find
+    Select-TicketHint
+    Check-WideFind $needle 3 # F13 is also honored while hints are open.
     foreach ($c in 'selected-find-shell-ok'.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','selected-find-shell-ok')
     Press-Key 0x79 # F10 focuses the same PowerShell split.
