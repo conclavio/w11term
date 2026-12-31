@@ -97,6 +97,16 @@ impl SplitMap {
         self.digits.clear();
     }
 
+    pub(super) fn preview_neighbor(&mut self, direction: Direction) {
+        let current = self.highlighted().unwrap_or(self.index);
+        if let Some(id) = self.layout.neighbor(self.order[current], direction)
+            && let Some(index) = self.order.iter().position(|&candidate| candidate == id)
+        {
+            self.index = index;
+            self.digits.clear();
+        }
+    }
+
     pub(super) fn jump(&mut self, jump: SwitchJump) {
         match jump {
             SwitchJump::Digit(digit) => {
@@ -255,9 +265,9 @@ impl SplitMap {
                             .text_trimming(TextTrimming::CharacterEllipsis),
                         TextBlock::new()
                             .text(if swapping {
-                                "Tab or ↑ ↓ to preview  ·  Type a number  ·  Enter to swap  ·  Esc to cancel"
+                                "Arrows to move  ·  Tab to cycle  ·  Type a number  ·  Enter to swap  ·  Esc to cancel"
                             } else {
-                                "Tab or ↑ ↓ to preview  ·  Type a number  ·  Enter to focus  ·  Esc to cancel"
+                                "Arrows to move  ·  Tab to cycle  ·  Type a number  ·  Enter to focus  ·  Esc to cancel"
                             })
                             .font_size(12.0)
                             .opacity(0.78)
@@ -303,6 +313,34 @@ fn diagram(tree: &Layout, size: [f64; 2], tile: &mut impl FnMut(TabId, [f64; 2])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrows_follow_shared_edges_from_the_preview_without_changing_focus() {
+        let mut tabs = Tabs::default();
+        let left = tabs.insert(());
+        let upper = tabs.split(left, (), Axis::Columns).unwrap();
+        let lower = tabs.split(upper, (), Axis::Rows).unwrap();
+        assert!(tabs.set_ratio(&[true], 0.3125));
+        let mut map = SplitMap::open(&tabs).unwrap();
+        assert_eq!(map.target(), Some(lower));
+        map.preview_neighbor(Direction::Left);
+        assert_eq!(map.target(), Some(left));
+        map.preview_neighbor(Direction::Down);
+        assert_eq!(map.target(), Some(left));
+        map.preview_neighbor(Direction::Right);
+        assert_eq!(map.target(), Some(lower));
+        map.preview_neighbor(Direction::Up);
+        assert_eq!(map.target(), Some(upper));
+        map.preview_neighbor(Direction::Right);
+        assert_eq!(map.target(), Some(upper));
+        map.jump(SwitchJump::Digit(1));
+        map.preview_neighbor(Direction::Right);
+        assert_eq!(map.target(), Some(lower));
+        assert!(map.digits.is_empty());
+        map.step(1);
+        assert_eq!(map.target(), Some(left));
+        assert_eq!(tabs.active_id(), Some(lower));
+    }
 
     #[test]
     fn swap_map_requires_another_visible_split_and_rejects_stale_clicks() {

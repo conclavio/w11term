@@ -128,7 +128,9 @@ Choose **More → Panes → Input → Broadcast typing to panes** or search for 
 
 Click a pane to focus it, drag a divider to resize, or zoom one pane and restore the layout when finished. `Alt+Shift+Arrow` moves the nearest divider on that axis by five percent of its span. Hold the chord to keep moving it. The same resize actions appear under **Panes → Focus and resize**, and saving a workspace keeps its divider positions. The control CLI keeps targeting the same pane as focus and layout change.
 
-Use **Choose split visually** from the command palette to see a numbered map of the current tab, including panes hidden by zoom. Click a tile, or preview with Tab, Shift+Tab, the arrows, Home or End. You can also type a split number and correct it with Backspace. Enter focuses the selection and keeps zoom on if you were zoomed. Esc returns to your shell without changing focus. To give the map a shortcut, assign `choose_split` in **Settings → Keyboard**.
+Use **Choose split visually** from the command palette to see a numbered map of the current tab, including panes hidden by zoom. Click a tile or use the arrow keys to preview a neighboring split. If two panes touch that edge, the longer shared edge wins. Arrows stop at the outside edge of the map. Tab and Shift+Tab cycle through all splits in number order. Home and End jump to the first and last split.
+
+You can also type a split number and correct it with Backspace. Enter focuses the selection and keeps zoom on if you were zoomed. Esc returns to your shell without changing focus. To give the map a shortcut, assign `choose_split` in **Settings → Keyboard**.
 
 Use **Focus next split** and **Focus previous split** in the command palette to visit every pane in the current tab in sidebar order. Both wrap at the ends. Zoom stays on as you move, so you can inspect each shell at full size. Neither command has a default shortcut. Assign keys in **Settings → Keyboard** or use `focus_next_split` and `focus_previous_split` in your shortcut settings.
 
@@ -202,7 +204,7 @@ To monitor an SSH or local shell, choose **More → Panes → Input → Enable r
 
 To trade places with a neighboring pane in the same tab, choose **More → Panes → Move and swap → Swap pane left**, **right**, **up**, or **down**. Focus follows your shell. Both panes keep their sessions and IDs, and the dividers stay in place. When two panes share an edge with yours, the action uses the same neighbor as directional focus. Unzoom to swap panes. All four actions are searchable in the command palette and can be assigned shortcuts under **Settings → Keyboard**.
 
-Choose **Swap with split visually** in the command palette to exchange places with any other pane in the tab, even across several dividers. The dimmed tile marks your current pane. Click a destination, or preview it by number and press Enter. Esc cancels. Your shell keeps focus in its new position. **Undo pane layout** restores the swap in one step. Restore zoomed panes before swapping. The optional shortcut is `swap_with_split`.
+Choose **Swap with split visually** in the command palette to exchange places with any other pane in the tab, even across several dividers. The dimmed tile marks your current pane. Click a destination, or preview it with the same arrow keys, Tab or a split number and press Enter. Esc cancels. Your shell keeps focus in its new position. **Undo pane layout** restores the swap in one step. Restore zoomed panes before swapping. The optional shortcut is `swap_with_split`.
 
 In a split tab, the **Pane layout** toolbar menu offers **Zoom pane**. It becomes **Restore panes** while the focused pane is zoomed. All of these actions are also in the command palette.
 
