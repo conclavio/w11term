@@ -4261,14 +4261,13 @@ async fn native_find_scrollbar_marks_show_the_current_result_and_clear_with_find
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "edits word delimiters and verifies UIA words and double-click selection in a live SSH pane"]
+#[ignore = "checks word delimiters and wrapped word and line selection in a live SSH pane"]
 async fn native_word_delimiters_update_reader_and_pointer_selection_in_running_ssh() {
-    run_palette_fixture(
-        "word-delimiters-ui.ps1",
-        b"",
-        Some("\r\nscope/srv/alpha/bin:tail;\r\nword-fixture-ready\r\n"),
-    )
-    .await;
+    let fill = "x".repeat(100);
+    let history = format!(
+        "\r\nscope/srv/alpha/bin:tail;\r\nleft:Q{fill}Y{fill}Z:right\r\nword-fixture-ready\r\n"
+    );
+    run_palette_fixture("word-delimiters-ui.ps1", b"", Some(&history)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

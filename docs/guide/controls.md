@@ -43,6 +43,8 @@
 | F5 in the local lab | Reload the protocol demo |
 | Ctrl+L in the local lab | Clear the display |
 
+Double-click either part of a word that wraps at the edge of the pane to select the whole visible word. Triple-click any part of a wrapped line to select all its visible rows. Both gestures stop at a hard line break or the edge of the visible screen. Alt keeps selections rectangular.
+
 Hold Shift to select or right-click paste when a remote TUI enables mouse reporting. Selection retains scrolled rows, joins soft-wrapped lines, and copies graphemes without font/color formatting. Native pointer capture lets dragging continue outside the canvas, with automatic scroll at its top/bottom edges.
 
 Use **Settings → Word selection delimiters…** to choose which punctuation separates words for double-click selection and screen-reader word navigation. For example, removing `/` keeps `/usr/bin` together. Leave the field empty to split on whitespace alone. **Save** updates existing panes. **Restore default delimiters** puts the original characters back in the editor so you can review them before saving.

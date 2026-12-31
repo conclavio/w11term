@@ -295,6 +295,24 @@ impl Selection {
             self.lines.pop_first();
         }
     }
+    pub fn begin_drag(&mut self, frame: &Snapshot, point: Point, clicks: u8, delimiters: &str) {
+        self.dragging = true;
+        self.update(point);
+        let unit = match clicks {
+            2 => ClickUnit::Word,
+            3 => ClickUnit::Line,
+            _ => return,
+        };
+        let (first, last) = unit.bounds(frame, point, delimiters, !self.block);
+        if self.block {
+            self.anchor.col = first.col;
+        } else {
+            self.anchor = first;
+        }
+        self.end = last;
+        self.active = true;
+    }
+
     pub fn update(&mut self, point: Point) {
         if point != self.anchor {
             self.active = true;
@@ -560,31 +578,88 @@ pub(crate) fn cell_word_class(cell: &wezterm_term::CellRef<'_>, delimiters: &str
     word_class(crate::terminal::visible_cell_text(cell), delimiters)
 }
 
+/// The word on one physical row, for callers that need a column range.
 pub fn word_range(frame: &Snapshot, point: Point, delimiters: &str) -> Range<usize> {
-    let Some(line) = usize::try_from(point.row - frame.first_stable_row)
-        .ok()
-        .and_then(|i| frame.rows.get(i))
-    else {
-        return point.col..point.col + 1;
-    };
-    let cells: Vec<_> = line.visible_cells().collect();
-    let Some(index) = cells
-        .iter()
-        .position(|c| c.cell_index() <= point.col && c.cell_index() + c.width() > point.col)
-    else {
-        return point.col..point.col + 1;
-    };
-    let category = |i: usize| cell_word_class(&cells[i], delimiters);
-    let class = category(index);
+    let (first, last) = ClickUnit::Word.bounds(frame, point, delimiters, false);
+    first.col..last.col.saturating_add(1)
+}
+
+fn logical_rows(frame: &Snapshot, index: usize) -> (usize, usize) {
     let mut first = index;
     let mut last = index;
-    while first > 0 && category(first - 1) == class {
+    while first > 0 && frame.rows[first - 1].last_cell_was_wrapped() {
         first -= 1;
     }
-    while last + 1 < cells.len() && category(last + 1) == class {
+    while last + 1 < frame.rows.len() && frame.rows[last].last_cell_was_wrapped() {
         last += 1;
     }
-    cells[first].cell_index()..cells[last].cell_index() + cells[last].width()
+    (first, last)
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ClickUnit {
+    Word,
+    Line,
+}
+
+impl ClickUnit {
+    /// Inclusive endpoints in the visible portion of this logical line.
+    fn bounds(
+        self,
+        frame: &Snapshot,
+        point: Point,
+        delimiters: &str,
+        wrap: bool,
+    ) -> (Point, Point) {
+        let Some(index) = point
+            .row
+            .checked_sub(frame.first_stable_row)
+            .and_then(|row| usize::try_from(row).ok())
+            .filter(|&row| row < frame.rows.len())
+        else {
+            return (point, point);
+        };
+        let (first, last) = if wrap {
+            logical_rows(frame, index)
+        } else {
+            (index, index)
+        };
+        let at = |row: usize, col| Point {
+            row: frame.first_stable_row + row as isize,
+            col,
+        };
+        if matches!(self, Self::Line) {
+            return (at(first, 0), at(last, frame.cols.saturating_sub(1)));
+        }
+
+        // Track the run containing the clicked cell without materializing a
+        // string or indexing UTF-8. Both halves of a wide glyph select it.
+        let mut class = None;
+        let mut start = point;
+        let mut end = None;
+        for row in first..=last {
+            for cell in frame.rows[row]
+                .visible_cells()
+                .take_while(|c| c.cell_index() < frame.cols)
+            {
+                let current = cell_word_class(&cell, delimiters);
+                if class != Some(current) {
+                    if let Some(end) = end {
+                        return (start, end);
+                    }
+                    start = at(row, cell.cell_index());
+                    class = Some(current);
+                }
+                let limit = (cell.cell_index() + cell.width()).min(frame.cols);
+                if end.is_some()
+                    || (row == index && (cell.cell_index()..limit).contains(&point.col))
+                {
+                    end = Some(at(row, limit.saturating_sub(1)));
+                }
+            }
+        }
+        end.map_or((point, point), |end| (start, end))
+    }
 }
 
 pub type LinkSpans = Vec<(isize, Range<usize>)>;
@@ -706,14 +781,7 @@ pub fn pointer_target(
     if !detect {
         return None;
     }
-    let mut first = index;
-    let mut last = index;
-    while first > 0 && frame.rows[first - 1].last_cell_was_wrapped() {
-        first -= 1;
-    }
-    while last + 1 < frame.rows.len() && frame.rows[last].last_cell_was_wrapped() {
-        last += 1;
-    }
+    let (first, last) = logical_rows(frame, index);
     let mut text = String::new();
     let mut map = Vec::new();
     for y in first..=last {
@@ -934,6 +1002,76 @@ mod tests {
         other.alternate = !other.alternate;
         assert!(selected.text(&other, true).is_empty());
     }
+    #[test]
+    fn double_click_joins_only_matching_cells_on_soft_wraps() {
+        let frame = screen("ab:cd界fg/hi\r\njkl".as_bytes(), 5);
+        let first = frame.first_stable_row;
+        let select = |row, col, delimiters, block| {
+            let point = Point {
+                row: first + row,
+                col,
+            };
+            let mut selection = Selection::new(point, block, frame.alternate);
+            selection.begin_drag(&frame, point, 2, delimiters);
+            selection.observe(&frame);
+            selection.text(&frame, true)
+        };
+        for (row, col) in [(0, 3), (0, 4), (1, 0), (1, 1), (1, 3)] {
+            assert_eq!(select(row, col, ":/", false), "cd界fg");
+        }
+        assert_eq!(select(1, 1, ":", false), "cd界fg/hi");
+        assert_eq!(select(2, 1, "", false), "ab:cd界fg/hi");
+        assert_eq!(select(3, 0, "", false), "jkl");
+        assert_eq!(select(1, 1, ":/", true), "界fg");
+        assert_eq!(select(0, 4, ":/", true), "cd");
+    }
+
+    #[test]
+    fn triple_click_stops_at_hard_breaks_and_viewport_edges() {
+        let mut frame = screen(b"ok\r\n/one/two/three\r\nnext", 5);
+        let select = |frame: &Snapshot, row, clicks, block| {
+            let point = Point {
+                row: frame.first_stable_row + row,
+                col: 1,
+            };
+            let mut selection = Selection::new(point, block, frame.alternate);
+            selection.begin_drag(frame, point, clicks, "");
+            selection.observe(frame);
+            selection.text(frame, true)
+        };
+        for row in 1..=3 {
+            assert_eq!(select(&frame, row, 3, false), "/one/two/three");
+        }
+        assert_eq!(select(&frame, 2, 3, true), "two/t");
+        frame.rows = frame.rows[2..3].to_vec();
+        frame.first_stable_row += 2;
+        for clicks in [2, 3] {
+            assert_eq!(select(&frame, 0, clicks, false), "two/t");
+        }
+    }
+
+    #[test]
+    fn wrapped_clicks_keep_concealed_text_out_of_word_and_line_selections() {
+        let frame = screen(b"ab\x1b[8mcd/ef\x1b[28mgh", 4);
+        let select = |row, col, clicks| {
+            let point = Point {
+                row: frame.first_stable_row + row,
+                col,
+            };
+            let mut selection = Selection::new(point, false, frame.alternate);
+            selection.begin_drag(&frame, point, clicks, "/");
+            selection.observe(&frame);
+            selection
+        };
+        let hidden = select(1, 0, 2);
+        assert_eq!(hidden.anchor.col, 2);
+        assert_eq!(hidden.end.col, 2);
+        assert_eq!(hidden.end.row - hidden.anchor.row, 1);
+        assert_eq!(select(0, 1, 2).text(&frame, true), "ab");
+        assert_eq!(select(2, 0, 2).text(&frame, true), "gh");
+        assert_eq!(select(1, 0, 3).text(&frame, true), "ab     gh");
+    }
+
     #[test]
     fn word_selection_and_paste_trim_preserve_internal_whitespace() {
         let frame = screen(b"hello/world  words", 30);

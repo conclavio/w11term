@@ -138,7 +138,12 @@ impl TerminalApp {
     }
 
     pub(super) fn word_selection_smoke(&mut self, state: &Path, context: &ComponentContext<Self>) {
-        for gesture in ["double-click", "ctrl-click", "middle-click"] {
+        for (gesture, clicks, modifiers) in [
+            ("double-click", 2, KeyModifiers::NONE),
+            ("triple-click", 3, KeyModifiers::NONE),
+            ("ctrl-click", 1, KeyModifiers::CTRL),
+            ("middle-click", 1, KeyModifiers::NONE),
+        ] {
             let middle = gesture == "middle-click";
             let request = state.join(gesture);
             if !request.is_file() {
@@ -155,7 +160,7 @@ impl TerminalApp {
                 .iter()
                 .enumerate()
                 .find_map(|(row, line)| {
-                    // The fixture puts the ASCII path on its own row.
+                    // Use ASCII markers that each fit on a single screen row.
                     line.as_str().find(&needle).map(|col| (row, col))
                 })
                 .expect("requested text on the fixture's SSH pane");
@@ -169,30 +174,13 @@ impl TerminalApp {
             };
             // Use the same pane-local callback as native pointer input. No
             // system cursor movement or input to another window is involved.
-            if gesture != "double-click" {
-                let modifiers = if middle {
-                    KeyModifiers::NONE
-                } else {
-                    KeyModifiers::CTRL
-                };
+            for _ in 0..clicks {
                 for (held, kind) in [
                     (true, MouseEventKind::Press),
                     (false, MouseEventKind::Release),
                 ] {
                     self.pointer_with_modifiers(id, event(held), kind, modifiers, context);
                 }
-                std::fs::remove_file(request).unwrap();
-                continue;
-            }
-            for _ in 0..2 {
-                self.update(
-                    Message::Pointer(id, event(true), MouseEventKind::Press),
-                    context,
-                );
-                self.update(
-                    Message::Pointer(id, event(false), MouseEventKind::Release),
-                    context,
-                );
             }
             std::fs::remove_file(request).unwrap();
         }
