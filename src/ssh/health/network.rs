@@ -1,5 +1,8 @@
 use super::{comparable_interval, units_per_second};
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    time::Duration,
+};
 
 pub const MAX_INTERFACES: usize = 512;
 
@@ -67,6 +70,9 @@ sample"#),
 pub struct NetworkSample {
     uptime: Duration,
     interfaces: BTreeMap<Vec<u8>, Interface>,
+    // A duplicate name or index invalidates the watch binding, not the
+    // remaining devices in a partial sample.
+    names_by_index: HashMap<u32, Option<Vec<u8>>>,
     pub partial: bool,
 }
 
@@ -161,6 +167,11 @@ impl NetworkSample {
             .map(|(name, link)| (name.as_slice(), link.index))
     }
 
+    pub(super) fn unique_name(&self, index: u32) -> Option<&[u8]> {
+        let name = self.names_by_index.get(&index)?.as_deref()?;
+        (self.interfaces.get(name)?.index == index).then_some(name)
+    }
+
     /// Receive and transmit byte rates, averaged over the comparable interval.
     pub fn rates(&self, previous: &Self, name: &[u8]) -> Option<(u64, u64)> {
         let (elapsed, current, before) = self.comparable(previous, name)?;
@@ -184,6 +195,20 @@ impl NetworkSample {
             )
     }
 
+    /// A spike watch must not attribute increments across a missed probe to
+    /// the most recent interval, even when the chart can still show a rate.
+    pub(super) fn packet_spike(&self, before: &Self, name: &[u8]) -> Option<PacketProblems> {
+        if self.uptime.checked_sub(before.uptime)? >= super::HISTORY_INTERVAL * 2 {
+            return None;
+        }
+        match self.packet_problems(Some(before), name) {
+            PacketProblemReading::Counted(counts) if counts != PacketProblems::default() => {
+                Some(counts)
+            }
+            _ => None,
+        }
+    }
+
     fn comparable<'a>(
         &'a self,
         previous: &'a Self,
@@ -199,6 +224,7 @@ impl NetworkSample {
 #[derive(Default)]
 pub(super) struct Decoder {
     interfaces: BTreeMap<Vec<u8>, Interface>,
+    names_by_index: HashMap<u32, Option<Vec<u8>>>,
     end: Option<(Duration, bool)>,
     partial: bool,
 }
@@ -235,10 +261,29 @@ impl Decoder {
 
     fn interface<'a>(&mut self, mut fields: impl Iterator<Item = &'a [u8]>) -> Option<()> {
         let name = fields.next()?;
-        if !(1..=15).contains(&name.len()) || self.interfaces.contains_key(name) {
+        if !(1..=15).contains(&name.len()) {
             return None;
         }
+        let duplicate = self.interfaces.get(name);
+        if let Some(first) = duplicate
+            && let Some(entry) = self.names_by_index.get_mut(&first.index)
+        {
+            *entry = None;
+        }
         let index = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
+        // A missing sysfs index is reported as zero. Remember collisions
+        // before parsing counters so a malformed row cannot mask one.
+        if index != 0 {
+            if let Some(entry) = self.names_by_index.get_mut(&index) {
+                *entry = None;
+            } else if self.names_by_index.len() < MAX_INTERFACES {
+                self.names_by_index
+                    .insert(index, duplicate.is_none().then(|| name.to_vec()));
+            }
+        }
+        if duplicate.is_some() {
+            return None;
+        }
         let received = counter(fields.next()?)?;
         let transmitted = counter(fields.next()?)?;
         let problems = fields.next().and_then(|receive_errors| {
@@ -271,6 +316,7 @@ impl Decoder {
         Some(NetworkSample {
             uptime,
             interfaces: self.interfaces,
+            names_by_index: self.names_by_index,
             partial: partial || self.partial,
         })
     }
@@ -335,6 +381,24 @@ mod tests {
         assert_eq!(current.rates(&current, b"eth0"), None);
         assert_eq!(current.rates(&before, b"lo"), None);
         assert_eq!(before.rates(&current, b"eth0"), None);
+    }
+
+    #[test]
+    fn partial_network_reports_keep_only_unambiguous_watch_identities() {
+        let sample = decode(
+            b"network\tgood\xff\t7\t10\t20\n\
+              network\tno-index\t0\t10\t20\n\
+              network\tone\t8\t10\t20\nnetwork\ttwo\t8\t10\t20\n\
+              network\tdup\t9\t10\t20\nnetwork\tdup\t10\t10\t20\n\
+              network\talias\t11\t10\t20\nnetwork\tbroken\t11\tbad\t20\n\
+              network-end\t100.0\tpartial",
+        )
+        .unwrap();
+        assert!(sample.partial);
+        assert_eq!(sample.unique_name(7), Some(b"good\xff".as_slice()));
+        for index in [0, 8, 9, 10, 11, 12] {
+            assert_eq!(sample.unique_name(index), None);
+        }
     }
 
     #[test]

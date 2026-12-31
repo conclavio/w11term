@@ -1,16 +1,17 @@
 use super::*;
 mod logs;
+mod packets;
 pub use logs::Request;
 pub(super) use w11term::events::HealthSpike as Hit;
 pub use w11term::ssh::health::spike::Metric;
 use w11term::ssh::health::{
     DiskUnit, Mount, PressureSeries,
-    spike::{Limit, MountKey, Rule, Streak, format_free_limit, parse_free_limit},
+    spike::{InterfaceKey, Limit, MountKey, Rule, Streak, format_free_limit, parse_free_limit},
 };
 
 const COUNTS: [u16; 5] = [1, 2, 3, 6, 12];
 
-const METRICS: [Metric; 14] = [
+const METRICS: [Metric; 15] = [
     Metric::Cpu,
     Metric::Core,
     Metric::Ram,
@@ -20,6 +21,7 @@ const METRICS: [Metric; 14] = [
     Metric::Mount(DiskUnit::Space, None),
     Metric::Mount(DiskUnit::Inodes, None),
     Metric::Oom,
+    Metric::PacketProblems(None),
     Metric::Pressure(PressureSeries::CpuSome),
     Metric::Pressure(PressureSeries::MemorySome),
     Metric::Pressure(PressureSeries::MemoryFull),
@@ -37,7 +39,7 @@ const PRESSURE_LIMITS: &[u16] = &[
 
 fn limits(metric: Metric) -> &'static [u16] {
     match metric {
-        Metric::Oom => &[],
+        Metric::Oom | Metric::PacketProblems(_) => &[],
         Metric::Pressure(_) => PRESSURE_LIMITS,
         _ => LIMITS,
     }
@@ -54,6 +56,7 @@ fn label(metric: Metric) -> String {
         Metric::Mount(DiskUnit::Space, _) => "Mount disk used",
         Metric::Mount(DiskUnit::Inodes, _) => "Mount inodes used",
         Metric::Oom => "New OOM kill",
+        Metric::PacketProblems(_) => "New packet errors or drops",
         Metric::Pressure(series) => return format!("PSI · {}", series.label()),
     }
     .into()
@@ -66,6 +69,7 @@ fn mount_path(mount: &Mount) -> String {
 fn metric_choice(metric: Metric) -> Metric {
     match metric {
         Metric::Mount(unit, _) => Metric::Mount(unit, None),
+        Metric::PacketProblems(_) => Metric::PacketProblems(None),
         metric => metric,
     }
 }
@@ -98,7 +102,8 @@ fn can_arm(rule: Rule, sample: Option<&Snapshot>) -> bool {
         Metric::Mount(unit, Some(key)) => sample
             .and_then(|snapshot| key.resolve(snapshot))
             .is_some_and(|mount| measured(mount, unit, rule.limit)),
-        Metric::Mount(_, None) => false,
+        Metric::PacketProblems(Some(key)) => sample.is_some_and(|s| packets::measured(s, key)),
+        Metric::PacketProblems(None) | Metric::Mount(_, None) => false,
         _ => true,
     }
 }
@@ -126,6 +131,17 @@ fn waiting_label(rule: Rule, options: WatchOptions, reading: Option<&Reading>) -
         } else {
             label.push_str(&format!(" · Mount {} unavailable", key.id()));
         }
+    } else if let Metric::PacketProblems(Some(key)) = rule.metric {
+        if let Some(sample) = reading
+            && let Some(name) = key.resolve(&sample.snapshot)
+        {
+            label.push_str(&format!(" · {}", packets::display(name)));
+            if !packets::measured(&sample.snapshot, key) {
+                label.push_str(" · No packet counters");
+            }
+        } else {
+            label.push_str(&format!(" · Interface {} unavailable", key.index()));
+        }
     } else if reading.is_some_and(|sample| match rule.metric {
         Metric::Pressure(series) => series.readings(&sample.snapshot.pressure).is_none(),
         Metric::RootInodes => sample.snapshot.root_inodes().is_none(),
@@ -149,7 +165,7 @@ fn description(rule: Rule, comparison: &str) -> String {
         }
     };
     match rule.metric {
-        Metric::Oom => label(rule.metric),
+        Metric::Oom | Metric::PacketProblems(_) => label(rule.metric),
         Metric::Pressure(series) => format!(
             "{} · 10 s {comparison} {}%",
             series.label(),
@@ -190,10 +206,9 @@ impl Trigger {
     fn rearm(self) -> Watch {
         let mut options = self.options;
         options.streak.reset();
-        // Do not attribute CPU usage or OOM kills from the paused interval
-        // to a watch the user has just started.
+        // Interval measurements must exclude activity during the pause.
         options.phase = match self.rule.metric {
-            Metric::Cpu | Metric::Core | Metric::Oom => Phase::Baseline,
+            Metric::Cpu | Metric::Core | Metric::Oom | Metric::PacketProblems(_) => Phase::Baseline,
             _ => Phase::Recovery,
         };
         Watch::Waiting(self.rule, options)
@@ -224,6 +239,7 @@ pub enum Edit {
     Free(DiskUnit),
     Amount(DiskUnit, String),
     Mount(DiskUnit, MountKey),
+    Interface(InterfaceKey),
     Limit(Metric, u16),
     Consecutive(Metric, u16),
     AcrossTabs(bool),
@@ -312,7 +328,7 @@ impl Watch {
             }
             (Self::Editing(rule, options, draft), Edit::Choose(metric)) => {
                 draft.amount.clear();
-                if metric == Metric::Oom {
+                if matches!(metric, Metric::Oom | Metric::PacketProblems(_)) {
                     options.streak = Streak::default();
                 }
                 let pressure = matches!(metric, Metric::Pressure(_));
@@ -331,6 +347,11 @@ impl Watch {
             {
                 rule.metric = Metric::Mount(unit, Some(key));
             }
+            (Self::Editing(rule, _, _), Edit::Interface(key))
+                if matches!(rule.metric, Metric::PacketProblems(_)) =>
+            {
+                rule.metric = Metric::PacketProblems(Some(key));
+            }
             (Self::Editing(rule, _, _), Edit::Limit(metric, value))
                 if matches!(rule.limit, Limit::BasisPoints(_))
                     && rule.metric == metric
@@ -339,11 +360,15 @@ impl Watch {
                 rule.limit = Limit::BasisPoints(value)
             }
             (Self::Editing(rule, options, _), Edit::Consecutive(metric, n))
-                if metric == rule.metric && metric != Metric::Oom && COUNTS.contains(&n) =>
+                if metric == rule.metric && !limits(metric).is_empty() && COUNTS.contains(&n) =>
             {
                 options.streak = Streak::new(n).expect("positive reading count");
             }
             (Self::Editing(rule, options, draft), Edit::Arm) => {
+                if matches!(rule.metric, Metric::PacketProblems(_)) {
+                    // Ignore increases from before the watch was started.
+                    options.phase = Phase::Baseline;
+                }
                 if let Some((unit, _)) = free_setting(*rule) {
                     let Ok(value) = parse_free_limit(unit, &draft.amount) else {
                         return;
@@ -375,7 +400,7 @@ impl Watch {
         };
         match options.phase {
             Phase::Baseline => {
-                options.phase = if rule.metric == Metric::Oom {
+                options.phase = if matches!(rule.metric, Metric::Oom | Metric::PacketProblems(_)) {
                     Phase::Watching
                 } else {
                     Phase::Recovery
@@ -448,8 +473,9 @@ impl Panel {
 
     pub(super) fn edit_spike(&mut self, edit: Edit) {
         let snapshot = self.reading.as_ref().map(|r| r.snapshot.as_ref());
-        // A newer reading may have replaced the mount since the callback was built.
+        // Recheck identity after inventory changes while the picker was open.
         match edit {
+            Edit::Interface(key) if !snapshot.is_some_and(|s| packets::measured(s, key)) => return,
             Edit::Mount(unit, key) => {
                 let Watch::Editing(rule, _, _) = self.spike else {
                     return;
@@ -490,7 +516,11 @@ impl Panel {
             .then_some(flame_graph::Connection { pane, generation })
     }
 
-    pub(super) fn spike_view(&self, ctx: &ViewContext<TerminalApp>) -> Option<KeyedView> {
+    pub(super) fn spike_view(
+        &self,
+        app: &TerminalApp,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<KeyedView> {
         let connection = self.connection?;
         if let Watch::Held(trigger) = self.spike {
             return Some(KeyedView::new(
@@ -499,6 +529,8 @@ impl Panel {
                     source: connection,
                     sample: Arc::downgrade(&self.reading.as_ref()?.snapshot),
                     hit: trigger.hit,
+                    interface: trigger.interface(&self.reading.as_ref()?.snapshot),
+                    capture_idle: app.packet_capture.pending.is_none(),
                     can_rearm: trigger.can_rearm(&self.recent),
                     sender: ctx.sender(),
                 }),
@@ -642,10 +674,14 @@ impl Panel {
                 } else {
                     View::empty()
                 };
-                let trigger: View = if rule.metric == Metric::Oom {
-                    caption("Pause on the next new OOM kill")
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .into()
+                let trigger: View = if limits.is_empty() {
+                    caption(if rule.metric == Metric::Oom {
+                        "Pause on the next new OOM kill"
+                    } else {
+                        "First increase after a fresh baseline"
+                    })
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .into()
                 } else {
                     ComboBox::new()
                         .automation_name("Health watch consecutive readings")
@@ -668,6 +704,7 @@ impl Panel {
                         .into()
                 };
                 let hint: View = match rule.metric {
+                    Metric::PacketProblems(key) => packets::picker(snapshot, key, source, ctx),
                     Metric::Mount(unit, key) => {
                         use std::hash::{DefaultHasher, Hash, Hasher};
                         let mut labels = Vec::new();
@@ -792,6 +829,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_packet_watch_requires_a_link_and_ignores_stale_threshold_controls() {
+        let mut panel = Panel::default();
+        panel.edit_spike(Edit::Open);
+        panel.edit_spike(Edit::Consecutive(Metric::Cpu, 3));
+        let packets = Metric::PacketProblems(None);
+        panel.edit_spike(Edit::Choose(packets));
+        panel.edit_spike(Edit::Consecutive(packets, 2));
+        panel.edit_spike(Edit::Consecutive(Metric::Cpu, 6));
+        panel.edit_spike(Edit::Arm);
+        let Watch::Editing(rule, options, _) = panel.spike else {
+            panic!("A stale start callback armed a watch without an interface");
+        };
+        assert_eq!(rule.metric, packets);
+        assert_eq!(options.streak.required(), 1);
+        assert!(limits(packets).is_empty());
+        assert_eq!(description(rule, "≥"), "New packet errors or drops");
+        panel.edit_spike(Edit::Choose(Metric::Ram));
+        panel.edit_spike(Edit::Arm);
+        assert!(matches!(
+            panel.spike,
+            Watch::Waiting(
+                _,
+                WatchOptions {
+                    phase: Phase::Watching,
+                    ..
+                }
+            )
+        ));
+    }
+
+    #[test]
     fn a_mount_watch_cannot_start_without_a_measured_selection() {
         let mut panel = Panel::default();
         panel.edit_spike(Edit::Open);
@@ -890,6 +958,16 @@ mod tests {
                 },
             ),
             (Metric::Oom, Hit::Oom { count: 1 }),
+            (
+                Metric::PacketProblems(None),
+                Hit::PacketProblems {
+                    ifindex: 11,
+                    receive_errors: 0,
+                    receive_drops: 3,
+                    transmit_errors: 1,
+                    transmit_drops: 0,
+                },
+            ),
         ] {
             let trigger = Trigger {
                 hit,

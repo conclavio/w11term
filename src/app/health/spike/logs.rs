@@ -8,6 +8,7 @@ enum Destination {
     Logs(LogDestination),
     Processes,
     Disk,
+    Packets,
     Rearm,
 }
 
@@ -45,6 +46,20 @@ impl TerminalApp {
         }
         if matches!(request.destination, Destination::Disk) {
             self.scan_health_spike(request.source, ctx);
+            return;
+        }
+        if matches!(request.destination, Destination::Packets) {
+            if let Watch::Held(trigger) = self.health.spike
+                && let Some(id) = trigger.interface(&reading.snapshot)
+                && let Some((name, index)) = network::capture_target(&id)
+            {
+                let Connection { pane, generation } = request.source;
+                self.open_health_packet_capture(
+                    flame_graph::Connection { pane, generation },
+                    name.into(),
+                    index,
+                );
+            }
             return;
         }
         let Destination::Logs(log) = request.destination else {
@@ -104,6 +119,8 @@ pub(super) struct Input {
     pub(super) source: Connection,
     pub(super) sample: Weak<Snapshot>,
     pub(super) hit: Hit,
+    pub(super) interface: Option<network::InterfaceId>,
+    pub(super) capture_idle: bool,
     pub(super) can_rearm: bool,
     pub(super) sender: LocalSender<Message>,
 }
@@ -112,6 +129,8 @@ impl PartialEq for Input {
     fn eq(&self, other: &Self) -> bool {
         self.source == other.source
             && self.hit == other.hit
+            && self.interface == other.interface
+            && self.capture_idle == other.capture_idle
             && self.can_rearm == other.can_rearm
             && self.sample.ptr_eq(&other.sample)
     }
@@ -133,6 +152,8 @@ impl Component for Actions {
             source,
             sample,
             hit,
+            interface,
+            capture_idle,
             can_rearm,
             sender,
         } = input.clone();
@@ -143,7 +164,15 @@ impl Component for Actions {
         let log_sample = sample.clone();
         let snapshot = sample.upgrade();
         let scan = snapshot.as_ref().and_then(|s| s.spike_mount(hit));
-        let mut summary = format!("Paused · {}", hit.description());
+        let mut summary = if let Some(id) = &interface {
+            format!(
+                "Paused · {} · {}",
+                packets::display(&id.name),
+                hit.description()
+            )
+        } else {
+            format!("Paused · {}", hit.description())
+        };
         if matches!(
             hit,
             Hit::Mount { .. }
@@ -184,6 +213,8 @@ impl Component for Actions {
             "Cancel a background watch to free a slot for this watch"
         } else if matches!(hit, Hit::Oom { .. }) {
             "Resume with a fresh baseline and watch for the next OOM kill"
+        } else if matches!(hit, Hit::PacketProblems { .. }) {
+            "Resume with a fresh baseline and watch for new packet errors or drops"
         } else if matches!(hit, Hit::MountFree { .. } | Hit::MountFreeInodes { .. }) {
             "Resume now and watch again after free capacity rises above the limit"
         } else {
@@ -208,32 +239,53 @@ impl Component for Actions {
                     .glyph("\u{e8ee}")
                     .tooltip_with(title_tools::below(help)),
             );
-        let disk = if let Some((mount, unit)) = scan {
-            let resource = match unit {
-                DiskUnit::Inodes => "inode",
-                DiskUnit::Space => "disk",
-            };
-            let label = format!("Scan current {resource} use on {}", mount_path(mount));
-            let frozen = sample.clone();
-            title_tools::button(&label)
-                .grid_column(2)
-                .width(32.)
-                .height(32.)
-                .on_click(sender.callback(move |_| {
-                    Message::Health(Action::InspectSpike(Request {
-                        source,
-                        sample: frozen.clone(),
-                        destination: Destination::Disk,
+        let investigate =
+            if let Some((name, _)) = interface.as_ref().and_then(network::capture_target) {
+                let label = format!("Capture packets on {name}…");
+                let frozen = sample.clone();
+                title_tools::button(&label)
+                    .grid_column(2)
+                    .width(32.)
+                    .height(32.)
+                    .is_enabled(capture_idle)
+                    .on_click(sender.callback(move |_| {
+                        Message::Health(Action::InspectSpike(Request {
+                            source,
+                            sample: frozen.clone(),
+                            destination: Destination::Packets,
+                        }))
                     }))
-                }))
-                .content(
-                    FontIcon::new()
-                        .glyph("\u{eda2}")
-                        .tooltip_with(title_tools::below(label)),
-                )
-        } else {
-            View::empty()
-        };
+                    .content(
+                        FontIcon::new()
+                            .glyph("\u{e968}")
+                            .tooltip_with(title_tools::below(label)),
+                    )
+            } else if let Some((mount, unit)) = scan {
+                let resource = match unit {
+                    DiskUnit::Inodes => "inode",
+                    DiskUnit::Space => "disk",
+                };
+                let label = format!("Scan current {resource} use on {}", mount_path(mount));
+                let frozen = sample.clone();
+                title_tools::button(&label)
+                    .grid_column(2)
+                    .width(32.)
+                    .height(32.)
+                    .on_click(sender.callback(move |_| {
+                        Message::Health(Action::InspectSpike(Request {
+                            source,
+                            sample: frozen.clone(),
+                            destination: Destination::Disk,
+                        }))
+                    }))
+                    .content(
+                        FontIcon::new()
+                            .glyph("\u{eda2}")
+                            .tooltip_with(title_tools::below(label)),
+                    )
+            } else {
+                View::empty()
+            };
         let processes: View = if has_processes {
             title_tools::button("Processes at health spike")
                 .width(32.)
@@ -264,7 +316,7 @@ impl Component for Actions {
                 GridLength::Auto,
             ])
             .column_spacing(4.)
-            .children((logs, processes, disk, rearm))
+            .children((logs, processes, investigate, rearm))
     }
 }
 

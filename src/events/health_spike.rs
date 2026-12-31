@@ -58,6 +58,14 @@ pub enum HealthSpike {
     Oom {
         count: u64,
     },
+    #[serde(rename = "packet-problems")]
+    PacketProblems {
+        ifindex: u32,
+        receive_errors: u64,
+        receive_drops: u64,
+        transmit_errors: u64,
+        transmit_drops: u64,
+    },
     Pressure {
         series: PressureSeries,
         basis_points: u16,
@@ -110,6 +118,17 @@ impl HealthSpike {
             }
             Self::Oom { count: 1 } => return "1 new OOM kill".into(),
             Self::Oom { count } => return format!("{count} new OOM kills"),
+            Self::PacketProblems {
+                ifindex,
+                receive_errors,
+                receive_drops,
+                transmit_errors,
+                transmit_drops,
+            } => {
+                return format!(
+                    "Interface {ifindex} · RX errors +{receive_errors} · RX drops +{receive_drops} · TX errors +{transmit_errors} · TX drops +{transmit_drops}"
+                );
+            }
             Self::Pressure {
                 series,
                 basis_points,
@@ -204,6 +223,27 @@ mod tests {
             json!({
                 "metric":"pressure", "series":"io_full", "basis_points":51, "limit_basis_points":50
             })
+        );
+    }
+
+    #[test]
+    fn packet_alerts_share_only_the_index_and_interval_counts() {
+        let hit = HealthSpike::PacketProblems {
+            ifindex: 7,
+            receive_errors: 0,
+            receive_drops: 3,
+            transmit_errors: 1,
+            transmit_drops: 4,
+        };
+        let data = json!({
+            "metric":"packet-problems", "ifindex":7, "receive_errors":0,
+            "receive_drops":3, "transmit_errors":1, "transmit_drops":4
+        });
+        assert_eq!(json!(hit), data);
+        assert_eq!(serde_json::from_value::<HealthSpike>(data).unwrap(), hit);
+        assert_eq!(
+            hit.description(),
+            "Interface 7 · RX errors +0 · RX drops +3 · TX errors +1 · TX drops +4"
         );
     }
 

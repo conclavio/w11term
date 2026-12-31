@@ -876,6 +876,7 @@ impl Panel {
                     && let Some(trigger) = self.spike.observe(&reading)
                 {
                     matched = Some((connection, SampleMatch::Spike(trigger.hit)));
+                    self.show_packet_spike(trigger, &reading.snapshot);
                     self.set_sampling_paused(true);
                 }
                 self.reading = Some(reading);
@@ -2247,7 +2248,7 @@ impl TerminalApp {
         } else {
             body.extend(sampling_label(health, can_export, true, ctx));
             if health.inline_scan_watch().is_none() {
-                body.extend(health.spike_view(ctx));
+                body.extend(health.spike_view(self, ctx));
             }
             body.extend(self.background_watch_rows(ctx));
             body.extend(self.interruption_journals(ctx));

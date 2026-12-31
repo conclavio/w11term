@@ -226,7 +226,7 @@ impl Row {
     }
 }
 
-fn capture_target(id: &InterfaceId) -> Option<(&str, NonZeroU32)> {
+pub(super) fn capture_target(id: &InterfaceId) -> Option<(&str, NonZeroU32)> {
     let index = NonZeroU32::new(id.index)?;
     let name = std::str::from_utf8(&id.name).ok()?;
     PacketCaptureOptions::supports_named_interface(name).then_some((name, index))

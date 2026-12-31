@@ -6,8 +6,8 @@ use w11term::ssh::health::{DiskUnit, spike::parse_free_limit};
 pub(super) const VERB: &str = "wait-for-ssh-health";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] ",
-    "--metric METRIC [--mount PATH] [--at-least PERCENT | --at-most AMOUNT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]\n",
-    "  --consecutive N requires N matching samples in a row, about 5 s apart (default 1). Omit for oom.\n",
+    "--metric METRIC [--mount PATH | --interface NAME] [--at-least PERCENT | --at-most AMOUNT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]\n",
+    "  --consecutive N requires N matching samples in a row, about 5 s apart (default 1). Timeout defaults to 30 seconds.\n",
     "  With a file, --processes samples processes on every probe. --process-io also collects storage counters.\n",
     "  cpu, core, ram, swap, root, root-inodes, mount, mount-inodes require whole percentages (1-100).\n",
     "  root checks disk space on /. root-inodes checks inode usage on / (100 means none free).\n",
@@ -15,7 +15,8 @@ pub(super) const HELP: &str = concat!(
     "  mount-free waits for available bytes at or below --at-most AMOUNT (whole bytes or binary units KiB through EiB, e.g. 5GiB).\n",
     "  mount-free-inodes waits for --at-most COUNT free inodes. Use 0 with either free metric to wait for exhaustion.\n",
     "  cpu-some, memory-some, memory-full, io-some, io-full use 10 s PSI (0.01-100).\n",
-    "  oom waits for a new kill and takes no percentage. Timeout defaults to 30 seconds."
+    "  oom waits for a new OOM kill. packet-problems requires --interface NAME and waits for a new RX or TX error or drop.\n",
+    "  Omit thresholds and --consecutive for oom and packet-problems."
 );
 
 fn basis_points(input: &str) -> Result<u16> {
@@ -42,6 +43,7 @@ pub(super) fn parse(
     let mut connection_generation = None;
     let mut metric = None;
     let mut mount = None;
+    let mut interface = None;
     let mut limit_basis_points = None;
     let mut at_most = None;
     let mut consecutive = None;
@@ -67,6 +69,7 @@ pub(super) fn parse(
             }
             "--metric" => metric = Some(value()?),
             "--mount" => mount = Some(value()?),
+            "--interface" => interface = Some(value()?),
             "--processes" => processes = true,
             "--process-io" => process_io = true,
             "--at-least" => limit_basis_points = Some(basis_points(&value()?)?),
@@ -102,6 +105,7 @@ pub(super) fn parse(
         connection_generation,
         metric,
         mount,
+        interface,
         limit_basis_points,
         at_most,
         consecutive,
@@ -180,6 +184,100 @@ mod tests {
             pipe.consecutive = Some(count);
             assert!(pipe.validate().is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn packet_waits_send_the_exact_interface_and_reject_unrelated_options() -> Result<()> {
+        let invocation = crate::parse_invocation(
+            [
+                VERB,
+                "--pane",
+                "9",
+                "--interface",
+                "Bond0.42",
+                "--metric",
+                "packet-problems",
+                "--connection-generation",
+                "7",
+            ]
+            .map(String::from),
+        )?;
+        assert_eq!(
+            serde_json::to_value(invocation.request)?,
+            json!({
+                "verb": VERB, "pane": 9, "metric": "packet-problems",
+                "interface": "Bond0.42", "connection_generation": 7, "timeout_seconds": 30
+            })
+        );
+        for args in [
+            "--metric packet-problems",
+            "--metric packet-problems --interface",
+            "--metric packet-problems --interface eth0 --interface eth1",
+            "--metric packet-problems --interface eth0 --at-least 1",
+            "--metric packet-problems --interface eth0 --at-most 0",
+            "--metric packet-problems --interface eth0 --consecutive 2",
+            "--metric packet-problems --interface eth0 --mount /",
+            "--metric packet-problems --interface /sys/class/net",
+            "--metric ram --at-least 50 --interface eth0",
+            "--metric oom --interface eth0",
+            "--metric mount --mount / --at-least 50 --interface eth0",
+        ] {
+            assert!(
+                parse(args.split_whitespace().map(String::from), Some(2)).is_err(),
+                "{args}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pipe_packet_waits_validate_names_and_event_options_without_the_cli() -> Result<()> {
+        let Request::WaitForSshHealth(mut wait) = serde_json::from_value(json!({
+            "verb": VERB, "pane": 2, "metric": "packet-problems"
+        }))?
+        else {
+            unreachable!()
+        };
+        assert!(wait.validate().is_err());
+        for name in [
+            "",
+            ".",
+            "..",
+            "/eth0",
+            "eth0:1",
+            "eth 0",
+            "eth\t0",
+            "eth\0",
+            "eth\u{7f}",
+            "abcdefghijklmnop",
+            "雪雪雪雪雪a",
+        ] {
+            wait.interface = Some(name.into());
+            assert!(wait.validate().is_err(), "{name:?}");
+        }
+        for name in ["any", "42", "lo", "雪雪雪雪雪", "abcdefghijklmno"] {
+            wait.interface = Some(name.into());
+            wait.validate()?;
+        }
+        wait.consecutive = Some(1);
+        wait.validate()?;
+        for count in [0, 2] {
+            wait.consecutive = Some(count);
+            assert!(wait.validate().is_err());
+        }
+        wait.consecutive = None;
+        wait.limit_basis_points = Some(0);
+        assert!(wait.validate().is_err());
+        wait.limit_basis_points = None;
+        wait.at_most = Some(0);
+        assert!(wait.validate().is_err());
+        wait.at_most = None;
+        wait.mount = Some("/".into());
+        assert!(wait.validate().is_err());
+        wait.mount = None;
+        wait.metric = "oom".into();
+        assert!(wait.validate().is_err());
         Ok(())
     }
 

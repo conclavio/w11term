@@ -11,7 +11,7 @@ $diskTrace = Join-Path $fixture 'disk-trace'
 [IO.File]::WriteAllText((Join-Path $fixture 'disk-mode'), 'normal')
 
 function Write-SpikeReading([int]$Tick, [int]$Free, [int]$Kills, [string]$Pressure, [int]$FreeInodes = -1, [int]$Used = 1,
-        [int]$ArchiveFreeInodes = -1) {
+        [int]$ArchiveFreeInodes = -1, [int]$ReceiveDrops = -1, [int]$OtherDrops = 11) {
     $records = @(
         'w11term-health-v1',
         'boot-id 9bad41f7-3825-4cc5-b7e9-28eba53a1615',
@@ -41,6 +41,13 @@ function Write-SpikeReading([int]$Tick, [int]$Free, [int]$Kills, [string]$Pressu
             "mount`t21`t/data\040archive`text4`t8:2",
             "mount`t22`t/data\040archive`txfs`t259:0",
             "space-inodes`t1000`t1`t999`t1000`t$ArchiveFreeInodes`t/data archive", 'end'
+        )
+    }
+    if ($ReceiveDrops -ge 0) {
+        $records = $records[0..($records.Count - 2)] + @(
+            "network`teth0`t7`t1024`t2048`t3`t$ReceiveDrops`t5`t9",
+            "network`teth1`t8`t4096`t8192`t2`t$OtherDrops`t4`t8",
+            "network-end`t$Tick`tcomplete", 'end'
         )
     }
     $sample = Join-Path $fixture ('health-samples/{0:D8}.ready' -f $Tick)
@@ -420,13 +427,13 @@ try {
             (Find-Element 'Scan current inode use on /data archive' $button)
     } 20
     $zeroTime = (Control @('ssh-health-history','--pane',"$remote")).sampled_at
-    Write-SpikeReading 170 512 15 -FreeInodes 750 -ArchiveFreeInodes 0
+    Write-SpikeReading 170 512 15 -FreeInodes 750 -ArchiveFreeInodes 0 -ReceiveDrops 21
     Click-Spike $again
     $null = Wait-Until 'zero free inodes cannot clear a zero limit' {
         (Control @('ssh-health-history','--pane',"$remote")).sampled_at -ne $zeroTime -and
             (Find-Element "Waiting for recovery${dot}Mount inodes free > 0${dot}/data archive")
     } 20
-    Write-SpikeReading 175 512 15 -FreeInodes 0 -ArchiveFreeInodes 1
+    Write-SpikeReading 175 512 15 -FreeInodes 0 -ArchiveFreeInodes 1 -ReceiveDrops 37
     $null = Wait-Until 'one free inode clears the zero limit' { Find-Element $freeWatch } 20
     Click-Spike 'Cancel health watch'
     $null = Wait-Until 'free inode watch canceled' { !(Find-Element 'Cancel health watch' $button) }
@@ -450,9 +457,57 @@ try {
     $null = Wait-Until 'the watch stays canceled after returning to SSH' {
         (Find-Element 'Pause SSH Health sampling' $button) -and !(Find-Element 'Cancel health watch' $button)
     }
+    Invoke-NativeMenuAction 'SSH Health options' $watch
+    $packetMetric = 'New packet errors or drops'
+    Select-NativeComboItem 'Health watch metric' $packetMetric -Close
+    $null = Wait-Until 'packet incidents require an interface and no threshold or streak' {
+        $start = Find-Element 'Start health watch' $button
+        $start -and !$start.Current.IsEnabled -and (Find-Element 'Health watch interface') -and
+            !(Find-Element 'Health watch threshold') -and !(Find-Element $countPicker)
+    }
+    Select-NativeComboItem 'Health watch interface' "eth0${dot}Index 7" -Close
+    (Wait-CheckBox 'Keep watching across tabs' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $null = Wait-CheckBox 'Keep watching across tabs' ([System.Windows.Automation.ToggleState]::On)
+    Click-Spike 'Start health watch'
+    $packetWatch = "Watching${dot}$packetMetric${dot}eth0${dot}Across tabs"
+    Write-SpikeReading 180 384 15 -ReceiveDrops 37
+    Click-Spike 'Refresh SSH Health'
+    $null = Wait-Until 'the packet baseline ignores earlier drops and nonzero lifetime counters' {
+        $recent = (Control @('ssh-health-history','--pane',"$remote")).history
+        $recent.buckets[-1].peaks.memory.ram_used_percent -eq 95 -and (Find-Element $packetWatch)
+    }
+    Write-SpikeReading 185 256 15 -ReceiveDrops 37 -OtherDrops 20
+    Click-Spike 'Refresh SSH Health'
+    $null = Wait-Until 'nine new drops on eth1 leave the eth0 watch armed' {
+        $recent = (Control @('ssh-health-history','--pane',"$remote")).history
+        $other = $recent.buckets[-1].peaks.network.interfaces | Where-Object { $_.ifindex -eq 8 }
+        $other -and $other.packet_problem_peaks.receive_drops -eq 9 -and (Find-Element $packetWatch)
+    }
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    $null = Wait-Until 'PowerShell shows the background packet watch' { Find-Element $cancel $button }
+    Write-SpikeReading 190 256 15 -ReceiveDrops 43 -OtherDrops 20
+    $null = Wait-Until 'six new RX drops on eth0 stop the background watch' {
+        !(Find-Element $cancel $button)
+    } 20
+    Wait-Focus $local
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    $capture = 'Capture packets on eth0' + [char]0x2026
+    $null = Wait-Until 'the held packet spike offers capture on the selected interface' {
+        $action = Find-Element $capture $button
+        $action -and $action.Current.IsEnabled -and (Find-Element 'Resume SSH Health sampling' $button)
+    }
+    Write-SpikeReading 195 128 15 -ReceiveDrops 50 -OtherDrops 20
+    Click-Spike $again
+    $null = Wait-Until 'drops during the pause establish a new baseline without a second alert' {
+        $recent = (Control @('ssh-health-history','--pane',"$remote")).history
+        $recent.buckets[-1].peaks.memory.ram_used_percent -eq 98 -and (Find-Element $packetWatch)
+    } 20
+    Click-Spike 'Cancel health watch'
     $alerts = Control @('events','--pane',"$remote",'--kind','ssh-health-spike','--timeout','0')
     $hits = @($alerts.journal.events)
-    if ($hits.Count -ne 9 -or $hits[0].data.connection -ne $login.connection_generation -or
+    if ($hits.Count -ne 10 -or $hits[0].data.connection -ne $login.connection_generation -or
         $hits[0].data.metric -cne 'ram' -or $hits[0].data.percent -ne 75 -or $hits[0].data.limit -ne 75 -or
         $hits[1].data.metric -cne 'ram' -or $hits[1].data.percent -ne 75 -or $hits[1].data.limit -ne 75 -or
         $hits[2].data.metric -cne 'oom' -or $hits[2].data.count -ne 2 -or
@@ -468,6 +523,11 @@ try {
         $hits[8].data.free_inodes -ne 0 -or $hits[8].data.limit_inodes -ne 0 -or
         $hits[8].data.connection -ne $login.connection_generation -or
         (($hits[8].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,free_inodes,limit_inodes,metric,mount_id' -or
+        $hits[9].data.metric -cne 'packet-problems' -or $hits[9].data.ifindex -ne 7 -or
+        $hits[9].data.connection -ne $login.connection_generation -or
+        $hits[9].data.receive_errors -ne 0 -or $hits[9].data.receive_drops -ne 6 -or
+        $hits[9].data.transmit_errors -ne 0 -or $hits[9].data.transmit_drops -ne 0 -or
+        (($hits[9].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,ifindex,metric,receive_drops,receive_errors,transmit_drops,transmit_errors' -or
         (($hits[2].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,count,metric') {
         throw 'Expected one alert per held reading and no events from focus changes, cancel or resume'
     }

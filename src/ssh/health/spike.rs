@@ -20,7 +20,68 @@ pub enum Metric {
     RootInodes,
     Mount(DiskUnit, Option<MountKey>),
     Oom,
+    PacketProblems(Option<InterfaceKey>),
     Pressure(PressureSeries),
+}
+
+/// Pin a device on this boot without retaining a display name or using a
+/// lossy conversion for Linux names that are not UTF-8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct InterfaceKey {
+    index: u32,
+    identity: [u8; 32],
+}
+
+impl InterfaceKey {
+    fn binding(snapshot: &Snapshot, index: u32) -> Option<(Self, &[u8])> {
+        let boot = snapshot.boot_id.as_deref()?;
+        if !crate::linux_boot::valid_boot_id(boot) {
+            return None;
+        }
+        let name = snapshot.network.as_ref()?.unique_name(index)?;
+        let mut hash = Sha256::new();
+        hash.update(boot.as_bytes());
+        hash.update(index.to_le_bytes());
+        hash.update(name);
+        let key = Self {
+            index,
+            identity: hash.finalize().into(),
+        };
+        Some((key, name))
+    }
+
+    pub fn new(snapshot: &Snapshot, name: &[u8], index: u32) -> Option<Self> {
+        let (key, actual) = Self::binding(snapshot, index)?;
+        (actual == name).then_some(key)
+    }
+
+    pub fn index(self) -> u32 {
+        self.index
+    }
+
+    pub fn resolve(self, snapshot: &Snapshot) -> Option<&[u8]> {
+        let (key, name) = Self::binding(snapshot, self.index)?;
+        (self == key).then_some(name)
+    }
+
+    fn hit(self, current: &Snapshot, previous: &Snapshot) -> Option<Hit> {
+        if !adjacent(current, previous) {
+            return None;
+        }
+        let name = self.resolve(current)?;
+        self.resolve(previous)?;
+        let delta = current
+            .network
+            .as_ref()?
+            .packet_spike(previous.network.as_ref()?, name)?;
+        Some(Hit::PacketProblems {
+            ifindex: self.index,
+            receive_errors: delta.receive_errors,
+            receive_drops: delta.receive_drops,
+            transmit_errors: delta.transmit_errors,
+            transmit_drops: delta.transmit_drops,
+        })
+    }
 }
 
 /// Compact, connection-local identity for a selected mount. A path can be
@@ -134,6 +195,14 @@ pub struct Streak {
     matched: u16,
 }
 
+// Use remote uptime so a clock change or a repeated snapshot cannot turn
+// one observation into several. Allow ordinary polling jitter.
+fn adjacent(current: &Snapshot, before: &Snapshot) -> bool {
+    current.boot_id == before.boot_id
+        && current.uptime > before.uptime
+        && current.uptime - before.uptime < HISTORY_INTERVAL * 2
+}
+
 impl Default for Streak {
     fn default() -> Self {
         Self {
@@ -176,13 +245,7 @@ impl Streak {
         if self.required == 1 {
             return hit;
         }
-        // Use remote uptime so a clock change or a repeated snapshot cannot
-        // turn one observation into several. Allow ordinary polling jitter.
-        let adjacent = previous.is_some_and(|before| {
-            current.boot_id == before.boot_id
-                && current.uptime > before.uptime
-                && current.uptime - before.uptime < HISTORY_INTERVAL * 2
-        });
+        let adjacent = previous.is_some_and(|before| adjacent(current, before));
         if hit.is_none() || !adjacent {
             self.reset();
         }
@@ -206,6 +269,20 @@ impl Rule {
             && let Some(mount) = snapshot.visible_at(path.as_bytes())
         {
             *key = Some(MountKey::new(snapshot, mount));
+        }
+    }
+
+    // A control client names a device once. Never follow its name onto a
+    // replacement interface, even if the first sample lacked packet counters.
+    fn bind_interface(&mut self, snapshot: &Snapshot, interface_name: Option<&str>) {
+        if let Metric::PacketProblems(key @ None) = &mut self.metric
+            && let Some(name) = interface_name
+            && let Some(network) = &snapshot.network
+            && let Some((raw, index)) = network
+                .identities()
+                .find(|&(raw, _)| raw == name.as_bytes())
+        {
+            *key = InterfaceKey::new(snapshot, raw, index);
         }
     }
 
@@ -237,6 +314,7 @@ impl Rule {
         let percentage = match self.metric {
             Metric::Core => return self.busiest(cores),
             Metric::Pressure(series) => return self.pressure(series, &current.pressure),
+            Metric::PacketProblems(key) => return key?.hit(current, previous?),
             // The history and the journal link retain older incidents. Only a
             // change between these two comparable probes should stop sampling.
             Metric::Oom => {
@@ -339,7 +417,10 @@ impl Rule {
                 percent,
                 limit,
             },
-            Metric::Oom | Metric::Pressure(_) | Metric::Mount(_, None) => return None,
+            Metric::Oom
+            | Metric::Pressure(_)
+            | Metric::Mount(_, None)
+            | Metric::PacketProblems(_) => return None,
         })
     }
 }
@@ -443,6 +524,7 @@ impl Target {
         timeout: Duration,
         processes: ProcessScope,
         mount_path: Option<&str>,
+        interface_name: Option<&str>,
     ) -> Result<Match> {
         let mut lease = self.lease.clone();
         let observe = async {
@@ -458,6 +540,7 @@ impl Target {
                 samples += 1;
                 let before = previous.as_ref().map(|s| s.snapshot.as_ref());
                 rule.bind_mount(&current.snapshot, mount_path);
+                rule.bind_interface(&current.snapshot, interface_name);
                 let cpu = current.snapshot.cpu_usage(before);
                 if let Some(hit) =
                     streak.observe(rule, &current.snapshot, before, cpu.total, &cpu.cores)
@@ -642,6 +725,96 @@ mod tests {
         super::super::parse(format!(
             "w11term-health-v1\nuptime\t{seconds}\nload\t0\t0\t0\ncpu\tcpu\t1\t0\t0\t5\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\nend\n"
         ).as_bytes()).unwrap()
+    }
+
+    fn network_at(seconds: u64, row: &[u8]) -> Snapshot {
+        let mut sample = sample_at(seconds);
+        sample.boot_id = Some("01888225-d35a-4c43-ade9-184f8a99bc8c".into());
+        let mut decoder = super::super::network::Decoder::default();
+        decoder.record(row);
+        decoder.record(format!("network-end\t{seconds}\tcomplete").as_bytes());
+        sample.network = decoder.finish();
+        sample
+    }
+
+    #[test]
+    fn packet_wait_binds_the_literal_name_once_even_before_counters_arrive() {
+        let mut rule = Rule {
+            metric: Metric::PacketProblems(None),
+            limit: Limit::BasisPoints(0),
+        };
+        let mut unbound = network_at(5, b"network\teth0\t7\t10\t20");
+        for boot in [None, Some("00000000-0000-0000-0000-000000000000".into())] {
+            unbound.boot_id = boot;
+            rule.bind_interface(&unbound, Some("eth0"));
+            assert_eq!(rule.metric, Metric::PacketProblems(None));
+        }
+        let first = network_at(10, b"network\teth0\t7\t10\t20");
+        for name in [None, Some("ETH0"), Some("eth"), Some("eth0 ")] {
+            rule.bind_interface(&first, name);
+            assert_eq!(rule.metric, Metric::PacketProblems(None));
+        }
+        rule.bind_interface(&first, Some("eth0"));
+        let key = InterfaceKey::new(&first, b"eth0", 7).unwrap();
+        assert_eq!(key.index(), 7);
+        assert_eq!(rule.metric, Metric::PacketProblems(Some(key)));
+        assert!(InterfaceKey::new(&first, b"other", 7).is_none());
+        assert!(InterfaceKey::new(&first, b"eth0", 8).is_none());
+        let before = network_at(15, b"network\teth0\t7\t20\t30\t5\t7\t9\t11");
+        assert_eq!(key.resolve(&before), Some(b"eth0".as_slice()));
+        assert_eq!(rule.check(&before, Some(&first), None, &[]), None);
+
+        let mut reboot = network_at(20, b"network\teth0\t7\t30\t40\t6\t7\t9\t11");
+        reboot.boot_id = Some("211ac91b-443b-45e0-a0dc-774dffd51a52".into());
+        for replaced in [
+            reboot,
+            network_at(20, b"network\teth0\t8\t30\t40\t6\t7\t9\t11"),
+            network_at(20, b"network\tother\t7\t30\t40\t6\t7\t9\t11"),
+        ] {
+            rule.bind_interface(&replaced, Some("eth0"));
+            assert_eq!(rule.metric, Metric::PacketProblems(Some(key)));
+            assert_eq!(key.resolve(&replaced), None);
+            assert_eq!(rule.check(&replaced, Some(&before), None, &[]), None);
+        }
+    }
+
+    #[test]
+    fn packet_watch_uses_raw_names_and_reports_only_positive_comparable_deltas() {
+        let before = network_at(10, b"network\tdev\xff\t3\t50\t60\t5\t7\t9\t11");
+        let key = InterfaceKey::new(&before, b"dev\xff", 3).unwrap();
+        let rule = Rule {
+            metric: Metric::PacketProblems(Some(key)),
+            limit: Limit::BasisPoints(0),
+        };
+        for (seconds, row) in [
+            (15, b"network\tdev\xff\t3\t50\t60\t5\t7\t9\t11".as_slice()),
+            (15, b"network\tdev\xff\t3\t50\t60"),
+            (15, b"network\tdev\xff\t3\t50\t60\t4\t8\t9\t11"),
+            (15, b"network\tdev\xff\t3\t49\t60\t6\t8\t9\t11"),
+            (15, b"network\tdev\xfe\t3\t50\t60\t6\t8\t9\t11"),
+            (10, b"network\tdev\xff\t3\t50\t60\t6\t8\t9\t11"),
+            (20, b"network\tdev\xff\t3\t50\t60\t6\t8\t9\t11"),
+        ] {
+            assert_eq!(
+                rule.check(&network_at(seconds, row), Some(&before), None, &[]),
+                None
+            );
+        }
+        let first = network_at(15, b"network\tdev\xff\t3\t50\t60\t5\t7\t9\t12");
+        let second = network_at(20, b"network\tdev\xff\t3\t60\t70\t7\t11\t10\t15");
+        assert_eq!(rule.check(&first, None, None, &[]), None);
+        let mut streak = Streak::new(2).unwrap();
+        assert_eq!(streak.observe(rule, &first, Some(&before), None, &[]), None);
+        assert_eq!(
+            streak.observe(rule, &second, Some(&first), None, &[]),
+            Some(Hit::PacketProblems {
+                ifindex: 3,
+                receive_errors: 2,
+                receive_drops: 4,
+                transmit_errors: 1,
+                transmit_drops: 3,
+            })
+        );
     }
 
     #[test]
