@@ -198,6 +198,8 @@ Terminal URL destinations can use up to 8 KiB of UTF-8 text. An OSC 8 link with 
 
 Choose **Compose command…** in the command palette to draft the next line while a command runs. You can assign `compose_command` in **Settings → Keyboard**. **Esc** keeps the draft in memory for this pane. Reopen the composer to pick up where you left off. Closing the pane or changing connections clears it.
 
+To edit a command printed in the terminal, select the command, open **Compose command…** and choose **Use selection**. This appears for an empty draft and one visible line, including text wrapped by the terminal. Hard line breaks and hidden formatting are excluded. Loading the selection leaves the shell and clipboard alone. Mouse selection still follows **Copy on select**.
+
 From another pane, use **Find unsaved drafts…** and search for the profile or pane number. Choose **Resume command draft** to focus the original pane and reopen its editor. The finder omits command text, and file edits have separate entries even in the same pane.
 
 At a fresh, empty shell prompt, choose **Insert** or press **Enter** in the editor. Check the line at the prompt, edit it if needed, then press **Enter** in the terminal to run it. A command finishing never triggers an insertion. The editor accepts one line of up to 4,096 UTF-8 bytes. It keeps pasted line breaks visible so you can remove them.

@@ -16,11 +16,27 @@ pub(in crate::app) struct Draft {
 
 pub enum Action {
     Edit(Arc<()>, String),
+    UseSelection(Arc<()>, String),
     Insert(Arc<()>, PromptToken),
     Delivered(TabId, Arc<()>, Result<(), String>),
 }
 
 impl Draft {
+    fn use_selection(&mut self, offered: &str, current: Option<String>) {
+        if !self.text.is_empty() || self.sending.is_some() {
+            return;
+        }
+        if let Some(line) = current
+            && line == offered
+            && PendingPaste::edit_error(&line).is_none()
+        {
+            self.edit(line);
+        } else {
+            self.error =
+                Some("The selection changed. Select one visible command and try again.".into());
+        }
+    }
+
     fn edit(&mut self, text: String) {
         if self.sending.is_none() && self.text != text {
             self.text = text;
@@ -69,6 +85,21 @@ impl Picker {
             Ok(_) => "Enter inserts without running. Press Enter again in the terminal to run.",
         };
         let ready = prompt.ok();
+        let selection = if draft.text.is_empty()
+            && draft.sending.is_none()
+            && let Some(line) = app.draft_selection(origin)
+        {
+            let key = self.launch.clone();
+            Button::new()
+                .grid_column(1)
+                .automation_name("Use selection")
+                .on_click(ctx.callback(move |_| {
+                    Message::Draft(Action::UseSelection(key.clone(), line.clone()))
+                }))
+                .content("Use selection")
+        } else {
+            View::empty()
+        };
         Self::overlay(
             StackPanel::new().spacing(8.).children((
                 Grid::new()
@@ -96,15 +127,16 @@ impl Picker {
                         ctx.callback(move |text| Message::Draft(Action::Edit(edit.clone(), text))),
                     ),
                 Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto])
+                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                     .column_spacing(10.)
                     .children((
                         TextBlock::new()
                             .text(draft.error.as_deref().unwrap_or(notice))
                             .text_wrapping(TextWrapping::Wrap)
                             .vertical_alignment(VerticalAlignment::Center),
+                        selection,
                         Button::new()
-                            .grid_column(1)
+                            .grid_column(2)
                             .automation_name("Insert draft into prompt")
                             .is_enabled(ready.is_some())
                             .on_click(ctx.callback(move |_| match ready {
@@ -175,6 +207,17 @@ impl TerminalApp {
         origin
             .and_then(|o| self.draft_pane(o))
             .is_some_and(LiveTab::can_edit_draft)
+    }
+
+    fn draft_selection(&self, origin: Origin) -> Option<String> {
+        let live = self.draft_pane(origin)?;
+        let frame = live.session.frames.load();
+        if frame.connection_generation != origin.connection || !live.can_edit_draft() {
+            return None;
+        }
+        self.terminal_selection(live, &frame)?
+            .visible_logical_line(&frame, 4096)
+            .filter(|line| PendingPaste::edit_error(line).is_none())
     }
 
     fn insert_prompt(&self, origin: Origin) -> Result<PromptToken, &'static str> {
@@ -293,6 +336,17 @@ impl TerminalApp {
                     live.draft.edit(text);
                 }
             }
+            Action::UseSelection(key, offered) => {
+                if let Some((tab, origin)) = self.draft_target(&key) {
+                    // A queued click must not substitute newer terminal output.
+                    let current = self.draft_selection(origin);
+                    if let Some(Page::Terminal(live)) = self.tabs.get_mut(tab).map(|t| &mut t.page)
+                    {
+                        live.draft.use_selection(&offered, current);
+                        self.focus_picker_input(0, ctx);
+                    }
+                }
+            }
             Action::Insert(key, prompt) => self.insert_draft(key, prompt, ctx),
         }
     }
@@ -376,6 +430,23 @@ impl LiveTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selection_never_overwrites_edits_or_accepts_changed_or_hidden_input() {
+        let mut draft = Draft::default();
+        draft.use_selection("ls", None);
+        draft.use_selection("ls", Some("something else".into()));
+        for bad in ["pwd\nls", "echo \u{202e}abc", &"x".repeat(4097)] {
+            draft.use_selection(bad, Some(bad.to_owned()));
+        }
+        assert!(draft.text.is_empty() && draft.error.is_some());
+        let line = "printf 'a  b'";
+        draft.use_selection(line, Some(line.into()));
+        assert_eq!(draft.text, line);
+        assert!(draft.error.is_none() && draft.sending.is_none());
+        draft.use_selection("pwd", Some("pwd".into()));
+        assert_eq!(draft.text, line);
+    }
 
     #[test]
     fn command_draft_waits_for_ack_and_ignores_replies_from_a_previous_login() {

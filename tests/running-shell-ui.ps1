@@ -87,6 +87,7 @@ try {
     $draft = "'draft-'  + 4"
     Press-Key 0x7c # F13
     $field = Wait-PickerEditor $editor 'compose during the running command'
+    if (Find-Element 'Use selection' $button) { throw 'No selection should be offered on a fresh pane' }
     $field.GetCurrentPattern($value).SetValue($draft)
     Wait-DraftAction $false
     Press-Key 27
@@ -168,6 +169,25 @@ try {
     if ($executed.command -cne "$draft + 2" -or ($executed.output -split '\r?\n') -cnotcontains 'draft-42') {
         throw 'The terminal did not execute the edited line after Enter'
     }
+
+    # The SSH fixture also asserts that its input capture stays empty.
+    $null = Control @('focus-pane','--pane',"$($remote.id)")
+    Wait-Focus $remote.id
+    Select-NativeTerminalText 'palette-ssh' 'live-build-ready'
+    Press-Key 0x7c
+    $field = Wait-PickerEditor $editor 'compose from selected SSH output'
+    if ($field.GetCurrentPattern($value).Current.Value) { throw 'Selection must be opt-in' }
+    Invoke-Button (Wait-Until 'offer the selected line' { Find-Element 'Use selection' $button })
+    $entry = Wait-Until 'selection becomes an editable draft and cannot overwrite it' {
+        $field = Find-Element $editor ([System.Windows.Automation.ControlType]::Edit)
+        if (!$field -or (Find-Element 'Use selection' $button)) { return }
+        $entry = $field.GetCurrentPattern($value)
+        if (!$entry.Current.IsReadOnly -and $entry.Current.Value -ceq 'live-build-ready') { $entry }
+    }
+    Wait-DraftAction $false
+    $entry.SetValue('')
+    Press-Key 27
+    $null = Wait-Until 'dismiss without sending SSH input' { !(Find-Element $editor) }
     if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Composing changed the clipboard' }
 } finally {
     [IO.File]::WriteAllText($env:W11TERM_RUNNING_GATE, 'finish')
