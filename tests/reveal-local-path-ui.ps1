@@ -227,7 +227,7 @@ try {
     $dot = ' ' + [char]0xb7 + ' '
     $null = Wait-Until 'viewport hints' { Find-HintText '^Type a hint label' }
     Press-Key 0x41 # the diagnostic is the first visible path
-    $legend = 'Enter copy' + $dot + 'A copy location' + $dot + 'R reveal in File Explorer' + $dot + 'Space mark' + $dot + 'F find' + $dot + 'Shift+F all panes' + $dot + 'V select' + $dot + 'Esc cancel   ' + $env:W11TERM_HINT_TEXT
+    $legend = 'Enter copy' + $dot + 'A copy location' + $dot + 'Q copy argument' + $dot + 'R reveal in File Explorer' + $dot + 'Space mark' + $dot + 'F find' + $dot + 'Shift+F all panes' + $dot + 'V select' + $dot + 'Esc cancel   ' + $env:W11TERM_HINT_TEXT
     $null = Wait-Until 'local reveal action for a diagnostic path without its line and column' { Find-Element $legend }
     Press-Key 0x41
     $null = Wait-Until 'copy the original absolute location even before the file exists' {
@@ -238,6 +238,21 @@ try {
     $null = Wait-Until 'reopen hints after copying' { Find-HintText '^Type a hint label' }
     Press-Key 0x41
     $null = Wait-Until 'select the same diagnostic again' { Find-Element $legend }
+    # A PowerShell argument must survive legacy console input. The fixture
+    # directory includes non-ASCII text and so can the runner's temp path.
+    $literal = [regex]::Replace($reported.Replace("'", "''"), '[^\x00-\x7f]', {
+        param($unit)
+        "'+[char]0x{0:x4}+'" -f [int][char]$unit.Value
+    })
+    Press-Key 0x51 # Q
+    $null = Wait-Until 'copy a PowerShell argument in the original folder without source coordinates' {
+        (Read-ClipboardFixture) -ceq "('$literal')" -and !(Find-Element $legend)
+    }
+    if ([IO.File]::Exists($env:W11TERM_TEST_EXPLORER_TRACE)) { throw 'Quoting opened Explorer' }
+    Press-Key 0x77
+    $null = Wait-Until 'reopen hints after quoting' { Find-HintText '^Type a hint label' }
+    Press-Key 0x41
+    $null = Wait-Until 'reselect the same diagnostic for reveal' { Find-Element $legend }
     Press-Key 0x52
     $null = Wait-Until 'missing file error in hint mode' { Find-HintText '^Reveal failed' }
     if ([IO.File]::Exists($env:W11TERM_TEST_EXPLORER_TRACE)) { throw 'A missing file reached the native Shell selector' }
