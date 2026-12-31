@@ -8,6 +8,7 @@ use crate::{
 use wezterm_term::{KeyModifiers as Mods, TerminalState};
 
 mod brackets;
+mod jumps;
 mod words;
 #[cfg(test)]
 use words::counted_word_target;
@@ -80,6 +81,7 @@ pub enum CopyKey {
     SelectQuote { around: bool },
     FindMatch { previous: bool },
     Occurrence { previous: bool },
+    History { forward: bool },
     Jump { mark: Mark, previous: bool },
     Character,
     Line,
@@ -114,6 +116,9 @@ impl CopyKey {
                 0x43 => Some(Copy),
                 0x2d if !mods.contains(Mods::SHIFT) => Some(Copy),
                 0x56 if !mods.contains(Mods::SHIFT) => Some(Block),
+                0x4f | 0x49 if !mods.contains(Mods::SHIFT) => Some(History {
+                    forward: vk == 0x49,
+                }),
                 _ => None,
             };
         }
@@ -151,6 +156,9 @@ impl CopyKey {
             0x4e => FindMatch { previous: shift },
             0x38 if shift => Occurrence { previous: false },
             0x6a => Occurrence { previous: false },
+            0xbd | 0xbb if !shift => History {
+                forward: vk == 0xbb,
+            },
             0x33 if shift => Occurrence { previous: true },
             0xdb | 0xdd => Jump {
                 mark: if shift { Mark::Failure } else { Mark::Output },
@@ -191,6 +199,7 @@ impl CopyKey {
                 | Self::SelectOutput
                 | Self::SelectWord { .. }
                 | Self::Occurrence { .. }
+                | Self::History { .. }
                 | Self::MatchBracket
                 | Self::SelectPair { .. }
                 | Self::SelectQuote { .. }
@@ -265,6 +274,7 @@ pub struct CopyMode {
     pub original_top: Option<isize>,
     anchor: Option<(Point, Shape)>,
     find_hit: Option<CopyMatch>,
+    jumps: Box<jumps::History>,
 }
 
 impl CopyMode {
@@ -290,6 +300,7 @@ impl CopyMode {
             original_top: (frame.scroll_offset != 0).then_some(top),
             anchor: None,
             find_hit: None,
+            jumps: Box::default(),
         }
     }
 
@@ -319,7 +330,7 @@ impl CopyMode {
     pub fn from_find_match(frame: &Snapshot) -> Option<Self> {
         let hit = frame.search.as_ref()?.line_target?;
         let mut mode = Self::new(frame);
-        mode.select_match(hit, frame).then_some(mode)
+        mode.set_match(hit.into(), frame).then_some(mode)
     }
 
     pub fn find_hit(&self) -> Option<LineTarget> {
@@ -353,7 +364,17 @@ impl CopyMode {
     }
 
     pub fn select_match(&mut self, result: impl Into<CopyMatch>, frame: &Snapshot) -> bool {
+        let from = self.jump_source(frame);
         let result = result.into();
+        if !self.set_match(result.clone(), frame) {
+            return false;
+        }
+        self.remember(from);
+        self.keep_scan(&result);
+        true
+    }
+
+    fn set_match(&mut self, result: CopyMatch, frame: &Snapshot) -> bool {
         let hit = result.hit;
         if frame.prompt.is_some() || !self.valid(frame) || !result.current(frame) {
             return false;
@@ -497,6 +518,8 @@ impl CopyMode {
             .map_or(frame.cols, |map| map.logical_cols())
             .saturating_sub(1);
         let line = row.and_then(|i| frame.rows.get(i));
+        let from =
+            matches!(key, First | Last | PageUp | PageDown | Jump { .. }).then(|| self.stop(frame));
         match key {
             Left | Right => {
                 self.cursor.col = horizontal(
@@ -570,6 +593,7 @@ impl CopyMode {
             | SelectQuote { .. }
             | FindMatch { .. }
             | Occurrence { .. }
+            | History { .. }
             | SelectOutput
             | ToggleBookmark
             | Analyze
@@ -584,6 +608,9 @@ impl CopyMode {
             | Cancel => return,
         }
         self.move_to(self.cursor, frame);
+        if let Some(from) = from {
+            self.remember(from);
+        }
     }
 
     pub fn move_to(&mut self, point: Point, frame: &Snapshot) {
@@ -889,6 +916,162 @@ mod tests {
     }
 
     #[test]
+    fn jump_history_checks_the_origin_at_dispatch_even_if_the_destination_is_current() {
+        let mut t = terminal("ID\r\nID");
+        let frame = view(&t, 0);
+        let mut mode = CopyMode::new(&frame);
+        mode.move_to(Point { row: 1, col: 0 }, &frame);
+        mode.begin_jump(&frame);
+        let hit = mode
+            .match_lookup(true, &frame, String::new)
+            .unwrap()
+            .resolve(
+                &crate::search::Search::default(),
+                &t,
+                0,
+                mode.screen,
+                -1,
+                || false,
+            )
+            .unwrap();
+        t.advance_bytes("\rXX");
+        let later = view(&t, 0);
+        assert!(mode.select_match(hit, &later));
+        assert_eq!(mode.cursor.row, 0);
+        assert!(!mode.retrace(false, 1, &later));
+        assert_eq!(mode.cursor.row, 0);
+    }
+
+    #[test]
+    fn jump_history_releases_old_private_scans_without_losing_the_selection() {
+        let term = terminal("ID\r\nID\r\nID");
+        let frame = view(&term, 0);
+        let find = crate::search::Search::default();
+        let mut mode = CopyMode::new(&frame);
+        mode.move_to(Point { row: 0, col: 0 }, &frame);
+        for _ in 0..2 {
+            let lookup = mode.match_lookup(true, &frame, String::new).unwrap();
+            let hit = lookup
+                .resolve(&find, &term, 0, mode.screen, 1, || false)
+                .unwrap();
+            assert!(mode.select_match(hit, &frame));
+        }
+        assert!(mode.retrace(false, 1, &frame));
+        assert_eq!(mode.cursor, Point { row: 1, col: 1 });
+        assert_eq!(mode.selection().unwrap().anchor, Point { row: 1, col: 0 });
+        assert!(mode.match_lookup(false, &frame, String::new).is_err());
+        assert!(mode.retrace(true, 1, &frame));
+        assert!(mode.match_lookup(false, &frame, String::new).is_ok());
+    }
+
+    #[test]
+    fn jump_history_shortcuts_do_not_replace_plain_copy_or_word_selection() {
+        for (vk, alias, forward) in [(0x4f, 0xbd, false), (0x49, 0xbb, true)] {
+            let key = History { forward };
+            assert_eq!(CopyKey::from_vk(vk, Mods::CTRL), Some(key));
+            assert_eq!(CopyKey::from_vk(alias, Mods::NONE), Some(key));
+            assert!(!key.repeats());
+            for modifier in [Mods::SHIFT, Mods::ALT, Mods::SUPER] {
+                assert_eq!(CopyKey::from_vk(vk, Mods::CTRL | modifier), None);
+                assert_eq!(CopyKey::from_vk(alias, modifier), None);
+            }
+        }
+        assert_eq!(CopyKey::from_vk(0x4f, Mods::NONE), Some(CopyOneLine));
+        assert!(!CopyOneLine.repeats());
+        for modifier in [Mods::SHIFT, Mods::ALT, Mods::SUPER] {
+            assert_eq!(CopyKey::from_vk(0x4f, modifier), None);
+        }
+        assert_eq!(
+            CopyKey::from_vk(0x49, Mods::NONE),
+            Some(SelectWord { field: false })
+        );
+    }
+
+    #[test]
+    fn jump_history_restores_the_active_block_corner_and_tracks_a_new_branch() {
+        let t = terminal("a\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng\r\nh\r\ni");
+        let f = view(&t, 1);
+        let mut mode = CopyMode::new(&f);
+        mode.navigate(Block, &f);
+        mode.navigate(Down, &f);
+        mode.navigate_by(Right, 3, &f);
+        mode.navigate(SwapEnds, &f);
+        let old = (mode.cursor, mode.anchor, mode.top);
+        let original = mode.original_top;
+        mode.navigate(First, &f);
+        mode.navigate(PageDown, &f);
+        let middle = mode.cursor;
+        mode.navigate(Last, &f);
+        let end = (mode.cursor, mode.anchor, mode.top);
+        assert!(mode.retrace(false, 3, &f));
+        assert_eq!((mode.cursor, mode.anchor, mode.top), old);
+        assert!(mode.selection().unwrap().block);
+        assert!(!mode.retrace(false, 1, &f));
+        assert!(mode.retrace(true, 2, &f));
+        assert_eq!(mode.cursor, middle);
+        assert!(mode.retrace(true, 9999, &f));
+        assert_eq!((mode.cursor, mode.anchor, mode.top), end);
+        assert!(mode.retrace(false, 1, &f));
+        mode.navigate(
+            Jump {
+                mark: Mark::Bookmark,
+                previous: false,
+            },
+            &f,
+        );
+        assert!(mode.retrace(true, 1, &f)); // failed jumps leave Forward alone
+        assert!(mode.retrace(false, 1, &f));
+        mode.navigate(First, &f);
+        assert!(!mode.retrace(true, 1, &f));
+        assert_eq!(mode.original_top, original);
+    }
+
+    #[test]
+    fn jump_history_skips_evicted_and_rewritten_rows_and_cannot_cross_screens() {
+        let mut t = terminal("a\r\nb\r\nc\r\nd\r\ne");
+        let mut f = view(&t, 0);
+        let mut mode = CopyMode::new(&f);
+        let initial = mode.cursor;
+        mode.navigate(First, &f);
+        mode.navigate(Last, &f);
+        mode.navigate(Up, &f);
+        f.oldest_stable_row = 1;
+        assert!(mode.retrace(false, 1, &f));
+        assert_eq!(mode.cursor, initial);
+        assert!(!mode.retrace(false, 1, &f));
+
+        let mut mode = CopyMode::new(&f);
+        mode.navigate(Character, &f);
+        mode.navigate(First, &f);
+        t.advance_bytes("\rX");
+        assert!(!mode.retrace(false, 1, &view(&t, 0)));
+        t.advance_bytes("\x1b[?1049h");
+        assert!(!mode.retrace(false, 1, &view(&t, 0)));
+    }
+
+    #[test]
+    fn jump_history_limit_and_select_all_preserve_the_initial_escape_destination() {
+        let t = terminal("a\r\nb\r\nc\r\nd\r\ne");
+        let f = view(&t, 1);
+        let mut mode = CopyMode::new(&f);
+        for _ in 0..40 {
+            mode.navigate(First, &f);
+            mode.navigate(Last, &f);
+        }
+        let old = mode.cursor;
+        let all = CopyMode::select_all(&t, 0, mode.screen, &f).unwrap();
+        mode.replace_with_all(all, &f);
+        assert!(mode.retrace(false, 1, &f));
+        assert_eq!(mode.cursor, old);
+        assert!(mode.anchor.is_none());
+        for _ in 1..64 {
+            assert!(mode.retrace(false, 1, &f));
+        }
+        assert!(!mode.retrace(false, 1, &f));
+        assert_eq!(mode.original_top, Some(f.first_stable_row));
+    }
+
+    #[test]
     fn occurrence_search_uses_the_word_then_steps_without_changing_find() {
         let mut term = terminal("ID/1\r\nid/2\r\nID/3\r\nID/4");
         let frame = view(&term, usize::MAX);
@@ -910,6 +1093,10 @@ mod tests {
             .unwrap();
         assert!(mode.select_match(hit, &frame));
         assert_eq!(mode.cursor, Point { row: 2, col: 1 });
+        assert!(mode.retrace(false, 1, &frame));
+        assert!(mode.instructions().contains("Match 3 / 3"));
+        assert!(mode.retrace(true, 1, &frame));
+        assert!(mode.instructions().contains("Match 2 / 3"));
         assert_eq!(find.query, "id/[13]");
         assert!(!find.open);
         let again = mode.match_lookup(false, &frame, String::new).unwrap();
@@ -1701,7 +1888,6 @@ mod tests {
             (0x41, Analyze),
             (0x46, FollowUp),
             (0x58, SwapEnds),
-            (0x4f, CopyOneLine),
             (0x50, PinText),
             (0x44, CompareText),
             (0x53, SaveText),
@@ -1848,7 +2034,10 @@ mod tests {
             assert_eq!(key, SelectWord { field });
             assert!(!key.repeats());
         }
-        assert_eq!(CopyKey::from_vk(0x49, Mods::CTRL), None);
+        assert_eq!(
+            CopyKey::from_vk(0x49, Mods::CTRL),
+            Some(History { forward: true })
+        );
     }
 
     #[test]
@@ -1868,7 +2057,7 @@ mod tests {
             let target = WordAction::MatchBracket
                 .resolve(&t, 0, mode.screen, mode.cursor, 1, "")
                 .unwrap();
-            assert_eq!(target, WordTarget::Move(expected));
+            assert_eq!(target, WordTarget::Bracket(expected));
             mode.apply_word_target(target, &frame);
             assert_eq!((mode.cursor, mode.top), (expected, top));
             assert_eq!(
@@ -1900,7 +2089,7 @@ mod tests {
                 .resolve(&t, 0, mode.screen, mode.cursor, 1, "")
                 .unwrap();
             if let Some((row, col)) = dest {
-                assert_eq!(target, WordTarget::Move(Point { row, col }), "{text:?}");
+                assert_eq!(target, WordTarget::Bracket(Point { row, col }), "{text:?}");
             } else {
                 assert!(matches!(target, WordTarget::Unavailable(_)), "{text:?}");
                 let previous = (mode.cursor, mode.anchor);
@@ -1922,7 +2111,7 @@ mod tests {
             jump(&t, 0, id, 0),
             Some(WordTarget::Unavailable(_))
         ));
-        assert!(matches!(jump(&t, 0, id, 1), Some(WordTarget::Move(_))));
+        assert!(matches!(jump(&t, 0, id, 1), Some(WordTarget::Bracket(_))));
         assert_eq!(jump(&t, 1, id, 0), None);
         t.advance_bytes(b"\x1b[?2026h");
         assert_eq!(jump(&t, 0, id, 0), None);
@@ -1936,7 +2125,7 @@ mod tests {
         t.advance_bytes(b"]");
         assert_eq!(
             jump(&t, 0, alt, 0),
-            Some(WordTarget::Move(Point { row: 0, col: 1 }))
+            Some(WordTarget::Bracket(Point { row: 0, col: 1 }))
         );
         assert_eq!(CopyKey::from_vk(0x35, Mods::NONE), Some(Digit(5)));
         assert_eq!(CopyKey::from_vk(0x35, Mods::SHIFT), Some(MatchBracket));

@@ -34,6 +34,17 @@ impl From<LineTarget> for CopyMatch {
 }
 
 impl CopyMatch {
+    /// Pane Find entries have no private index. Independent searches retain
+    /// their selection but release their match index when superseded.
+    pub(crate) fn compatible_with(&self, active: &Self) -> bool {
+        self.scan.as_ref().is_none_or(|old| {
+            active
+                .scan
+                .as_ref()
+                .is_some_and(|scan| Arc::ptr_eq(scan, old))
+        })
+    }
+
     fn checked(mut self, term: &Terminal) -> Self {
         self.checked = Some((
             term.screen().visible_row_to_stable_row(0),

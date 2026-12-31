@@ -112,6 +112,10 @@ try {
     Wait-Selection '(' 'anchor on the outer opening bracket'
     Press-Key 0x54 # t is the unmodified alias for %.
     Wait-Selection '({x:[a,(b)]})' 'jump over nested brackets without selecting the trailer'
+    Press-Key 0xbd
+    Wait-Selection '(' 'retracing the bracket jump restores the opening selection'
+    Press-Key 0xbb
+    Wait-Selection '({x:[a,(b)]})' 'going forward restores the closing bracket'
     Press-Key 0x54
     Wait-Selection '(' 'jump back without moving the anchor'
     Press-Key 0x55 # u on the opening parenthesis
@@ -172,6 +176,57 @@ try {
     Wait-Selection "tart of output`r`nend of output" 'trim the beginning of the output'
     Press-Key 0x1b
     $null = Wait-Until 'command jump mode closed' { !(Copy-ModeOpen) }
+
+    # The same selected prefix occurs in two widely separated OSC 133 outputs.
+    # Reverse the first selection to distinguish the cursor from its anchor.
+    Press-Key 0x77
+    $null = Wait-Until 'copy mode for jump history' { Copy-ModeOpen }
+    Press-Key 0xbd
+    $null = Wait-Until 'a new copy mode has no previous history' {
+        (Get-NativeTextLabels) -like 'Copy mode*No earlier jump'
+    }
+    foreach ($key in 0x32,0xdb,0x56,0x35,0x4c,0x58) { Press-Key $key } # 2[ v 5l x
+    Wait-Selection 'marker' 'reversed prefix of marker85'
+    $readViewport = { Read-NativeDocumentText (Find-Element "Terminal${dot}copy-fixture") }
+    $firstView = Wait-Until 'first marker in the viewport' {
+        $text = & $readViewport
+        if ($text -and $text.Contains('marker85')) { $text }
+    }
+    Press-Key 0x6a # Numpad * runs the asynchronous selection search.
+    $secondView = Wait-Until 'second marker selected in a different viewport' {
+        $text = & $readViewport
+        if ($text -and $text -cne $firstView -and $text.Contains('marker150') -and
+            ((Get-NativeTextLabels) -like 'Copy mode*Match 2 / 2 *')) { $text }
+    }
+    Wait-Selection 'marker' 'prefix of marker150'
+    $firstRestored = {
+        (& $readViewport) -ceq $firstView -and
+            ((Get-NativeTextLabels) -like 'Copy mode*Character selection*')
+    }
+    $secondRestored = {
+        (& $readViewport) -ceq $secondView -and
+            ((Get-NativeTextLabels) -like 'Copy mode*Match 2 / 2 *')
+    }
+    Press-Key 0xbd # OEM minus
+    $null = Wait-Until 'Back restores the exact view before the asynchronous jump' $firstRestored
+    Wait-Selection 'marker' 'Back restores the original selection'
+    Press-Key 0xbb # OEM plus, unshifted equals
+    $null = Wait-Until 'Forward restores both the viewport and occurrence number' $secondRestored
+    Wait-Selection 'marker' 'Forward restores the matching selection'
+    if ($verifyClipboard -and $env:W11TERM_VERIFY_HOSTED_PASTE -ceq '1') {
+        if ([FixtureMessages]::GetForegroundWindow() -ne $window) { throw 'Fixture lost keyboard input' }
+        [Windows.Forms.SendKeys]::SendWait('^o')
+        $null = Wait-Until 'Ctrl+O goes back without copying or exiting' $firstRestored
+        if ([FixtureMessages]::GetForegroundWindow() -ne $window) { throw 'Fixture lost keyboard input' }
+        [Windows.Forms.SendKeys]::SendWait('^i')
+        $null = Wait-Until 'Ctrl+I goes forward' $secondRestored
+    }
+    Press-Key 0xbd
+    $null = Wait-Until 'return to the reversed end' $firstRestored
+    Press-Key 0x4c # l trims the start only if Back restored the active end.
+    Wait-Selection 'arker' 'Back keeps the anchor at the right-hand end'
+    Press-Key 0x1b
+    $null = Wait-Until 'jump history closed' { !(Copy-ModeOpen) }
 
     Press-Key 0x77
     $null = Wait-Until 'copy mode for word navigation' { Copy-ModeOpen }
