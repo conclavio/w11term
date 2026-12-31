@@ -2976,6 +2976,14 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn find_hint_in_all_panes(&mut self, query: String, ctx: &ComponentContext<Self>) {
+        self.start_picker(Mode::Text, ctx);
+        self.edit_text_query(query, ctx);
+        if let Some(picker) = &mut self.picker {
+            picker.text.seeded = true;
+        }
+    }
+
     pub(super) fn open_text_picker(&mut self, ctx: &ComponentContext<Self>) {
         if self.picker.is_some()
             || self.request_copy_mode_find(keyboard_copy::FindTarget::AllPanes, ctx)

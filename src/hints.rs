@@ -1,6 +1,6 @@
 //! Keyboard targets in a single committed viewport, in terminal reading order.
 use crate::{
-    interaction::{safe_terminal_url, target_cell_text, text_urls},
+    interaction::{Point, Selection, safe_terminal_url, target_cell_text, text_urls},
     terminal::Snapshot,
 };
 use std::{
@@ -76,6 +76,37 @@ pub struct Hint {
     pub row: usize,
     pub col: usize,
     pub label: String,
+    // Inclusive last visible cell. An OSC 8 caption can differ completely
+    // from the URL, and automatic links can add a scheme when opening.
+    last: (usize, usize),
+}
+
+impl Hint {
+    fn selection(&self, frame: &Snapshot) -> Selection {
+        let point = |row, col| Point {
+            row: frame.first_stable_row.saturating_add_unsigned(row),
+            col,
+        };
+        let mut selection = Selection::new(point(self.row, self.col), false, frame.alternate);
+        selection.update(point(self.last.0, self.last.1));
+        selection.active = true; // Single-cell targets are valid.
+        selection.finish_drag();
+        selection.observe(frame);
+        selection
+    }
+
+    /// Find searches the frozen screen text. Never use a hyperlink's hidden
+    /// destination or a guessed absolute path as a search term.
+    pub fn find_text(&self, frame: &Snapshot) -> Option<String> {
+        let limit = crate::search::MAX_QUERY_BYTES;
+        match &self.target {
+            Target::Url(_) => self.selection(frame).visible_logical_line(frame, limit),
+            Target::Pattern { text, .. } | Target::Path(text) => {
+                (text.len() <= limit && !text.is_empty() && !text.contains(['\r', '\n']))
+                    .then(|| text.clone())
+            }
+        }
+    }
 }
 
 struct Cell {
@@ -274,12 +305,11 @@ impl<'a> Scan<'a> {
         }
     }
 
-    fn explicit_url(&mut self, link: &Hyperlink, previous: Option<&Hyperlink>) -> Option<String> {
+    fn explicit_url(&mut self, link: &Hyperlink) -> Option<String> {
         let uri = link.uri();
         if self.explicit_urls_left == 0
             || uri.len() > self.explicit_url_bytes_left
             || !safe_terminal_url(uri)
-            || previous.is_some_and(|previous| equivalent_links(link, previous))
         {
             return None;
         }
@@ -356,6 +386,7 @@ fn line_targets(
         let end = cells.partition_point(|c| c.start < range.end);
         let segment = &mut cells[first..end];
         if let Some(first) = segment.first()
+            && let Some(last) = segment.last()
             && !segment.iter().any(|c| c.occupied)
         {
             hints.push(Hint {
@@ -363,6 +394,7 @@ fn line_targets(
                 position,
                 row: first.row,
                 col: first.col,
+                last: (last.row, last.col),
                 label: String::new(),
             });
             for cell in segment {
@@ -426,6 +458,7 @@ pub fn viewport_with_patterns(
     let mut text = String::new();
     let mut cells = Vec::new();
     let mut previous_link: Option<Arc<Hyperlink>> = None;
+    let mut explicit = None;
     let mut scan = Scan::new(patterns);
     for (row, line) in frame.rows.iter().enumerate() {
         for cell in line
@@ -436,18 +469,27 @@ pub fn viewport_with_patterns(
             let hidden = cell.attrs().invisible();
             let link = cell.attrs().hyperlink().filter(|_| !hidden);
             if link.map(Arc::as_ptr) != previous_link.as_ref().map(Arc::as_ptr) {
-                if let Some(link) = link
-                    && let Some(uri) = scan.explicit_url(link, previous_link.as_deref())
+                if explicit.is_none()
+                    || !link
+                        .zip(previous_link.as_ref())
+                        .is_some_and(|(next, prev)| equivalent_links(next, prev))
                 {
-                    hints.push(Hint {
-                        target: Target::Url(uri),
-                        position: None,
-                        row,
-                        col,
-                        label: String::new(),
+                    explicit = link.and_then(|link| scan.explicit_url(link)).map(|uri| {
+                        hints.push(Hint {
+                            target: Target::Url(uri),
+                            position: None,
+                            row,
+                            col,
+                            last: (row, col),
+                            label: String::new(),
+                        });
+                        hints.len() - 1
                     });
                 }
                 previous_link = link.cloned();
+            }
+            if let Some(index) = explicit {
+                hints[index].last = (row, col);
             }
             cells.push(Cell {
                 start: text.len(),
@@ -462,6 +504,7 @@ pub fn viewport_with_patterns(
             text.clear();
             cells.clear();
             previous_link = None;
+            explicit = None;
         }
     }
     hints.sort_unstable_by_key(|h| (h.row, h.col));
@@ -501,6 +544,49 @@ mod tests {
         t.advance_bytes(text.as_bytes());
         Snapshot::capture(&t, None, 1, 0, "test".into(), 0)
     }
+    #[test]
+    fn find_uses_wrapped_link_captions_and_the_literal_diagnostic_path() {
+        let frame = screen(
+            concat!(
+                "\x1b]8;id=1;https://internal.test/hidden\x07ticket-",
+                "\x1b]8;id=1;https://internal.test/hidden\x07雪.42\x1b]8;;\x07\r\n",
+                "www.example.test\r\nsrc/a.rs:12:8"
+            ),
+            10,
+            8,
+        );
+        let entries = viewport(&frame, true);
+        assert_eq!(entries.len(), 3);
+        let text = |i: usize| entries[i].find_text(&frame).unwrap();
+        assert_eq!(text(0), "ticket-雪.42");
+        assert_eq!(text(1), "www.example.test");
+        assert_eq!(text(2), "src/a.rs");
+        assert_eq!(entries[0].target.text(), "https://internal.test/hidden");
+        assert_eq!(entries[1].target.text(), "https://www.example.test");
+    }
+
+    #[test]
+    fn hint_find_keeps_adjacent_links_separate_and_rejects_oversized_text_intact() {
+        let frame = screen(
+            concat!(
+                "\x1b]8;id=a;https://a.test\x07a",
+                "\x1b]8;id=b;https://a.test\x07b\x1b]8;;\x07"
+            ),
+            20,
+            2,
+        );
+        let entries = viewport(&frame, false);
+        assert_eq!(entries[0].find_text(&frame).as_deref(), Some("a"));
+        assert_eq!(entries[1].find_text(&frame).as_deref(), Some("b"));
+        let text = "x".repeat(crate::search::MAX_QUERY_BYTES + 1);
+        let frame = screen(
+            &format!("\x1b]8;;https://a.test\x07{text}\x1b]8;;\x07"),
+            100,
+            50,
+        );
+        assert_eq!(viewport(&frame, true)[0].find_text(&frame), None);
+    }
+
     #[test]
     fn hidden_cells_cannot_create_hints_or_change_a_visible_target() {
         let mut rules = Patterns::default();
@@ -759,12 +845,9 @@ mod tests {
         let short = Hyperlink::new("https://example.org");
         let longer = Hyperlink::new("https://example.org/document");
         scan.explicit_url_bytes_left = short.uri().len();
-        assert!(scan.explicit_url(&longer, None).is_none());
-        assert_eq!(
-            scan.explicit_url(&short, None).as_deref(),
-            Some(short.uri())
-        );
-        assert!(scan.explicit_url(&short, None).is_none());
+        assert!(scan.explicit_url(&longer).is_none());
+        assert_eq!(scan.explicit_url(&short).as_deref(), Some(short.uri()));
+        assert!(scan.explicit_url(&short).is_none());
         assert_eq!(scan.explicit_urls_left, MAX_EXPLICIT_URL_HINTS - 1);
 
         let left = Hyperlink::new_with_id(short.uri(), "a".repeat(Hyperlink::MAX_PARAMS_BYTES));

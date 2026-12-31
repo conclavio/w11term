@@ -91,7 +91,8 @@ function Open-Hints {
 }
 function Test-Match([string]$Name, [string]$Match) {
     Open-Hints
-    $label = $Name + ' ' + [char]0xb7 + ' Enter copy ' + [char]0xb7 + ' Esc cancel   ' + $Match
+    $dot = ' ' + [char]0xb7 + ' '
+    $label = $Name + $dot + 'Enter copy' + $dot + 'F find' + $dot + 'Shift+F all panes' + $dot + 'Esc cancel   ' + $Match
     try {
         $null = Wait-Until "keyboard hints ready for $Match" { (Hint-Message) -like 'Type a hint label*' }
         Press-Key 0x41 # label a
