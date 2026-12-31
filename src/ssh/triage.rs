@@ -998,6 +998,46 @@ mod tests {
     }
 
     #[test]
+    fn peer_review_keeps_only_typed_readings_and_preserves_host_slots() {
+        use crate::triage_comparison::hosts::{Column, markdown};
+        let mut report = report_fixture(StreamLimit::Kib16);
+        assert!(markdown(&[Column::Report(&report), Column::Failed]).is_none());
+        report.target.host = "internal-only".into();
+        for sample in &mut report.collection.samples {
+            let text = match sample.id.as_str() {
+                "iostat" => "Device %util await\nprivate-volume 40 12.34\n",
+                "sar-dev" => "01:00:00 IFACE rxkB/s txkB/s\n01:00:01 private-nic 10 2\n",
+                "free" => {
+                    sample.status = SampleStatus::OutputLimit;
+                    "total available\nMem: 1024 32\nSwap: 0"
+                }
+                _ => "raw-secret\n",
+            };
+            sample.stdout.text = text.into();
+        }
+        let report = report.validate_loaded().unwrap();
+        let table =
+            markdown(&[Column::Failed, Column::Report(&report), Column::Unavailable]).unwrap();
+        assert!(table.contains("| Metric | Host 1 | Host 2 | Host 3 |"));
+        assert!(table.contains(
+            "| Coverage | Collection failed | 9 of 10 checks complete | Report unavailable |"
+        ));
+        assert!(table.contains("| Peak average I/O latency | — | 12.34 ms | — |"));
+        assert!(table.contains("| Peak interface traffic | — | 12.0 KiB/s RX + TX | — |"));
+        assert!(table.contains("| Available memory | — | 32 of 1024 MiB · Partial | — |"));
+        for excluded in [
+            "internal-only",
+            "SHA256",
+            "private-",
+            "raw-secret",
+            "01:00:01",
+            "Mem:",
+        ] {
+            assert!(!table.contains(excluded));
+        }
+    }
+
+    #[test]
     fn triage_journals_require_the_same_account_server_and_host_key() {
         let target = report_fixture(StreamLimit::Kib16).target;
         let key = "SHA256:fixture";

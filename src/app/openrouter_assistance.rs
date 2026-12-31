@@ -1439,7 +1439,9 @@ impl TerminalApp {
             _ => None,
         };
         self.set_diagnostics_drawer(match task {
-            Task::Triage | Task::TriageComparison => Some(diagnostics::Drawer::Triage),
+            Task::Triage | Task::TriageComparison | Task::TriageHosts => {
+                Some(diagnostics::Drawer::Triage)
+            }
             Task::CpuProfile | Task::CpuComparison => Some(diagnostics::Drawer::FlameGraph),
             Task::PacketComparison | Task::PacketInterval => {
                 Some(diagnostics::Drawer::PacketCapture)
@@ -3500,6 +3502,7 @@ impl PageState {
             Task::CommandComparison => "Review command output differences",
             Task::Draft => "Describe the Bash task",
             Task::Triage => "Review Linux performance evidence",
+            Task::TriageHosts => "Compare host metrics",
             Task::TriageComparison => "Review Linux performance changes",
             Task::SyscallComparison => "Review syscall comparison evidence",
             Task::SyscallSummary => "Review syscall timings",

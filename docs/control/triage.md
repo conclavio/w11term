@@ -429,6 +429,8 @@ In **Diagnostics → Open saved diagnostic**, choose `summary.json` to see every
 
 Choose **Show host metrics** to compare CPU, I/O wait, available memory, disk latency and network readings across hosts in one saved batch. Check the collection times and coverage above each column. Peaks can come from different intervals. A dash means no measurement was available. Select a value to open its source lines in the report. **Back to batch** restores the same readings. Hide and show the metrics again to reload the saved files.
 
+**Copy host metrics** puts a Markdown table on the clipboard. **Review host metrics** opens the same table in an editable Analysis draft. Both use host numbers in capture order and include coverage and partial warnings. Account, host, disk and interface names stay in the local view along with timestamps, errors and raw output. Check the numbers against the grid and add a question before approving a request. The draft has no linked shell.
+
 To compare two runs, open the Before batch and choose **Compare with batch…**, then select the After summary. Hosts match by SSH user, host, and port. The comparison preserves Before order and appends hosts found only in the After batch. Each side shows whether the host was collected, failed, or absent. **Compare reports** opens the existing Linux triage comparison for a host with a report on each side. A missing report or changed host key leaves the fleet comparison available. **Back to batch comparison** returns to the same Before and After batches.
 
 ```powershell

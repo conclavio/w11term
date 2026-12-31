@@ -9,6 +9,7 @@ pub use hosts::BatchView;
 pub(super) fn fields(
     batch: &Arc<BatchView>,
     idle: bool,
+    can_review: bool,
     width: f64,
     ctx: &ViewContext<TerminalApp>,
 ) -> Vec<KeyedView> {
@@ -61,7 +62,7 @@ pub(super) fn fields(
                 )),
         ),
     ];
-    batch.append_metrics(&mut fields, idle, width, ctx);
+    batch.append_metrics(&mut fields, idle, can_review, width, ctx);
     for (index, row) in targets.iter().enumerate() {
         let heading = TextBlock::new()
             .text(row.endpoint.clone())

@@ -21,6 +21,7 @@ pub use columns::{ColumnChange, ColumnComparison};
 mod export;
 mod filter;
 pub use filter::Filter;
+pub mod hosts;
 mod intervals;
 pub use intervals::{
     FindingTimeline, IntervalExtremes, IntervalPair, Intervals, MetricFormat, MetricInterval,
