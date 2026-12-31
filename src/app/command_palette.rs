@@ -340,6 +340,7 @@ pub enum CommandId {
     FindSavedSftpCopies(Option<clipboard_paste::Origin>),
     RecoverOfflineSftpCopies,
     ResumeDraft(TabId, close_review::Draft),
+    ResumeCommandDraft(TabId, clipboard_paste::Origin),
     FocusAlert(u64, w11term::events::NoticeTarget),
     OpenSavedFileComparison,
     OpenSavedFolderComparison,
@@ -696,6 +697,16 @@ impl CommandResults {
 }
 
 impl Row {
+    fn command_draft(tab: TabId, origin: clipboard_paste::Origin, profile: &str) -> Self {
+        let name = w11term::diagnostic_text::approval_text_preview(profile, 64);
+        Self {
+            id: CommandId::ResumeCommandDraft(tab, origin),
+            label: format!("Resume command draft · {name} · pane {}", origin.pane),
+            chord: String::new(),
+            enabled: true,
+        }
+    }
+
     fn sftp_draft(tab: TabId, serial: u64, pane: u64, profile: &str, name: &str) -> Self {
         use w11term::diagnostic_text::approval_text_preview;
         // A partially typed new filename may still contain path separators.
@@ -2429,6 +2440,7 @@ impl TerminalApp {
             id,
             CommandId::SwitchWorkspace(_)
                 | CommandId::FocusRunningCommand(..)
+                | CommandId::ResumeCommandDraft(..)
                 | CommandId::UsePaneLayout(_)
                 | CommandId::ChooseDiagnosticBaseline(_)
         ) {
@@ -2788,6 +2800,9 @@ impl TerminalApp {
             CommandId::ResumeDraft(tab, draft) => {
                 return self.resume_draft(tab, draft, ctx);
             }
+            CommandId::ResumeCommandDraft(tab, origin) => {
+                return self.resume_command_draft(tab, origin, ctx);
+            }
             CommandId::OpenSavedFileComparison => {
                 Message::SavedFileComparison(file_drawer::comparison_archive::Action::Open)
             }
@@ -2913,6 +2928,7 @@ impl TerminalApp {
     pub(super) fn reviewed_draft_rows(
         &self,
         drafts: &[(TabId, close_review::Draft)],
+        commands: &[(TabId, clipboard_paste::Origin)],
         query: &str,
     ) -> Vec<Row> {
         let headers = self.tabs.headers();
@@ -2959,6 +2975,23 @@ impl TerminalApp {
                     }
                 }
             })
+            .chain(commands.iter().filter_map(|&(id, origin)| {
+                if self.hidden_command_draft(id) != Some(origin) {
+                    return None;
+                }
+                let Page::Terminal(live) = &self.tabs.get(id)?.page else {
+                    return None;
+                };
+                // Never index terminal titles, connection arguments or the command.
+                let name = live.profile_name.as_deref().unwrap_or(
+                    if matches!(live.source, Source::Local(_)) {
+                        "PowerShell"
+                    } else {
+                        "SSH"
+                    },
+                );
+                Some(Row::command_draft(id, origin, name))
+            }))
             .collect();
         filter_commands(rows, query)
     }
@@ -5684,6 +5717,38 @@ mod tests {
             Search::ReviewedDrafts.empty("xyz"),
             "No matching unsaved drafts"
         );
+    }
+
+    #[test]
+    fn command_draft_rows_are_transient_and_independent_of_sftp_edits_in_the_same_pane() {
+        let origin = clipboard_paste::Origin {
+            pane: 33,
+            connection: 5,
+            group: 1,
+        };
+        let choices = || {
+            vec![
+                Row::command_draft(1, origin, "Nightly\nBuild"),
+                Row::sftp_draft(1, 4, 33, "Nightly", "pending.txt"),
+                Row::command_draft(2, clipboard_paste::Origin { pane: 34, ..origin }, "Nightly"),
+            ]
+        };
+        let mut rows = filter_commands(choices(), "nightly pane 33");
+        assert_eq!(rows.len(), 2);
+        let command = rows
+            .iter()
+            .find(|r| r.id == CommandId::ResumeCommandDraft(1, origin))
+            .unwrap();
+        assert_eq!(
+            command.label,
+            "Resume command draft · Nightly\\nBuild · pane 33"
+        );
+        let mut recent = RecentActions::default();
+        recent.record(command);
+        assert_eq!(PinnedActions::default().selected_state(command), None);
+        assert_eq!(recent.promote(&mut rows), 0);
+        assert_eq!(filter_commands(choices(), "command 34").len(), 1);
+        assert!(filter_commands(choices(), "connection:5").is_empty());
     }
 
     #[test]

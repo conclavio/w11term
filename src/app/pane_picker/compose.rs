@@ -122,6 +122,45 @@ impl Picker {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn hidden_command_draft(&self, id: TabId) -> Option<Origin> {
+        let Page::Terminal(live) = &self.tabs.get(id)?.page else {
+            return None;
+        };
+        if live.draft.text.is_empty() || live.draft.sending.is_some() || !live.can_edit_draft() {
+            return None;
+        }
+        let connection = live.connection_generation;
+        if live.session.frames.load().connection_generation != connection {
+            return None;
+        }
+        Some(Origin {
+            pane: live.session.pane_id,
+            group: self.tabs.group_id(id)?,
+            connection,
+        })
+    }
+
+    pub(in crate::app) fn resume_command_draft(
+        &mut self,
+        id: TabId,
+        origin: Origin,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.can_open_window_dialog()
+            && self.hidden_command_draft(id) == Some(origin)
+            && self.picker.as_ref().is_some_and(|picker| {
+                picker.mode == Mode::Commands(Search::ReviewedDrafts)
+                    && picker.command_drafts.contains(&(id, origin))
+            })
+        {
+            self.focus_picker_leaf(id, ctx);
+            self.open_command_draft(Some(origin), ctx);
+        } else {
+            self.refresh_open_commands();
+            self.focus_picker_input(0, ctx);
+        }
+    }
+
     fn draft_pane(&self, origin: Origin) -> Option<&LiveTab> {
         if self.paste_origin() != Some(origin) || origin.connection == 0 {
             return None;
@@ -133,12 +172,9 @@ impl TerminalApp {
     }
 
     pub(in crate::app) fn can_compose(&self, origin: Option<Origin>) -> bool {
-        origin.and_then(|o| self.draft_pane(o)).is_some_and(|live| {
-            live.find_available()
-                && live.session.events.shell_generation() == Some(live.connection_generation)
-                && (live.session.is_direct_ssh_shell()
-                    || w11term::session::integrated_powershell(&live.source))
-        })
+        origin
+            .and_then(|o| self.draft_pane(o))
+            .is_some_and(LiveTab::can_edit_draft)
     }
 
     fn insert_prompt(&self, origin: Origin) -> Result<PromptToken, &'static str> {
@@ -325,6 +361,15 @@ impl TerminalApp {
             },
             failed,
         );
+    }
+}
+
+impl LiveTab {
+    fn can_edit_draft(&self) -> bool {
+        self.find_available()
+            && self.session.events.shell_generation() == Some(self.connection_generation)
+            && (self.session.is_direct_ssh_shell()
+                || w11term::session::integrated_powershell(&self.source))
     }
 }
 

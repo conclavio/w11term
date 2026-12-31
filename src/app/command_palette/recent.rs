@@ -38,7 +38,10 @@ impl RecentAction {
 
 impl RecentActions {
     pub(in crate::app) fn record(&mut self, row: &Row) {
-        if matches!(row.id, CommandId::ResumeDraft(..)) {
+        if matches!(
+            row.id,
+            CommandId::ResumeDraft(..) | CommandId::ResumeCommandDraft(..)
+        ) {
             return;
         }
         self.0.retain(|action| !action.matches(row));

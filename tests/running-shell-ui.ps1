@@ -109,8 +109,24 @@ try {
     Wait-Text $local 'parent-complete'
     Wait-Focus $tab.id
 
-    $null = Control @('focus-pane','--pane',"$local")
+    $finder = 'Find unsaved drafts' + [char]0x2026
+    $sep = ' ' + [char]0xb7 + ' '
+    $resume = "Resume command draft${sep}Palette PowerShell${sep}pane $local"
+    Run-Palette $finder
+    $field = Wait-PickerEditor 'Search unsaved drafts' 'find a draft from the sibling shell'
+    $null = Wait-Until 'only the draft metadata is displayed' { Find-Element $resume $button }
+    $field.GetCurrentPattern($value).SetValue("'draft-")
+    $null = Wait-Until 'the command text is not searchable' { Find-Element 'No matching unsaved drafts' }
+    $field.GetCurrentPattern($value).SetValue("Palette PowerShell pane $local")
+    Invoke-PaletteResult $resume -Enter
+    $field = Wait-PickerEditor $editor 'resume in the original PowerShell pane'
     Wait-Focus $local
+    if ($field.GetCurrentPattern($value).Current.Value -cne $draft -or
+        (Control @('get-text','--pane',"$local")).text.Contains($draft)) {
+        throw 'Resuming changed the draft or sent it to the shell'
+    }
+    Press-Key 27
+    $null = Wait-Until 'hide the resumed draft' { !(Find-Element $editor) }
     $before = Wait-Until 'the gated command has finished in the original shell' {
         $history = Control @('list-commands','--pane',"$local")
         if ($history.commands[0].command -ceq $line) { $history.latest_id }
@@ -128,6 +144,10 @@ try {
     $null = Wait-Until 'insertion closes the editor' { !(Find-Element $editor) }
     Wait-Focus $local
     Wait-Text $local $draft
+    Run-Palette $finder
+    $null = Wait-Until 'insertion removed the saved draft' { Find-Element 'No unsaved drafts in this window' }
+    Press-Key 27
+    $null = Wait-Until 'return to the occupied prompt' { !(Find-Element 'Search unsaved drafts') }
 
     # A second draft cannot append to an occupied prompt. Ordinary terminal
     # input can still extend the line before the user submits it.

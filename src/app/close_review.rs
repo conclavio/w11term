@@ -294,7 +294,7 @@ impl TerminalApp {
                         self.resume_draft(id, draft, context);
                     }
                     (ContentDialogResult::Primary, drafts) => {
-                        self.find_reviewed_drafts(drafts.to_vec(), context);
+                        self.find_reviewed_drafts(drafts.to_vec(), Vec::new(), context);
                     }
                     (ContentDialogResult::Secondary, _) => single.close(self, context),
                     _ => {}

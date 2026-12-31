@@ -819,6 +819,7 @@ pub(super) struct Picker {
     profile_login: Option<profile_query::Login>,
     recent_return: Option<recent_addresses::Return>,
     reviewed_drafts: Vec<(TabId, close_review::Draft)>,
+    command_drafts: Vec<(TabId, clipboard_paste::Origin)>,
     recent_addresses: Result<Vec<recent_addresses::Entry>, &'static str>,
     commands: CommandResults,
     edited_shortcut: Option<KeyAction>,
@@ -1869,12 +1870,21 @@ impl TerminalApp {
             .iter()
             .filter_map(|tab| Some((tab.id, tab.value.at_risk_draft()?)))
             .collect();
-        self.find_reviewed_drafts(drafts, ctx);
+        // Command drafts can coexist with SFTP edits in a pane. Only the
+        // window-wide finder includes them, never a close review's subset.
+        let commands = self
+            .tabs
+            .entries()
+            .iter()
+            .filter_map(|tab| Some((tab.id, self.hidden_command_draft(tab.id)?)))
+            .collect();
+        self.find_reviewed_drafts(drafts, commands, ctx);
     }
 
     pub(super) fn find_reviewed_drafts(
         &mut self,
         drafts: Vec<(TabId, close_review::Draft)>,
+        commands: Vec<(TabId, clipboard_paste::Origin)>,
         ctx: &ComponentContext<Self>,
     ) {
         self.close_picker(ctx);
@@ -1885,6 +1895,7 @@ impl TerminalApp {
             .filter(|p| p.mode == Mode::Commands(Search::ReviewedDrafts))
         {
             picker.reviewed_drafts = drafts;
+            picker.command_drafts = commands;
             self.refresh_open_commands();
         }
     }
@@ -2276,7 +2287,7 @@ impl TerminalApp {
                 let Some(picker) = &self.picker else {
                     return CommandResults::default();
                 };
-                self.reviewed_draft_rows(&picker.reviewed_drafts, query)
+                self.reviewed_draft_rows(&picker.reviewed_drafts, &picker.command_drafts, query)
             }
             Mode::Commands(command_palette::Search::ClosedPanes) => self.closed_pane_rows(query),
             Mode::Commands(command_palette::Search::RunningCommands) => {
@@ -3157,6 +3168,7 @@ impl TerminalApp {
             profile_login: None,
             recent_return: None,
             reviewed_drafts: Vec::new(),
+            command_drafts: Vec::new(),
             recent_addresses: Ok(Vec::new()),
             commands,
             edited_shortcut: None,
