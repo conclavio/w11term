@@ -427,6 +427,8 @@ Keep the summary and its reports together in a local Windows folder. Opening a s
 
 In **Diagnostics → Open saved diagnostic**, choose `summary.json` to see every target in selection order. Choose **Open report** beside a collected host, then **Back** to return to the batch. Keep the report files beside the summary when moving the batch. A missing or mismatched report shows an error while the remaining rows stay available. The batch and reports can be opened after all SSH sessions close.
 
+Choose **Show host metrics** to compare CPU, I/O wait, available memory, disk latency and network readings across hosts in one saved batch. Check the collection times and coverage above each column. Peaks can come from different intervals. A dash means no measurement was available. Select a value to open its source lines in the report. **Back to batch** restores the same readings. Hide and show the metrics again to reload the saved files.
+
 To compare two runs, open the Before batch and choose **Compare with batch…**, then select the After summary. Hosts match by SSH user, host, and port. The comparison preserves Before order and appends hosts found only in the After batch. Each side shows whether the host was collected, failed, or absent. **Compare reports** opens the existing Linux triage comparison for a host with a report on each side. A missing report or changed host key leaves the fleet comparison available. **Back to batch comparison** returns to the same Before and After batches.
 
 ```powershell
