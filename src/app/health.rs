@@ -246,6 +246,15 @@ enum SampleMatch {
     Spike(spike::Hit),
 }
 
+impl SampleMatch {
+    fn record(self, session: &Session, generation: u64) {
+        match self {
+            Self::Processes(count) => session.events.record_process_match(generation, count),
+            Self::Spike(hit) => session.events.record_health_spike(generation, hit),
+        }
+    }
+}
+
 struct Pending {
     source: Connection,
     ticket: Arc<()>,
@@ -517,7 +526,10 @@ impl Panel {
         if let Some(processes) = &mut self.processes {
             if connection.is_none() {
                 *processes = process_list::Browser::default();
-            } else if !was_connected || self.reading.is_none() || processes.inspection().is_some() {
+            } else if !was_connected
+                || (self.reading.is_none() && !processes.watching_across_tabs())
+                || processes.inspection().is_some()
+            {
                 *processes = self.process_preferences.open(self.reading.as_ref());
             } else {
                 // Retain the live list and expanded branches, but discard
@@ -641,7 +653,12 @@ impl Panel {
     fn suspend_live(&mut self) {
         // Login can take a long time. Keep an opted-in watch sampling on
         // the known transport while the new tab is still authenticating.
-        if self.spike.across_tabs() {
+        if self.spike.across_tabs()
+            || self
+                .processes
+                .as_ref()
+                .is_some_and(process_list::Browser::watching_across_tabs)
+        {
             self.change_transport(None, None, None);
             return;
         }
@@ -765,6 +782,15 @@ impl Panel {
             }
             Action::OpenMajorFaults(source) if self.resource_is_open(Resource::Memory, source) => {
                 self.open_processes(Some(process_list::Order::MajorFaults));
+            }
+            Action::AcrossTabs(visit, enabled) => {
+                if self.connection.is_some()
+                    && !self.sampling.paused()
+                    && (!enabled || self.recent.has_watch_slot())
+                    && let Some(browser) = self.process_browser(&visit)
+                {
+                    browser.set_across_tabs(enabled);
+                }
             }
             Action::WatchEarlier(visit, query, enabled) => {
                 if self.connection.is_some()
@@ -1527,13 +1553,19 @@ impl TerminalApp {
             }
             Action::Poll => {
                 self.health.recent.prune();
-                if self.health.section() == Some(Section::Overview) {
+                if matches!(
+                    self.health.section(),
+                    Some(Section::Overview | Section::Processes)
+                ) {
                     self.poll_background_watches(ctx);
                 }
             }
             Action::FocusBackgroundWatch(from, visit)
                 if self.tabs.active_id() == Some(from)
-                    && self.health.section() == Some(Section::Overview) =>
+                    && matches!(
+                        self.health.section(),
+                        Some(Section::Overview | Section::Processes)
+                    ) =>
             {
                 self.focus_background_watch(&visit, ctx);
             }
@@ -1856,14 +1888,7 @@ impl TerminalApp {
                     && session.pane_id == source.pane
                     && session.health_connection_generation() == Some(source.generation)
                 {
-                    match matched {
-                        SampleMatch::Processes(count) => session
-                            .events
-                            .record_process_match(source.generation, count),
-                        SampleMatch::Spike(hit) => {
-                            session.events.record_health_spike(source.generation, hit)
-                        }
-                    }
+                    matched.record(session, source.generation);
                 }
             }
             Action::Sample(ticket, result) => self.finish_background_watch(&ticket, result, ctx),
@@ -1919,8 +1944,8 @@ impl TerminalApp {
     pub(super) fn reconcile_health(&mut self, ctx: &ComponentContext<Self>) {
         if self.health.section() != Some(Section::Overview) {
             self.health.spike.cancel_wait();
-            self.health.recent.cancel_watches();
         }
+        self.health.recent.keep_watches_for(self.health.section());
         self.reconcile_scratchpad_visit(ctx);
         self.release_stale_capture();
         // Closing or moving the source pane can bypass Files' close action.
@@ -2230,6 +2255,7 @@ impl TerminalApp {
             body.extend(inspection.view(self, ctx));
         } else if let Some(processes) = processes {
             body.extend(sampling_label(health, can_export, false, ctx));
+            body.extend(self.background_watch_rows(ctx));
             body.extend(processes.view(self, ctx));
         } else if let Some(device_mounts) = &health.device_mounts {
             body.extend(sampling_label(health, can_export, false, ctx));

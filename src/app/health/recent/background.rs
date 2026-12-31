@@ -3,8 +3,43 @@
 //! a sample, lose the first matching response or feed it to the new pane.
 use super::*;
 
+pub(super) enum Condition {
+    Spike(spike::Watch),
+    Processes(Box<process_list::Browser>),
+}
+
+impl Condition {
+    pub(super) fn section(&self) -> Section {
+        match self {
+            Self::Spike(_) => Section::Overview,
+            Self::Processes(_) => Section::Processes,
+        }
+    }
+
+    pub(super) fn process_scope(&self) -> ProcessScope {
+        match self {
+            Self::Spike(spike) => spike.process_scope(),
+            Self::Processes(list) if list.wants_storage() => ProcessScope::Storage,
+            Self::Processes(_) => ProcessScope::Basic,
+        }
+    }
+
+    fn reset_progress(&mut self) {
+        if let Self::Spike(spike) = self {
+            spike.reset_progress();
+        }
+    }
+
+    fn label(&self, reading: Option<&Reading>) -> Option<String> {
+        match self {
+            Self::Spike(spike) => spike.background_label(reading),
+            Self::Processes(list) => list.watch_note(),
+        }
+    }
+}
+
 pub(super) struct Watch {
-    pub(super) spike: spike::Watch,
+    pub(super) condition: Condition,
     pub(super) pending: Option<Pending>,
     preferred: Option<u64>,
     visit: Arc<()>,
@@ -14,10 +49,10 @@ impl Watch {
     pub(super) fn new(
         source: Option<Connection>,
         pending: Option<Pending>,
-        spike: spike::Watch,
+        condition: Condition,
     ) -> Self {
         Self {
-            spike,
+            condition,
             pending,
             preferred: source.map(|c| c.pane),
             visit: Arc::new(()),
@@ -36,11 +71,16 @@ impl Connections {
 
     pub(super) fn evict_excess(&mut self) {
         if self.entries.len() > MAX_INACTIVE {
-            // An ordinary detour must never evict an armed watch.
+            // Opening Attention can park a fourth host just after a hit.
+            // Prefer expiring ordinary readings. Never evict an armed watch.
+            let idle = |(_, state): &(_, Measurements)| state.background.is_none();
             if let Some(index) = self
                 .entries
                 .iter()
-                .rposition(|(_, state)| state.background.is_none())
+                .rposition(|entry| {
+                    idle(entry) && entry.1.paused_list.is_none() && entry.1.spike.is_none()
+                })
+                .or_else(|| self.entries.iter().rposition(idle))
             {
                 self.entries.remove(index);
             }
@@ -62,10 +102,45 @@ impl Connections {
         }
     }
 
-    pub(in crate::app::health) fn cancel_watches(&mut self) {
+    pub(in crate::app::health) fn keep_watches_for(&mut self, section: Option<Section>) {
         for (_, state) in &mut self.entries {
-            state.background = None;
+            if state
+                .background
+                .as_ref()
+                .is_some_and(|w| Some(w.condition.section()) != section)
+            {
+                state.background = None;
+            }
         }
+    }
+}
+
+impl Measurements {
+    fn observe_watch(&mut self, reading: &Reading) -> Option<SampleMatch> {
+        let mut watch = self.background.take()?;
+        watch.condition = match watch.condition {
+            Condition::Spike(mut spike) => {
+                if let Some(trigger) = spike.observe(reading) {
+                    self.spike = Some(trigger);
+                    return Some(SampleMatch::Spike(trigger.hit));
+                }
+                Condition::Spike(spike)
+            }
+            Condition::Processes(mut list) => {
+                list.replace(Some(reading));
+                if let Some(count) = list.hold_match() {
+                    self.paused_list = Some(list);
+                    return Some(SampleMatch::Processes(count));
+                }
+                // Replacing the reading can invalidate a change filter's baseline.
+                if !list.watching_across_tabs() {
+                    return None;
+                }
+                Condition::Processes(list)
+            }
+        };
+        self.background = Some(watch);
+        None
     }
 }
 
@@ -147,13 +222,13 @@ impl TerminalApp {
                     watch.pending = Some(Self::start_health_probe(
                         source,
                         target,
-                        watch.spike.process_scope(),
+                        watch.condition.process_scope(),
                         &mut state.sampling,
                         ctx,
                     ));
                 }
                 Err(error) => {
-                    watch.spike.reset_progress();
+                    watch.condition.reset_progress();
                     state.error = Some(error.to_string());
                     state.sampling.failed(Instant::now());
                 }
@@ -193,12 +268,12 @@ impl TerminalApp {
         let snapshot = match result {
             Ok(snapshot) => snapshot,
             Err(_) if pending.source != source => {
-                watch.spike.reset_progress();
+                watch.condition.reset_progress();
                 state.sampling.refresh();
                 return;
             }
             Err(error) => {
-                watch.spike.reset_progress();
+                watch.condition.reset_progress();
                 state.error = Some(error);
                 state.sampling.failed(now);
                 return;
@@ -216,23 +291,19 @@ impl TerminalApp {
             source,
             ctx.sender(),
         );
-        let trigger = watch.spike.observe(&reading);
-        state.reading = Some(Box::new(reading));
         state.error = None;
         state.sampling.completed(
             pending.slot_at,
             pending.processes,
-            watch.spike.process_scope(),
+            watch.condition.process_scope(),
             now,
         );
-        if let Some(trigger) = trigger {
-            state.background = None;
-            state.spike = Some(trigger);
+        let matched = state.observe_watch(&reading);
+        state.reading = Some(Box::new(reading));
+        if let Some(matched) = matched {
             state.sampling.pause();
             if let Some(session) = self.history_log_session(source.pane, source.generation) {
-                session
-                    .events
-                    .record_health_spike(source.generation, trigger.hit);
+                matched.record(session, source.generation);
             }
         }
     }
@@ -251,7 +322,7 @@ impl TerminalApp {
                 let (source, _, link) = self.watch_session(membership, watch.preferred)?;
                 let (host, user, port, _) = link.verified_endpoint();
                 let endpoint = triage::display_output(&diagnostics::ssh_endpoint(user, host, port));
-                let label = watch.spike.background_label(state.reading.as_deref())?;
+                let label = watch.condition.label(state.reading.as_deref())?;
                 let pane = source.pane;
                 let visit = watch.visit.clone();
                 let focus = visit.clone();

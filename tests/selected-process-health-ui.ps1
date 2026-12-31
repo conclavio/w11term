@@ -333,6 +333,64 @@ try {
     $journal = Control @('events','--pane',"$remote",'--kind','ssh-process-match','--timeout','0')
     if (@($journal.journal.events).Count -ne 1) { throw 'Returning to or resuming a match repeated the alert' }
 
+    # The existing foreground watch has been acknowledged. Arm a second,
+    # distinct watch while PID 222 is a zombie, then change the fixture only
+    # after PowerShell has taken focus and a background probe has started.
+    $since = $journal.journal.next
+    $watchEvents = @('events','--pane',"$remote",'--since',"$since",'--kind','ssh-process-match','--timeout','0')
+    Set-ProcessQuery 'pid:222 state:D'
+    $null = Wait-Until 'no blocked replacement before the background watch' {
+        (Find-Element '0 of 3 processes') -and (Find-Element 'Pause on next process match' $button)
+    }
+    (Wait-CheckBox 'Keep watching across tabs' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $null = Wait-CheckBox 'Keep watching across tabs' ([System.Windows.Automation.ToggleState]::On)
+    Click 'Pause on next process match'
+    $null = Wait-Until 'watch armed before switching to PowerShell' { Find-Element 'Cancel process match watch' $button }
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    $null = Wait-Until 'PowerShell leaves the SSH process list behind' {
+        (Find-Element 'Select a connected Linux SSH pane') -and !(Find-Element 'Inspect PID 222' $button)
+    }
+    $beforeBackground = Get-ProcessProbeCount
+    $null = Wait-Until 'the SSH host is still sampled without an alert on a nonmatch' {
+        ((Get-ProcessProbeCount) -gt $beforeBackground) -and (Find-Element 'Attention inbox, 0 unread' $button)
+    } 20
+    [IO.File]::WriteAllText((Join-Path $fixture 'health-process-sample'), $sample)
+    $null = Wait-Until 'one background process notification while PowerShell is active' {
+        (Find-Element 'Attention inbox, 1 unread' $button) -and (Find-Element 'Select a connected Linux SSH pane') -and
+            !(Find-Element 'Paused on 1 matching process') -and !(Find-Element 'PID 222')
+    } 20
+    Wait-Focus $local
+    $heldBackground = Get-ProcessProbeCount
+    # The next probe would see a zombie. Only the held list can show Blocked.
+    [IO.File]::WriteAllText((Join-Path $fixture 'health-process-sample'), $changed)
+    Click 'Attention inbox, 1 unread'
+    Invoke-Button (Wait-Until 'visit the background process hit' { Find-Element $notice $button -Visible })
+    Wait-Focus $remote
+    $null = Wait-Until 'Attention restores the exact process filter and frozen background reading' {
+        $field = Find-Element 'Filter processes' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'pid:222 state:D' -and
+            (Find-Element 'Attention inbox, 0 unread' $button) -and (Find-Element 'Resume SSH Health sampling' $button) -and
+            (Find-Element 'Paused on 1 matching process') -and (Find-Element '1 of 3 processes') -and
+            (Find-Element 'Inspect PID 222' $button) -and (Find-Element ('D' + $dot + 'Blocked'))
+    }
+    if ((Get-ProcessProbeCount) -ne $heldBackground) { throw 'Attention re-probed the frozen process match' }
+    Click 'Resume SSH Health sampling'
+    $null = Wait-Until 'resuming the background match reads the newer sample' {
+        ((Get-ProcessProbeCount) -gt $heldBackground) -and (Find-Element '0 of 3 processes') -and
+            (Find-Element 'Pause on next process match' $button)
+    } 20
+    $matchesSeen = @((Control $watchEvents).journal.events)
+    if ($matchesSeen.Count -ne 1 -or $matchesSeen[0].data.count -ne 1 -or
+            $matchesSeen[0].data.connection -ne $entries[0].data.connection -or
+            ($matchesSeen[0].data.PSObject.Properties.Name -join ',') -notin @('connection,count','count,connection')) {
+        throw 'Expected one additional count-only process event on the original SSH connection'
+    }
+    Set-ProcessQuery 'pid:222 state:Z'
+    $null = Wait-Until 'restore the live zombie filter for process review' {
+        (Find-Element '1 of 3 processes') -and (Find-Element 'Inspect PID 222' $button)
+    }
+
     $review = 'Review process page with OpenRouter' + [char]0x2026
     if (Find-Element $review $button) { throw 'A live list offered a moving review target' }
     Click 'Pause SSH Health sampling'
