@@ -287,7 +287,7 @@ impl TerminalApp {
         .then_some((id, tab))
     }
 
-    pub(super) fn open_copy_mode(&mut self) -> bool {
+    pub(super) fn open_copy_mode(&mut self, keep_selection: bool) -> bool {
         self.close_hints();
         let Some((id, tab)) = self
             .copy_mode_target()
@@ -300,7 +300,14 @@ impl TerminalApp {
         if self.copy_mode.borrow().is_some() {
             return true;
         }
-        self.start_copy_mode(id, tab, CopyMode::new(&frame));
+        let mode = tab
+            .selection
+            .borrow()
+            .as_ref()
+            .filter(|_| keep_selection)
+            .and_then(|selection| CopyMode::from_selection(&frame, selection))
+            .unwrap_or_else(|| CopyMode::new(&frame));
+        self.start_copy_mode(id, tab, mode);
         true
     }
 
@@ -337,7 +344,7 @@ impl TerminalApp {
             }
             return;
         }
-        if !self.open_copy_mode() {
+        if !self.open_copy_mode(false) {
             return;
         }
         let mut active = self.copy_mode.borrow_mut();
