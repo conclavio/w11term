@@ -583,7 +583,7 @@ pub(super) struct Export {
 pub enum Action {
     StartScrollback(Option<u64>),
     StartPaneImage(Option<u64>, ImageDestination),
-    CopyPaneText(Option<u64>),
+    CopyPaneText(Option<clipboard_paste::Origin>, PaneTextFormat),
     SaveFolderComparison(FolderComparisonTarget),
     CopiedPane(Subject, Result<bool, String>),
     Captured(Subject, Result<String, String>),
@@ -669,16 +669,26 @@ impl TerminalApp {
             Action::StartPaneImage(Some(pane), destination) if self.export.pending.is_none() => {
                 self.export_pane_image(pane, destination, context);
             }
-            Action::CopyPaneText(Some(pane)) if self.export.pending.is_none() => {
+            Action::CopyPaneText(Some(origin), format)
+                if self.export.pending.is_none() && self.paste_origin() == Some(origin) =>
+            {
+                let pane = origin.pane;
                 let subject = Subject::PaneText(pane);
-                if let Some(frame) = self.export_frame(pane, subject) {
+                if let Some(frame) = self.export_frame(pane, subject)
+                    && frame.connection_generation == origin.connection
+                {
                     self.copy_pane(
                         subject,
                         move || {
                             let text = w11term::terminal::viewport_text(&frame)
                                 .map_err(anyhow::Error::msg)?;
                             anyhow::ensure!(!text.is_empty(), "The viewport contains no text");
-                            Ok(PaneClipboard::Text(text))
+                            Ok(PaneClipboard::Text(match format {
+                                PaneTextFormat::Plain => text,
+                                PaneTextFormat::Markdown => {
+                                    keyboard_copy::selection_markdown(&text)?
+                                }
+                            }))
                         },
                         context,
                     );

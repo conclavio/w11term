@@ -131,6 +131,8 @@ pub enum Action {
     SelectAll,
     CopyOneLine,
     CopySelectionMarkdown,
+    CopyPaneText,
+    CopyPaneTextMarkdown,
     PasteOneLine,
     ClearScrollback,
     NextTab,
@@ -850,6 +852,20 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        CopyPaneText,
+        "copy_pane_text",
+        "Copy visible pane text",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        CopyPaneTextMarkdown,
+        "copy_pane_text_markdown",
+        "Copy visible pane text as Markdown",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         PasteOneLine,
         "paste_one_line",
         "Paste as one line…",
@@ -1003,6 +1019,8 @@ impl Action {
                 | SelectAll
                 | CopyOneLine
                 | CopySelectionMarkdown
+                | CopyPaneText
+                | CopyPaneTextMarkdown
                 | PasteOneLine
                 | ClearScrollback
                 | ToggleBookmark
@@ -1427,6 +1445,8 @@ mod tests {
         for (action, chord) in [
             (CopyOneLine, "F6"),
             (CopySelectionMarkdown, "F7"),
+            (CopyPaneText, "F9"),
+            (CopyPaneTextMarkdown, "F10"),
             (PasteOneLine, "F8"),
         ] {
             assert_eq!(keys.get(action.binding()), None);
@@ -1438,6 +1458,8 @@ mod tests {
         for (action, vk) in [
             (CopyOneLine, 0x75),
             (CopySelectionMarkdown, 0x76),
+            (CopyPaneText, 0x78),
+            (CopyPaneTextMarkdown, 0x79),
             (PasteOneLine, 0x77),
         ] {
             let map = keys.keymap().unwrap();

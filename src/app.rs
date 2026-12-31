@@ -1,3 +1,4 @@
+use crate::input::PaneTextFormat;
 use crate::{
     input::{
         InView, KeyboardBridge, MarkAction, PickerStage, SearchField, Shortcut, SwitcherInput,
@@ -1609,6 +1610,9 @@ fn tab_menu_message(label: String) -> Message {
         "Copy selection" => Message::Shortcut(Shortcut::Copy),
         "Copy selection as one line" => Message::Shortcut(Shortcut::CopyOneLine),
         "Copy selection as Markdown" => Message::Shortcut(Shortcut::CopySelectionMarkdown),
+        text_export::COPY_VIEWPORT_LABEL => {
+            Message::Shortcut(Shortcut::CopyPaneText(PaneTextFormat::Plain))
+        }
         "Paste as one line…" => Message::Shortcut(Shortcut::PasteOneLine),
         "Keyboard hints" => Message::Shortcut(Shortcut::KeyboardHints),
         _ => Message::ControlIdle,
@@ -5355,9 +5359,6 @@ impl TerminalApp {
             text_export::SCROLLBACK_LABEL => {
                 Message::Export(text_export::Action::StartScrollback(pane))
             }
-            text_export::COPY_VIEWPORT_LABEL => {
-                Message::Export(text_export::Action::CopyPaneText(pane))
-            }
             label if let Some(destination) = text_export::ImageDestination::from_label(label) => {
                 Message::Export(text_export::Action::StartPaneImage(pane, destination))
             }
@@ -5431,6 +5432,9 @@ impl TerminalApp {
                 Message::Shortcut(Shortcut::SelectAll) => Message::SelectAll(paste),
                 Message::Shortcut(Shortcut::CopyOneLine) => {
                     Message::CopySelection(paste, keyboard_copy::Format::OneLine)
+                }
+                Message::Shortcut(Shortcut::CopyPaneText(format)) => {
+                    Message::Export(text_export::Action::CopyPaneText(paste, format))
                 }
                 Message::Shortcut(Shortcut::CopySelectionMarkdown) => {
                     Message::CopySelection(paste, keyboard_copy::Format::Markdown)
@@ -6718,6 +6722,9 @@ impl Component for TerminalApp {
                 Shortcut::CopyOneLine => {
                     Message::CopySelection(paste_origin.get(), keyboard_copy::Format::OneLine)
                 }
+                Shortcut::CopyPaneText(format) => Message::Export(
+                    text_export::Action::CopyPaneText(paste_origin.get(), format),
+                ),
                 Shortcut::CopySelectionMarkdown => {
                     Message::CopySelection(paste_origin.get(), keyboard_copy::Format::Markdown)
                 }
@@ -9144,6 +9151,7 @@ impl Component for TerminalApp {
                 | Shortcut::SshHealth
                 | Shortcut::SftpFiles
                 | Shortcut::CopySelectionMarkdown
+                | Shortcut::CopyPaneText(_)
                 | Shortcut::PasteOneLine
                 | Shortcut::ClearScrollback
                 | Shortcut::ScrollMark(_)

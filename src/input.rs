@@ -323,6 +323,12 @@ pub enum AnalysisKey {
     Close,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PaneTextFormat {
+    Plain,
+    Markdown,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shortcut {
     Fullscreen,
@@ -398,6 +404,7 @@ pub enum Shortcut {
     Copy,
     CopyOneLine,
     CopySelectionMarkdown,
+    CopyPaneText(PaneTextFormat),
     Paste,
     PasteOneLine,
     PasteRaw,
@@ -3579,6 +3586,8 @@ impl From<Action> for Shortcut {
             Action::SelectAll => Self::SelectAll,
             Action::CopyOneLine => Self::CopyOneLine,
             Action::CopySelectionMarkdown => Self::CopySelectionMarkdown,
+            Action::CopyPaneText => Self::CopyPaneText(PaneTextFormat::Plain),
+            Action::CopyPaneTextMarkdown => Self::CopyPaneText(PaneTextFormat::Markdown),
             Action::PasteOneLine => Self::PasteOneLine,
             Action::ClearScrollback => Self::ClearScrollback,
             Action::NextTab => Self::NextTab,
