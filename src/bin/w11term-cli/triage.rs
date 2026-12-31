@@ -36,6 +36,11 @@ pub(super) const COMPARE_HELP: &str = concat!(
     "  --columns exports a single filtered row as JSON or text. Row and interval numbers start at 1.\n",
     "  Add --settings-file PATH with --format bundle to include limits. A plain export omits them."
 );
+pub(super) const SUMMARY_VERB: &str = "summarize-linux-triage-batch";
+pub(super) const SUMMARY_HELP: &str = concat!(
+    "w11term-cli summarize-linux-triage-batch SUMMARY [--format json|markdown] [--output-file PATH]\n",
+    "Read one saved batch offline. Output uses host numbers in capture order and omits identifiers and raw text."
+);
 pub(super) const COMPARE_BATCHES_VERB: &str = "compare-linux-triage-batches";
 pub(super) const COMPARE_BATCHES_HELP: &str = concat!(
     "w11term-cli compare-linux-triage-batches BEFORE_SUMMARY AFTER_SUMMARY\n",
@@ -225,6 +230,38 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
     let options = CompareOptions::parse(options, COMPARE_VERB)?;
     let (comparison, filter, _) = input.load()?;
     options.write_comparison(stdout, comparison, filter)
+}
+
+pub(super) fn summarize_batch(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let (file, options) = args
+        .split_first()
+        .filter(|(path, _)| !path.is_empty() && !path.starts_with("--"))
+        .context("Provide a saved Linux triage batch summary")?;
+    let (mut format, mut output_file) = (None, None);
+    let mut options = options.iter().map(String::as_str);
+    while let Some(flag) = options.next() {
+        let target = match flag {
+            "--format" => &mut format,
+            "--output-file" => &mut output_file,
+            _ => bail!("unknown option {flag} for {SUMMARY_VERB}"),
+        };
+        ensure!(target.is_none(), "specify {flag} only once");
+        *target = Some(
+            options
+                .next()
+                .filter(|value| !value.is_empty() && !value.starts_with("--"))
+                .with_context(|| format!("{flag} requires a value"))?,
+        );
+    }
+    let markdown = match format {
+        None | Some("json") => false,
+        Some("markdown") => true,
+        _ => bail!("--format must be json or markdown"),
+    };
+    let batch = TriageBatch::load(Path::new(file))?;
+    offline::write_report(stdout, output_file, |dest| {
+        w11term::triage_comparison::hosts::write_summary(&batch, dest, markdown)
+    })
 }
 
 pub(super) fn compare_batches(args: &[String], stdout: &mut dyn Write) -> Result<()> {

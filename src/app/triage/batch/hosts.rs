@@ -3,13 +3,10 @@
 use super::*;
 use w11term::diagnostic_text::approval_text_preview;
 use w11term::ssh::TriageMetric;
-use w11term::triage_comparison::{compact_local_window, coverage_summary, hosts as peers};
-
-enum Host {
-    Collected(Arc<TriageReport>, PathBuf),
-    Unavailable(String),
-    Failed,
-}
+use w11term::triage_comparison::{
+    compact_local_window, coverage_summary,
+    hosts::{self as peers, Host},
+};
 
 pub struct BatchView {
     pub(in crate::app::triage) source: Arc<TriageBatch>,
@@ -42,26 +39,13 @@ impl BatchView {
 
     fn read(source: Arc<TriageBatch>, cancelled: impl Fn() -> bool) -> Option<Arc<Self>> {
         let mut hosts = Vec::new();
-        for (index, target) in source.targets().iter().enumerate() {
+        for index in 0..source.targets().len() {
             if cancelled() {
                 return None;
             }
-            hosts.push(match target.status {
-                TriageBatchStatus::Failed { .. } => Host::Failed,
-                TriageBatchStatus::Collected { .. } => match source.load_report(index) {
-                    Ok((report, path)) => Host::Collected(Arc::new(report), path),
-                    Err(error) => Host::Unavailable(approval_text_preview(&error.to_string(), 200)),
-                },
-            });
+            hosts.push(Host::load(&source, index));
         }
-        let columns: Vec<_> = hosts
-            .iter()
-            .map(|host| match host {
-                Host::Collected(report, _) => peers::Column::Report(report),
-                Host::Unavailable(_) => peers::Column::Unavailable,
-                Host::Failed => peers::Column::Failed,
-            })
-            .collect();
+        let columns: Vec<_> = hosts.iter().map(Host::column).collect();
         Some(Arc::new(Self {
             source,
             summary: peers::markdown(&columns),
@@ -161,7 +145,7 @@ impl BatchView {
                 let col = offset as i32 + 1;
                 cells.push(KeyedView::new(
                     format!("host-{index}"),
-                    host.header(&format!("Host {} · {endpoint}", index + 1), col),
+                    host_header(host, &format!("Host {} · {endpoint}", index + 1), col),
                 ));
                 for (row, (metric, title)) in metrics.into_iter().enumerate() {
                     let cell = self.reading(index, metric, title, idle, ctx);
@@ -196,36 +180,34 @@ fn label(text: &str) -> TextBlock {
         .text_wrapping(TextWrapping::Wrap)
 }
 
-impl Host {
-    fn header(&self, endpoint: &str, col: i32) -> View {
-        let mut fields = vec![KeyedView::new(
-            "name",
-            label(endpoint).font_weight(FontWeight::SEMI_BOLD),
-        )];
-        match self {
-            Host::Collected(report, _) => {
-                let collection = &report.collection;
-                if let Some(time) = compact_local_window(
-                    Some(collection.started_unix_ms),
-                    Some(collection.finished_unix_ms),
-                ) {
-                    fields.push(KeyedView::new("time", label(&time)));
-                }
-                fields.push(KeyedView::new("coverage", label(&coverage_summary(report))));
+fn host_header(host: &Host, endpoint: &str, col: i32) -> View {
+    let mut fields = vec![KeyedView::new(
+        "name",
+        label(endpoint).font_weight(FontWeight::SEMI_BOLD),
+    )];
+    match host {
+        Host::Collected(report, _) => {
+            let collection = &report.collection;
+            if let Some(time) = compact_local_window(
+                Some(collection.started_unix_ms),
+                Some(collection.finished_unix_ms),
+            ) {
+                fields.push(KeyedView::new("time", label(&time)));
             }
-            Host::Unavailable(error) => {
-                fields.push(KeyedView::new(
-                    "unavailable",
-                    label("Report unavailable").tooltip_with(title_tools::below(error)),
-                ));
-            }
-            Host::Failed => fields.push(KeyedView::new("failed", label("Collection failed"))),
+            fields.push(KeyedView::new("coverage", label(&coverage_summary(report))));
         }
-        StackPanel::new()
-            .grid_column(col)
-            .spacing(3.0)
-            .keyed_children(fields)
+        Host::Unavailable(error) => {
+            fields.push(KeyedView::new(
+                "unavailable",
+                label("Report unavailable").tooltip_with(title_tools::below(error)),
+            ));
+        }
+        Host::Failed => fields.push(KeyedView::new("failed", label("Collection failed"))),
     }
+    StackPanel::new()
+        .grid_column(col)
+        .spacing(3.0)
+        .keyed_children(fields)
 }
 
 fn columns(width: f64, hosts: usize) -> usize {

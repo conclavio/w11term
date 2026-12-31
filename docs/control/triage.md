@@ -7,6 +7,7 @@
 - [Check regression budgets](#check-regression-budgets)
 - [Search a Linux performance report](#search-a-linux-performance-report)
 - [Collect Linux triage across SSH panes](#collect-linux-triage-across-ssh-panes)
+  - [Summarize a single saved batch](#summarize-a-single-saved-batch)
   - [Compare saved batches from a script](#compare-saved-batches-from-a-script)
   - [Check fleet regression budgets](#check-fleet-regression-budgets)
 
@@ -451,6 +452,22 @@ Use `open-diagnostic --kind triage-report --file PATH` to open an individual rep
 The JSON pipe request uses `verb: "linux-triage-many"`, a `targets` array of `{pane, connection_generation}` objects, and an absolute `output_directory`. The result includes the absolute `path` and `summary_path`, an `outcome`, and the same ordered `targets` array written to the summary. Each result row includes the original pane and generation, the verified `endpoint`, and either `status: "collected"` with a relative `report` or `status: "failed"` with an `error`.
 
 Exit code `0` means `complete`, `2` means `partial`, and `1` means `failed` or a request error. A finished batch returns its summary even when every remote collection fails. A preflight or local publishing error leaves no new output directory.
+
+### Summarize a single saved batch
+
+Use `summarize-linux-triage-batch` for the host metrics from one run. The command works offline. It reads the summary and validates the reports beside it without opening w11term or contacting the hosts.
+
+```powershell
+$batch = w11term-cli summarize-linux-triage-batch .\morning\summary.json | ConvertFrom-Json
+$batch.hosts | Select-Object host, status, checks_complete, @{Name='CPU percent';Expression={$_.readings.cpu_busy.amount}}
+w11term-cli summarize-linux-triage-batch .\morning\summary.json --format markdown --output-file .\morning.md
+```
+
+The default `--format json` writes `w11term-linux-triage-host-metrics` version 1. Each entry in `hosts` has a one-based `host` number in capture order. The status is `collected` if the report loaded, `failed` if collection failed, or `unavailable` if a collected report is missing, invalid or mismatched. Only loaded reports have numeric `checks_complete` and `checks_total`.
+
+The `readings` keys are `cpu_busy`, `system_io_wait`, `available_memory`, `io_latency`, `interface_traffic` and `tcp_retransmits`. Each value is either `null` for missing data or an object with `amount`, `unit`, `partial`, source `check` and one-based output `line` when available. CPU and I/O wait are absolute percentages. A partial reading comes from an incomplete check. Peaks can come from different intervals.
+
+Markdown uses the same host numbers and coverage as **Copy host metrics**. Both formats omit endpoint, disk and interface names, timestamps, errors and raw output. A valid summary can yield a table with no readings. Exit 0 means the export succeeded, even if some or all hosts failed. Exit 1 means an invalid request, unreadable summary or export failure. `--output-file` creates a new file and prints its path in a JSON receipt. Existing files are never replaced.
 
 ### Compare saved batches from a script
 
