@@ -1013,6 +1013,7 @@ pub enum Action {
     OpenActivityLog(docker_activity::Row, Option<HostJournal>),
     OpenComposeLogs(Arc<()>, String),
     OpenComposeSource(compose_source::Origin, ContainerId),
+    ExpandComposeSources(Arc<()>, bool),
     Log(Arc<()>, InventoryTarget),
     Inspect(Arc<()>, InventoryTarget),
     OpenUnitFile(Arc<()>, String),
@@ -1559,6 +1560,7 @@ pub(super) struct Browser {
     docker_catalog: Option<docker_catalog::Panel>,
     docker_activity: Option<docker_activity::History>,
     compose_log_failures: Vec<ComposeLogFailure>,
+    compose_sources_expanded: bool,
     matches: Vec<usize>,
     selected: Option<(LogSource, String)>,
     log: Option<log::Document>,
@@ -1767,6 +1769,7 @@ impl Browser {
             docker_catalog: None,
             docker_activity: None,
             compose_log_failures: Vec::new(),
+            compose_sources_expanded: false,
             matches: Vec::new(),
             selected: None,
             log: None,
@@ -1851,6 +1854,7 @@ impl Browser {
         self.inventory_refresh.retry();
         self.deferred_follow = None;
         self.selected = Some((source, name));
+        self.compose_sources_expanded = false;
         self.compose_log_failures.clear();
         self.history.requested = self.start_range;
         self.history.event = self.start_event;
@@ -3197,6 +3201,7 @@ impl Browser {
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let mut fields = Vec::new();
+        let visit = self.visit.clone();
         let origin = self.compose_source_origin();
         let follow = self.log.as_ref().and_then(log::Document::follow_sources);
         if let Some((states, active)) = follow {
@@ -3250,6 +3255,10 @@ impl Browser {
             "compose-log-sources",
             Expander::new()
                 .automation_name("Project log sources")
+                .is_expanded(self.compose_sources_expanded)
+                .on_is_expanded_changed(ctx.callback(move |expanded| {
+                    message(Action::ExpandComposeSources(visit.clone(), expanded))
+                }))
                 .horizontal_alignment(HorizontalAlignment::Stretch)
                 .slots([
                     SlotView::new(ExpanderSlot::Header, caption("Project log sources")),
@@ -4117,6 +4126,15 @@ impl TerminalApp {
                 && let Some(log) = activity.open_log(row, *scope)
             {
                 self.open_log_from_inspection(log);
+            }
+            return;
+        }
+        if let Action::ExpandComposeSources(visit, expanded) = action {
+            if let Some(browser) = self.health.inventory.as_mut()
+                && Arc::ptr_eq(&browser.visit, &visit)
+                && matches!(browser.selected, Some((LogSource::Compose(_), _)))
+            {
+                browser.compose_sources_expanded = expanded;
             }
             return;
         }
