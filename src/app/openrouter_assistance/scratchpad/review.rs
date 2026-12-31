@@ -65,6 +65,7 @@ impl Draft {
         let group = count > 1;
         let capacity = page.scratchpad.capacity();
         let problem = self.problem();
+        let folder = app.source_shell_folder(page.check_source(), &self.target);
         let fields = self.commands.iter().enumerate().map(|(index, command)| {
             let number = index + 1;
             let label = if index == 0 {
@@ -83,6 +84,7 @@ impl Draft {
                     .columns([
                         GridLength::Auto,
                         GridLength::STAR,
+                        GridLength::Auto,
                         GridLength::Auto,
                         GridLength::Auto,
                     ])
@@ -122,9 +124,14 @@ impl Draft {
                             .tooltip_with(title_tools::below(
                                 "Choose a saved command or save this check",
                             )),
+                        if let Some(folder) = &folder {
+                            folder.button(self, id, ctx, index)
+                        } else {
+                            View::empty()
+                        },
                         if group {
                             title_tools::button(&format!("Remove check {number}"))
-                                .grid_column(3)
+                                .grid_column(4)
                                 .on_click(ctx.callback(move |_| {
                                     event(id, Edit::RemoveCheck(remove.clone(), index))
                                 }))

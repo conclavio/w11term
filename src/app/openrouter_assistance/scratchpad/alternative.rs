@@ -284,10 +284,12 @@ impl Draft {
         let (label, note) = if let Some(original) = &self.previous[index] {
             (
                 "Undo replacement".to_owned(),
-                alternative(original).map_or_else(
-                    || "Review the replacement before running.".to_owned(),
-                    |option| format!("{} is missing. {}", option.check, option.detail),
-                ),
+                alternative(original)
+                    .filter(|option| option.command == self.commands[index].as_ref())
+                    .map_or_else(
+                        || "Review the replacement before running.".to_owned(),
+                        |option| format!("{} is missing. {}", option.check, option.detail),
+                    ),
             )
         } else if let Some(option) = self.missing(page, index) {
             let tool = option.check.split('-').next().unwrap();

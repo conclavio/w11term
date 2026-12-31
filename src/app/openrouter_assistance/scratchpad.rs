@@ -14,6 +14,7 @@ mod baselines;
 mod choices;
 mod comparison;
 mod finder;
+mod folder;
 mod history;
 #[cfg(test)]
 mod initial;
@@ -154,6 +155,7 @@ pub enum Edit {
     FillChecks(Arc<()>, Vec<Arc<str>>),
     CheckValue(Arc<()>, command_template::Action),
     UseInspectedValue(Arc<()>, health::CheckSubject),
+    UseSourceFolder(folder::Choice),
     SaveCommand(Arc<()>, Arc<()>),
     AddCheck(Arc<()>),
     AddAlternative(Arc<()>, std::sync::Weak<TriageReport>, usize),
@@ -673,6 +675,13 @@ impl TerminalApp {
                 let count = commands.len();
                 page.run_checks(id, ctx, bound, target, commands);
                 page.track_checks(bound.0, count);
+            } else if let Edit::UseSourceFolder(choice) = edit {
+                if let Some(current) = self.source_shell_folder(source, &draft.target)
+                    && let Some(page) = self.openrouter_page(id)
+                    && let Some(draft) = &mut page.scratchpad.draft
+                {
+                    draft.use_source_folder(choice, &current);
+                }
             } else if let Edit::UseInspectedValue(ticket, subject) = edit {
                 if source == Some(draft.target.source)
                     && self.scratchpad_subject(id, draft.target.source).as_ref() == Some(&subject)
