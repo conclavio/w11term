@@ -1,6 +1,6 @@
 //! Command timings through one selected capture, independent of list filters.
 use super::*;
-use w11term::command_timing::{RunBaseline, RunChoice};
+use w11term::command_timing::RunChoice;
 
 impl HistoryPage {
     pub(super) fn current_runs(&self, token: &Arc<CommandLink>) -> bool {
@@ -23,16 +23,22 @@ fn half_ms(twice: u128) -> String {
     format!("{}{fraction} ms", twice / 2)
 }
 
-fn baseline(baseline: Option<RunBaseline>, selected: Option<u64>) -> String {
+pub(super) fn delta_label(ms: i128) -> String {
+    match ms.cmp(&0) {
+        std::cmp::Ordering::Greater => format!("{} slower", half_ms(ms.unsigned_abs())),
+        std::cmp::Ordering::Less => format!("{} faster", half_ms(ms.unsigned_abs())),
+        std::cmp::Ordering::Equal => "At the median".into(),
+    }
+}
+
+pub(super) fn baseline(baseline: Option<RunBaseline>, selected: Option<u64>) -> String {
     let Some(baseline) = baseline else {
         return "Earlier successful runs · No timed samples".into();
     };
-    let change = match selected.map(|ms| baseline.twice_delta_ms(ms)) {
-        Some(ms) if ms > 0 => format!("{} slower", half_ms(ms.unsigned_abs())),
-        Some(ms) if ms < 0 => format!("{} faster", half_ms(ms.unsigned_abs())),
-        Some(_) => "At the median".into(),
-        None => "Duration unavailable".into(),
-    };
+    let change = selected.map_or_else(
+        || "Duration unavailable".into(),
+        |ms| delta_label(baseline.twice_delta_ms(ms)),
+    );
     format!(
         "Earlier successful runs · Median {} · {} timed · Selected · {change}",
         half_ms(baseline.twice_median_ms),
