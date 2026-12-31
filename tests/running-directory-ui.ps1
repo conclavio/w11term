@@ -50,9 +50,30 @@ try {
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','PS ')
     Run-Palette ('Find running commands' + [char]0x2026)
     $field = Wait-PickerEditor $search 'open the running command picker'
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($query)
+    $filter = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    # The first build finished immediately. The next one is held open until
+    # replacement.vt arrives, even though OSC 7 has since changed the folder.
+    $filter.SetValue('slower:1h build')
+    $null = Wait-Until 'a high slowdown threshold hides the build and its actions' {
+        (Find-Element 'No matching running commands') -and !(Find-Element 'Notify when selected command finishes')
+    }
+    $filter.SetValue("slower:1ms is:unwatched $query")
     Press-Key 0x75 # F6
     $null = Wait-CheckBox $fuzzy On
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $rows = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+    $null = Wait-Until 'the background SSH build shows its slowdown in fuzzy search' {
+        $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $rows) |
+            Where-Object { $_.Current.Name -like "Pane $remote *build    *over median*" } | Select-Object -First 1
+    }
+    Invoke-Button (Wait-Until 'watch the slower build' { Find-Element 'Notify when selected command finishes' $button })
+    $null = Wait-Until 'the build leaves the unwatched list' { Find-Element 'No matching running commands' }
+    $filter.SetValue("is:watched slower:1ms $query")
+    Invoke-Button (Wait-Until 'disarm the same slower build' { Find-Element 'Cancel selected command notification' $button })
+    $null = Wait-Until 'the build leaves the watched list' { Find-Element 'No matching running commands' }
+    Wait-Focus $local
+    $filter.SetValue($query)
     Click-RunningTool 'Show recent command output'
     $null = Wait-Until 'preview of the original build' { Find-Element 'Hide recent command output' }
     Open-RunningFolder
@@ -78,6 +99,12 @@ try {
             !(Find-Element 'Open shell in running command directory' $button) -and
             !(Find-Element 'Hide recent command output' $button)
     }
+    $field = Wait-PickerEditor $search 'filter the replacement command'
+    $filter = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $filter.SetValue('slower:1ms build')
+    $null = Wait-Until 'a different command has no previous run' { Find-Element 'No matching running commands' }
+    $filter.SetValue('faster:1ms')
+    $null = Wait-Until 'faster stays literal for an unfinished command' { Find-Element 'Show recent command output' $button }
     Press-Key 0x1b
     $null = Wait-Until 'Escape closes the restored picker' { !(Find-Element $search) }
     Wait-Focus $local

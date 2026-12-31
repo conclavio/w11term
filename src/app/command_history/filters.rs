@@ -43,8 +43,8 @@ impl Filters {
     }
 
     pub(in crate::app) fn running(text: &str, fuzzy: bool) -> (Self, &str) {
-        // Running commands have no exit status. Leave exit:... available
-        // as ordinary search text. The fuzzy parser handles its own quotes.
+        // A live command can exceed the median, but cannot establish a
+        // speedup or exit status yet. Keep faster: and exit: as text.
         let (filters, text) = Self::prefix(text, false);
         if !fuzzy
             && let Some(literal) = text.strip_prefix('\'')
@@ -69,7 +69,7 @@ impl Filters {
         let (value, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
         if completed && key.eq_ignore_ascii_case("exit") && self.exit.is_none() {
             self.exit = Some(value.parse().ok()?);
-        } else if completed && key.eq_ignore_ascii_case("slower") && self.change.is_none() {
+        } else if key.eq_ignore_ascii_case("slower") && self.change.is_none() {
             self.change = Some(Change::Slower(Threshold::parse(value)?));
         } else if completed && key.eq_ignore_ascii_case("faster") && self.change.is_none() {
             self.change = Some(Change::Faster(Threshold::parse(value)?));
@@ -279,10 +279,6 @@ mod tests {
         assert_eq!(filters.change, Some(Change::Faster(Threshold::Percent(25))));
         assert_eq!(rest, "slower:1m exit:0");
         assert_eq!(Filters::parse("slower:1h slower:1ms").1, "slower:1ms");
-        assert_eq!(
-            Filters::running("slower:2m", false),
-            (Filters::default(), "slower:2m")
-        );
         for text in [
             "slower:",
             "slower:%",
@@ -303,6 +299,28 @@ mod tests {
 
     fn baseline(a: u64, b: u64) -> Option<RunBaseline> {
         RunBaseline::from_earlier([(1, Some(0), Some(a)), (2, Some(0), Some(b))].into_iter())
+    }
+
+    #[test]
+    fn running_command_search_can_cross_a_slowdown_threshold_while_open() {
+        let (limit, text) = Filters::running("is:watched slower:25% duration:<1m ^build", true);
+        let stats = baseline(400, 800);
+        assert_eq!(text, "^build");
+        assert!(limit.needs_baseline());
+        assert!(limit.matches_running(750, || Some(true)));
+        assert!(!limit.matches_running(750, || Some(false)));
+        assert!(!limit.matches_running(60_000, || Some(true)));
+        assert!(!limit.matches_change(Some(749), stats));
+        assert!(limit.matches_change(Some(750), stats));
+        assert!(!limit.matches_change(Some(750), None));
+        assert_eq!(
+            Filters::running("faster:1s build", false),
+            (Filters::default(), "faster:1s build")
+        );
+        assert_eq!(
+            Filters::running("'slower:2m", false),
+            (Filters::default(), "slower:2m")
+        );
     }
 
     #[test]
