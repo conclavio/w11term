@@ -1748,7 +1748,7 @@ impl Registry {
             .map_err(anyhow::Error::msg)
     }
 
-    async fn rustmush_tui_target(
+    pub(super) async fn rustmush_tui_target(
         &self,
         pane: u64,
         generation: Option<NonZeroU64>,

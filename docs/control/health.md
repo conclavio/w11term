@@ -3,6 +3,7 @@
 [CLI reference](../../CONTROL.md) · [Guides](../README.md) · [w11term](../../README.md)
 
 - [Collect an SSH Health snapshot](#collect-an-ssh-health-snapshot)
+- [Read or wait for a RustMUSH HUD field](#read-or-wait-for-a-rustmush-hud-field)
 - [Wait for an SSH Health threshold](#wait-for-an-ssh-health-threshold)
 - [Check saved SSH Health snapshot budgets](#check-saved-ssh-health-snapshot-budgets)
 - [Save retained SSH Health history](#save-retained-ssh-health-history)
@@ -39,7 +40,30 @@ The direct request uses `verb: "ssh-health-snapshot"` with `pane`, optional `con
 
 With either process flag, each process entry also includes `major_millifaults_per_second`. Divide by 1,000 for major page faults per second. A rate requires two comparable samples for the same PID and process start time. An unavailable rate is `null`.
 
-Run `w11term-cli rustmush-tui-snapshot --pane ID [--connection-generation N]` (pipe `verb: "rustmush-tui-snapshot"`) against an authenticated RustMUSH SSH pane to read its structured HUD and panel state over a short-lived sibling SSH `exec "tui snapshot"` channel without disturbing the primary terminal stream. The reply includes `pane`, `connection_generation`, and the server's JSON `snapshot` object.
+## Read or wait for a RustMUSH HUD field
+
+Connect a character in a RustMUSH SSH pane on a server that supports the `tui snapshot` exec request. The welcome screen can accept SSH while the game still refuses snapshots. Each probe opens a short-lived SSH channel alongside the shell. It leaves the keyboard, focus and screen alone.
+
+Inspect the server's fields first. These examples wait for TUI mode or for two panel feeds using the [RustMUSH snapshot fields](https://github.com/conclavio/rustmush/blob/7620f32fb20ec6be37c26f6f8aadb797ce3c9c61/crates/mush-net-ssh/src/tui/app/snapshot.rs).
+
+```powershell
+$reply = w11term-cli rustmush-tui-snapshot --pane 4 | ConvertFrom-Json
+if (-not $reply.ok) { throw $reply.error }
+$reply.result.snapshot
+$generation = $reply.result.connection_generation
+w11term-cli wait-for-rustmush-tui --pane 4 --connection-generation $generation --pointer /mode --equals tui --timeout 10
+w11term-cli wait-for-rustmush-tui --pane 4 --connection-generation $generation --pointer /panels/connection/panelFeedCount --equals-json 2
+```
+
+The JSON Pointer starts inside `snapshot`. Use `/panels/advertisedPanels/0` for the first advertised panel. Escape a slash in a key as `~1` and a tilde as `~0`. A pointer must begin with `/` and fit in 1,024 UTF-8 bytes. Choose `--equals` for literal text or `--equals-json` for a JSON string, number, boolean or null. A missing field never matches, even with `--equals-json null`.
+
+The wait checks as soon as the connection allows. Subsequent probes start 500 ms after each miss for the first four retries, then spread out on longer waits. Each wait uses at most 32 probes. Probes share a 200 ms minimum spacing with one-shot snapshots. Each consumes one of the [server's 256 auxiliary channel opens per connection](https://github.com/conclavio/rustmush/blob/7620f32fb20ec6be37c26f6f8aadb797ce3c9c61/crates/mush-net-ssh/src/server.rs). A short-lived state between samples may go unseen. The timeout defaults to 30 seconds and accepts 1 to 3,600 seconds. Even without a generation argument the wait stays on the original connection. A timeout, failed probe, invalid snapshot or disconnected pane ends the wait with an error.
+
+Both replies include `pane`, `connection_generation` and the full `snapshot`. The wait returns the first match and the number of `samples` including that match. The pipe verbs are `rustmush-tui-snapshot` and `wait-for-rustmush-tui`. For a wait, send the expected value in its original JSON type.
+
+```json
+{"verb":"wait-for-rustmush-tui","pane":4,"connection_generation":2,"pointer":"/mode","equals":"tui","timeout_seconds":10}
+```
 
 ## Wait for an SSH Health threshold
 

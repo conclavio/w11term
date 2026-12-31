@@ -2533,6 +2533,38 @@ async fn native_ssh_health_opens_packet_capture_on_the_selected_connection() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "waits for a RustMUSH HUD field while the SSH shell remains interactive"]
+async fn native_rustmush_tui_wait_uses_sibling_channels() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    for (name, value) in [
+        ("session-channel-trace", ""),
+        ("keyboard-input.bin", ""),
+        ("quiet-resize", ""),
+        (
+            "tui-idle.json",
+            r#"{"mode":"line","panels":{"connection":{"panelFeedCount":0}}}"#,
+        ),
+        (
+            "tui-active.json",
+            r#"{"mode":"tui","panels":{"connection":{"panelFeedCount":2}},"hud":{"locationText":"Port Watch Arrivals"}}"#,
+        ),
+    ] {
+        fs::write(root.join(name), value).unwrap();
+    }
+    drive_mixed_gui("rustmush-tui-ui.ps1", &ssh, state.path());
+    assert_eq!(
+        fs::read(root.join("keyboard-input.bin")).unwrap(),
+        b"shell-during-tui-wait"
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "exports a frozen and a stale SSH Health reading through the native JSON save dialog"]
 async fn native_ssh_health_snapshot_freezes_the_current_measurements() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
