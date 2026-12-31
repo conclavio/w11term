@@ -266,6 +266,8 @@ Choose a process’s name to see its parent PID, real UID, executable, working d
 
 When there are more than eight arguments, **Filter command arguments** searches every captured page. Type `cfg` to match `--config`, `^--config !old` to exclude an old option, or `#11` to see argument 11. Filtering preserves the original order and indices. Clear the field to return to the first page. Searches use the current snapshot and stay local.
 
+The copy icon beside **Command arguments** copies all captured arguments across pages, including argument 0. Each value is quoted separately for a POSIX shell. This preserves spaces, quotes and empty arguments. It copies what the process reported, so the result may differ from the command you originally typed. Check every page for secrets before copying. The button is disabled while filtering, when the list is missing, empty or truncated, or if any value contains escaped bytes.
+
 Each snapshot remembers its own search and page. You can filter a worker’s arguments, browse its parent’s second page, then use **Back** and **Forward** to return to either view. Switching shells on the same SSH connection also keeps your place. Refreshing the details or starting a new inspection clears the search and returns to page one.
 
 Rows containing control characters, invisible formatting or invalid UTF-8 show escaped bytes and disable the copy menu. Refreshing the process returns to the first page.
