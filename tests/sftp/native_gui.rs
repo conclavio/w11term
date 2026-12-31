@@ -1286,16 +1286,27 @@ async fn native_ssh_health_keeps_shared_disk_scans() {
     for trace in ["health-trace", "disk-trace", "pty-trace"] {
         fs::write(root.join(trace), []).unwrap();
     }
+    let exec = root.join("workspace-exec.bin");
+    let inputs = root.join("split-inputs");
+    fs::write(&exec, []).unwrap();
+    fs::create_dir(&inputs).unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("ssh-health-shared-disk-ui.ps1", &ssh, state.path());
+    // The scan opens a third PTY on the original connection. Only the
+    // explicit independent login at the end may start a second transport.
     assert_eq!(accepted.load(Ordering::Relaxed), 2);
-    assert_eq!(
-        fs::read_to_string(root.join("pty-trace"))
+    let expected =
+        w11term::workspace::SshStartup::new(&ssh, "/data archive/logs".into(), String::new())
             .unwrap()
-            .lines()
-            .count(),
-        3
+            .exec_request();
+    assert_eq!(fs::read_to_string(exec).unwrap(), expected);
+    let ptys = fs::read_to_string(root.join("pty-trace")).unwrap();
+    let channels: Vec<_> = ptys.lines().collect();
+    assert_eq!(channels.len(), 4, "{ptys}");
+    assert_eq!(
+        fs::read_to_string(inputs.join(channels[2])).unwrap(),
+        "disk-shell-live"
     );
     server.abort();
 }

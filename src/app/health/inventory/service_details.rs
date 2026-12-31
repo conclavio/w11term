@@ -27,12 +27,17 @@ pub(super) fn working_directory(
                 ))
             }),
         );
-        let shell = app
-            .shared_ssh_origin()
-            .filter(|_| enabled)
-            .map_or_else(View::empty, |origin| {
-                process_tools::shell_menu(visit, origin, Some(path), ctx)
-            });
+        let shell =
+            app.shared_ssh_origin()
+                .filter(|_| enabled)
+                .map_or_else(View::empty, |origin| {
+                    process_tools::shell_menu(
+                        visit,
+                        origin,
+                        process_tools::ShellDirectory::Service(path.into()),
+                        ctx,
+                    )
+                });
         StackPanel::new()
             .grid_column(1)
             .orientation(Orientation::Horizontal)

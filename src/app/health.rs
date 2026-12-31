@@ -2223,14 +2223,14 @@ impl TerminalApp {
             body.extend(sampling_label(health, can_export, false, ctx));
             body.push(KeyedView::new(
                 "device-mounts",
-                device_mounts.view(health, files_allowed, ctx),
+                device_mounts.view(self, files_allowed, ctx),
             ));
         } else if let Some(scan) = spike_scan {
             body.push(KeyedView::new(
                 "spike-scan",
                 StackPanel::new().spacing(6.).children((
                     caption("Live directory scan · The spike reading stays paused"),
-                    scan.view(health, files_allowed, ctx),
+                    scan.view(self, files_allowed, ctx),
                 )),
             ));
         } else {
@@ -2615,7 +2615,7 @@ fn health_resources(
         expand(Resource::Disk, "Disk", disk, &|| {
             let body = health.disk.as_ref().map_or_else(
                 || reading.mounts.all.view(ctx),
-                |disk| disk.view(health, files_allowed, ctx),
+                |disk| disk.view(app, files_allowed, ctx),
             );
             disk::with_coverage(snapshot, body)
         }),

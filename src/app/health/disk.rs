@@ -37,6 +37,11 @@ pub enum Action {
     LargestFiles(Arc<()>),
     Directories(Arc<()>, DiskUnit),
     Browse(Arc<()>, Option<usize>),
+    Shell(
+        Arc<()>,
+        directory_split::SharedSshOrigin,
+        directory_split::Destination,
+    ),
     Up(Arc<()>),
     Retry(Arc<()>),
     RetryLonger(Arc<()>),
@@ -154,10 +159,11 @@ impl DeviceMounts {
 
     pub(super) fn view(
         &self,
-        health: &Panel,
+        app: &TerminalApp,
         files_allowed: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        let health = &app.health;
         let visit = self.visit.clone();
         let back = Button::new()
             .style(ButtonStyle::Subtle)
@@ -168,7 +174,7 @@ impl DeviceMounts {
         let body = match health.reading.as_ref() {
             Some(reading) if self.available(&reading.snapshot) => {
                 let mounts = if let Some(scan) = &health.disk {
-                    scan.view(health, files_allowed, ctx)
+                    scan.view(app, files_allowed, ctx)
                 } else if let Some(rows) = reading.mounts.for_device(self.number()) {
                     rows.view(ctx)
                 } else if inventory_incomplete(&reading.snapshot) {
@@ -240,7 +246,7 @@ fn directory_amount(unit: DiskUnit, amount: u64) -> String {
 }
 
 // A Linux scan can represent arbitrary filename bytes. Never use the
-// lossy path label, or a normalized substitute, as an SFTP destination.
+// lossy path label, or a normalized substitute, as an SFTP or shell destination.
 fn files_path(raw: &[u8]) -> Option<&str> {
     let path = str::from_utf8(raw).ok()?;
     (!path.contains('\\') && w11term::profiles::bookmark_directory(path)? == path).then_some(path)
@@ -532,10 +538,11 @@ impl Navigation {
 
     pub(super) fn view(
         &self,
-        health: &Panel,
+        app: &TerminalApp,
         files_allowed: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        let health = &app.health;
         if health.inline_scan_watch().is_some() {
             return StackPanel::new().keyed_children(health.spike_view(ctx));
         }
@@ -583,6 +590,19 @@ impl Navigation {
                 "\u{e838}",
                 files_allowed,
                 ctx.callback(move |_| message(Action::Browse(ticket.clone(), None))),
+            )
+        } else {
+            View::empty()
+        };
+        let shell = if files_allowed
+            && self.files_directory().is_some()
+            && let Some(origin) = app.shared_ssh_origin()
+        {
+            process_tools::shell_menu(
+                &self.ticket,
+                origin,
+                process_tools::ShellDirectory::Scan,
+                ctx,
             )
         } else {
             View::empty()
@@ -712,7 +732,7 @@ impl Navigation {
                         .grid_column(1)
                         .orientation(Orientation::Horizontal)
                         .spacing(3.)
-                        .children((files, watch)),
+                        .children((files, shell, watch)),
                 )),
             switch,
             body,
@@ -861,6 +881,27 @@ impl TerminalApp {
                     if let Some(list) = list {
                         list.edit(edit, &reading.snapshot, ctx.sender());
                     }
+                }
+                return;
+            }
+            Action::Shell(ticket, origin, destination) => {
+                // Use the exact path of this visit, never the prompt directory.
+                // A shared scan can move to another shell while the menu is open.
+                if health.saved.is_none()
+                    && health.trace_draft.is_none()
+                    && let Some(disk) = &health.disk
+                    && disk.is_visit(&ticket)
+                    && disk.location.device_number == scope
+                    && let Some(directory) = disk.files_directory()
+                    && self.can_reveal_health_path(connection)
+                    && self.shared_ssh_origin() == Some(origin)
+                {
+                    self.open_on_ssh_connection(
+                        destination,
+                        origin,
+                        Some(directory.to_owned()),
+                        ctx,
+                    );
                 }
                 return;
             }

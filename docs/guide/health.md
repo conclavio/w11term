@@ -197,6 +197,8 @@ In **Disk** or **Disk I/O**, drill into a directory and choose **Largest files**
 
 **Rescan** refreshes the current list. From **Largest files**, use the toolbar **Back** arrow or select the previous tab (**Space** or **Inodes**) to restore its directory results without scanning again. Choosing the other measurement starts a fresh scan. You can switch to another shell sharing the SSH connection while a scan runs.
 
+Choose **Open shell in scanned directory** beside the folder icon to open a new tab or split right or below. The new shell starts in the directory shown above the scan, even if your prompt is elsewhere. It reuses the SSH login and keeps the scan available in both panes. The action requires a completed listing and a path w11term can use exactly.
+
 Choose the folder icon beside a file to select its name in a fresh SSH Files listing. Close Files to return to your ranked results. If the name has disappeared, Files tells you. The icon is available only for paths that Files can represent exactly. Opening the listing does not download the file.
 
 See also [Open SSH Health and saved diagnostics](../control/diagnostics.md).
