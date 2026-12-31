@@ -120,6 +120,7 @@ pub(super) enum Purpose {
     Scrollback,
     MatchingLines(String),
     FindValues(String),
+    CaptureTable(String),
     ScrollbackBookmarks,
     PaneText,
     PaneSelection,
@@ -1982,6 +1983,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::Scrollback
             | Purpose::MatchingLines(_)
             | Purpose::FindValues(_)
+            | Purpose::CaptureTable(_)
             | Purpose::ScrollbackBookmarks
             | Purpose::PaneText
             | Purpose::PaneSelection
@@ -2085,6 +2087,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     }
                     Purpose::FindValues(suggestion) => {
                         (w!("Save matching text"), suggestion.as_str(), w!("txt"))
+                    }
+                    Purpose::CaptureTable(suggestion) => {
+                        (w!("Save capture table"), suggestion.as_str(), w!("tsv"))
                     }
                     Purpose::ScrollbackBookmarks => (
                         w!("Save scrollback bookmarks"),

@@ -164,6 +164,10 @@ To extract a list of values, open **Find copy options → Only matching text**. 
 
 To extract part of a match, put parentheses around the field in your regular expression. For example, search for `job-(?<id>[0-9]+)` and choose **Only matching text → Group 1 · id → Copy group 1** to get just the numbers. Each of the first eight capture groups has copy, save and unique options. Empty groups and groups that did not match are skipped. If no values remain, Find leaves the clipboard unchanged.
 
+To keep related fields together, use **Only matching text → Copy capture table** or **Save capture table…**. For example, `task=(?<name>\w+)(?: pid=(?<pid>\d+))?` produces a row for each task and leaves the PID cell blank when the line has no PID. The tab-separated table includes the first eight groups in pattern order, using each group name or **Group N** as its header. Empty and unmatched groups keep their column. Repeated matches keep their own rows.
+
+The table uses the original spelling from the terminal. Control characters are escaped. Values that could start a spreadsheet formula or a quoted field get a leading apostrophe. Use the individual group actions for plain values.
+
 Use **Copy match counts** or **Save match counts…** to see which values recur most often. The plain text has two tab-separated columns, **Count** and **Value**. Ties keep their first-seen order. To count status codes across different requests, search for `status=([0-9]{3})` and choose **Group 1 → Copy counts for group 1**. Each occurrence counts, even when a line contains several matches.
 
 For a quick look, choose **Only matching text → Browse match counts…** or **Browse counts for group 1…** in a capture group. The list is a snapshot. Type to filter by literal text, use ↑/↓ or Page Up/Page Down, and press **Ctrl+Shift+C** to copy one value. **Share** is the percentage of all occurrences in the snapshot, including rows hidden by the filter.

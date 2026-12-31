@@ -10,6 +10,8 @@ pub enum ValueSet {
     All(usize),
     Unique(usize),
     Counts(usize),
+    /// One row per non-empty regex match, with all advertised capture columns.
+    Table,
 }
 
 const HEADER: &str = "Count\tValue";
@@ -27,6 +29,7 @@ impl ValueSet {
     pub fn group(self) -> usize {
         match self {
             Self::All(group) | Self::Unique(group) | Self::Counts(group) => group,
+            Self::Table => 0,
         }
     }
 
@@ -38,6 +41,9 @@ impl ValueSet {
         limit: usize,
         overflow: &'static str,
     ) -> Result<String, &'static str> {
+        if self == Self::Table {
+            return search.capture_table(term, cancelled, limit, overflow);
+        }
         if let Self::Counts(group) = self {
             let rows = search.rank_values(term, group, cancelled, limit, overflow)?;
             let mut output = String::from(HEADER);
@@ -167,6 +173,48 @@ impl Search {
         Ok(())
     }
 
+    fn capture_table(
+        &self,
+        term: &Terminal,
+        cancelled: &impl Fn() -> bool,
+        limit: usize,
+        overflow: &'static str,
+    ) -> Result<String, &'static str> {
+        if self.capture_names.is_empty() {
+            return Err("Capture group unavailable");
+        }
+        let mut output = String::new();
+        let mut append = |separator: &str, value: &str| {
+            let cell = crate::diagnostic_text::spreadsheet_cell(value);
+            if separator.len() + cell.len() > limit - output.len() {
+                return Err(overflow);
+            }
+            output.push_str(separator);
+            output.push_str(&cell);
+            Ok(())
+        };
+        for (i, name) in self.capture_names.iter().enumerate() {
+            let separator = if i == 0 { "" } else { "\t" };
+            match name {
+                Some(name) => append(separator, name)?,
+                None => append(separator, &format!("Group {}", i + 1))?,
+            }
+        }
+        let mut any = false;
+        self.visit_captures(term, cancelled, |text, cells, groups| {
+            any = true;
+            for i in 0..self.capture_names.len() {
+                let value = capture_text(text, cells, groups.get(i + 1));
+                append(if i == 0 { "\r\n" } else { "\t" }, value)?;
+            }
+            Ok(())
+        })?;
+        if !any {
+            return Err("No visible matches");
+        }
+        Ok(output)
+    }
+
     fn visit_group(
         &self,
         term: &Terminal,
@@ -174,14 +222,25 @@ impl Search {
         cancelled: &impl Fn() -> bool,
         add: &mut impl FnMut(&str) -> Result<(), &'static str>,
     ) -> Result<(), &'static str> {
+        if group > self.capture_names.len() {
+            return Err("Capture group unavailable");
+        }
+        self.visit_captures(term, cancelled, |text, cells, groups| {
+            let value = capture_text(text, cells, groups.get(group));
+            if value.is_empty() { Ok(()) } else { add(value) }
+        })
+    }
+
+    fn visit_captures(
+        &self,
+        term: &Terminal,
+        cancelled: &impl Fn() -> bool,
+        mut add: impl FnMut(&str, &[super::Cell], &regex::Captures<'_>) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
         if self.incomplete {
             return Err(PARTIAL);
         }
-        let pattern = self
-            .compiled
-            .as_ref()
-            .filter(|_| group <= self.capture_names.len())
-            .ok_or("Capture group unavailable")?;
+        let pattern = self.compiled.as_ref().ok_or("Capture group unavailable")?;
         let mut result = Ok(());
         // Scan full logical lines. Re-matching the highlighted substring alone
         // changes anchors, word boundaries and which alternative participates.
@@ -192,17 +251,19 @@ impl Search {
                     result = Err(STALE);
                     return false;
                 }
-                let Some(found) = groups.get(group).filter(|m| !m.is_empty()) else {
+                if groups.get(0).is_none_or(|found| found.is_empty()) {
                     continue;
-                };
-                let span = super::regex_cells(cells, found);
-                result = add(&text[span[0].start..span[span.len() - 1].end]);
+                }
+                result = add(text, cells, &groups);
                 if result.is_err() {
                     return false;
                 }
             }
             true
         });
+        if cancelled() {
+            return Err(STALE);
+        }
         if skipped {
             return Err(PARTIAL);
         }
@@ -269,6 +330,18 @@ impl Search {
             add(&value)
         })
     }
+}
+
+fn capture_text<'a>(
+    text: &'a str,
+    cells: &[super::Cell],
+    found: Option<regex::Match<'_>>,
+) -> &'a str {
+    let Some(found) = found.filter(|m| !m.is_empty()) else {
+        return "";
+    };
+    let span = super::regex_cells(cells, found);
+    &text[span[0].start..span[span.len() - 1].end]
 }
 
 #[cfg(test)]
@@ -378,6 +451,10 @@ mod tests {
         assert_eq!(&*snapshot.capture_names, &[None, None, Some("id".into())]);
         let target = search.line_target(&term).unwrap();
         for (mode, expected) in [
+            (
+                ValueSet::Table,
+                "Group 1\tGroup 2\tid\r\njob\t71\t\r\n\t\t71\r\njob\t3\t\r\n\t\t3\r\n\t\t",
+            ),
             (ValueSet::All(1), "job\r\njob"),
             (ValueSet::All(2), "71\r\n3"),
             (ValueSet::All(3), "71\r\n3"),
@@ -426,6 +503,50 @@ mod tests {
     }
 
     #[test]
+    fn capture_table_keeps_whole_cells_and_escapes_formulas_before_checking_the_budget() {
+        let term = screen(8, 5, "e\u{301} =sum\r\nx +1");
+        let mut search = Search::default();
+        search.configure_with_mode(r"(?:e(\p{M})|x) (?<value>\S+)".into(), true, true, &term, 0);
+        let text = "Group 1\tvalue\r\ne\u{301}\t'=sum\r\n\t'+1";
+        let table = |max| ValueSet::Table.extract(&search, &term, &|| false, max, "limit");
+        assert_eq!(table(text.len()).unwrap(), text);
+        assert_eq!(table(text.len() - 1), Err("limit"));
+        assert_eq!(table(1), Err("limit"));
+        assert_eq!(
+            ValueSet::Table.extract(&search, &term, &|| true, 100, "limit"),
+            Err(STALE)
+        );
+    }
+
+    #[test]
+    fn capture_table_uses_only_the_eight_advertised_groups_and_ignores_empty_matches() {
+        let term = screen(16, 4, "x123456789");
+        let mut search = Search::default();
+        search.configure_with_mode(
+            r"(?:(1)(2)(3)(4)(5)(6)(7)(8)(9))?".into(),
+            true,
+            true,
+            &term,
+            0,
+        );
+        let output = ValueSet::Table
+            .extract(&search, &term, &|| false, 200, "limit")
+            .unwrap();
+        assert_eq!(
+            output,
+            "Group 1\tGroup 2\tGroup 3\tGroup 4\tGroup 5\tGroup 6\tGroup 7\tGroup 8\r\n1\t2\t3\t4\t5\t6\t7\t8"
+        );
+        for pattern in ["123", "(missing)"] {
+            search.configure_with_mode(pattern.into(), true, true, &term, 0);
+            assert!(
+                ValueSet::Table
+                    .extract(&search, &term, &|| false, 200, "limit")
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn captures_respect_visible_graphemes_and_never_export_an_empty_group() {
         let term = screen(5, 5, "a界e\u{301}\r\nx\x1b[8mhide\x1b[28my");
         let mut search = Search::default();
@@ -462,6 +583,12 @@ mod tests {
             .unwrap();
         assert_eq!(values, format!("{}X", "x\r\n".repeat(LIMIT + 1)));
         assert_eq!(
+            ValueSet::Table
+                .extract(&search, &term, &|| false, 100_000, "limit")
+                .unwrap(),
+            format!("Group 1\r\n{values}")
+        );
+        assert_eq!(
             set.extract(&search, &term, &|| true, 100_000, "limit"),
             Err(STALE)
         );
@@ -471,6 +598,10 @@ mod tests {
             &format!("{}\r\nx", "x".repeat(MAX_REGEX_LINE_BYTES + 1)),
         );
         search.refresh(&term, 0);
+        assert_eq!(
+            ValueSet::Table.extract(&search, &term, &|| false, 100_000, "limit"),
+            Err(PARTIAL)
+        );
         assert_eq!(
             set.extract(&search, &term, &|| false, 100_000, "limit"),
             Err(PARTIAL)
