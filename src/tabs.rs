@@ -477,6 +477,25 @@ impl<T> Tabs<T> {
             && self.group_id(entry) == self.active_group
             && (!self.zoomed() || self.active_id() == Some(entry))
     }
+    /// Walk the active layout in sidebar order. Zoom belongs to the tab, so
+    /// the newly focused shell stays zoomed even if it was previously hidden.
+    pub fn cycle_split(&mut self, previous: bool) -> bool {
+        let Some(index) = self.active_index() else {
+            return false;
+        };
+        let group = &mut self.groups[index];
+        if matches!(group.layout, Layout::Leaf(_)) {
+            return false;
+        }
+        let order = group.layout.leaves();
+        let Some(current) = order.iter().position(|&id| id == group.focused) else {
+            return false;
+        };
+        let step = if previous { order.len() - 1 } else { 1 };
+        group.focused = order[(current + step) % order.len()];
+        true
+    }
+
     pub fn focus_neighbor(&mut self, direction: Direction) -> bool {
         let Some(index) = self.active_index() else {
             return false;
@@ -1664,6 +1683,37 @@ mod tests {
         tabs.split(b, 2, Axis::Rows);
         tabs.select(a);
         assert!(tabs.rotate_split(pending).is_none());
+    }
+
+    #[test]
+    fn cycling_splits_follows_the_current_layout_within_one_tab_even_when_zoomed() {
+        let mut tabs = Tabs::default();
+        assert!(!tabs.cycle_split(false));
+        let other = tabs.insert("unrelated");
+        assert!(!tabs.cycle_split(true));
+        let ssh = tabs.insert("SSH");
+        let logs = tabs.split(ssh, "logs", Axis::Columns).unwrap();
+        let shell = tabs.split(logs, "PowerShell", Axis::Rows).unwrap();
+        for id in [ssh, logs, shell] {
+            assert!(tabs.cycle_split(false));
+            assert_eq!(tabs.active_id(), Some(id));
+        }
+        let swap = tabs.pane_swap(Direction::Up).unwrap();
+        assert!(tabs.swap_panes(swap));
+        let layout = tabs.active_layout().unwrap().clone();
+        assert_eq!(layout.leaves(), [ssh, shell, logs]);
+        assert!(tabs.toggle_zoom());
+        for id in [ssh, logs, shell] {
+            assert!(tabs.cycle_split(true));
+            assert_eq!(tabs.active_id(), Some(id));
+            assert!(tabs.zoomed() && tabs.visible(id));
+            assert_eq!(tabs.active_layout(), Some(&layout));
+        }
+        tabs.select(other);
+        assert!(!tabs.cycle_split(false));
+        assert_eq!(tabs.active_id(), Some(other));
+        assert!(tabs.select(ssh));
+        assert!(tabs.zoomed());
     }
 
     #[test]
