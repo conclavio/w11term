@@ -17,6 +17,8 @@ pub enum Action {
     FocusUp,
     FocusDown,
     FocusPreviousPane,
+    FocusNextSplit,
+    FocusPreviousSplit,
     FocusNextUnread,
     FocusPreviousUnread,
     FocusNextWaiting,
@@ -186,6 +188,20 @@ pub const BINDINGS: &[Binding] = &[
         FocusPreviousPane,
         "focus_previous_pane",
         "Focus previous pane",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FocusNextSplit,
+        "focus_next_split",
+        "Focus next split",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FocusPreviousSplit,
+        "focus_previous_split",
+        "Focus previous split",
         0,
         Mods::NONE,
     ),
@@ -901,6 +917,8 @@ impl Action {
                 | FocusRight
                 | FocusUp
                 | FocusDown
+                | FocusNextSplit
+                | FocusPreviousSplit
                 | ResizeLeft
                 | ResizeRight
                 | ResizeUp
@@ -1639,6 +1657,8 @@ mod tests {
     fn pane_and_ssh_launch_actions_are_individually_remappable_and_require_a_terminal() {
         let actions = [
             DuplicateTabLayoutInCurrentFolders,
+            FocusNextSplit,
+            FocusPreviousSplit,
             SwapPaneLeft,
             SwapPaneRight,
             SwapPaneUp,

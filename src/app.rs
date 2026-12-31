@@ -9257,6 +9257,11 @@ impl Component for TerminalApp {
                 Shortcut::FocusPane(direction) => {
                     self.update(Message::PaneNeighbor(direction), context)
                 }
+                Shortcut::CycleSplit { previous } => {
+                    if self.tabs.cycle_split(previous) {
+                        self.activate(context);
+                    }
+                }
                 Shortcut::FocusPreviousPane => {
                     if let Some(target) = previous_pane::target(&self.tabs) {
                         self.focus_previous_pane(target, context);

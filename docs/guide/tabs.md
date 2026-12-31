@@ -128,6 +128,8 @@ Choose **More → Panes → Input → Broadcast typing to panes** or search for 
 
 Click a pane to focus it, drag a divider to resize, or zoom one pane and restore the layout when finished. `Alt+Shift+Arrow` moves the nearest divider on that axis by five percent of its span. Hold the chord to keep moving it. The same resize actions appear under **Panes → Focus and resize**, and saving a workspace keeps its divider positions. The control CLI keeps targeting the same pane as focus and layout change.
 
+Use **Focus next split** and **Focus previous split** in the command palette to visit every pane in the current tab in sidebar order. Both wrap at the ends. Zoom stays on as you move, so you can inspect each shell at full size. Neither command has a default shortcut. Assign keys in **Settings → Keyboard** or use `focus_next_split` and `focus_previous_split` in your shortcut settings.
+
 **Panes → Focus previous pane** returns to the last terminal pane you used in this window, including a pane in another tab. Invoke it again to switch back. For example, you can alternate between an SSH editor and a PowerShell build. From Settings, the action returns to the terminal you just left. Find it in the command palette or assign a shortcut under **Settings → Keyboard**. In split tabs it lives under **Panes → Focus and resize**.
 
 For an earlier shell, choose **Recently used panes…** in the command palette. The list shows previously focused terminals in this window, newest first. The current pane is omitted. Preview a result with the arrow keys, then press **Enter** to switch to it or **Esc** to keep working where you are. Previewing a pane leaves the order unchanged. [Filter recent panes](search.md#recently-used-panes)

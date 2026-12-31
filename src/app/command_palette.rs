@@ -2003,6 +2003,7 @@ impl TerminalApp {
                             live.is_some_and(LiveTab::find_available)
                         }
                         Shortcut::NextTab | Shortcut::PreviousTab => tab_count > 1,
+                        Shortcut::CycleSplit { .. } => self.active_layout_is_split(),
                         Shortcut::MoveTabToPosition => {
                             self.tabs
                                 .active_group_id()

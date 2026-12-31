@@ -7,7 +7,7 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
 $workspaces = Join-Path $env:W11TERM_DATA_DIR 'workspaces.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","swap_pane_up":"F8","focus_right":"F9","focus_down":"F10","focus_up":"F4","focus_left":"F6"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","swap_pane_up":"F8","focus_right":"F9","focus_down":"F10","focus_up":"F4","focus_left":"F6","focus_next_split":"F13","focus_previous_split":"F14"}}')
 
 function Read-Layout {
     $panes = @((Control @('list')).sessions)
@@ -107,6 +107,13 @@ function Shell-Identity([int]$Pane, [string]$Marker, [string]$Value, [switch]$In
     $text = (Control @('wait-for-text','--pane',"$Pane",'--timeout','15','--regex',$pattern)).text
     return [regex]::Match($text,$pattern).Groups[1].Value
 }
+function Wait-SplitFocus([int]$Pane, [switch]$Zoomed) {
+    Wait-Focus $Pane
+    $tab = Control @('get-tab-layout','--pane',"$ssh")
+    if (!$tab.selected -or $tab.focused_pane -ne $Pane -or $tab.zoomed -ne $Zoomed.IsPresent) {
+        throw "Unexpected tab, focus or zoom after cycling to pane ${Pane}: $($tab | ConvertTo-Json -Compress -Depth 5)"
+    }
+}
 function Assert-NoLeftNeighbor {
     $label = 'Swap pane left'
     $field = Open-Palette $label
@@ -159,6 +166,33 @@ foreach ($recipe in @('original','swapped')) {
         Run-Palette 'Swap pane right'
         Wait-Swap 'Lower PowerShell' 'Upper PowerShell' 'palette-ssh'
         Send-FocusedSsh $ssh 'right/'
+
+        # After the swap, layout order is Lower, Upper, SSH. Wrap within
+        # this tab even with another shell open immediately after it.
+        $background = (Control @('open','--profile','Palette PowerShell')).pane
+        $null = Control @('wait-for-text','--pane',"$background",'--timeout','15','PS ')
+        Wait-SplitFocus $ssh
+        Run-Palette 'Focus next split    F13'
+        Wait-SplitFocus $lower
+        Press-Key 0x7c # F13
+        Wait-SplitFocus $upper
+        Press-Key 0x7c
+        Wait-SplitFocus $ssh
+
+        # Zoom follows each split, including the reverse wrap from Lower to SSH.
+        $null = Control @('zoom-pane','--pane',"$ssh",'--on')
+        Wait-SplitFocus $ssh -Zoomed
+        Run-Palette 'Focus previous split    F14'
+        Wait-SplitFocus $upper -Zoomed
+        Press-Key 0x7d # F14
+        Wait-SplitFocus $lower -Zoomed
+        Press-Key 0x7d
+        Wait-SplitFocus $ssh -Zoomed
+        $null = Control @('zoom-pane','--pane',"$ssh",'--off')
+        $closed = Control @('close-pane','--pane',"$background")
+        if (!$closed.tab_closed) { throw 'Expected the extra shell in its own tab' }
+        $null = Wait-Layout 'Lower PowerShell' 'Upper PowerShell' 'palette-ssh' $original -AfterSwap
+
         Press-Key 0x77 # remapped F8 swaps the now-focused bottom-right SSH pane up
         Wait-Swap 'Lower PowerShell' 'palette-ssh' 'Upper PowerShell'
         Send-FocusedSsh $ssh 'up/'
