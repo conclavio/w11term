@@ -140,13 +140,20 @@ pub struct PaneRotation {
     panes: Vec<TabId>,
 }
 
-/// A directional swap offered for a specific pair of visible panes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SwapRule {
+    Neighbor(Direction),
+    Largest,
+}
+
+/// A swap offered for a specific pair of visible panes. Revalidate the
+/// destination rule as well as the pair when a queued action arrives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PaneSwap {
     group: TabId,
     source: TabId,
     neighbor: TabId,
-    direction: Direction,
+    rule: SwapRule,
 }
 
 impl PaneSwap {
@@ -509,6 +516,14 @@ impl<T> Tabs<T> {
     }
 
     pub fn pane_swap(&self, direction: Direction) -> Option<PaneSwap> {
+        self.resolve_swap(SwapRule::Neighbor(direction))
+    }
+
+    pub fn largest_split_swap(&self) -> Option<PaneSwap> {
+        self.resolve_swap(SwapRule::Largest)
+    }
+
+    fn resolve_swap(&self, rule: SwapRule) -> Option<PaneSwap> {
         let group = self.groups.get(self.active_index()?)?;
         if group.zoomed {
             return None;
@@ -516,8 +531,11 @@ impl<T> Tabs<T> {
         Some(PaneSwap {
             group: group.id,
             source: group.focused,
-            neighbor: group.layout.neighbor(group.focused, direction)?,
-            direction,
+            neighbor: match rule {
+                SwapRule::Neighbor(direction) => group.layout.neighbor(group.focused, direction)?,
+                SwapRule::Largest => group.layout.largest_split_target(group.focused)?,
+            },
+            rule,
         })
     }
 
@@ -589,7 +607,7 @@ impl<T> Tabs<T> {
     }
 
     pub fn swap_panes(&mut self, target: PaneSwap) -> bool {
-        self.pane_swap(target.direction) == Some(target)
+        self.resolve_swap(target.rule) == Some(target)
             && self.swap_with_split(target.neighbor).is_some()
     }
 
@@ -1752,6 +1770,34 @@ mod tests {
         let reverse = tabs.pane_swap(Direction::Left).unwrap();
         assert!(tabs.swap_panes(reverse));
         assert_eq!(tabs.active_layout(), Some(&before));
+    }
+
+    #[test]
+    fn largest_split_swap_rechecks_the_focused_pair_when_dividers_move() {
+        let mut tabs = Tabs::default();
+        let ssh = tabs.insert("ssh");
+        assert!(tabs.largest_split_swap().is_none());
+        let middle = tabs.split(ssh, "logs", Axis::Columns).unwrap();
+        let shell = tabs.split(middle, "shell", Axis::Columns).unwrap();
+        let pending = tabs.largest_split_swap().unwrap();
+        assert_eq!(pending.panes(), [shell, ssh]);
+        tabs.select(middle);
+        assert!(!tabs.swap_panes(pending));
+        tabs.select(shell);
+        tabs.set_ratio(&[true], 0.75);
+        tabs.set_ratio(&[], 0.25);
+        let before = tabs.active_layout().unwrap().clone();
+        assert!(!tabs.swap_panes(pending));
+        assert_eq!(tabs.active_layout(), Some(&before));
+        let current = tabs.largest_split_swap().unwrap();
+        assert_eq!(current.panes(), [shell, middle]);
+        assert!(tabs.swap_panes(current));
+        assert!(tabs.largest_split_swap().is_none());
+        assert_eq!(tabs.active_id(), Some(shell));
+        assert_eq!(
+            tabs.active_layout().unwrap().bounds(shell),
+            before.bounds(middle)
+        );
     }
 
     #[test]

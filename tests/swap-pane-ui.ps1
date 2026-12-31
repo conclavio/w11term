@@ -7,7 +7,7 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
 $workspaces = Join-Path $env:W11TERM_DATA_DIR 'workspaces.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","swap_pane_up":"F8","focus_right":"F9","focus_down":"F10","focus_up":"F4","focus_left":"F6","focus_next_split":"F13","focus_previous_split":"F14","choose_split":"F15","swap_with_split":"F16"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","swap_pane_up":"F8","focus_right":"F9","focus_down":"F10","focus_up":"F4","focus_left":"F6","focus_next_split":"F13","focus_previous_split":"F14","choose_split":"F15","swap_with_split":"F16","swap_with_largest_split":"F17"}}')
 
 function Read-Layout {
     $panes = @((Control @('list')).sessions)
@@ -209,6 +209,12 @@ foreach ($recipe in @('original','swapped')) {
         # Initial worker frames can still report their startup grid. Freeze the
         # exact slot sizes only after the live shells and UIA canvases are ready.
         $original = Wait-Layout 'palette-ssh' 'Upper PowerShell' 'Lower PowerShell' $layout
+        # Lower right covers 43% of the tab, more than the full-height SSH pane (37.5%).
+        Run-Palette 'Swap with largest split    F17'
+        Wait-Swap 'Lower PowerShell' 'Upper PowerShell' 'palette-ssh'
+        Run-Palette 'Undo pane layout'
+        Wait-Swap 'palette-ssh' 'Upper PowerShell' 'Lower PowerShell'
+
         # Both right-hand cells touch SSH. The lower pane has the larger shared edge.
         Run-Palette 'Swap pane right'
         Wait-Swap 'Lower PowerShell' 'Upper PowerShell' 'palette-ssh'
@@ -309,6 +315,11 @@ foreach ($recipe in @('original','swapped')) {
         $null = Wait-Layout 'Lower PowerShell' 'Upper PowerShell' 'palette-ssh' $original -AfterSwap
 
         Press-Key 0x77 # remapped F8 swaps the now-focused bottom-right SSH pane up
+        Wait-Swap 'Lower PowerShell' 'palette-ssh' 'Upper PowerShell'
+        # From the smallest slot, the shortcut must pick the lower right, not the left.
+        Press-Key 0x80 # F17
+        Wait-Swap 'Lower PowerShell' 'Upper PowerShell' 'palette-ssh'
+        Run-Palette 'Undo pane layout'
         Wait-Swap 'Lower PowerShell' 'palette-ssh' 'Upper PowerShell'
         Send-FocusedSsh $ssh 'up/'
         if ((Shell-Identity $upper 'AfterA' 'upper') -ne $upperPid -or
