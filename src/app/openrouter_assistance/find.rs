@@ -1253,7 +1253,7 @@ mod tests {
     #[test]
     fn only_the_current_match_can_start_a_draft_and_no_permissions_transfer() {
         let mut page = conversation();
-        page.linked = Some((8, 42));
+        page.linked = Some(link::Destination::Ssh((8, 42)));
         page.link_commands = true;
         let ticket = open(&mut page);
         page.find_action(Action::Text(ticket.clone(), "[io]".into()));

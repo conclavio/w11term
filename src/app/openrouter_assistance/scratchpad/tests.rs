@@ -2224,7 +2224,7 @@ fn custom_checks_start_blank_and_are_bound_to_the_original_follow_up_and_connect
         turns: 1,
     };
     assert!(page.check_draft(custom()).is_none());
-    page.linked = Some(SOURCE);
+    page.linked = Some(link::Destination::Ssh(SOURCE));
     assert!(page.check_draft(custom()).is_none());
     page.link_commands = true;
     let (source, draft) = page.check_draft(custom()).unwrap();

@@ -580,12 +580,12 @@ try {
     Click 'Saved analyses'
     Click 'Open saved analysis Unrelated investigation'
     $null = Wait-Until 'the protected copy is detached even while the original pane exists' {
-        (Find-Element 'Link SSH pane' $button) -and !(Find-Element 'Attach latest command output' $button)
+        (Find-Element 'Link terminal pane' $button) -and !(Find-Element 'Attach latest command output' $button)
     }
     Set-Field 'Ask a follow-up' 'Compare the new reading'
     Click 'Review follow-up'
     $null = Wait-Until 'review before linking' { Find-Element 'Send reviewed request' $button }
-    Click 'Link SSH pane'
+    Click 'Link terminal pane'
     Set-Field 'Find SSH pane' 'PowerShell'
     $null = Wait-Until 'local shells are absent from the SSH picker' {
         (Find-Element 'No matching connected SSH shells in this window.') -and
@@ -604,10 +604,10 @@ try {
     Click "Choose SSH pane $ssh"
     Click 'Cancel'
     $null = Wait-Until 'cancel keeps the unsent question and clears approval' {
-        (Find-Element 'Link SSH pane' $button) -and !(Find-Element 'Send reviewed request' $button) -and
+        (Find-Element 'Link terminal pane' $button) -and !(Find-Element 'Send reviewed request' $button) -and
             (Read-AnalysisField 'Ask a follow-up') -ceq 'Compare the new reading'
     }
-    Click 'Link SSH pane'
+    Click 'Link terminal pane'
     Set-Field 'Find SSH pane' 'pltt ssh'
     Click "Choose SSH pane $ssh"
     $allow = 'Allow reviewed command insertion'
@@ -643,10 +643,10 @@ try {
     }
     Click 'Unlink SSH pane'
     $null = Wait-Until 'unlink keeps completed messages and releases live actions' {
-        (Find-Element 'Link SSH pane' $button) -and !(Find-Element 'Cited evidence') -and
+        (Find-Element 'Link terminal pane' $button) -and !(Find-Element 'Cited evidence') -and
             !(Find-Element 'Attach latest command output' $button) -and (Find-Element 'Attached command output')
     }
-    Click 'Link SSH pane'
+    Click 'Link terminal pane'
     Click "Choose SSH pane $ssh"
     (Wait-CheckBox $allow Off).Toggle()
     $null = Wait-CheckBox $allow On
@@ -714,7 +714,7 @@ try {
     Click 'Remove attached output'
     Click 'Unlink SSH pane'
     $null = Wait-Until 'unlink also drops insertion permission' {
-        (Find-Element 'Link SSH pane' $button) -and !(Find-Element 'Review command' $button)
+        (Find-Element 'Link terminal pane' $button) -and !(Find-Element 'Review command' $button)
     }
     Set-Field 'Ask a follow-up' 'unsent detail'
     Click $findAnalysis

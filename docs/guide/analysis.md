@@ -32,7 +32,9 @@ During a [streaming reply](../control/analysis.md#read-replies-and-review-shell-
 
 Press **Ctrl+Shift+F** or use [Find in analysis](../control/history.md#find-a-passage-in-the-open-analysis) beside a reply to locate a line in the original evidence, an attachment or an earlier exchange. **F3** and **Shift+F3** move through matches. These defaults follow your scrollback shortcut settings. Searching stays local. **New analysis from match** starts a separate draft from the passage and keeps your previous work in **Recent analyses**.
 
-Reopen a saved conversation and choose **Link SSH pane…** to compare it with fresh shell output. Check the endpoint, then attach a command result or screen capture and review it. The link defaults to **Output only**. To try a suggested check, opt into [reviewed command insertion](../control/history.md#compare-a-previous-analysis-with-a-live-ssh-pane) for this conversation and connection. You review the line, press Enter yourself and choose whether to share its result.
+Reopen a saved conversation and choose **Link terminal pane…** to compare it with fresh output. Choose a connected SSH pane or check **Local shells** for a PowerShell or WSL pane in this window. Confirm the pane, then attach a command result or visible text and review it before sending.
+
+Local links are always **Output only**. For writable SSH connections you can opt into [reviewed command insertion](../control/history.md#compare-a-previous-analysis-with-a-live-ssh-pane). You review the line, press Enter yourself and choose whether to share its result.
 
 Choose **Model settings → Use OpenAI** to [send directly to OpenAI or a compatible API](../control/providers.md#use-openai-directly). The editable URL defaults to `https://api.openai.com/v1`. Enter a key for this endpoint, then save and choose a model. **Use OpenRouter** switches back. Each service keeps its own Windows-protected credential. Switching keeps your draft and requires a new review. Choose **Make default for new analyses** to remember a provider across restarts.
 

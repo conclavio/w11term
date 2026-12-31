@@ -39,7 +39,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'approved-0'), '')
     Click 'Send reviewed request'
     $null = Wait-Until 'memory reply has no inherited SSH target' {
-        (Find-Element 'Memory answer received') -and (Find-Element 'Link SSH pane' $button)
+        (Find-Element 'Memory answer received') -and (Find-Element 'Link terminal pane' $button)
     }
     $file = Join-Path $State 'private-report.json'
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-memory','--file',$file)

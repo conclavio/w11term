@@ -388,11 +388,18 @@ fn drive_approved_reviews_with_limit<const N: usize>(
 #[ignore = "previews one edited private manual example without granting access to a shell"]
 fn native_manual_example_analysis_sends_only_the_approved_edit() {
     let state = tempfile::tempdir().unwrap();
-    fs::write(state.path().join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    let profiles = json!({"profiles":{"Palette PowerShell":{
+        "backend":"local", "executable":"powershell.exe",
+        "args":["-NoProfile","-NoLogo"], "powershell_integration":true
+    }}});
+    fs::write(state.path().join("profiles.json"), profiles.to_string()).unwrap();
     drive_approved_reviews(
         state.path(),
         "manual-analysis-ui.ps1",
-        ["Manual explanation received", "Comparison received"],
+        [
+            "Manual explanation received",
+            "Comparison received\n\n```bash\nwhoami\n```",
+        ],
         |index, request| {
             let messages = request["messages"].as_array().unwrap();
             assert_eq!(messages.len(), if index == 0 { 3 } else { 6 });

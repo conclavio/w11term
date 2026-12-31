@@ -132,7 +132,7 @@ pub(super) struct Analysis {
     last_result: u32,
     switched_at: chrono::DateTime<chrono::Local>,
     pub(super) pane: Option<(u64, u64)>,
-    linked: Option<(u64, u64)>,
+    linked: Option<link::Destination>,
     reviewed_prompt: Option<w11term::events::PromptToken>,
     id: u64,
     task: Task,

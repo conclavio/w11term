@@ -52,7 +52,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $State 'approved-0'), '')
     Click 'Send reviewed request'
     $null = Wait-Until 'manual reply leaves the shell unlinked' {
-        (Find-Element 'Manual explanation received') -and (Find-Element 'Link SSH pane' $button)
+        (Find-Element 'Manual explanation received') -and (Find-Element 'Link terminal pane' $button)
     }
     Set-Field 'Ask a follow-up' 'What changes with this variant?'
     Click 'Review follow-up'
@@ -87,9 +87,55 @@ try {
     }
     [IO.File]::WriteAllText((Join-Path $State 'approved-1'), '')
     Click 'Send reviewed request'
-    $null = Wait-Until 'comparison response' { Find-Element 'Comparison received' }
+    $null = Wait-Until 'comparison response with a shell suggestion' {
+        (Find-Element 'Look up whoami manual' $button) -and (Find-Element 'Link terminal pane' $button)
+    }
 
     $demo = (Sessions | Select-Object -First 1).id
+    # The reply includes a shell suggestion. Linking PowerShell can only stage output.
+    $neighbor = (Control @('open','--profile','Palette PowerShell')).pane
+    Wait-Text $neighbor 'PS '
+    $reading = 'Write-Output ("PowerShell-reading-" + (6 * 7))'
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($reading + [char]13))
+    $null = Control @('send-text','--pane',"$neighbor",'--no-paste','--base64',$encoded)
+    Wait-Text $neighbor 'PowerShell-reading-42'
+    $allow = 'Allow reviewed command insertion'
+    Set-Field 'Ask a follow-up' 'Check the local reading'
+    Click 'Review follow-up'
+    $null = Wait-Until 'review before linking PowerShell' { Find-Element 'Send reviewed request' $button }
+    Click 'Link terminal pane'
+    (Wait-CheckBox 'Local shells' Off).Toggle()
+    $null = Wait-CheckBox 'Local shells' On
+    Set-Field 'Find local pane' 'PowerShell'
+    Click "Choose local pane $neighbor"
+    $null = Wait-Until 'PowerShell confirmation offers no insertion permission' {
+        (Find-Element 'Link for follow-ups' $button) -and
+            !(Find-Element $allow ([System.Windows.Automation.ControlType]::CheckBox))
+    }
+    Click 'Link for follow-ups'
+    $null = Wait-Until 'the local link keeps the draft without approving or attaching anything' {
+        (Find-Element "Go to linked local pane $neighbor" $button) -and
+            !(Find-Element 'Review command' $button) -and !(Find-Element 'Run in scratchpad' $button) -and
+            !(Find-Element $preview $edit) -and !(Find-Element 'Send reviewed request' $button) -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Check the local reading'
+    }
+    Click 'Attach latest command output'
+    $null = Wait-Until 'only the completed PowerShell output is staged for review' {
+        $field = Find-Element $preview $edit
+        if ($field) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('PowerShell-reading-42') -and $text -notmatch 'Write-Output|Get-Process|neighbor-example' -and
+                (Find-Element 'Include command line' $button) -and !(Find-Element 'Send reviewed request' $button) -and
+                !(Find-Element 'Unlink local pane' $button).Current.IsEnabled
+        }
+    }
+    Click 'Remove attached output'
+    Click 'Unlink local pane'
+    $null = Wait-Until 'unlink leaves the local result out of the draft' {
+        (Find-Element 'Link terminal pane' $button) -and !(Find-Element $preview $edit) -and
+            !(Find-Element 'Attach latest command output' $button) -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Check the local reading'
+    }
     $null = Control @('focus-pane','--pane',"$demo")
     Wait-Focus $demo
     Press-Key 0x76

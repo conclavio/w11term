@@ -102,7 +102,7 @@ mod tests {
         assert!(page.file_question(10, Some((5, 8))).is_none());
         assert!(page.file_question(10, Some((6, 7))).is_none());
         page.pane = None;
-        page.linked = origin;
+        page.linked = origin.map(link::Destination::Ssh);
         assert!(page.file_question(10, None).is_none());
         assert!(page.file_question(10, Some((5, 8))).is_none());
         page.sequence += 1;
