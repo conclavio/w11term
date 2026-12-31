@@ -1,5 +1,5 @@
 use crate::diagnostic_text::approval_multiline_text;
-use crate::events::CommandLink;
+use crate::events::{CommandLink, Events, PromptToken, ShellPrompt};
 use crate::interaction::{Interaction, PasteWarning};
 use crate::saved_commands::valid_command_text;
 use crate::terminal::{FrameStore, ScopedInput, Snapshot, TransportInput};
@@ -37,9 +37,13 @@ pub enum ClipboardPaste {
         connection: u64,
         edited: Option<String>,
     },
+    InsertDraft {
+        text: String,
+        prompt: PromptToken,
+    },
     InsertReviewed {
         text: String,
-        prompt: crate::events::PromptToken,
+        prompt: PromptToken,
     },
     Confirm(PendingPaste),
     ConfirmEdited(PendingPaste, String),
@@ -269,14 +273,18 @@ impl ClipboardPaste {
             | Self::InsertArguments { connection, .. }
             | Self::InsertHistory { connection, .. }
             | Self::RecallHistory { connection, .. } => *connection,
-            Self::InsertReviewed { prompt, .. } => prompt.connection,
+            Self::InsertDraft { prompt, .. } | Self::InsertReviewed { prompt, .. } => {
+                prompt.connection
+            }
             Self::Confirm(pending) | Self::ConfirmEdited(pending, _) => pending.connection,
         };
         if expected != connection {
             return Err("The pane reconnected. Paste again to use the new connection.".into());
         }
         match self {
-            Self::InsertReviewed { text, .. } | Self::InsertArguments { text, .. } => {
+            Self::InsertDraft { text, .. }
+            | Self::InsertReviewed { text, .. }
+            | Self::InsertArguments { text, .. } => {
                 if !Self::reviewable_line(&text) {
                     return Err(
                         "Use one line of up to 4096 bytes without hidden formatting.".into(),
@@ -360,6 +368,39 @@ impl ClipboardPaste {
             Self::ConfirmEdited(pending, text) => pending.confirm(origin, bracketed, Some(text)),
         }
     }
+}
+
+/// Recheck the exact semantic prompt in the input queue. Explicitly exclude
+/// text-matched prompts, which can otherwise be claimed by SSH groups.
+pub(super) fn claim_draft_prompt(
+    terminal: &wezterm_term::Terminal,
+    events: &Events,
+    connection: u64,
+    prompt: PromptToken,
+    text: &str,
+) -> bool {
+    if connection == 0
+        || connection != prompt.connection
+        || !ClipboardPaste::reviewable_line(text)
+        || !events.idle_shell(connection)
+        || events.shell_prompt() != Some(ShellPrompt::Ready(prompt))
+        || !terminal.at_shell_input_start()
+        || terminal.synchronized_output()
+    {
+        return false;
+    }
+    // An application can prefill the input and move Home in one output
+    // packet, leaving the cursor exactly at the OSC 133 input boundary.
+    let cursor = terminal.cursor_pos();
+    let screen = terminal.screen();
+    let Some(line) = screen.physical_lines().nth(screen.phys_row(cursor.y)) else {
+        return false;
+    };
+    !line.last_cell_was_wrapped()
+        && !line
+            .visible_cells()
+            .any(|cell| cell.cell_index() + cell.width() > cursor.x && cell.str() != " ")
+        && events.claim_shell_prompt(prompt)
 }
 
 /// A disconnect can occur after the terminal worker checks the generation
@@ -798,6 +839,110 @@ mod tests {
         for recall in queued {
             assert!(recall.evaluate(&pane, 3, false).is_err());
         }
+    }
+
+    fn draft_shell() -> (wezterm_term::Terminal, Events) {
+        let events = Events::default();
+        events.command_stream(Some(4));
+        let mut terminal = crate::terminal::create(Default::default(), mpsc::unbounded_channel().0);
+        terminal.set_notification_handler(Box::new(crate::sound::Alerts {
+            events: events.clone(),
+            notices: mpsc::channel(1).0,
+            player: Default::default(),
+        }));
+        (terminal, events)
+    }
+
+    fn ready(events: &Events) -> PromptToken {
+        let Some(ShellPrompt::Ready(prompt)) = events.shell_prompt() else {
+            panic!("expected a fresh semantic prompt");
+        };
+        prompt
+    }
+
+    #[test]
+    fn draft_claims_one_empty_prompt_and_inserts_without_enter_or_review_tracking() {
+        for bracketed in [false, true] {
+            let (mut term, events) = draft_shell();
+            if bracketed {
+                term.advance_bytes(b"\x1b[?2004h");
+            }
+            term.advance_bytes(b"\x1b]133;A\x07PS C:\\> \x1b]133;B\x07");
+            let prompt = ready(&events);
+            let request = |text: &str| ClipboardPaste::InsertDraft {
+                text: text.into(),
+                prompt,
+            };
+            let pane = Arc::new(());
+            for bad in [
+                " ",
+                "a\nb",
+                "\t",
+                "\x1b[201~",
+                "a\u{202e}b",
+                &"a".repeat(4097),
+            ] {
+                assert!(!claim_draft_prompt(&term, &events, 4, prompt, bad));
+                assert!(request(bad).evaluate(&pane, 4, bracketed).is_err());
+            }
+            let input = "echo '雪  day'";
+            assert!(request(input).evaluate(&pane, 5, bracketed).is_err());
+            assert!(!claim_draft_prompt(&term, &events, 5, prompt, input));
+            assert!(claim_draft_prompt(&term, &events, 4, prompt, input));
+            assert!(!claim_draft_prompt(&term, &events, 4, prompt, input));
+            assert_eq!(
+                events.reviewed_command(prompt),
+                crate::events::ReviewedCommand::Unmatched
+            );
+            let Decision::Send { text, raw: false } =
+                request(input).evaluate(&pane, 4, bracketed).unwrap()
+            else {
+                panic!("expected a normal paste");
+            };
+            assert_eq!(
+                term.encode_paste(&text),
+                if bracketed {
+                    "\x1b[200~echo '雪  day'\x1b[201~"
+                } else {
+                    input
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn draft_rejects_inferred_edited_replaced_and_interrupted_prompts() {
+        let (mut term, events) = draft_shell();
+        events.observe_matched_shell_prompt();
+        let Some(ShellPrompt::Matched(inferred)) = events.shell_prompt() else {
+            panic!()
+        };
+        let claim = |term: &wezterm_term::Terminal, prompt| {
+            claim_draft_prompt(term, &events, 4, prompt, "pwd")
+        };
+        assert!(!claim(&term, inferred));
+        let marker = b"\r\n\x1b]133;A\x07$ \x1b]133;B\x07";
+        term.advance_bytes(marker);
+        let first = ready(&events);
+        term.advance_bytes(b"abc\x1b[3D");
+        assert!(term.at_shell_input_start());
+        assert!(!claim(&term, first));
+        term.advance_bytes(marker);
+        let second = ready(&events);
+        assert!(!claim(&term, first));
+        events.invalidate_shell_prompt();
+        assert!(!claim(&term, second));
+        term.advance_bytes(marker);
+        let third = ready(&events);
+        term.advance_bytes(b"\x1b[?1049h");
+        assert!(!claim(&term, third));
+        term.advance_bytes(b"\x1b[?1049l");
+        term.advance_bytes(marker);
+        let last = ready(&events);
+        term.advance_bytes(b"sleep 1\r\n\x1b]133;C\x07");
+        assert!(!claim(&term, last));
+        events.command_stream(Some(5));
+        assert!(!claim(&term, last));
     }
 
     #[test]

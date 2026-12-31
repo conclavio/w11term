@@ -8,7 +8,10 @@ use w11term::terminal::{FrameStore, Snapshot, visible_cell_text};
 mod bookmarks;
 pub use bookmarks::{BookmarkCopy, BookmarkLabel, BookmarkReport, Reveal};
 mod compare;
+mod compose;
 pub use compare::Pair;
+pub use compose::Action as DraftAction;
+pub(super) use compose::Draft as CommandDraft;
 mod find_counts;
 pub use find_counts::{Action as CountAction, CountSnapshot};
 mod saved_find;
@@ -492,6 +495,7 @@ pub enum PlacementTarget {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Mode {
     Commands(command_palette::Search),
+    Compose(clipboard_paste::Origin),
     Focus,
     HostRoster(TabId),
     Text,
@@ -1218,6 +1222,9 @@ impl Picker {
     }
 
     pub(super) fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+        if let Mode::Compose(origin) = self.mode {
+            return self.draft_view(origin, app, ctx);
+        }
         if let Some(editor) = &self.saved_values {
             return editor.view(app, ctx);
         }
@@ -3099,7 +3106,10 @@ impl TerminalApp {
                 self.reload_palette_check_sets();
             }
             (vec![], self.picker_command_rows(mode, initial_query))
-        } else if matches!(mode, Mode::Text | Mode::Counts | Mode::SavedFind) {
+        } else if matches!(
+            mode,
+            Mode::Text | Mode::Counts | Mode::SavedFind | Mode::Compose(_)
+        ) {
             (vec![], CommandResults::default())
         } else {
             let matches = self.filtered_pane_choices(mode, initial_query, open_panes.as_ref());
@@ -3235,6 +3245,7 @@ impl TerminalApp {
             _ if mode.supports_search_syntax() => PickerStage::SearchSyntax,
             Mode::Commands(_) => PickerStage::Commands,
             Mode::SavedFind => PickerStage::SavedFind,
+            Mode::Compose(_) => PickerStage::ComposeCommand,
             Mode::Text => PickerStage::TextSearch,
             Mode::Counts => PickerStage::MatchCounts,
             Mode::Placement { .. } => PickerStage::Placement,
@@ -3311,6 +3322,7 @@ impl TerminalApp {
     pub(super) fn filter_picker(&mut self, query: String, ctx: &ComponentContext<Self>) {
         let Some(picker) = &self.picker else { return };
         if picker.saved_values.is_some()
+            || picker.composing()
             || picker.editing_bookmark()
             || picker.editing_history()
             || picker.placement().is_some()

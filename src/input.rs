@@ -58,6 +58,7 @@ pub enum PickerStage {
     ClosedHistory,
     CommandHistory,
     EditHistoryCommand,
+    ComposeCommand,
     RunningCommands,
     FuzzyCommands,
     Placement,
@@ -468,6 +469,9 @@ pub enum Shortcut {
     FindClosedTab,
     FindClosedPane,
     FindCommandHistory,
+    ComposeCommand,
+    InsertDraft,
+    HideDraft,
     FindAllPanes,
     ToggleSelectionHighlight,
     ClearPaneHighlights,
@@ -2455,6 +2459,15 @@ impl State {
                     {
                         Shortcut::PickerEditCommand
                     }
+                    (PickerStage::ComposeCommand, 0x0d)
+                        if modifiers().is_empty() && !ime::native_composing(message.hwnd) =>
+                    {
+                        Shortcut::InsertDraft
+                    }
+                    (PickerStage::ComposeCommand, 0x1b) if !ime::native_composing(message.hwnd) => {
+                        Shortcut::HideDraft
+                    }
+                    (PickerStage::ComposeCommand, _) => return false,
                     (PickerStage::EditHistoryCommand, 0x0d)
                         if modifiers().is_empty() && !ime::native_composing(message.hwnd) =>
                     {
@@ -3104,6 +3117,7 @@ impl State {
                             | Shortcut::FindClosedTab
                             | Shortcut::FindClosedPane
                             | Shortcut::FindCommandHistory
+                            | Shortcut::ComposeCommand
                             | Shortcut::FindBookmark
                             | Shortcut::FindWindowBookmarks
                             | Shortcut::FindAllPanes
@@ -3111,6 +3125,7 @@ impl State {
                     ) {
                         self.picker = Some(match shortcut {
                             Shortcut::FindCommandHistory => PickerStage::CommandHistory,
+                            Shortcut::ComposeCommand => PickerStage::ComposeCommand,
                             Shortcut::FindClosedTab | Shortcut::FindClosedPane => {
                                 PickerStage::ClosedHistory
                             }
@@ -3601,6 +3616,7 @@ impl From<Action> for Shortcut {
             Action::FindClosedTab => Self::FindClosedTab,
             Action::FindClosedPane => Self::FindClosedPane,
             Action::FindCommandHistory => Self::FindCommandHistory,
+            Action::ComposeCommand => Self::ComposeCommand,
             Action::InspectCommand => Self::CommandInView(InView::Open, None),
             Action::InsertCommandInView => Self::CommandInView(InView::InsertCommand, None),
             Action::CopyCommandInView => Self::CommandInView(InView::CopyCommand, None),
@@ -4914,6 +4930,29 @@ mod tests {
                 Shortcut::PickerTextRefresh,
             ]
         );
+    }
+
+    #[test]
+    fn command_draft_keeps_enter_and_escape_local_after_dismissal() {
+        let _keys = unmodified_keyboard();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State::new(move |s| seen.borrow_mut().push(s));
+        for (vk, scan, expected) in [
+            (0x0d, 0x1c, Shortcut::InsertDraft),
+            (0x1b, 0x01, Shortcut::HideDraft),
+        ] {
+            state.picker = Some(PickerStage::ComposeCommand);
+            assert!(!state.handle(&find_key(WM_KEYDOWN, 0x41, 0x1e, false)));
+            assert!(!state.handle(&find_key(WM_KEYUP, 0x41, 0x1e, false)));
+            let key = |msg, repeat| find_key(msg, vk, scan, repeat);
+            assert!(state.handle(&key(WM_KEYDOWN, false)));
+            state.picker = None;
+            assert!(state.handle(&key(WM_KEYDOWN, true)));
+            assert!(state.handle(&key(WM_CHAR, false)));
+            assert!(state.handle(&key(WM_KEYUP, false)));
+            assert_eq!(actions.take(), [expected]);
+        }
     }
 
     #[test]

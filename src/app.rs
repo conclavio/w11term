@@ -231,6 +231,7 @@ struct LiveTab {
     scroll_tick: bool,
     gesture: u64,
     find: Box<Find>,
+    draft: Box<pane_picker::CommandDraft>,
     prompt_id: Option<u64>,
     login: Login,
     connection_generation: u64,
@@ -2075,6 +2076,8 @@ pub enum Message {
     CopyRunningCommand(Arc<()>, u64, w11term::events::RunningCommandTarget),
     RunningDirectory(pane_picker::RunningDirectoryAction),
     WindowHistory(pane_picker::WindowHistoryAction),
+    Compose(Option<clipboard_paste::Origin>),
+    Draft(pane_picker::DraftAction),
     PaneText(pane_picker::TextAction),
     StartRemoteText(Arc<pane_picker::RemoteReveal>),
     FinishRemoteText(
@@ -2411,6 +2414,7 @@ fn live_tab_for_session(label: String, source: Source, session: Session) -> AppT
             scroll_tick: false,
             gesture: 0,
             find: Box::default(),
+            draft: Box::default(),
             prompt_id: None,
             login: Login::default(),
             connection_generation: 0,
@@ -2584,6 +2588,11 @@ impl TerminalApp {
         if tab.connection_generation != frame.connection_generation {
             self.header.borrow_mut().take();
             tab.connection_generation = frame.connection_generation;
+            *tab.draft = Default::default();
+            if active && self.picker.as_ref().is_some_and(|p| p.composing()) {
+                self.picker = None;
+                self.keyboard.set_picker(None);
+            }
             self.clipboard.input_origin.update(|origin| {
                 origin.map(|mut origin| {
                     if origin.pane == tab.session.pane_id {
@@ -6717,6 +6726,7 @@ impl Component for TerminalApp {
         let shortcut_menu = caret_menu_binding.clone();
         let keyboard = KeyboardBridge::install(move |shortcut| {
             sender.send(match shortcut {
+                Shortcut::ComposeCommand => Message::Compose(paste_origin.get()),
                 Shortcut::Find
                 | Shortcut::FindMark
                 | Shortcut::FindCopy
@@ -7312,6 +7322,7 @@ impl Component for TerminalApp {
                 | Message::WatchMatchingCommands(..)
                 | Message::CopyRunningCommand(..)
                 | Message::WindowHistory(..)
+                | Message::Draft(..)
                 | Message::QuickConnect(
                     quick_connect::Action::Focus(..) | quick_connect::Action::Focused(..)
                 )
@@ -7667,6 +7678,8 @@ impl Component for TerminalApp {
             }
             Message::RunningDirectory(action) => self.running_directory_action(action, context),
             Message::WindowHistory(action) => self.window_history_action(action, context),
+            Message::Compose(origin) => self.open_command_draft(origin, context),
+            Message::Draft(action) => self.edit_command_draft(action, context),
             Message::PaneText(action) => self.pane_text_action(action, context),
             Message::StartRemoteText(request) => self.start_remote_text(request, context),
             Message::FinishRemoteText(request, screen) => {
@@ -9136,6 +9149,9 @@ impl Component for TerminalApp {
                 Shortcut::FindClosedTab => self.open_closed_tab_search(context),
                 Shortcut::FindClosedPane => self.open_closed_pane_search(context),
                 Shortcut::FindCommandHistory => self.open_window_command_history(context),
+                Shortcut::ComposeCommand => self.open_command_draft(self.paste_origin(), context),
+                Shortcut::InsertDraft => self.request_draft_insert(context),
+                Shortcut::HideDraft => self.hide_command_draft(context),
                 Shortcut::FindWindowBookmarks | Shortcut::FindBookmark => {
                     if self.can_open_window_dialog() && self.picker.is_none() {
                         if shortcut == Shortcut::FindWindowBookmarks {

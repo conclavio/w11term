@@ -7,6 +7,7 @@
 - [Clipboard and selection](#clipboard-and-selection)
 - [Keyboard copy mode](#keyboard-copy-mode)
 - [Keyboard hints and links](#keyboard-hints-and-links)
+- [Compose a command](#compose-a-command)
 - [Paste confirmation and OSC 52](#paste-confirmation-and-osc-52)
 
 ## Default controls
@@ -192,6 +193,14 @@ Patterns match across soft wraps within a visible logical line. Explicit OSC 8 l
 Ctrl+click and keyboard hints skip concealed cells, including hidden parts of OSC 8 labels. A detected URL or path that crosses a concealed cell gets no shortcut. For **Quick connect from selected address** and selected file paths, keep the whole selection in view. Soft wraps are fine.
 
 Terminal URL destinations can use up to 8 KiB of UTF-8 text. An OSC 8 link with a longer destination or more than 1 KiB of parameters keeps its visible label as text. Keyboard hints include up to 512 explicit links and 256 KiB of their destination text per viewport.
+
+## Compose a command
+
+Choose **Compose command…** in the command palette to draft the next line while a command runs. You can assign `compose_command` in **Settings → Keyboard**. **Esc** keeps the draft in memory for this pane. Reopen the composer to pick up where you left off. Closing the pane or changing connections clears it.
+
+At a fresh, empty shell prompt, choose **Insert** or press **Enter** in the editor. Check the line at the prompt, edit it if needed, then press **Enter** in the terminal to run it. A command finishing never triggers an insertion. The editor accepts one line of up to 4,096 UTF-8 bytes. It keeps pasted line breaks visible so you can remove them.
+
+Use a direct SSH shell with OSC 133 prompt markers or a local PowerShell profile with shell integration enabled. Read-only panes, broadcast typing and alternate screens block insertion. If you have typed at the prompt, return to a fresh one even if you moved the cursor back to the start. A right-aligned prompt can also make the line appear occupied.
 
 ## Paste confirmation and OSC 52
 

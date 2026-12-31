@@ -1146,6 +1146,9 @@ async fn run(
     let live_commands = sharing.durable.is_none() && can_watch_commands(&source);
     let group_shell =
         direct_ssh_shell(&source, sharing.durable.is_some(), sharing.startup.as_ref());
+    // Local drafts require the same input invalidation as SSH. Keep group
+    // dispatch and reviewed assistant insertions restricted to direct SSH.
+    let draft_shell = group_shell || (live_commands && integrated_powershell(&source));
     let mut prompt_matcher = events
         .group_prompt_pattern()
         .map(group_prompt::Matcher::new);
@@ -1549,7 +1552,7 @@ async fn run(
                     }
                     other => other,
                 };
-                if group_shell && (prompt_matcher.is_some() || matches!(events.shell_prompt(), Some(
+                if draft_shell && (prompt_matcher.is_some() || matches!(events.shell_prompt(), Some(
                     ShellPrompt::Ready(_) | ShellPrompt::Matched(_) | ShellPrompt::Opening
                 ))) && match &command {
                     Some(Command::Key { key, modifiers, down, repeat }) =>
@@ -1561,7 +1564,9 @@ async fn run(
                     Some(Command::Paste(text) | Command::Text(text) | Command::Composed(text)) => !text.is_empty(),
                     Some(Command::Raw(bytes, _) | Command::ScopedRaw { bytes, .. }) => !bytes.is_empty(),
                     Some(Command::Mouse(_) | Command::MouseLeave { .. } | Command::Wheel(..)) => terminal.is_mouse_grabbed(),
-                    Some(Command::Focus(_)) => terminal.focus_tracking_enabled(),
+                    // ConPTY requests focus notifications for the console itself.
+                    // Focusing the local editor does not edit PSReadLine's buffer.
+                    Some(Command::Focus(_)) => group_shell && terminal.focus_tracking_enabled(),
                     _ => false,
                 } {
                     events.invalidate_shell_prompt();
@@ -1669,6 +1674,17 @@ async fn run(
                     }
                     Some(Command::ClipboardPaste(request, reply)) => {
                         use clipboard::Decision;
+                        if let ClipboardPaste::InsertDraft { prompt, text } = &request
+                            && (!draft_shell || player.read().unwrap().rustmush
+                                || reply.is_closed()
+                                || prompts.current().is_some()
+                                || !clipboard::claim_draft_prompt(
+                                    &terminal, &events, connection_generation, *prompt, text,
+                                ))
+                        {
+                            let _ = reply.send(Err("A fresh, empty shell prompt is required. The draft was not inserted.".into()));
+                            continue;
+                        }
                         if let ClipboardPaste::InsertReviewed { prompt, text } = &request {
                             // Never fall back to an inferred prompt. Validate in the
                             // input queue, after any edits or transport changes.
@@ -1711,7 +1727,7 @@ async fn run(
                             Ok(Decision::Confirm(pending)) => { let _ = reply.send(Ok(Some(pending))); }
                             Ok(Decision::Send { text, .. }) if text.is_empty() => { let _ = reply.send(Ok(None)); }
                             Ok(Decision::Send { text, raw }) if interactive => {
-                                if group_shell {
+                                if draft_shell {
                                     events.invalidate_shell_prompt();
                                     if let Some(matcher) = &mut prompt_matcher { matcher.input_sent(); }
                                 }
@@ -2452,7 +2468,7 @@ async fn run(
                             {
                                 matcher.observe_output(&terminal, seq_before, &events);
                             }
-                            if group_shell && !terminal.at_shell_input_start()
+                            if draft_shell && !terminal.at_shell_input_start()
                                 && matches!(events.shell_prompt(), Some(ShellPrompt::Ready(_)))
                             {
                                 events.invalidate_shell_prompt();
@@ -2668,6 +2684,17 @@ fn can_restart(live_shell: bool, startup: Option<&crate::workspace::SshStartup>)
     live_shell && startup.is_none_or(|recipe| recipe.command.is_empty())
 }
 
+pub fn integrated_powershell(source: &Source) -> bool {
+    let Source::Local(local) = source else {
+        return false;
+    };
+    local.powershell_integration
+        && crate::options::LocalOptions::supports_powershell_integration(
+            &local.executable,
+            &local.args,
+        )
+}
+
 fn direct_ssh_shell(
     source: &Source,
     managed: bool,
@@ -2847,6 +2874,26 @@ mod failure_tests {
         ssh.durable = false;
         ssh.player.rustmush = true;
         assert!(!direct_ssh_shell(&Source::Ssh(ssh), false, None));
+    }
+
+    #[test]
+    fn local_drafts_require_opted_in_interactive_powershell_without_enabling_ssh_actions() {
+        let mut shell: crate::options::LocalOptions =
+            serde_json::from_value(serde_json::json!({"executable": "pwsh"})).unwrap();
+        assert!(!integrated_powershell(&Source::Local(shell.clone())));
+        shell.powershell_integration = true;
+        shell.args.push("-NoProfile".into());
+        assert!(integrated_powershell(&Source::Local(shell.clone())));
+        assert!(!direct_ssh_shell(
+            &Source::Local(shell.clone()),
+            false,
+            None
+        ));
+        shell.args.push("-Command".into());
+        assert!(!integrated_powershell(&Source::Local(shell.clone())));
+        shell.args.clear();
+        shell.executable = "cmd.exe".into();
+        assert!(!integrated_powershell(&Source::Local(shell)));
     }
 
     #[test]
