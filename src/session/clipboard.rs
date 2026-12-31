@@ -31,6 +31,7 @@ pub enum ClipboardPaste {
         source: FrameStore,
         link: CommandLink,
         connection: u64,
+        edited: Option<String>,
     },
     InsertReviewed {
         text: String,
@@ -278,12 +279,20 @@ impl ClipboardPaste {
                 }
                 Ok(Decision::Send { text, raw: false })
             }
-            Self::RecallHistory { source, link, .. } => {
+            Self::RecallHistory {
+                source,
+                link,
+                edited,
+                ..
+            } => {
                 let frame = source.load();
-                let text = Self::recall_line(&frame, link)
+                let original = Self::recall_line(&frame, link)
                     .ok_or("This command is no longer available for insertion.")?;
+                if let Some(error) = edited.as_deref().and_then(PendingPaste::edit_error) {
+                    return Err(error.into());
+                }
                 Ok(Decision::Send {
-                    text: text.to_owned(),
+                    text: edited.unwrap_or_else(|| original.to_owned()),
                     raw: false,
                 })
             }
@@ -724,23 +733,66 @@ mod tests {
             id: frame.command_history[0].id,
         };
         let source = FrameStore::new(frame.clone());
-        let request = || ClipboardPaste::RecallHistory {
+        let request = |edited: Option<&str>| ClipboardPaste::RecallHistory {
             source: source.clone(),
             link,
             connection: 3,
+            edited: edited.map(str::to_owned),
         };
         let pane = Arc::new(());
         for bracketed in [false, true] {
-            assert!(matches!(
-                request().evaluate(&pane, 3, bracketed),
-                Ok(Decision::Send { text, raw: false }) if text == "git log -5"
-            ));
+            terminal.advance_bytes(if bracketed {
+                b"\x1b[?2004h"
+            } else {
+                b"\x1b[?2004l"
+            });
+            let edited = "  git log --grep='café' ";
+            for edit in [None, Some(edited)] {
+                let Decision::Send { text, raw: false } =
+                    request(edit).evaluate(&pane, 3, bracketed).unwrap()
+                else {
+                    panic!("recall must use normal paste encoding")
+                };
+                let expected = edit.unwrap_or("git log -5");
+                assert_eq!(text, expected);
+                let encoded = terminal.encode_paste(&text);
+                if bracketed {
+                    assert_eq!(encoded, format!("\x1b[200~{expected}\x1b[201~"));
+                } else {
+                    assert_eq!(encoded, expected);
+                }
+                assert!(request(edit).evaluate(&pane, 4, bracketed).is_err());
+            }
+            let limit = "é".repeat(2048);
+            assert!(request(Some(&limit)).evaluate(&pane, 3, bracketed).is_ok());
+            for bad in [
+                "",
+                "  ",
+                "x\ny",
+                "x\ry",
+                "x\ty",
+                "\x1b[201~",
+                "x\u{200b}y",
+                "x\u{202e}y",
+                &format!("{limit}!"),
+            ] {
+                assert!(request(Some(bad)).evaluate(&pane, 3, bracketed).is_err());
+            }
         }
-        assert!(request().evaluate(&pane, 4, false).is_err());
-        let queued = request();
+        // Editing must not turn an expired history link into a generic paste.
+        let queued = request(Some("edited"));
+        let mut expired = frame.clone();
+        expired.command_history = Default::default();
+        source.publish(expired);
+        assert!(queued.evaluate(&pane, 3, false).is_err());
+
+        source.publish(frame.clone());
+        let queued = [request(None), request(Some("edited"))];
         frame.connection_generation = 8;
         source.publish(frame);
-        assert!(queued.evaluate(&pane, 3, false).is_err());
+        for recall in queued {
+            assert!(recall.evaluate(&pane, 3, false).is_err());
+        }
     }
 
     #[test]

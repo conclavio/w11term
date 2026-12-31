@@ -322,6 +322,7 @@ impl TerminalApp {
         origin: Origin,
         source: w11term::terminal::FrameStore,
         link: w11term::events::CommandLink,
+        edited: Option<String>,
         ctx: &ComponentContext<Self>,
     ) {
         let Some((sender, ticket)) = self.begin_paste(origin) else {
@@ -334,6 +335,7 @@ impl TerminalApp {
                 source,
                 link,
                 connection: origin.connection,
+                edited,
             },
             ctx,
         );

@@ -57,6 +57,7 @@ pub enum PickerStage {
     Commands,
     ClosedHistory,
     CommandHistory,
+    EditHistoryCommand,
     RunningCommands,
     FuzzyCommands,
     Placement,
@@ -493,6 +494,9 @@ pub enum Shortcut {
     PickerComparePane,
     PickerCompareCommand,
     PickerInsertCommand,
+    PickerEditCommand,
+    PickerConfirmCommandEdit,
+    PickerCancelCommandEdit,
     PickerCopyCommand,
     PickerSearchHelp,
     PickerPinAction,
@@ -2442,6 +2446,23 @@ impl State {
                     (PickerStage::Bookmarks, 0x71) if modifiers().is_empty() => {
                         Shortcut::PickerNameBookmark
                     }
+                    (PickerStage::CommandHistory, 0x71)
+                        if modifiers().is_empty() && !ime::native_composing(message.hwnd) =>
+                    {
+                        Shortcut::PickerEditCommand
+                    }
+                    (PickerStage::EditHistoryCommand, 0x0d)
+                        if modifiers().is_empty() && !ime::native_composing(message.hwnd) =>
+                    {
+                        Shortcut::PickerConfirmCommandEdit
+                    }
+                    (PickerStage::EditHistoryCommand, 0x1b)
+                        if !ime::native_composing(message.hwnd) =>
+                    {
+                        Shortcut::PickerCancelCommandEdit
+                    }
+                    // Leave editing and composition to the native field, including IME Escape.
+                    (PickerStage::EditHistoryCommand, _) => return false,
                     (PickerStage::BookmarkName, 0x0d) => Shortcut::PickerSaveBookmarkName,
                     (PickerStage::BookmarkName, 0x1b) => Shortcut::PickerCancelBookmarkName,
                     (PickerStage::BookmarkName, _) => return false,
@@ -4782,6 +4803,58 @@ mod tests {
                 Shortcut::PickerTextRefresh,
             ]
         );
+    }
+
+    #[test]
+    fn editing_a_history_command_keeps_f2_escape_and_enter_local_across_stage_changes() {
+        let _keys = unmodified_keyboard();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State {
+            picker: Some(PickerStage::CommandHistory),
+            ..State::new(move |s| seen.borrow_mut().push(s))
+        };
+        let editor = Some(PickerStage::EditHistoryCommand);
+        let search = Some(PickerStage::CommandHistory);
+        for (vk, scan, next, expected) in [
+            (0x71, 0x3c, editor, Shortcut::PickerEditCommand),
+            (0x1b, 0x01, search, Shortcut::PickerCancelCommandEdit),
+            (0x71, 0x3c, editor, Shortcut::PickerEditCommand),
+            (0x0d, 0x1c, None, Shortcut::PickerConfirmCommandEdit),
+        ] {
+            let key = |msg, repeat| find_key(msg, vk, scan, repeat);
+            assert!(state.handle(&key(WM_KEYDOWN, false)));
+            state.picker = next;
+            assert!(state.handle(&key(WM_KEYDOWN, true)));
+            if vk == 0x71 {
+                // Scanless Unicode 'q' has the same numeric value as VK_F2.
+                assert!(!state.handle(&find_key(WM_CHAR, 0x71, 0, false)));
+            } else {
+                assert!(state.handle(&key(WM_CHAR, false)));
+            }
+            assert!(state.handle(&key(WM_KEYUP, false)));
+            assert_eq!(actions.take(), [expected]);
+        }
+    }
+
+    #[test]
+    fn history_command_editor_leaves_editing_and_modified_enter_to_the_native_field() {
+        let _keys = unmodified_keyboard();
+        let mut state = State::new(|s| panic!("unexpected editor shortcut {s:?}"));
+        state.picker = Some(PickerStage::EditHistoryCommand);
+        for vk in [0x08, 0x09, 0x26, 0x28, 0x41, 0x70, 0x71, 0x74, 0xe5] {
+            assert!(!state.handle(&find_key(WM_KEYDOWN, vk, 0, false)));
+            assert!(!state.handle(&find_key(WM_KEYUP, vk, 0, false)));
+        }
+        for modifier in [VK_SHIFT, VK_CONTROL, VK_MENU] {
+            let mut keys = [0; 256];
+            keys[modifier.0 as usize] = 0x80;
+            unsafe { SetKeyboardState(&keys).unwrap() };
+            state.picker = Some(PickerStage::CommandHistory);
+            assert!(!state.handle(&find_key(WM_KEYDOWN, 0x71, 0x3c, false)));
+            state.picker = Some(PickerStage::EditHistoryCommand);
+            assert!(!state.handle(&find_key(WM_KEYDOWN, 0x0d, 0x1c, false)));
+        }
     }
 
     #[test]

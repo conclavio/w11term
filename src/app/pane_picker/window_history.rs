@@ -6,6 +6,7 @@ use command_history::{
 use w11term::control::CommandStatus;
 use w11term::events::CommandLink;
 mod copy_menu;
+mod edit;
 mod export;
 mod matches;
 mod sibling;
@@ -45,6 +46,8 @@ pub enum Action {
     Save(Arc<()>),
     SaveOutput(Arc<()>, Selection),
     Insert(Arc<()>, Selection),
+    ChangeDraft(Arc<()>, String),
+    ConfirmDraft(Arc<()>),
     Copy(Arc<()>, Selection, CopyPart),
     Manual(Arc<()>, Selection),
     Compare(Arc<()>, Selection, Option<OutputCapture>),
@@ -68,6 +71,7 @@ pub struct Report {
 
 #[derive(Default)]
 pub(super) struct Search {
+    editor: Option<edit::Editor>,
     pub(super) options: WindowHistoryOptions,
     destination: Option<clipboard_paste::Origin>,
     request: Option<Arc<()>>,
@@ -110,6 +114,11 @@ impl Drop for Search {
 
 impl Picker {
     fn selected_window_command(&self) -> Option<(Selection, Option<Box<OutputHit>>)> {
+        // A queued result action (including F3) must not start another
+        // search worker while its completion would be ignored by the editor.
+        if self.editing_history() {
+            return None;
+        }
         let row = self
             .commands
             .rows
@@ -405,7 +414,7 @@ impl Picker {
             .and_then(|selection| app.history_recall_target(self, selection));
         let tip = match &insert {
             Ok((origin, _)) => format!(
-                "Insert command into pane {} without Enter · Shift+Enter",
+                "Insert command into pane {} without Enter · Shift+Enter · F2 to edit first",
                 origin.pane
             ),
             Err(reason) => (*reason).to_owned(),
@@ -620,6 +629,23 @@ impl TerminalApp {
         mut action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        if let Some(editor) = self
+            .picker
+            .as_mut()
+            .and_then(|p| p.window_history.editor.as_mut())
+        {
+            match action {
+                Action::ChangeDraft(token, text) if Arc::ptr_eq(&token, &editor.token) => {
+                    editor.draft = text;
+                    editor.error = None;
+                }
+                Action::ConfirmDraft(token) if Arc::ptr_eq(&token, &editor.token) => {
+                    self.finish_command_edit(true, ctx);
+                }
+                _ => {}
+            }
+            return;
+        }
         if let Action::Ready(request, Some(report)) = &mut action
             && let Some(picker) = &self.picker
             && picker
@@ -765,7 +791,7 @@ impl TerminalApp {
                 match self.history_recall_target(self.picker.as_ref().unwrap(), target) {
                     Ok((origin, frames)) => {
                         self.close_picker(ctx);
-                        self.recall_history_text(origin, frames, target.link, ctx);
+                        self.recall_history_text(origin, frames, target.link, None, ctx);
                     }
                     Err(reason) => self.window_error = Some(reason.into()),
                 }
@@ -912,6 +938,9 @@ impl TerminalApp {
         let Some(picker) = self.picker.as_ref() else {
             return;
         };
+        if picker.editing_history() {
+            return;
+        }
         let use_worker = picker.uses_history_worker();
         let options = picker.window_history.options;
         let (scope, terms) = Here::command_query(&picker.query, options.fuzzy);

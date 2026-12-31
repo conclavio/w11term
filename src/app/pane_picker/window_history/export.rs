@@ -186,6 +186,7 @@ impl TerminalApp {
         }
         let Some(picker) = self.picker.as_ref().filter(|picker| {
             picker.mode == Mode::Commands(command_palette::Search::CommandHistory)
+                && !picker.editing_history()
                 && !picker.commands.rows.is_empty()
         }) else {
             return;

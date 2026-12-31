@@ -3060,7 +3060,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::CommandHistory => (
             "Command history search syntax",
             [
-                "F5 includes other windows. Ctrl+Shift+C copies the command. Shift+Enter inserts it without running it.",
+                "F5 includes other windows. Ctrl+Shift+C copies the command. F2 edits a copy. Shift+Enter inserts the original without running it.",
                 "Start with cwd:here for this folder, ssh:here for this login or addr:here for this SSH address.",
                 "F6 enables fuzzy search. gst matches git status. ^git matches a prefix. !debug excludes a term. build | test matches either term.",
                 "slower:500ms and faster:25% compare with the median of earlier successful runs.",
