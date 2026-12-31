@@ -29,6 +29,7 @@ mod dispatch_policy;
 mod dispatch_settings;
 mod environment;
 mod filter;
+mod follow_up;
 mod health_check;
 pub(super) use health_check::{ReviewedRolloutGroup, RolloutProfilePlan, RolloutProfileRow};
 mod host_list_export;
@@ -1632,6 +1633,10 @@ impl TerminalApp {
                 }
             }
             Action::LiveOutput(id, submission, action) => {
+                if let live_output::Action::PrepareMatching(panes) = action {
+                    self.follow_up_matching_hosts(id, submission, panes);
+                    return;
+                }
                 if matches!(action, live_output::Action::ArmOutputAlert) {
                     self.arm_group_output_alert(id, submission);
                     return;

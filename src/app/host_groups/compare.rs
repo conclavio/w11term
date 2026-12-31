@@ -422,12 +422,6 @@ impl Comparison {
 }
 
 impl HostGroup {
-    fn visible_comparison_addresses<'a>(&self, roster: &'a [Target]) -> BTreeMap<u64, &'a str> {
-        self.shown(roster)
-            .map(|target| (target.pane, target.names.address()))
-            .collect()
-    }
-
     fn prepare_comparison_follow_up(
         &mut self,
         submission: u64,
@@ -460,7 +454,7 @@ impl HostGroup {
         else {
             return;
         };
-        if group.visible_members(&self.visible_comparison_addresses(roster)) != offer.panes {
+        if group.visible_members(&self.visible_addresses(roster)) != offer.panes {
             if let Some(open) = &mut self.comparison.open {
                 open.feedback = Some("The available hosts changed. Review the result group again.");
             }
@@ -769,7 +763,7 @@ impl TerminalApp {
         let status = match &open.comparison {
             Some(Ok(comparison)) => {
                 let targets = self.host_group_targets();
-                let visible = page.visible_comparison_addresses(&targets);
+                let visible = page.visible_addresses(&targets);
                 let revision = page.comparison.revision;
                 if comparison.timestamps_available {
                     timestamps = CheckBox::new()
