@@ -696,7 +696,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             }),
                         ),
                         Kind::TriageBatch => (
-                            w!("Open Linux triage batch"),
+                            w!("Choose after Linux triage batch"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("Linux triage batch summaries"),
                                 pszSpec: w!("*.json"),

@@ -2014,7 +2014,13 @@ impl TerminalApp {
                     && matches!(&panel.content, Some(Content::Batch(current)) if Arc::ptr_eq(&before, &current.source)) =>
             {
                 if let Some(owner) = self.keyboard.hwnd() {
-                    panel.compare_batch(before, owner.0 as usize, ctx);
+                    panel.compare_batch(
+                        batch::Pair::ChooseAfter {
+                            before,
+                            owner: owner.0 as usize,
+                        },
+                        ctx,
+                    );
                 }
             }
             Action::CompareBatchReports(comparison, index)
@@ -2245,9 +2251,20 @@ impl TerminalApp {
                         self.remember_diagnostic(ArtifactKind::TriageReport, [path], ctx);
                     }
                     Ok(Some(Outcome::ComparedBatches(comparison))) => {
-                        let after = comparison.paths()[1].to_owned();
+                        let [before, after] = comparison.paths().map(std::path::Path::to_path_buf);
                         panel.load_batch_comparison(comparison);
-                        self.remember_diagnostic(ArtifactKind::TriageBatch, [after], ctx);
+                        for path in [&before, &after] {
+                            self.remember_diagnostic(
+                                ArtifactKind::TriageBatch,
+                                [path.clone()],
+                                ctx,
+                            );
+                        }
+                        self.remember_diagnostic_comparison(
+                            ArtifactKind::TriageBatch,
+                            [vec![before], vec![after]],
+                            ctx,
+                        );
                     }
                     Ok(Some(Outcome::ComparedBatchReports {
                         comparison,

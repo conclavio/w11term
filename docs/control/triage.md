@@ -435,7 +435,16 @@ To compare two runs, open the Before batch and choose **Compare with batch…**,
 
 ```powershell
 & $ctl --pid 12345 open-diagnostic --window 1 --kind triage-batch --file '.\fleet-triage\summary.json'
+& $ctl --pid 12345 open-diagnostic --window 1 --kind triage-batch --file '.\before\summary.json' --compare-with '.\after\summary.json'
 ```
+
+You can also open either batch or the pair in a fresh window without an SSH connection.
+
+```powershell
+.\w11term.exe --open-triage-batch '.\before\summary.json' --compare-with '.\after\summary.json'
+```
+
+**Recent comparisons** remembers the two summaries in order and shows each parent folder beside its filename. Reopening reads both summaries from disk. Keep the matching host reports beside each summary for drill-down. To reverse the comparison, use **Compare saved diagnostics…** and choose the other summary first. You can also select a batch under **Recent files** as the baseline and compare another batch against it.
 
 Use `open-diagnostic --kind triage-report --file PATH` to open an individual report directly.
 

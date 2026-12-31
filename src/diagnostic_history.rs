@@ -63,7 +63,6 @@ impl Kind {
             self,
             Self::FileComparison
                 | Self::TriageComparisonBundle
-                | Self::TriageBatch
                 | Self::DockerUsageArchive
                 | Self::DockerUsageRecordingArchive
                 | Self::DeploymentComparisonBundle

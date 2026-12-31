@@ -519,13 +519,35 @@ fn artifact_filename(artifact: &Artifact) -> String {
         }
         return format!("{} + {}", display_filename(before), display_filename(after));
     }
-    let path = &artifact.paths[0];
-    if artifact.kind == Kind::TriageBatch
+    diagnostic_filename(artifact.kind, &artifact.paths[0])
+}
+
+fn diagnostic_filename(kind: Kind, path: &Path) -> String {
+    if kind == Kind::TriageBatch
         && let Some(folder) = path.parent().filter(|folder| folder.file_name().is_some())
     {
         return format!("{} · {}", display_filename(folder), display_filename(path));
     }
     display_filename(path)
+}
+
+fn comparison_sides(comparison: &SavedComparison) -> String {
+    let mut labels = comparison.sides.each_ref().map(|paths| {
+        let filename = diagnostic_filename(comparison.kind, &paths[0]);
+        if paths.len() == 1 {
+            filename
+        } else {
+            format!("{filename} (+{})", paths.len() - 1)
+        }
+    });
+    // Both folders can have the same name, e.g. January/fleet and February/fleet.
+    if comparison.kind == Kind::TriageBatch && labels[0] == labels[1] {
+        labels = comparison
+            .sides
+            .each_ref()
+            .map(|paths| triage::display_output(&paths[0].to_string_lossy()));
+    }
+    labels.join(" → ")
 }
 
 fn display_filename(path: &Path) -> String {
@@ -1140,6 +1162,7 @@ impl TerminalApp {
             Kind::DeploymentEvidence
             | Kind::DeploymentSettingsPackage
             | Kind::TriageReport
+            | Kind::TriageBatch
             | Kind::HealthSnapshot
             | Kind::DockerUsageSnapshot
             | Kind::DockerUsageRecording
@@ -1157,7 +1180,6 @@ impl TerminalApp {
                 return;
             }
             Kind::DeploymentComparisonBundle
-            | Kind::TriageBatch
             | Kind::TriageComparisonBundle
             | Kind::DockerUsageArchive
             | Kind::DockerUsageRecordingArchive
@@ -1416,6 +1438,12 @@ impl TerminalApp {
                 if self.prepare_saved_triage(Kind::TriageReport) =>
             {
                 self.compare_saved_triage_reports(before.clone(), after.clone(), ctx)
+            }
+            (Kind::TriageBatch, [before], [after])
+                if self.prepare_saved_triage(Kind::TriageBatch) =>
+            {
+                self.triage
+                    .compare_saved_batches([before.clone(), after.clone()], ctx)
             }
             (Kind::HealthSnapshot, [before], [after]) => {
                 self.compare_saved_health_snapshots([before.clone(), after.clone()], ctx)
@@ -1741,15 +1769,7 @@ impl TerminalApp {
                 Kind::PacketCapture => "Packet captures",
                 Kind::SyscallTrace => "Syscall traces",
             };
-            let [before, after] = comparison.sides.each_ref().map(|paths| {
-                let filename = display_filename(&paths[0]);
-                if paths.len() == 1 {
-                    filename
-                } else {
-                    format!("{filename} (+{})", paths.len() - 1)
-                }
-            });
-            let sides = format!("{before} → {after}");
+            let sides = comparison_sides(comparison);
             let caption = format!("{kind} · {sides}");
             let more = format!("Comparison actions for {caption}");
             let open = comparison.clone();
@@ -1982,6 +2002,25 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn triage_batch_history_disambiguates_identical_folder_names_in_either_order() {
+        let a = "January/fleet/summary.json";
+        let b = "February/fleet/summary.json";
+        let mut comparison = SavedComparison {
+            kind: Kind::TriageBatch,
+            sides: [vec![a.into()], vec![b.into()]],
+            capture_reports: [None, None],
+        };
+        assert_eq!(comparison_sides(&comparison), format!("{a} → {b}"));
+        comparison.sides.reverse();
+        assert_eq!(comparison_sides(&comparison), format!("{b} → {a}"));
+        comparison.sides[0][0] = "dev/summary.json".into();
+        assert_eq!(
+            comparison_sides(&comparison),
+            "dev · summary.json → fleet · summary.json"
+        );
+    }
 
     #[test]
     fn recent_buttons_follow_the_file_and_comparison_across_catalog_updates() {
