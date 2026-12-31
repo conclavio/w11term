@@ -8,6 +8,59 @@ use w11term::{
     session::{RunningCommandOutput, RunningCommandSample},
 };
 
+// Use the same predicates for displayed rows and for revalidating a
+// selected action. A newer frame can retire a running command between ticks.
+struct RunningTiming {
+    elapsed: u64,
+    watched: bool,
+    over_median: Option<u64>,
+}
+
+impl RunningTiming {
+    fn matching(
+        session: &Session,
+        generation: u64,
+        command: &wezterm_term::RunningCommand,
+        filters: Filters,
+    ) -> Option<Self> {
+        let elapsed = command.elapsed_ms();
+        let target = RunningCommandTarget::new(generation, command);
+        let watched = session.events.running_capture_watch(target);
+        if !filters.matches_running(elapsed, || watched) {
+            return None;
+        }
+        let over_median = if filters.needs_baseline() {
+            let stats = session
+                .live_snapshot()
+                .running_command_baseline(generation, command)?;
+            if !filters.matches_change(Some(elapsed), Some(stats)) {
+                return None;
+            }
+            // Compare at full precision before formatting the live row.
+            Some((stats.twice_delta_ms(elapsed) / 2) as u64)
+        } else {
+            None
+        };
+        Some(Self {
+            elapsed,
+            watched: watched == Some(true),
+            over_median,
+        })
+    }
+
+    fn label(&self) -> String {
+        let prefix = if self.watched { "Watched · " } else { "" };
+        let mut label = format!("{prefix}{} s", self.elapsed / 1000);
+        if let Some(extra) = self.over_median {
+            label.push_str(&format!(
+                " · {} over median",
+                command_history::elapsed_label(extra)
+            ));
+        }
+        label
+    }
+}
+
 pub(super) struct CopyNotice {
     selection: (u64, RunningCommandTarget),
     text: &'static str,
@@ -289,18 +342,15 @@ impl TerminalApp {
                 continue;
             };
             let pane = live.session.pane_id;
-            let elapsed = running.elapsed_ms();
             let target = RunningCommandTarget::new(generation, &running);
-            let watched = live.session.events.running_capture_watch(target);
-            if !filters.matches_running(elapsed, || watched)
-                || !filter.includes_command(
-                    pane,
-                    &live.source,
-                    running.reported_directory.as_deref(),
-                )
-            {
+            if !filter.includes_command(pane, &live.source, running.reported_directory.as_deref()) {
                 continue;
             }
+            let Some(timing) =
+                RunningTiming::matching(&live.session, generation, &running, filters)
+            else {
+                continue;
+            };
             let name = tab
                 .pane_name()
                 .map_or(tab.label.as_str(), |name| name.as_str());
@@ -358,11 +408,7 @@ impl TerminalApp {
                 Row {
                     id: CommandId::FocusRunningCommand(pane, target),
                     label: format!("{origin} · {command}"),
-                    chord: if watched == Some(true) {
-                        format!("Watched · {} s", elapsed / 1000)
-                    } else {
-                        format!("{} s", elapsed / 1000)
-                    },
+                    chord: timing.label(),
                     enabled: true,
                 },
             ));
@@ -402,9 +448,8 @@ impl TerminalApp {
         {
             let (scope, query) = Here::command_query(&picker.query, picker.fuzzy_search);
             let (filters, _) = Filters::running(query, picker.fuzzy_search);
-            if !filters.matches_running(running.elapsed_ms(), || {
-                live.session.events.running_capture_watch(target)
-            }) || !scope.filter(self)?.includes_command(
+            RunningTiming::matching(&live.session, generation, &running, filters)?;
+            if !scope.filter(self)?.includes_command(
                 pane,
                 &live.source,
                 running.reported_directory.as_deref(),

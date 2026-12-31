@@ -743,19 +743,49 @@ impl Snapshot {
         &self,
         selected: crate::events::CommandLink,
     ) -> impl DoubleEndedIterator<Item = &Arc<wezterm_term::CompletedCommand>> {
-        let current = self.command_for_link(selected).filter(|entry| {
-            entry
-                .command
-                .as_deref()
-                .is_some_and(|command| !command.trim().is_empty())
-        });
+        let current = self.command_for_link(selected);
+        self.matching_runs(
+            selected.id,
+            current.and_then(|entry| entry.command.as_deref()),
+            current.and_then(|entry| entry.reported_directory.as_deref()),
+        )
+    }
+
+    fn matching_runs<'a>(
+        &'a self,
+        through: u64,
+        command: Option<&'a str>,
+        directory: Option<&'a str>,
+    ) -> impl DoubleEndedIterator<Item = &'a Arc<wezterm_term::CompletedCommand>> {
+        let command = command.filter(|text| !text.trim().is_empty());
         self.command_history.iter().filter(move |entry| {
-            current.is_some_and(|chosen| {
-                entry.id <= chosen.id
-                    && entry.reported_directory == chosen.reported_directory
-                    && entry.command == chosen.command
-            })
+            command.is_some()
+                && entry.id <= through
+                && entry.reported_directory.as_deref() == directory
+                && entry.command.as_deref() == command
         })
+    }
+
+    /// The running marker and screen publish separately. Wait for the history
+    /// just before this capture, never a stale frame or a completed command.
+    pub fn running_command_baseline(
+        &self,
+        generation: u64,
+        running: &wezterm_term::RunningCommand,
+    ) -> Option<crate::command_timing::RunBaseline> {
+        if self.connection_generation != generation
+            || self.latest_command_id.checked_add(1) != Some(running.id)
+        {
+            return None;
+        }
+        let earlier = self.matching_runs(
+            self.latest_command_id,
+            running.command.as_deref(),
+            running.reported_directory.as_deref(),
+        );
+        crate::command_timing::RunBaseline::from_earlier(
+            earlier.map(|entry| (entry.id, entry.exit_code, entry.timing.duration_ms)),
+        )
     }
 
     pub fn command_run_baseline(
@@ -2349,6 +2379,59 @@ mod tests {
             disconnected.try_recv().unwrap().unwrap_err(),
             "shell connection changed before an output match"
         );
+    }
+
+    #[test]
+    fn running_command_baseline_agrees_with_completed_history_for_the_same_start_directory() {
+        let (mut term, _) = engine();
+        term.advance_bytes(
+            b"\x1b]7;file://host/a\x07\x1b]133;C;cmdline_url=build%20all\x07\x1b]133;D;0\x07\
+              \x1b]133;C;cmdline_url=build%20all\x07\x1b]133;D;9\x07\
+              \x1b]133;C;cmdline_url=Build%20all\x07\x1b]133;D;0\x07\
+              \x1b]133;C;cmdline_url=build%20all%20\x07\x1b]133;D;0\x07\
+              \x1b]7;file://host/b\x07\x1b]133;C;cmdline_url=build%20all\x07\x1b]133;D;0\x07",
+        );
+        let stale = Snapshot::capture(&term, None, 0, 0, String::new(), 0);
+        term.advance_bytes(
+            b"\x1b]7;file://host/a\x07\x1b]133;C;cmdline_url=build%20all\x07\x1b]133;D\x07\
+              \x1b]133;C;cmdline_url=build%20all\x07\x1b]7;file://host/b\x07",
+        );
+        let running = term.running_command().unwrap();
+        let live = Snapshot::capture(&term, None, 0, 0, String::new(), 0);
+        assert!(stale.running_command_baseline(0, &running).is_none());
+        assert!(live.running_command_baseline(1, &running).is_none());
+        let baseline = live.running_command_baseline(0, &running).unwrap();
+        assert_eq!(baseline.count, 1);
+        assert_eq!(baseline.nearest_id, 1);
+        term.advance_bytes(b"\x1b]133;D;0\x07");
+        let finished = Snapshot::capture(&term, None, 0, 0, String::new(), 0);
+        assert!(finished.running_command_baseline(0, &running).is_none());
+        let link = crate::events::CommandLink {
+            generation: 0,
+            id: running.id,
+        };
+        assert_eq!(finished.command_run_baseline(link), Some(baseline));
+    }
+
+    #[test]
+    fn running_command_baseline_needs_a_named_repeat_and_the_original_generation() {
+        let (mut term, _) = engine();
+        term.advance_bytes(b"\x1b]133;C;cmdline_url=build\x07");
+        let first = term.running_command().unwrap();
+        let initial = Snapshot::capture(&term, None, 0, 0, String::new(), 0);
+        assert!(initial.running_command_baseline(0, &first).is_none());
+        term.advance_bytes(b"\x1b]133;D;0\x07\x1b]633;C\x07");
+        let mut frame = Snapshot::capture(&term, None, 0, 0, String::new(), 0);
+        frame.connection_generation = 7;
+        let unnamed = term.running_command().unwrap();
+        assert!(frame.running_command_baseline(7, &unnamed).is_none());
+        term.advance_bytes(b"\x1b]633;E;build\x07");
+        let named = term.running_command().unwrap();
+        assert!(frame.running_command_baseline(7, &named).is_some());
+        assert!(frame.running_command_baseline(0, &named).is_none());
+        let mut changed = named.clone();
+        changed.reported_directory = Some(Arc::from("file://host/a"));
+        assert!(frame.running_command_baseline(7, &changed).is_none());
     }
 
     #[test]

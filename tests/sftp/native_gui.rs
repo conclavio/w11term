@@ -4835,6 +4835,8 @@ async fn native_running_command_directory_returns_to_live_search() {
         concat!(
             "\x1b]7;file://127.0.0.1/srv/Project%20One\x07",
             "\x1b]133;A\x07$ \x1b]133;B\x07build\r\n\x1b]133;C;cmdline_url=build\x07",
+            "\x1b]133;D;0\x07",
+            "\x1b]133;A\x07$ \x1b]133;B\x07build\r\n\x1b]133;C;cmdline_url=build\x07",
             "\x1b]7;file:///changed\x07build-started\r\n",
         ),
     )
@@ -4842,8 +4844,8 @@ async fn native_running_command_directory_returns_to_live_search() {
     // A new capture still matches the search but its directory belongs to another host.
     let replacement = concat!(
         "\x1b]133;D;0\x07\x1b]7;file://unrelated.example/srv/Project%20One\x07",
-        "\x1b]133;A\x07$ \x1b]133;B\x07build again\r\n\x1b]133;C;cmdline_url=build%20again\x07",
-        "replacement-started\r\n",
+        "\x1b]133;A\x07$ \x1b]133;B\x07build faster:1ms\r\n",
+        "\x1b]133;C;cmdline_url=build%20faster%3A1ms\x07replacement-started\r\n",
     );
     fs::write(state.path().join("replacement.vt"), replacement).unwrap();
     drive_mixed_gui("running-directory-ui.ps1", &ssh, state.path());
