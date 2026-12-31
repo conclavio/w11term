@@ -1025,6 +1025,58 @@ try {
     if (((Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json).ssh_host_groups.'Fleet East' -join ',') -cne 'East') {
         throw 'Adding profiles changed the saved group membership'
     }
+
+    # East and West each printed two probe results. North has a real, idle
+    # SSH shell and no matching output. The Rust fixture checks exact input
+    # and a single session channel on each server when the window closes.
+    Click "Focus pane $east"
+    Wait-Focus $east
+    $null = Control @('wait-ssh-connected','--pane',"$north",'--timeout','15')
+    $beforeFind = @((Control @('list')).sessions)
+    $beforeSearchGroup = [IO.File]::ReadAllBytes($profiles)
+    Choose-GroupCommand ('Find in all panes' + [char]0x2026)
+    (Field 'Find in all panes').SetValue('finished')
+    $null = Wait-Until 'two separate SSH panes match the probe output' {
+        $rows = @(Get-PickerRows '^Pane [0-9]+ ')
+        $rows.Count -eq 2 -and ($rows -like "Pane $east *2 matches*East finished *") -and
+            ($rows -like "Pane $west *2 matches*West finished *")
+    }
+    Wait-Focus $east
+    Invoke-NativeMenuAction 'Group matching SSH panes' 'Open temporary SSH group'
+    $searchTab = 'SSH group' + $dot + 'Search results'
+    Wait-Tab $searchTab
+    Expect-Field 'Group command' ''
+    $null = Wait-CheckBox $eastName On
+    $null = Wait-CheckBox $westName On
+    $searchOwner = (Control @('list-ssh-groups')).windows | Where-Object { $_.groups.label -ccontains $searchTab }
+    $searchGroup = @($searchOwner.groups | Where-Object label -ceq $searchTab)
+    if ($searchOwner.window_id -ne $eastOwner.window_id -or $searchGroup.Count -ne 1) {
+        throw 'Find did not create exactly one group in the original window'
+    }
+    $roster = (Control @('get-ssh-group-roster','--window',"$($searchOwner.window_id)",
+        '--tab',"$($searchGroup[0].tab_id)")).roster
+    if ($roster.scope -cne 'group' -or $roster.counts.hosts -ne 2 -or $roster.counts.checked_shown -ne 2 -or
+            $east -notin $roster.hosts.pane_id -or $west -notin $roster.hosts.pane_id -or
+            ($roster.hosts | Where-Object { !$_.connected })) {
+        throw "Expected only the two connected matches in the roster. $($roster | ConvertTo-Json -Depth 5)"
+    }
+    # Invoking Check SSH Health would start a collection. Inspect the offer only.
+    $health = 'Check SSH Health' + [char]0x2026
+    $null = Get-NativeMenuAction 'Roster actions' $health
+    Close-NativeMenu $health
+    $afterFind = @((Control @('list')).sessions)
+    if ($afterFind.Count -ne $beforeFind.Count -or
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($profiles)) -cne
+            [Convert]::ToBase64String($beforeSearchGroup)) {
+        throw 'Creating a temporary group changed the session count or saved profiles'
+    }
+    foreach ($original in $beforeFind) {
+        $current = $afterFind | Where-Object id -eq $original.id
+        if (!$current -or $current.tab_id -ne $original.tab_id -or
+                $current.connection_generation -ne $original.connection_generation) {
+            throw "Creating a temporary group moved or replaced pane $($original.id)"
+        }
+    }
 } catch {
     throw ($_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace)
 } finally {

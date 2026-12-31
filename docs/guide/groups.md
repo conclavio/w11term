@@ -11,6 +11,8 @@
 
 ## Create a saved group
 
+For a one-time investigation, use [Find in all panes](search.md#search-across-panes) and choose **Group matching SSH panes → Open temporary SSH group**. The new **SSH group · Search results** tab checks just the matching SSH shells in this window. It reuses those sessions without starting any logins or saving a group definition.
+
 In **SSH host group**, choose **New group**, name it, and check the saved SSH profiles to include. After creating your first group, find **New group** in **Saved group actions**. **Open group** uses the current group tab. **Saved group actions → Open in new tab** and the palette command **Open SSH group** create a named group tab. Each launch starts a fresh SSH tab for every member. Unavailable profiles are reported before any member tabs open. Uncheck a pane to pause delivery to it. **Saved group actions → Edit group** changes the saved name or members, and **Delete group** removes the saved group. Group definitions live with their profiles in `profiles.json`. Renaming a profile updates its group memberships, and deleting a profile removes it from those groups.
 
 Choose **Duplicate group…** to save the selected group under a new name. The copy keeps its profile order, recipient sets, and roster defaults. It appears in the saved groups list and can be opened separately.
