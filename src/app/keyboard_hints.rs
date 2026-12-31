@@ -97,7 +97,7 @@ struct PendingExplore {
 }
 
 impl HintBackend {
-    // Resolve just the selected label, once, against its frozen frame. Two
+    // Resolve each label against its own position in the frozen frame. Two
     // identical paths in that frame can come from different build trees.
     fn for_hint(source: &Source, frame: &Snapshot, hint: &Hint) -> Self {
         let start = Point {
@@ -137,6 +137,33 @@ impl HintBackend {
 
     fn resolve(&self, target: &Target) -> Option<Reveal> {
         self.resolve_path(target.file_path()?)
+    }
+
+    // Reuse reveal's path rules without starting Explorer, WSL or SFTP.
+    fn location(&self, hint: &Hint) -> Option<String> {
+        let path = hint.target.file_path()?;
+        let mut absolute = match self.resolve_path(path)? {
+            Reveal::Sftp(dir, Some(name)) => format!("{}/{}", dir.trim_end_matches('/'), name),
+            Reveal::Sftp(dir, None) => dir,
+            Reveal::Explorer(ExplorerReveal::Location(
+                explorer::Location::Drive(path) | explorer::Location::Wsl(path),
+            )) => path.into_os_string().into_string().ok()?,
+            Reveal::Explorer(ExplorerReveal::Wsl { directory, .. }) => match directory {
+                None => path.to_owned(),
+                Some(base) if base.starts_with('/') => {
+                    format!("{}/{}", base.trim_end_matches('/'), path)
+                }
+                Some(base) => explorer::resolve(path, Some(Path::new(&base)))?
+                    .into_os_string()
+                    .into_string()
+                    .ok()?,
+            },
+        };
+        if let Some(position) = hint.position {
+            absolute.push(':');
+            absolute.push_str(&position.to_string());
+        }
+        Some(absolute)
     }
 
     fn resolve_path(&self, path: &str) -> Option<Reveal> {
@@ -242,14 +269,33 @@ impl Hints {
             })
     }
 
-    fn marked_text(&self) -> anyhow::Result<String> {
+    fn copy_text(&self, locations: Option<&Source>) -> anyhow::Result<String> {
         let mut text = String::new();
-        for &index in &self.marked {
-            let value = self.entries[index].target.text();
+        let single = self
+            .selected
+            .as_ref()
+            .filter(|_| self.marked.is_empty())
+            .map(|s| s.0);
+        for index in self.marked.iter().copied().chain(single) {
+            let hint = &self.entries[index];
+            let location;
+            let value = if let Some(source) = locations {
+                location = HintBackend::for_hint(source, &self.frame, hint)
+                    .location(hint)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "Hint {} has no absolute path. Use C for plain text",
+                            hint.label
+                        )
+                    })?;
+                location.as_str()
+            } else {
+                hint.target.text()
+            };
             let separator = if text.is_empty() { "" } else { "\r\n" };
             anyhow::ensure!(
                 text.len() + separator.len() + value.len() <= w11term::clipboard::MAX_TEXT,
-                "Marked hints exceed 1 MiB. Unmark some with Space"
+                "Hints exceed 1 MiB. Unmark some with Space"
             );
             text.push_str(separator);
             text.push_str(value);
@@ -351,10 +397,19 @@ impl Hints {
             };
             let hint = &self.entries[index];
             let text = hint.target.text();
+            let locations = if self
+                .marked
+                .iter()
+                .all(|&i| self.entries[i].target.file_path().is_some())
+            {
+                " · A copy locations"
+            } else {
+                ""
+            };
             let end = text.floor_char_boundary(text.len().min(160));
             let tail = if end < text.len() { "…" } else { "" };
             return format!(
-                "{count} marked · Space {action} · Tab next · C or Enter copy marked · Esc cancel   {} · {}{tail}",
+                "{count} marked · Space {action} · Tab next · C or Enter copy marked{locations} · Esc cancel   {} · {}{tail}",
                 hint.label,
                 &text[..end]
             );
@@ -379,12 +434,19 @@ impl Hints {
             }
             target @ Target::Path(path) => {
                 let actions = backend.reveal_instruction(target);
+                let location = if actions.is_empty() {
+                    ""
+                } else {
+                    " · A copy location"
+                };
                 if let Some(line) = hint.position
                     && matches!(backend.resolve(target), Some(Reveal::Sftp(_, Some(_))))
                 {
-                    return format!("Enter copy{actions} at line {line} · {OPTIONS}   {path}");
+                    return format!(
+                        "Enter copy{location}{actions} at line {line} · {OPTIONS}   {path}"
+                    );
                 }
-                format!("Enter copy{actions} · {OPTIONS}   {path}")
+                format!("Enter copy{location}{actions} · {OPTIONS}   {path}")
             }
             target @ Target::Pattern { name, text } => {
                 let action = if target.pattern_url().is_some() {
@@ -392,7 +454,12 @@ impl Hints {
                 } else {
                     backend.reveal_instruction(target)
                 };
-                format!("{name} · Enter copy{action} · {OPTIONS}   {text}")
+                let location = if !action.is_empty() && target.file_path().is_some() {
+                    " · A copy location"
+                } else {
+                    ""
+                };
+                format!("{name} · Enter copy{action}{location} · {OPTIONS}   {text}")
             }
         }
     }
@@ -537,9 +604,11 @@ impl TerminalApp {
             tab.surface.invalidator.invalidate();
             return;
         }
-        if h.copies_marks(vk) {
+        // Until a label has been selected, A still belongs to the label alphabet.
+        let locations = vk == 0x41 && h.selected.is_some();
+        if locations || h.copies_marks(vk) {
             if let Err(error) = h
-                .marked_text()
+                .copy_text(locations.then_some(&tab.source))
                 .and_then(|text| w11term::clipboard::write(&text))
             {
                 h.message = Some(format!("Copy failed: {error} · Esc close"));
@@ -725,7 +794,7 @@ mod tests {
             3
         );
         assert_eq!(
-            list.marked_text().unwrap(),
+            list.copy_text(None).unwrap(),
             "build.rs\r\nhttps://example.org/file\r\nbuild.rs"
         );
         press(&mut list, 0x20);
@@ -733,7 +802,7 @@ mod tests {
         assert!(!list.copies_marks(0x43)); // C can select the third hint
         assert!(list.copies_marks(0x0d));
         assert_eq!(
-            list.marked_text().unwrap(),
+            list.copy_text(None).unwrap(),
             "https://example.org/file\r\nbuild.rs"
         );
     }
@@ -743,10 +812,10 @@ mod tests {
         let mut list = hint_list("a.txt b.txt");
         list.marked.extend([0, 1]);
         list.entries[0].target = Target::Path("a".repeat(w11term::clipboard::MAX_TEXT - 6));
-        assert!(list.marked_text().is_err());
+        assert!(list.copy_text(None).is_err());
         assert_eq!(list.marked.len(), 2);
         list.marked.remove(&1);
-        assert!(list.marked_text().is_ok());
+        assert!(list.copy_text(None).is_ok());
     }
 
     #[test]
@@ -803,17 +872,86 @@ mod tests {
         }
     }
 
-    fn ssh_file(frame: &Snapshot, hint: &Hint) -> Option<(String, String)> {
-        let source = Source::Ssh(
+    fn ssh_source() -> Source {
+        Source::Ssh(
             serde_json::from_value(serde_json::json!({
                 "host": "build", "user": "ops", "auth": "none"
             }))
             .unwrap(),
-        );
+        )
+    }
+
+    fn ssh_file(frame: &Snapshot, hint: &Hint) -> Option<(String, String)> {
+        let source = ssh_source();
         match HintBackend::for_hint(&source, frame, hint).resolve(&hint.target)? {
             Reveal::Sftp(dir, Some(name)) => Some((dir, name)),
             _ => None,
         }
+    }
+
+    #[test]
+    fn copy_locations_uses_each_build_directory_and_preserves_marks_on_error() {
+        let mut list = hint_list(concat!(
+            "\x1b]7;file://build/first%20tree\x07\x1b]133;C\x07src/a.rs:12:3\x1b]133;D;1\x07 ",
+            "\x1b]7;file://build/second\x07\x1b]133;C\x07src/a.rs:42\x1b]133;D;0\x07 ",
+            "\x1b]7;file://build/current\x07https://example.org",
+        ));
+        let source = ssh_source();
+        list.select(&source, 1);
+        assert_eq!(
+            list.copy_text(Some(&source)).unwrap(),
+            "/second/src/a.rs:42"
+        );
+        list.marked.extend([1, 0, 2]);
+        list.select(&source, 2);
+        assert!(list.copy_text(Some(&source)).is_err());
+        assert_eq!(list.marked.len(), 3);
+        list.marked.remove(&2);
+        assert!(list.instructions().contains("A copy locations"));
+        assert_eq!(
+            list.copy_text(Some(&source)).unwrap(),
+            "/first tree/src/a.rs:12:3\r\n/second/src/a.rs:42"
+        );
+        assert_eq!(list.copy_text(None).unwrap(), "src/a.rs\r\nsrc/a.rs");
+    }
+
+    #[test]
+    fn copy_locations_requires_a_known_base_only_for_relative_paths() {
+        let source = ssh_source();
+        let mut list = hint_list("main.rs:23 /boot.log:8 /tmp/file.txt");
+        list.marked.extend([0, 1, 2]);
+        assert!(list.copy_text(Some(&source)).is_err());
+        list.marked.remove(&0);
+        assert_eq!(
+            list.copy_text(Some(&source)).unwrap(),
+            "/boot.log:8\r\n/tmp/file.txt"
+        );
+        list.entries[1].target =
+            Target::Path(format!("/{}", "x".repeat(w11term::clipboard::MAX_TEXT - 1)));
+        list.marked.remove(&2);
+        assert!(
+            list.copy_text(Some(&source)).is_err(),
+            "coordinates count toward the clipboard limit"
+        );
+    }
+
+    #[test]
+    fn copy_locations_resolves_native_and_wsl_build_paths_without_opening_explorer() {
+        let list = hint_list("src/main.rs:14:2");
+        let native = HintBackend::Local(Some(r"C:\work".into()));
+        let linux = HintBackend::Wsl {
+            executable: "wsl.exe".into(),
+            distribution: "Ubuntu".into(),
+            directory: Some("/work".into()),
+        };
+        assert_eq!(
+            native.location(&list.entries[0]).as_deref(),
+            Some(r"C:\work\src\main.rs:14:2")
+        );
+        assert_eq!(
+            linux.location(&list.entries[0]).as_deref(),
+            Some("/work/src/main.rs:14:2")
+        );
     }
 
     #[test]
