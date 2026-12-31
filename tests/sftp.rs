@@ -463,6 +463,24 @@ impl server::Handler for Peer {
         s: &mut server::Session,
     ) -> anyhow::Result<()> {
         trace_session_channel(&self.root, "exec", c)?;
+        #[cfg(feature = "ui-smoke")]
+        if command == b"tui snapshot" && self.root.join("tui-idle.json").is_file() {
+            let file = if self.root.join("tui-release").is_file() {
+                "tui-active.json"
+            } else {
+                "tui-idle.json"
+            };
+            let snapshot = fs::read(self.root.join(file))?;
+            // Signal only after choosing the sample so releasing the gate cannot
+            // change an in-flight response.
+            trace_session_channel(&self.root, "snapshot", c)?;
+            s.channel_success(c)?;
+            s.data(c, snapshot)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
         if compose_follow_startup::respond(&self.root, command, c, s)? {
             return Ok(());
         }

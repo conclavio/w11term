@@ -148,6 +148,51 @@ pub(super) fn units_per_second(delta: u128, elapsed: Duration) -> Option<u64> {
     u64::try_from(delta * 1_000_000_000 / elapsed.as_nanos()).ok()
 }
 
+// RustMUSH accepts one inspection every 200 ms per connection. Include
+// one-shot reads and stamp the end even if the pipe client goes away.
+struct TuiProbe<'a>(MutexGuard<'a, Option<time::Instant>>);
+
+impl<'a> TuiProbe<'a> {
+    async fn begin(slot: &'a tokio::sync::Mutex<Option<time::Instant>>) -> Self {
+        let last = slot.lock().await;
+        if let Some(at) = *last {
+            time::sleep_until(at + Duration::from_millis(200)).await;
+        }
+        Self(last)
+    }
+}
+
+impl Drop for TuiProbe<'_> {
+    fn drop(&mut self) {
+        *self.0 = Some(time::Instant::now());
+    }
+}
+
+fn tui_probe_delay(samples: u32, timeout: Duration) -> Duration {
+    // Direct SSH and the doorway both cap lifetime channel opens at 256.
+    // Probe quickly for the first two seconds, then spread the remaining
+    // allowance over the wait. No single wait needs more than 32 opens.
+    let fast = Duration::from_millis(500);
+    if samples <= 4 {
+        fast
+    } else {
+        fast.max(timeout / 28)
+    }
+}
+
+fn tui_probe_error(error: anyhow::Error) -> anyhow::Error {
+    if matches!(
+        error.downcast_ref::<russh::Error>(),
+        Some(russh::Error::ChannelOpenFailure(
+            russh::ChannelOpenFailure::AdministrativelyProhibited
+        ))
+    ) {
+        error.context("The server refused the RustMUSH snapshot channel. Connect a character first. If already in game, check server support and the connection's channel limit")
+    } else {
+        error
+    }
+}
+
 pub struct Target {
     link: ConnectionShare,
     lease: watch::Receiver<()>,
@@ -225,6 +270,13 @@ impl Target {
     /// (`exec "tui snapshot"`) without disrupting the primary terminal VT stream.
     pub(crate) async fn collect_rustmush_tui_snapshot(&self) -> Result<serde_json::Value> {
         const TUI_SNAPSHOT_LIMIT: usize = 512 * 1024;
+        let mut lease = self.lease.clone();
+        let _probe = tokio::select! {
+            biased;
+            _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
+            slot = time::timeout(QUEUE_TIMEOUT, TuiProbe::begin(self.link.tui_probe())) =>
+                slot.context(HealthTimeout::Queue)?,
+        };
         let bytes = self
             .read_on_connection(
                 "RustMUSH TUI snapshot",
@@ -233,9 +285,41 @@ impl Target {
                 TUI_SNAPSHOT_LIMIT,
                 false,
             )
-            .await?;
+            .await
+            .map_err(tui_probe_error)?;
         serde_json::from_slice(&bytes)
             .context("Parsing RustMUSH TUI snapshot JSON from side-channel")
+    }
+
+    pub(crate) async fn wait_for_tui(
+        &self,
+        timeout: Duration,
+        matches: impl Fn(&serde_json::Value) -> bool,
+    ) -> Result<(u32, serde_json::Value)> {
+        let mut lease = self.lease.clone();
+        let observe = async {
+            let mut samples = 0;
+            loop {
+                let snapshot = self.collect_rustmush_tui_snapshot().await?;
+                ensure!(
+                    snapshot.is_object(),
+                    "Expected a RustMUSH TUI snapshot object"
+                );
+                samples += 1;
+                if matches(&snapshot) {
+                    return Ok((samples, snapshot));
+                }
+                // The read released the SSH tools queue. No catch-up burst
+                // after a slow sample, and no previous snapshots to retain.
+                drop(snapshot);
+                time::sleep(tui_probe_delay(samples, timeout)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
+            result = observe => result,
+        }
     }
 
     fn read_blocking(
@@ -814,6 +898,57 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rustmush_tui_refused_channel_explains_the_character_requirement() {
+        let denied = anyhow::Error::new(russh::Error::ChannelOpenFailure(
+            russh::ChannelOpenFailure::AdministrativelyProhibited,
+        ))
+        .context("Opening SSH channel for RustMUSH TUI snapshot");
+        let error = tui_probe_error(denied);
+        assert!(error.to_string().contains("Connect a character first"));
+        assert!(error.downcast_ref::<russh::Error>().is_some());
+        assert_eq!(
+            tui_probe_error(anyhow::anyhow!("other")).to_string(),
+            "other"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rustmush_tui_probes_share_spacing_even_after_cancellation() {
+        let slot = Default::default();
+        let first = TuiProbe::begin(&slot).await;
+        let mut second = Box::pin(TuiProbe::begin(&slot));
+
+        assert!(
+            time::timeout(Duration::from_secs(1), &mut second)
+                .await
+                .is_err()
+        );
+        drop(first);
+        let started = time::Instant::now();
+        assert!(
+            time::timeout(Duration::from_millis(100), second)
+                .await
+                .is_err()
+        );
+        let _next = TuiProbe::begin(&slot).await;
+        assert_eq!(started.elapsed(), Duration::from_millis(200));
+    }
+
+    #[test]
+    fn rustmush_tui_wait_caps_channel_use_even_at_the_longest_timeout() {
+        for seconds in 1..=3600 {
+            let timeout = Duration::from_secs(seconds);
+            let mut elapsed = Duration::ZERO;
+            for samples in 1..=32 {
+                let delay = tui_probe_delay(samples, timeout);
+                assert!(delay >= Duration::from_millis(500));
+                elapsed += delay;
+            }
+            assert!(elapsed > timeout);
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn health_queue_timeout_does_not_start_the_request() {

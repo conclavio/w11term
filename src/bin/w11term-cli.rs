@@ -62,6 +62,8 @@ mod timers;
 mod tool_bundles;
 #[path = "w11term-cli/triage.rs"]
 mod triage;
+#[path = "w11term-cli/tui_wait.rs"]
+mod tui_wait;
 #[path = "w11term-cli/workspace_file.rs"]
 mod workspace_file;
 
@@ -386,6 +388,17 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 invocation.deployment_inputs = prepared;
                 return Ok(invocation);
             }
+            tui_wait::VERB if verb.is_none() => {
+                ensure!(!repeated_pid, "specify --pid only once");
+                ensure!(
+                    payload.is_none()
+                        && path.is_none()
+                        && !no_paste
+                        && connection_generation.is_none(),
+                    "{arg} accepts --pid and --pane before the command"
+                );
+                return Ok(Invocation::new(pid, tui_wait::parse(args, pane)?));
+            }
             health_wait::VERB if verb.is_none() => {
                 ensure!(
                     payload.is_none()
@@ -654,6 +667,7 @@ async fn main() -> ExitCode {
         println!(
             "w11term-cli [--pid PID] rustmush-tui-snapshot --pane ID [--connection-generation N]"
         );
+        println!("{}", tui_wait::HELP);
         println!(
             "w11term-cli [--pid PID] ssh-group-health-snapshot --window ID --tab ID [--timeout SECONDS] [--output-file PATH]"
         );
@@ -883,6 +897,10 @@ async fn main() -> ExitCode {
             && matches!(help.as_str(), "--help" | "-h")
     ) {
         println!("{}", sftp_folder_capture::HELP);
+        return ExitCode::SUCCESS;
+    }
+    if args == [tui_wait::VERB, "--help"] || args == [tui_wait::VERB, "-h"] {
+        println!("{}", tui_wait::HELP);
         return ExitCode::SUCCESS;
     }
     if args == [health_wait::VERB, "--help"] || args == [health_wait::VERB, "-h"] {

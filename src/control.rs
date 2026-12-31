@@ -49,6 +49,8 @@ mod sftp_folder_comparison;
 mod sftp_transfers;
 mod ssh_groups;
 mod triage;
+mod tui_wait;
+pub use tui_wait::WaitForRustmushTui;
 mod workspace_preview;
 pub use crate::ssh::triage::cpu_profile::{
     CpuCallGraph, CpuProfileOptions, launch::CpuLaunchOptions,
@@ -370,6 +372,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         connection_generation: Option<std::num::NonZeroU64>,
     },
+    WaitForRustmushTui(WaitForRustmushTui),
     SshDockerUsageSnapshot {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2108,6 +2111,7 @@ impl Registry {
             }
             request @ (Request::SshHealthSnapshot { .. }
             | Request::RustmushTuiSnapshot { .. }
+            | Request::WaitForRustmushTui(_)
             | Request::SshDockerUsageSnapshot { .. }
             | Request::SshGroupHealthSnapshot { .. }
             | Request::GetRetainedSshGroupHealthRolloutSetup { .. }
@@ -2989,6 +2993,7 @@ impl Registry {
             Request::WaitForSshLog(wait) => self.wait_for_ssh_log(wait).await,
             Request::WaitForDockerEvent(wait) => self.wait_for_docker_event(wait).await,
             Request::WaitForSshHealth(wait) => self.wait_for_ssh_health(wait).await,
+            Request::WaitForRustmushTui(wait) => self.wait_for_rustmush_tui(wait).await,
             Request::SshHealthLog {
                 pane,
                 connection_generation,
@@ -4603,6 +4608,7 @@ fn uses_wait_capacity(request: &Request) -> bool {
             | Request::CapturePackets { .. }
             | Request::SshHealthSnapshot { .. }
             | Request::RustmushTuiSnapshot { .. }
+            | Request::WaitForRustmushTui(_)
             | Request::SshDockerUsageSnapshot { .. }
             | Request::SshDockerUsageRecord { .. }
             | Request::SshCheckDockerUsageRepeat(_)
@@ -5061,13 +5067,13 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
         Duration::from_secs(match request {
             Request::OpenDiagnostic { .. } => DIAGNOSTIC_OPEN_TIMEOUT.as_secs() + 5,
             Request::SshHealthSnapshot { .. }
+            | Request::RustmushTuiSnapshot { .. }
             | Request::SshDockerUsageSnapshot { .. }
             | Request::SshHealthTimer {
                 calendar_rule: Some(_),
                 ..
             } => TIMEOUT.as_secs() + 20 + 2 * health_queue,
             Request::SshProcessMemorySnapshot { .. }
-            | Request::RustmushTuiSnapshot { .. }
             | Request::SshHealthServiceRuns { .. }
             | Request::SshHealthTimers { .. }
             | Request::SshHealthTimer { .. } => TIMEOUT.as_secs() + 20 + health_queue,
@@ -5189,6 +5195,9 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
                 timeout_seconds, ..
             })
             | Request::WaitForSshHealth(WaitForSshHealth {
+                timeout_seconds, ..
+            })
+            | Request::WaitForRustmushTui(WaitForRustmushTui {
                 timeout_seconds, ..
             })
             | Request::WaitCommand {

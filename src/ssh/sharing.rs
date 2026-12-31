@@ -79,6 +79,7 @@ struct Link {
     dotfiles_sync: tokio::sync::Mutex<()>,
     diagnostic: tokio::sync::Mutex<()>,
     health: tokio::sync::Mutex<()>,
+    tui_probe: tokio::sync::Mutex<Option<tokio::time::Instant>>,
     health_recording: tokio::sync::Mutex<()>,
     capture_jobs: super::triage::capture_job::ActiveJobs,
 }
@@ -157,6 +158,7 @@ impl ConnectionShare {
             dotfiles_sync: tokio::sync::Mutex::new(()),
             diagnostic: tokio::sync::Mutex::new(()),
             health: tokio::sync::Mutex::new(()),
+            tui_probe: Default::default(),
             health_recording: tokio::sync::Mutex::new(()),
             capture_jobs: Default::default(),
         }))
@@ -201,6 +203,10 @@ impl ConnectionShare {
 
     pub(super) async fn lock_health(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.0.health.lock().await
+    }
+
+    pub(super) fn tui_probe(&self) -> &tokio::sync::Mutex<Option<tokio::time::Instant>> {
+        &self.0.tui_probe
     }
 
     pub(super) fn try_lock_health_recording(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
