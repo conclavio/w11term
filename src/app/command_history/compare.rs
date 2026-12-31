@@ -36,6 +36,11 @@ pub enum Request {
     Back(Arc<()>),
     IgnoreTimestamps(Arc<()>, bool),
     Review(Arc<()>),
+    Attach(
+        Arc<()>,
+        openrouter_assistance::QuoteTarget,
+        w11term::openrouter::InputLimit,
+    ),
     Collect(Arc<()>, clipboard_paste::Origin, [ScratchpadCapture; 2]),
     Save(Arc<()>),
     SaveArchive(Arc<()>),
@@ -356,6 +361,18 @@ impl TerminalApp {
             }
             Request::Review(request) => {
                 self.review_command_comparison(page, request, ctx);
+            }
+            Request::Attach(request, target, limit) => {
+                if self
+                    .attach_command_differences(page, request.clone(), target, limit, ctx)
+                    .is_none()
+                    && let Some(history) = self.current_history_comparison(page, &request)
+                    && let Some(panel) = &mut history.comparison
+                {
+                    panel.problem = Some(
+                        "The conversation or a capture changed. Check the comparison before attaching again.",
+                    );
+                }
             }
             Request::Collect(request, origin, captures) => {
                 let Some((_, pair)) = self.history_difference(page, &request) else {
@@ -681,6 +698,24 @@ impl TerminalApp {
             })
         });
         let can_review = retained && matches!(panel.result, Some(Ok(_)));
+        let attach = if can_review
+            && let Some((target, limit)) =
+                self.command_difference_target([panel.reference, panel.selected])
+        {
+            let token = panel.request.clone();
+            let label = "Attach differences to follow-up";
+            title_tools::button(label)
+                .on_click(ctx.callback(move |_| {
+                    Message::History(Action::InPane(
+                        pane,
+                        HistoryAction::Compare(Request::Attach(token.clone(), target, limit)),
+                    ))
+                }))
+                .content(FontIcon::new().glyph("\u{e723}"))
+                .tooltip_with(title_tools::below(label))
+        } else {
+            View::empty()
+        };
         let can_save = can_review && self.export.pending.is_none();
         Grid::new()
             .margin(16.0)
@@ -771,6 +806,7 @@ impl TerminalApp {
                                     "Save both complete outputs to reopen later (.w11diff)"
                                 })),
                             collect,
+                            attach,
                             title_tools::button(review_label)
                                 .is_enabled(can_review)
                                 .on_click(ctx.callback(move |_| {

@@ -3450,6 +3450,7 @@ impl PageState {
                 Attachment::WebChat { .. } => return self.quoted_chat_label(),
                 Attachment::TerminalOutput { .. } => "Review Open Terminal output",
                 Attachment::LocalText { .. } => "Review attached diagnostic text before sending",
+                Attachment::CommandDifferences { .. } => "Review command differences before sending",
                 Attachment::Scratchpad { .. } => "Review scratchpad results before sending",
                 Attachment::Saved { .. }
                 | Attachment::SyscallPair { .. }
@@ -3527,6 +3528,7 @@ impl PageState {
             let label = match attachment {
                 Attachment::WebChat { .. } => "Remove chat excerpt",
                 Attachment::LocalText { .. } => "Remove diagnostic text",
+                Attachment::CommandDifferences { .. } => "Remove command differences",
                 Attachment::Scrollback { .. } => "Remove scrollback matches",
                 Attachment::ScrollbackContext { .. } => "Remove scrollback matches and context",
                 Attachment::Scratchpad { .. } => "Remove scratchpad results",

@@ -40,6 +40,10 @@ impl PageState {
                 "Review diagnostic text",
                 "How does this saved diagnostic text affect your assessment? Compare the evidence and flag differences in collection time or source.",
             ),
+            Attachment::CommandDifferences { .. } => (
+                "Review command differences",
+                "How do the changes between the reference and selected runs affect the earlier diagnosis? Distinguish the evidence from assumptions about either environment.",
+            ),
             Attachment::Command(_) => (
                 "Review command result",
                 "What does this command result confirm or rule out? Update your diagnosis and suggest the next read-only check if needed.",
@@ -698,6 +702,12 @@ mod tests {
         let first = page.suggested_question(page.turns.last()).unwrap();
         for (attachment, label) in [
             (command, "Review command result"),
+            (
+                Attachment::CommandDifferences {
+                    command_differences: "untrusted".into(),
+                },
+                "Review command differences",
+            ),
             (
                 Attachment::LocalText {
                     local_text: "untrusted".into(),
