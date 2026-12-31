@@ -60,7 +60,7 @@ fn initial_checks_only_open_a_blank_review_for_the_original_source() {
         page.sequence = 0;
         page.pane = None;
         page.scratchpad.triage = None;
-        page.linked = Some(SOURCE);
+        page.linked = Some(link::Destination::Ssh(SOURCE));
         page.link_commands = true;
         assert!(page.check_draft(custom()).is_none());
     }
@@ -154,7 +154,7 @@ fn initial_log_check_is_bound_to_the_live_origin_and_survives_editor_switches() 
     let mut p = draft(Task::LogEntry);
     result(&mut p, "load reading");
     p.pane = None;
-    p.linked = Some(SOURCE);
+    p.linked = Some(link::Destination::Ssh(SOURCE));
     p.link_commands = true;
     assert!(p.check_source().is_none() && !p.can_attach_scratchpad());
     p.pane = Some((SOURCE.0, SOURCE.1 + 1));

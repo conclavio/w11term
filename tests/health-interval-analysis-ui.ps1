@@ -98,7 +98,7 @@ try {
             !(Find-Element "Attach selected interval${dot}${minus}5 s" $button)
     }
     $null = Wait-Until 'the source controls can both be used' {
-        (Find-Element 'Link SSH pane' $button) -and (Find-Element 'Restore comparison' $button)
+        (Find-Element 'Link terminal pane' $button) -and (Find-Element 'Restore comparison' $button)
     }
     Click 'Restore comparison'
     $null = Wait-Until 'restore recovers the baseline and selection without needing a citation' {

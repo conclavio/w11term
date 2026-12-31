@@ -316,6 +316,6 @@ try {
         (Find-Element $selector) -and !(Find-Element $attach $button) -and
             !(Find-Element 'Cited evidence') -and (Find-Element 'Attached triage sample') -and
             (Find-Element 'Source report unavailable') -and !(Find-Element 'Show source report' $button) -and
-            !(Find-Element 'Link SSH pane' $button)
+            !(Find-Element 'Link terminal pane' $button)
     }
 } finally { Close-FixtureApp $app }

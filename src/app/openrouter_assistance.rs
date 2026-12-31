@@ -681,7 +681,7 @@ pub(super) struct PageState {
     pane: Option<(u64, u64)>,
     reviewed_prompt: Option<w11term::events::PromptToken>,
     // A chosen follow-up pane is never the source of historical evidence.
-    linked: Option<(u64, u64)>,
+    linked: Option<link::Destination>,
     // Only the current conversation may offer insertion on a manual link.
     link_commands: bool,
     link_picker: Option<link::Picker>,

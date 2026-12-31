@@ -3,14 +3,45 @@
 use super::*;
 use w11term::diagnostic_text::{approval_multiline_text, ssh_endpoint};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Destination {
+    Ssh((u64, u64)),
+    Local((u64, u64)),
+}
+
+impl Destination {
+    fn identity(self) -> (u64, u64) {
+        match self {
+            Self::Ssh(target) | Self::Local(target) => target,
+        }
+    }
+
+    fn local(self) -> bool {
+        matches!(self, Self::Local(_))
+    }
+
+    fn kind(self) -> &'static str {
+        if self.local() { "local" } else { "SSH" }
+    }
+}
+
 #[derive(PartialEq, Eq)]
 pub struct Choice {
     tab: TabId,
-    pane: u64,
-    generation: u64,
+    destination: Destination,
     profile: String,
     endpoint: String,
     read_only: bool,
+}
+
+// Limit the picker to a recognizable name. Arguments and working directories
+// may contain sensitive text and should never be used as filter fields.
+fn local_endpoint(shell: &LocalOptions) -> String {
+    if let Some(distro) = shell.wsl_distribution() {
+        return format!("Local · WSL · {distro}");
+    }
+    let name = shell.executable.file_name().unwrap_or_default();
+    format!("Local · {}", name.to_string_lossy())
 }
 
 impl Choice {
@@ -18,26 +49,35 @@ impl Choice {
         let Page::Terminal(live) = &item.page else {
             return None;
         };
-        let Source::Ssh(ssh) = &live.source else {
-            return None;
-        };
-        let generation = live.session.ssh_connection_generation()?;
         let frame = live.session.frames.load();
-        if !live.session.is_direct_ssh_shell()
-            || frame.connection_generation != generation
-            || frame.prompt.is_some()
+        if frame.prompt.is_some()
             || live.session.prompts.current().is_some()
             || live.device_busy
             || live.browsing_sessions()
         {
             return None;
         }
+        let identity = (live.session.pane_id, frame.connection_generation);
+        let (destination, endpoint) = match &live.source {
+            Source::Ssh(ssh)
+                if live.session.is_direct_ssh_shell()
+                    && live.session.ssh_connection_generation() == Some(identity.1) =>
+            {
+                (
+                    Destination::Ssh(identity),
+                    ssh_endpoint(&ssh.user, &ssh.host, ssh.port),
+                )
+            }
+            Source::Local(shell) if live.session.events.shell_generation() == Some(identity.1) => {
+                (Destination::Local(identity), local_endpoint(shell))
+            }
+            _ => return None,
+        };
         Some(Self {
             tab,
-            pane: live.session.pane_id,
-            generation,
+            destination,
             profile: item.profile_name().unwrap_or(&item.label).to_owned(),
-            endpoint: ssh_endpoint(&ssh.user, &ssh.host, ssh.port),
+            endpoint,
             read_only: live.read_only.get(),
         })
     }
@@ -51,13 +91,18 @@ impl Choice {
     }
 
     fn label(&self) -> String {
-        pane_text::pane_label(self.pane, &self.profile)
+        pane_text::pane_label(self.destination.identity().0, &self.profile)
+    }
+
+    fn can_insert(&self) -> bool {
+        !self.destination.local() && !self.read_only
     }
 }
 
 #[derive(Default)]
 pub(super) struct Picker {
     ticket: Arc<()>,
+    local: bool,
     query: String,
     choice: Option<Arc<Choice>>,
     allow_commands: bool,
@@ -65,6 +110,7 @@ pub(super) struct Picker {
 
 pub enum Action {
     Open(u64, usize),
+    Local(Arc<()>, bool),
     Query(Arc<()>, String),
     Choose(Arc<()>, Arc<Choice>),
     AllowCommands(Arc<()>, bool),
@@ -80,11 +126,14 @@ fn event(id: TabId, action: Action) -> Message {
 
 impl PageState {
     pub(super) fn terminal(&self) -> Option<(u64, u64)> {
-        self.pane.or(self.linked)
+        self.pane.or(self.linked.map(Destination::identity))
     }
 
     pub(super) fn suggestion_pane(&self) -> Option<(u64, u64)> {
-        self.pane.or(self.linked.filter(|_| self.link_commands))
+        self.pane.or(match self.linked {
+            Some(Destination::Ssh(identity)) if self.link_commands => Some(identity),
+            _ => None,
+        })
     }
 
     fn linkable(&self) -> bool {
@@ -100,7 +149,7 @@ impl PageState {
             && self.report.ptr_eq(&std::sync::Weak::new())
     }
 
-    fn change_link(&mut self, next: Option<(u64, u64)>, allow_commands: bool) {
+    fn change_link(&mut self, next: Option<Destination>, allow_commands: bool) {
         self.sequence += 1;
         self.review = None;
         self.link_picker = None;
@@ -115,11 +164,11 @@ impl PageState {
             turn.formatted.take();
         }
         self.linked = next;
-        self.link_commands = next.is_some() && allow_commands;
-        self.status = Some(if let Some((pane, _)) = next {
+        self.link_commands = matches!(next, Some(Destination::Ssh(_))) && allow_commands;
+        self.status = Some(if let Some((pane, _)) = next.map(Destination::identity) {
             format!("Linked pane {pane}. Choose output to attach and review before sending.")
         } else {
-            "SSH pane unlinked. Earlier messages remain in the conversation.".into()
+            "Pane unlinked. Earlier messages remain in the conversation.".into()
         });
     }
 
@@ -154,13 +203,25 @@ impl PageState {
             Action::Cancel(ticket) if Arc::ptr_eq(ticket, &picker.ticket) => {
                 self.link_picker = None
             }
+            Action::Local(ticket, local)
+                if picker.choice.is_none()
+                    && Arc::ptr_eq(ticket, &picker.ticket)
+                    && picker.local != *local =>
+            {
+                picker.local = *local;
+                picker.query.clear();
+                picker.allow_commands = false;
+                picker.ticket = Arc::new(());
+            }
             Action::Query(ticket, query)
                 if picker.choice.is_none() && Arc::ptr_eq(ticket, &picker.ticket) =>
             {
                 picker.query.clone_from(query);
             }
             Action::Choose(ticket, choice)
-                if picker.choice.is_none() && Arc::ptr_eq(ticket, &picker.ticket) =>
+                if picker.choice.is_none()
+                    && Arc::ptr_eq(ticket, &picker.ticket)
+                    && choice.destination.local() == picker.local =>
             {
                 picker.choice = Some(choice.clone());
                 picker.ticket = Arc::new(());
@@ -170,7 +231,7 @@ impl PageState {
                     && picker
                         .choice
                         .as_ref()
-                        .is_some_and(|choice| !choice.read_only)
+                        .is_some_and(|choice| choice.can_insert())
                     && picker.allow_commands != *enabled =>
             {
                 picker.allow_commands = *enabled;
@@ -184,9 +245,9 @@ impl PageState {
             }
             Action::Confirm(ticket) if valid && Arc::ptr_eq(ticket, &picker.ticket) => {
                 if let Some(choice) = &picker.choice {
-                    let target = (choice.pane, choice.generation);
-                    let commands = picker.allow_commands && !choice.read_only;
-                    self.change_link(Some(target), commands);
+                    let destination = choice.destination;
+                    let commands = picker.allow_commands && choice.can_insert();
+                    self.change_link(Some(destination), commands);
                 }
             }
             _ => (),
@@ -208,33 +269,44 @@ impl PageState {
             .grid_column(1)
             .style(ButtonStyle::Subtle)
             .horizontal_alignment(HorizontalAlignment::Right);
-        let Some((pane, generation)) = self.linked else {
+        let Some(link) = self.linked else {
             return self.can_attach().then(|| {
                 button
-                    .automation_name("Link SSH pane")
+                    .automation_name("Link terminal pane")
                     .on_click(ctx.callback(move |_| event(id, Action::Open(sequence, turns))))
-                    .content("Link SSH pane…")
+                    .content("Link terminal pane…")
             });
         };
+        let (pane, generation) = link.identity();
+        let kind = link.kind();
         let destination = app
             .analysis_source(pane, generation)
             .and_then(|(origin, _)| self.source_target(id, origin))
             .and_then(|target| {
                 let tab = app.tabs.get(app.tab_for_pane(pane)?)?;
+                let Page::Terminal(live) = &tab.page else {
+                    return None;
+                };
+                // A stopped local shell retains its final screen and history.
+                let ended =
+                    link.local() && live.session.events.shell_generation() != Some(generation);
                 Some((
                     target,
                     pane_text::pane_label(pane, tab.profile_name().unwrap_or(&tab.label)),
+                    ended,
                 ))
             });
-        let label: View = if let Some((target, label)) = destination {
-            let mode = if self.link_commands {
+        let label: View = if let Some((target, label, ended)) = destination {
+            let mode = if ended {
+                "Shell ended · Final output"
+            } else if self.link_commands {
                 "Command review"
             } else {
                 "Output only"
             };
             button
                 .grid_column(0)
-                .automation_name(format!("Go to linked SSH pane {pane}"))
+                .automation_name(format!("Go to linked {kind} pane {pane}"))
                 .on_click(ctx.callback(move |_| message(super::Action::GoToPane(target))))
                 .content(
                     TextBlock::new()
@@ -249,8 +321,13 @@ impl PageState {
                 .text_trimming(TextTrimming::CharacterEllipsis)
                 .into()
         };
-        let note = if self.can_attach() {
+        let unlink = if link.local() {
+            "Unlink local pane"
+        } else {
             "Unlink SSH pane"
+        };
+        let note = if self.can_attach() {
+            unlink
         } else {
             "Finish or remove the attachment before unlinking"
         };
@@ -260,7 +337,7 @@ impl PageState {
                 .columns([GridLength::STAR, GridLength::Auto])
                 .children((
                     label,
-                    title_tools::button("Unlink SSH pane")
+                    title_tools::button(unlink)
                         .grid_column(1)
                         .is_enabled(self.can_attach())
                         .on_click(ctx.callback(move |_| event(id, Action::Unlink(sequence, turns))))
@@ -317,18 +394,20 @@ impl Picker {
         };
         let mut fields = vec![KeyedView::new(
             "title",
-            TextBlock::new().text("Link SSH pane").font_size(22.0),
+            TextBlock::new().text("Link terminal pane").font_size(22.0),
         )];
         if let Some(choice) = &self.choice {
             let valid = choice.current(app);
             fields.push(line("pane", choice.label()));
             fields.push(line("endpoint", approval_multiline_text(&choice.endpoint)));
-            fields.push(line("note", if valid {
-                "Use this connection for follow-ups in this conversation. Choose and review each capture separately. Linking sends nothing to the host or model."
+            fields.push(line("note", if !valid {
+                "The shell changed or is unavailable. Choose a live pane again."
+            } else if choice.destination.local() {
+                "Output only. Choose what to attach and review it before sending. Linking runs no commands and sends nothing to the model."
             } else {
-                "The SSH connection changed or is unavailable. Choose a connected pane again."
+                "Use this connection for follow-ups in this conversation. Choose and review each capture separately. Linking sends nothing to the host or model."
             }));
-            if valid && !choice.read_only {
+            if valid && choice.can_insert() {
                 let ticket = self.ticket.clone();
                 fields.push(KeyedView::new(
                     "commands",
@@ -356,12 +435,38 @@ impl Picker {
             ));
         } else {
             let ticket = self.ticket.clone();
-            fields.push(line("note", "Choose a connected SSH shell in this window. The old conversation stays separate from the new pane until you attach output."));
+            fields.push(line("note", "Choose a live terminal in this window. You decide which output to attach and review before sending."));
+            let toggle = ticket.clone();
             fields.push(KeyedView::new(
-                "filter",
+                "local",
+                CheckBox::new()
+                    .automation_name("Local shells")
+                    .is_checked(self.local)
+                    .on_is_checked_changed(
+                        ctx.callback(move |enabled| {
+                            event(id, Action::Local(toggle.clone(), enabled))
+                        }),
+                    )
+                    .content("Local shells"),
+            ));
+            let (filter, placeholder, empty) = if self.local {
+                (
+                    "Find local pane",
+                    "Filter by profile, shell, WSL distribution or pane number",
+                    "No matching local shells in this window.",
+                )
+            } else {
+                (
+                    "Find SSH pane",
+                    "Filter by profile, user@host or pane number",
+                    "No matching connected SSH shells in this window.",
+                )
+            };
+            fields.push(KeyedView::new(
+                filter,
                 TextBox::new()
-                    .automation_name("Find SSH pane")
-                    .placeholder_text("Filter by profile, user@host or pane number")
+                    .automation_name(filter)
+                    .placeholder_text(placeholder)
                     .text(&self.query)
                     .on_text_changed(
                         ctx.callback(move |text| event(id, Action::Query(ticket.clone(), text))),
@@ -378,11 +483,14 @@ impl Picker {
                 .iter()
                 .filter_map(|tab| {
                     let choice = Choice::from_tab(tab.id, &tab.value)?;
+                    if choice.destination.local() != self.local {
+                        return None;
+                    }
                     let rank = query.rank_text_fields(
                         [
                             (choice.profile.as_str(), true),
                             (choice.endpoint.as_str(), true),
-                            (&choice.pane.to_string(), false),
+                            (&choice.destination.identity().0.to_string(), false),
                         ]
                         .into_iter(),
                     )?;
@@ -391,20 +499,19 @@ impl Picker {
                 .collect();
             rows.sort_by_key(|(rank, _)| *rank);
             if rows.is_empty() {
-                fields.push(line(
-                    "empty",
-                    "No matching connected SSH shells in this window.",
-                ));
+                fields.push(line("empty", empty));
             }
             for (_, choice) in rows {
                 let choice = Arc::new(choice);
                 let target = choice.clone();
+                let pane = choice.destination.identity().0;
+                let kind = choice.destination.kind();
                 let ticket = self.ticket.clone();
                 fields.push(KeyedView::new(
-                    format!("pane-{}", choice.pane),
+                    format!("pane-{pane}"),
                     Button::new()
                         .style(ButtonStyle::Subtle)
-                        .automation_name(format!("Choose SSH pane {}", choice.pane))
+                        .automation_name(format!("Choose {kind} pane {pane}"))
                         .horizontal_alignment(HorizontalAlignment::Stretch)
                         .horizontal_content_alignment(HorizontalAlignment::Left)
                         .on_click(ctx.callback(move |_| {
@@ -476,14 +583,68 @@ mod tests {
         let first = page.link_picker.as_ref().unwrap().ticket.clone();
         let choice = Arc::new(Choice {
             tab: 37,
-            pane: 5,
-            generation: 27,
+            destination: Destination::Ssh((5, 27)),
             profile: "Test profile".into(),
             endpoint: "me@server:22".into(),
             read_only: false,
         });
         page.link_edit(&Action::Choose(first.clone(), choice), false);
         (first, page.link_picker.as_ref().unwrap().ticket.clone())
+    }
+
+    #[test]
+    fn local_picker_names_omit_directories_and_private_arguments() {
+        let mut shell: LocalOptions = serde_json::from_value(serde_json::json!({
+            "executable": r"C:\private\pwsh.exe",
+            "cwd": r"C:\work\project",
+            "args": ["-Command", "sensitive"]
+        }))
+        .unwrap();
+        assert_eq!(local_endpoint(&shell), "Local · pwsh.exe");
+        shell.executable = r"C:\Windows\System32\wsl.exe".into();
+        shell.args = ["-d", "Ubuntu", "--cd", "/work", "-u", "private"]
+            .map(String::from)
+            .into();
+        assert_eq!(local_endpoint(&shell), "Local · WSL · Ubuntu");
+    }
+
+    #[test]
+    fn local_switch_retires_ssh_controls_and_local_links_are_always_output_only() {
+        let mut page = saved();
+        let (_, review) = choose(&mut page);
+        let ssh = page.link_picker.as_ref().unwrap().choice.clone().unwrap();
+        page.link_edit(&Action::Back(review), false);
+        let old = page.link_picker.as_ref().unwrap().ticket.clone();
+        page.link_edit(&Action::Query(old.clone(), "host".into()), false);
+        page.link_edit(&Action::Local(old.clone(), true), false);
+        page.link_edit(&Action::Query(old.clone(), "stale".into()), false);
+        page.link_edit(&Action::Choose(old, ssh.clone()), false);
+        let list = page.link_picker.as_ref().unwrap().ticket.clone();
+        page.link_edit(&Action::Choose(list.clone(), ssh), false);
+        let picker = page.link_picker.as_ref().unwrap();
+        assert!(picker.local && picker.query.is_empty() && picker.choice.is_none());
+        let local = Arc::new(Choice {
+            tab: 14,
+            destination: Destination::Local((7, 11)),
+            profile: "Ubuntu".into(),
+            endpoint: "Local · WSL · Ubuntu".into(),
+            read_only: false,
+        });
+        page.link_edit(&Action::Choose(list, local), false);
+        let ticket = page.link_picker.as_ref().unwrap().ticket.clone();
+        page.link_edit(&Action::AllowCommands(ticket.clone(), true), false);
+        assert!(!page.link_picker.as_ref().unwrap().allow_commands);
+        page.link_edit(&Action::Confirm(ticket.clone()), false);
+        assert!(page.terminal().is_none());
+        // Even a stale permission cannot authorize a local suggestion.
+        page.link_picker.as_mut().unwrap().allow_commands = true;
+        page.link_edit(&Action::Confirm(ticket), true);
+        assert!(page.bound_to(7, 11) && !page.bound_to(7, 12));
+        assert!(!page.link_commands && page.suggestion_pane().is_none());
+        page.switch_away();
+        page.resume(page.sequence);
+        assert!(page.bound_to(7, 11) && page.suggestion_pane().is_none());
+        assert!(page.linked.unwrap().local());
     }
 
     #[test]

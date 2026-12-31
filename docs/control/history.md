@@ -7,7 +7,7 @@
 - [Reuse a question](#reuse-a-question)
 - [Pin a reusable question](#pin-a-reusable-question)
 - [Find a passage in the open analysis](#find-a-passage-in-the-open-analysis)
-- [Compare a previous analysis with a live SSH pane](#compare-a-previous-analysis-with-a-live-ssh-pane)
+- [Compare a previous analysis with a live terminal pane](#compare-a-previous-analysis-with-a-live-terminal-pane)
 - [Quote earlier analysis in a follow-up](#quote-earlier-analysis-in-a-follow-up)
 
 ## Ask a follow-up
@@ -138,9 +138,13 @@ Choose **New analysis from match** to ask about just that passage. A separate dr
 
 Check the excerpt for sensitive details, redact it as needed and add a question. **Review OpenRouter request** lets you check exactly what will go to the model. Only **Send reviewed request** submits it. The model receives the excerpt as quoted material and your question separately.
 
-## Compare a previous analysis with a live SSH pane
+<a id="compare-a-previous-analysis-with-a-live-ssh-pane"></a>
 
-Open a protected copy, or start an analysis from Open WebUI messages and get a reply. In a conversation without a terminal source, choose **Link SSH pane…**. Filter connected SSH shells in this window by profile, user@host or pane number. Check the account, host and port, then choose **Link for follow-ups**. Cancelling keeps your question. Opening the picker clears a pending request approval.
+## Compare a previous analysis with a live terminal pane
+
+Open a protected copy, or start an analysis from Open WebUI messages and get a reply. In a conversation without a terminal source, choose **Link terminal pane…**. Filter connected SSH shells in this window by profile, user@host or pane number. Check the account, host and port, then choose **Link for follow-ups**. Cancelling keeps your question. Opening the picker clears a pending request approval.
+
+To compare with local output, check **Local shells** and filter by profile, executable, WSL distribution or pane number. Confirm the local pane. For example, run a check in PowerShell with shell integration and use **Attach latest command output** to review just the result. Without command markers you can still attach visible or selected text. Local links always use **Output only**. They cannot insert suggestions or run scratchpad commands. If the shell exits and its pane stays open, **Shell ended · Final output** identifies the retained screen and history.
 
 The default **Output only** link sends nothing to the model or the shell. Use the linked pane name to return to the terminal. Attach the latest command, choose one from history, or capture visible or selected text. Check the preview, redact it and approve the follow-up. Command arguments stay out until you include them.
 
@@ -148,7 +152,7 @@ To try a suggested check, select **Allow reviewed command insertion** when confi
 
 Choosing another pane, unlinking, switching analyses or branching clears the permission. To enable it again, unlink and confirm the pane again with the box checked.
 
-Finish or remove a pending attachment before choosing **Unlink SSH pane**. Unlinking releases the live controls and local citation links. Text already included in the conversation remains there. Links stay in the tab’s **Recent analyses** and apply to the chosen SSH connection only. After a reconnect, unlink and choose again. Saving a copy or creating a chat never saves the link.
+Finish or remove a pending attachment before choosing **Unlink SSH pane** or **Unlink local pane**. Unlinking releases the live controls and local citation links. Text already included in the conversation remains there. Links stay in the tab’s **Recent analyses** and apply to the chosen shell session only. After a reconnect or shell restart, unlink and choose again. Saving a copy or creating a chat never saves the link.
 
 ## Quote earlier analysis in a follow-up
 
