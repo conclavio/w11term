@@ -13,6 +13,11 @@ use w11term::{
 #[derive(PartialEq, Eq)]
 pub(super) enum Click {
     Url(String),
+    Forward {
+        pane: u64,
+        screen: ScreenId,
+        url: local_forwards::LoopbackUrl,
+    },
     Command {
         pane: u64,
         row: isize,
@@ -28,6 +33,20 @@ pub(super) enum Click {
 }
 
 impl Click {
+    fn url(uri: String, pane: u64, frame: &Snapshot, ssh: bool, modifiers: KeyModifiers) -> Self {
+        if ssh
+            && modifiers == (KeyModifiers::CTRL | KeyModifiers::SHIFT)
+            && let Some(url) = local_forwards::LoopbackUrl::parse(&uri)
+        {
+            return Self::Forward {
+                pane,
+                screen: frame.into(),
+                url,
+            };
+        }
+        Self::Url(uri)
+    }
+
     fn file(
         pane: u64,
         frame: &Snapshot,
@@ -71,6 +90,19 @@ impl Click {
     pub(super) fn open(self, app: &mut TerminalApp, context: &ComponentContext<TerminalApp>) {
         match self {
             Self::Url(uri) => TerminalApp::open_terminal_link(&uri),
+            Self::Forward { pane, screen, url } => {
+                let Some(Page::Terminal(tab)) = app.tabs.active().map(|tab| &tab.page) else {
+                    return;
+                };
+                let frame = tab.session.frames.load();
+                if tab.session.pane_id == pane
+                    && frame.prompt.is_none()
+                    && !tab.browsing_sessions()
+                    && ScreenId::from(frame.as_ref()) == screen
+                {
+                    app.prepare_web_forward(pane, frame.connection_generation, url, context);
+                }
+            }
             Self::Command { pane, link, .. } => {
                 if app.can_open_window_dialog()
                     && app.tabs.active_id() == app.tab_for_pane(pane)
@@ -135,10 +167,24 @@ impl Target {
         }
     }
 
-    pub(super) fn into_parts(self) -> (Option<Click>, Option<LinkSpans>) {
+    pub(super) fn into_parts(
+        self,
+        tab: &LiveTab,
+        frame: &Snapshot,
+        modifiers: KeyModifiers,
+    ) -> (Option<Click>, Option<LinkSpans>) {
         match self {
             Self::None => (None, None),
-            Self::Url(link) => (Some(Click::Url(link.uri)), Some(link.spans)),
+            Self::Url(link) => (
+                Some(Click::url(
+                    link.uri,
+                    tab.session.pane_id,
+                    frame,
+                    matches!(tab.source, Source::Ssh(_)),
+                    modifiers,
+                )),
+                Some(link.spans),
+            ),
             Self::File(click, spans) => (Some(click), Some(spans)),
         }
     }
@@ -194,6 +240,31 @@ pub(super) fn target(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forward_click_requires_the_same_ssh_screen_link_and_modifiers_on_release() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let term = w11term::terminal::create(TerminalSize::default(), tx);
+        let mut frame = Snapshot::capture(&term, None, 0, 0, String::new(), 0);
+        frame.connection_generation = 9;
+        let url = "http://localhost:3210/app";
+        let mods = KeyModifiers::CTRL | KeyModifiers::SHIFT;
+        let down = Click::url(url.into(), 1, &frame, true, mods);
+        assert!(matches!(down, Click::Forward { .. }));
+        assert!(down == Click::url(url.into(), 1, &frame, true, mods));
+        assert!(down != Click::url(url.into(), 2, &frame, true, mods));
+        assert!(down != Click::url(format!("{url}#other"), 1, &frame, true, mods));
+        assert!(matches!(
+            Click::url(url.into(), 1, &frame, false, mods),
+            Click::Url(_)
+        ));
+        assert!(matches!(
+            Click::url(url.into(), 1, &frame, true, KeyModifiers::CTRL),
+            Click::Url(_)
+        ));
+        frame.connection_generation = 10;
+        assert!(down != Click::url(url.into(), 1, &frame, true, mods));
+    }
 
     #[test]
     fn ssh_click_on_a_wrapped_line_number_uses_the_build_directory_and_connection() {

@@ -513,12 +513,21 @@ impl Hints {
             ArgumentActions::None => " · A copy location",
             _ => " · A copy location · Q copy argument",
         };
+        let forward =
+            if matches!(backend, HintBackend::Ssh(_)) && hint_web_link(&hint.target).is_some() {
+                " · T forward via SSH"
+            } else {
+                ""
+            };
         match &hint.target {
             Target::Url(uri) => {
                 const PREVIEW_BYTES: usize = 160;
                 let end = uri.floor_char_boundary(uri.len().min(PREVIEW_BYTES));
                 let tail = if end < uri.len() { "…" } else { "" };
-                format!("Enter open · C copy · {OPTIONS}   {}{tail}", &uri[..end])
+                format!(
+                    "Enter open · C copy{forward} · {OPTIONS}   {}{tail}",
+                    &uri[..end]
+                )
             }
             target @ Target::Path(path) => {
                 let actions = backend.reveal_instruction(target);
@@ -543,9 +552,17 @@ impl Hints {
                 } else {
                     ""
                 };
-                format!("{name} · Enter copy{action}{location} · {OPTIONS}   {text}")
+                format!("{name} · Enter copy{action}{forward}{location} · {OPTIONS}   {text}")
             }
         }
+    }
+}
+
+fn hint_web_link(target: &Target) -> Option<local_forwards::LoopbackUrl> {
+    match target {
+        Target::Url(url) => local_forwards::LoopbackUrl::parse(url),
+        Target::Pattern { .. } => local_forwards::LoopbackUrl::parse(&target.pattern_url()?),
+        Target::Path(_) => None,
     }
 }
 
@@ -753,6 +770,27 @@ impl TerminalApp {
         let target = &hint.target;
         let mut reveal = None;
         match (vk, target) {
+            (0x54, _)
+                if mods.is_empty()
+                    && h.marked.is_empty()
+                    && matches!(backend, HintBackend::Ssh(_)) =>
+            {
+                let Some(url) = hint_web_link(target) else {
+                    return;
+                };
+                let pane = tab.session.pane_id;
+                let generation = h.frame.connection_generation;
+                if tab.session.ssh_connection_generation() != Some(generation)
+                    || tab.browsing_sessions()
+                {
+                    h.message = Some("SSH connection unavailable · Esc close".into());
+                    return;
+                }
+                drop(state);
+                self.close_hints();
+                self.prepare_web_forward(pane, generation, url, context);
+                return;
+            }
             (0x56, _) => {
                 let Some((id, tab)) = self.copy_mode_target() else {
                     return;
