@@ -31,6 +31,7 @@
 | Ctrl+click an SSH path | Select the entry in Files or preview a diagnostic at its source line |
 | Middle-click a command’s output | Inspect that command in [Command history](history.md#navigate-command-output) |
 | Shift+PageUp / Shift+PageDown | Browse scrollback by one visible page |
+| Scroll up one line / Scroll down one line | Move the focused pane by a single screen row. Use the palette or assign `scroll_up_line` and `scroll_down_line` under **Settings → Keyboard**. Hold the key to repeat. These actions leave alternate-screen apps alone. |
 | Ctrl+Shift+Home / Ctrl+Shift+End | Oldest retained history / return to the live screen |
 | Ctrl+Shift+Up / Ctrl+Shift+Down | Previous / next OSC 133 prompt |
 | Ctrl+Shift+F | Find text or a regular expression in the current pane’s scrollback |
