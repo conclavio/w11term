@@ -294,6 +294,35 @@ impl TerminalApp {
         Some((sender, self.clipboard.start(origin)))
     }
 
+    fn insert_shell_text(
+        &mut self,
+        origin: Origin,
+        request: ClipboardPaste,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some((sender, ticket)) = self.begin_paste(origin) else {
+            return;
+        };
+        send(&sender, ticket, request, ctx);
+        self.clear_selection();
+    }
+
+    pub(super) fn insert_hint_arguments(
+        &mut self,
+        origin: Origin,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.insert_shell_text(
+            origin,
+            ClipboardPaste::InsertArguments {
+                text,
+                connection: origin.connection,
+            },
+            ctx,
+        );
+    }
+
     pub(super) fn paste_history_text(
         &mut self,
         origin: Origin,
@@ -301,12 +330,8 @@ impl TerminalApp {
         text: String,
         ctx: &ComponentContext<Self>,
     ) {
-        let Some((sender, ticket)) = self.begin_paste(origin) else {
-            return;
-        };
-        send(
-            &sender,
-            ticket,
+        self.insert_shell_text(
+            origin,
             ClipboardPaste::InsertHistory {
                 text,
                 connection: origin.connection,
@@ -314,7 +339,6 @@ impl TerminalApp {
             },
             ctx,
         );
-        self.clear_selection();
     }
 
     pub(super) fn recall_history_text(
@@ -325,12 +349,8 @@ impl TerminalApp {
         edited: Option<String>,
         ctx: &ComponentContext<Self>,
     ) {
-        let Some((sender, ticket)) = self.begin_paste(origin) else {
-            return;
-        };
-        send(
-            &sender,
-            ticket,
+        self.insert_shell_text(
+            origin,
             ClipboardPaste::RecallHistory {
                 source,
                 link,
@@ -339,7 +359,6 @@ impl TerminalApp {
             },
             ctx,
         );
-        self.clear_selection();
     }
 
     fn paste_from(

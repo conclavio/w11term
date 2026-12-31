@@ -2032,7 +2032,7 @@ impl TerminalApp {
                         InView::SaveOutput => self.export.pending.is_none(),
                         InView::InsertCommand => frame
                             .as_ref()
-                            .is_some_and(|f| self.can_insert_visible_command(source, f)),
+                            .is_some_and(|f| self.can_insert_shell_text(source, f)),
                         InView::Collect => self.can_open_ssh_scratchpad(source),
                         InView::Manual => {
                             self.captured_reference_query(source.pane, link).is_some()

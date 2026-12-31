@@ -1681,6 +1681,7 @@ async fn run(
                             }
                         }
                         if let ClipboardPaste::InsertHistory { connection, .. }
+                            | ClipboardPaste::InsertArguments { connection, .. }
                             | ClipboardPaste::RecallHistory { connection, .. } = &request {
                             if !events.idle_shell(*connection)
                                 || prompts.current().is_some()

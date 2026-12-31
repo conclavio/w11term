@@ -227,7 +227,7 @@ try {
     $dot = ' ' + [char]0xb7 + ' '
     $null = Wait-Until 'viewport hints' { Find-HintText '^Type a hint label' }
     Press-Key 0x41 # the diagnostic is the first visible path
-    $legend = 'Enter copy' + $dot + 'A copy location' + $dot + 'Q copy argument' + $dot + 'R reveal in File Explorer' + $dot + 'Space mark' + $dot + 'F find' + $dot + 'Shift+F all panes' + $dot + 'V select' + $dot + 'Esc cancel   ' + $env:W11TERM_HINT_TEXT
+    $legend = 'Enter copy' + $dot + 'A copy location' + $dot + 'Q copy argument' + $dot + 'I insert argument' + $dot + 'R reveal in File Explorer' + $dot + 'Space mark' + $dot + 'F find' + $dot + 'Shift+F all panes' + $dot + 'V select' + $dot + 'Esc cancel   ' + $env:W11TERM_HINT_TEXT
     $null = Wait-Until 'local reveal action for a diagnostic path without its line and column' { Find-Element $legend }
     Press-Key 0x41
     $null = Wait-Until 'copy the original absolute location even before the file exists' {

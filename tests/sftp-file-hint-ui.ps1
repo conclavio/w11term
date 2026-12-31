@@ -157,6 +157,47 @@ try {
     Press-Key 0x1b
     $null = Wait-Until 'close the copy error' { !((Get-NativeTextLabels) -like 'Copy failed:*') }
 
+    # The fixture echoes input verbatim. Keep an editable prefix at the
+    # prompt and check the wire so even an otherwise invisible Enter fails.
+    $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
+    $reader = Open-PeerTraceReader (Join-Path $fixture 'keyboard-input.bin')
+    try {
+        $before = [Text.Encoding]::UTF8.GetString((Read-PeerTrace $reader))
+        $prompt = "${osc}A`ahint> ${osc}B`a"
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($prompt))
+        $null = Control @('send-text','--pane',"$($pane.id)",'--no-paste','--base64',$encoded)
+        $null = Control @('wait-for-text','--pane',"$($pane.id)",'--timeout','10','hint>')
+        foreach ($letter in 'cat '.ToCharArray()) { Post-Key 0x102 ([uint32]$letter) }
+        $null = Control @('wait-for-text','--pane',"$($pane.id)",'--timeout','10','hint> cat')
+        [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before insert')
+        Select-FileHint 0x44 'Enter copy*I insert argument*logs/check.log'
+        foreach ($key in 0x20,0x09,0x20,0x25) { Press-Key $key } # Mark D and E, then focus D
+        $null = Wait-Until 'the marked set includes the URL' { (Get-NativeTextLabels) -like '*2 marked*logs/check.log' }
+        Press-Key 0x49 # I
+        $null = Wait-Until 'a URL blocks insertion of the entire set' { (Get-NativeTextLabels) -like 'Insert failed:*' }
+        if ((Read-ClipboardFixture) -cne 'before insert') { throw 'A rejected insertion changed the clipboard' }
+        Press-Key 0x1b
+        $null = Wait-Until 'close the insertion error' { !((Get-NativeTextLabels) -like 'Insert failed:*') }
+
+        Select-FileHint 0x44 'Enter copy*logs/check.log'
+        foreach ($key in 0x20,0x25,0x25,0x25,0x20,0x09) { Press-Key $key } # D then A, focus B
+        $null = Wait-Until 'two marked paths can be inserted' {
+            (Get-NativeTextLabels) -like '*2 marked*I insert arguments*src/chart.PNG'
+        }
+        Press-Key 0x49
+        $null = Wait-Until 'insertion returns to the same SSH input line' {
+            !((Get-NativeTextLabels) -like '*2 marked*') -and
+                (Control @('get-text','--pane',"$($pane.id)")).text.Contains("hint> cat '/shell directory/src/trace.rs'")
+        }
+        Post-Key 0x102 ([uint32][char]'x') # Typing continues directly after the final argument.
+        $line = "cat '/shell directory/src/trace.rs' '/shell directory/src/logs/check.log'x"
+        $expected = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($before + $prompt + $line))
+        $null = Wait-Until 'only the two arguments reached SSH, with no partial insert or Enter' {
+            [Convert]::ToBase64String((Read-PeerTrace $reader)) -ceq $expected
+        }
+        if ((Read-ClipboardFixture) -cne 'before insert') { throw 'Inserting paths changed the clipboard' }
+    } finally { $reader.Dispose() }
+
     Invoke-PathClick 'src/other.rs'
     if (Find-Element 'Close files' $button) { throw 'A concealed suffix opened Files' }
     Invoke-PathClick 'src/chart.PNG'
