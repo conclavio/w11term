@@ -273,7 +273,17 @@ fn reported_directory_view(value: &PaneInspection) -> View {
         .into()
 }
 
-fn running_command_view(command: &wezterm_term::RunningCommand) -> View {
+fn running_command_view(value: &PaneInspection) -> View {
+    let Some(command) = &value.running_command else {
+        return View::empty();
+    };
+    let elapsed = command.elapsed_ms();
+    let baseline = value.running_baseline.map_or_else(View::empty, |stats| {
+        TextBlock::new()
+            .text(command_history::running_baseline_label(stats, elapsed))
+            .text_wrapping(TextWrapping::Wrap)
+            .into()
+    });
     let label = command
         .command
         .as_deref()
@@ -301,7 +311,8 @@ fn running_command_view(command: &wezterm_term::RunningCommand) -> View {
             .text_wrapping(TextWrapping::Wrap),
         started,
         directory,
-        TextBlock::new().text(format!("Elapsed   {} s", command.elapsed_ms() / 1000)),
+        TextBlock::new().text(format!("Elapsed   {} s", elapsed / 1000)),
+        baseline,
     ))
 }
 
@@ -457,7 +468,6 @@ impl Inspection {
                                     .map_or_else(View::empty, ssh_status_view),
                                 self.current
                                     .as_ref()
-                                    .and_then(|value| value.running_command.as_ref())
                                     .map_or_else(View::empty, running_command_view),
                                 self.current
                                     .as_ref()
@@ -521,6 +531,20 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspector_only_reports_excess_time_after_passing_the_median() {
+        let stats = w11term::command_timing::RunBaseline::from_earlier(
+            [(1, Some(0), Some(110)), (2, Some(0), Some(111))].into_iter(),
+        )
+        .unwrap();
+        let label = "Earlier successes   Median 110.5 ms · 2 timed";
+        assert_eq!(command_history::running_baseline_label(stats, 110), label);
+        assert_eq!(
+            command_history::running_baseline_label(stats, 111),
+            format!("{label} · 0.5 ms over median")
+        );
+    }
 
     #[test]
     fn text_area_displays_available_measurements() {
@@ -647,6 +671,7 @@ mod tests {
             modes,
             reported_directory: None,
             running_command: None,
+            running_baseline: None,
             ssh: None,
             ssh_transport: None,
             ssh_connection: None,

@@ -4338,13 +4338,15 @@ impl Registry {
                     report["reported_directory"] = directory.as_ref().into();
                 }
                 if let Some(command) = inspection.running_command {
+                    let elapsed = command.elapsed_ms();
                     report["running_command"] = json!({
                         "id": command.id,
                         "start_token": command.start_token,
                         "command": command.command.as_deref(),
                         "reported_directory": command.reported_directory.as_deref(),
                         "started_unix_ms": command.started_unix_ms,
-                        "elapsed_ms": command.elapsed_ms(),
+                        "elapsed_ms": elapsed,
+                        "baseline": command_history::baseline_json(inspection.running_baseline, Some(elapsed)),
                     });
                 }
                 if let Some(ssh) = inspection.ssh {

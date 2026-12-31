@@ -33,12 +33,20 @@ so w11term checks the reported host and path.
 
 For a live shell that emits supported integration markers, `running_command`
 appears after the command start marker. It contains `id`, `start_token`, `command`,
-`reported_directory`, `started_unix_ms`, and `elapsed_ms`. The command line
+`reported_directory`, `started_unix_ms`, `elapsed_ms` and `baseline`. The command line
 and initial directory can be `null`. Elapsed time uses the local monotonic
 clock. The command remains visible through alternate-screen programs and the
 field clears when completion, a new prompt, reset, or disconnect ends the
 observation. When the shell finishes normally, the capture uses the same ID
 in `list-commands` for this pane and connection generation.
+
+`running_command.baseline` uses the same earlier timed successes as
+`command-runs` for the exact command and starting directory on this pane and
+connection. It includes `count`, `median_ms`, `nearest_id`, `fastest_id` and
+`slowest_id`. The live `delta_ms` equals `elapsed_ms - median_ms`. A negative
+value means the command hasn't reached the median yet. The median and delta can
+include half a millisecond. With no matching samples the count is zero
+and the other baseline fields are `null`.
 
 SSH panes also include `ssh_connection`, with the same phase and optional reason or retry attempt as `list`. While a shell is opening, `ssh_progress` reports the current `step`, `host`, `port` and `user`. A one-based `jump` identifies a ProxyJump hop. Its absence identifies the destination. A connection that ends in failure during an endpoint operation retains that step. Steps are `opening-tcp`, `opening-jump-channel`, `key-exchange`, `authenticating`, `opening-session-channel`, `requesting-terminal` and `preparing-remote-program`. Each observed step also appears in the pane's event journal as `ssh-step`. Local and replay panes omit these SSH fields.
 

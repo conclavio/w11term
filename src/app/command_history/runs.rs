@@ -23,6 +23,20 @@ fn half_ms(twice: u128) -> String {
     format!("{}{fraction} ms", twice / 2)
 }
 
+pub(in crate::app) fn running_baseline_label(stats: RunBaseline, elapsed_ms: u64) -> String {
+    let mut label = format!(
+        "Earlier successes   Median {} · {} timed",
+        half_ms(stats.twice_median_ms),
+        stats.count
+    );
+    // Before completion, a shorter elapsed time is not evidence of a speedup.
+    let delta = stats.twice_delta_ms(elapsed_ms);
+    if delta > 0 {
+        label.push_str(&format!(" · {} over median", half_ms(delta.unsigned_abs())));
+    }
+    label
+}
+
 pub(super) fn delta_label(ms: i128) -> String {
     match ms.cmp(&0) {
         std::cmp::Ordering::Greater => format!("{} slower", half_ms(ms.unsigned_abs())),

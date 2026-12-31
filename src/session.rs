@@ -425,6 +425,7 @@ pub struct PaneInspection {
     /// verified filesystem location or the running command's starting folder.
     pub reported_directory: Option<Arc<str>>,
     pub running_command: Option<wezterm_term::RunningCommand>,
+    pub running_baseline: Option<crate::command_timing::RunBaseline>,
     pub ssh: Option<Arc<ssh::VerifiedSshRoute>>,
     pub ssh_transport: Option<Arc<ssh::SshTransport>>,
     pub ssh_connection: Option<crate::events::SshConnectionPhase>,
@@ -440,6 +441,7 @@ impl PaneInspection {
         ssh: &ssh::ShareSlot,
         events: &crate::events::Events,
         progress: Option<&Arc<ssh::ConnectionProgress>>,
+        baseline: &std::cell::OnceCell<Option<crate::command_timing::RunBaseline>>,
     ) -> (Self, Option<ssh::TransportWatch>) {
         use crate::events::SshConnectionPhase::*;
         let (route, ssh_transport, transport_watch) = ssh
@@ -469,6 +471,11 @@ impl PaneInspection {
             } else {
                 (None, None)
             };
+        let running_baseline = running_command.as_ref().and_then(|command| {
+            *baseline.get_or_init(|| {
+                terminal::Snapshot::running_baseline(terminal.command_history(), command)
+            })
+        });
         (
             Self {
                 connection_generation,
@@ -476,6 +483,7 @@ impl PaneInspection {
                 watches,
                 reported_directory,
                 running_command,
+                running_baseline,
                 ssh: route,
                 ssh_transport,
                 ssh_connection,
@@ -1230,6 +1238,9 @@ async fn run(
     let mut recorder: Option<crate::recorder::Recorder> = None;
     let mut inspecting = false;
     let mut published_running = None;
+    // Compute timing statistics only on inspection, once per running capture.
+    // A late command line, new capture or reconnect invalidates them below.
+    let mut inspected_baseline = std::cell::OnceCell::new();
     let mut published_prompt = None;
     let mut waiting_for_output = false;
     let mut replay_label = None;
@@ -1349,6 +1360,7 @@ async fn run(
                 .running_command()
                 .map(|command| (connection_generation, command));
             if running != published_running {
+                inspected_baseline = std::cell::OnceCell::new();
                 events.retain_running_capture(
                     running.as_ref().map(|(generation, command)| {
                         RunningCommandTarget::new(*generation, command)
@@ -1365,6 +1377,7 @@ async fn run(
                 &published_ssh,
                 &events,
                 ssh_progress.as_ref(),
+                &inspected_baseline,
             );
             frames.set_inspection(Some(inspection));
             transport
@@ -1883,6 +1896,7 @@ async fn run(
                         if !reply.is_closed() {
                             let (inspection, _) = PaneInspection::read(
                                 &terminal, connection_generation, &published_ssh, &events, ssh_progress.as_ref(),
+                                &inspected_baseline,
                             );
                             let _ = reply.send(inspection);
                         }
