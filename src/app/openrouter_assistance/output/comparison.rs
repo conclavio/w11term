@@ -36,7 +36,58 @@ fn rows(text: &str) -> impl Iterator<Item = (Side, usize)> + '_ {
     })
 }
 
+impl PageState {
+    fn difference_target(&self, id: TabId, captures: [OutputCapture; 2]) -> Option<QuoteTarget> {
+        // A conversation bound to a shell can only take evidence from that
+        // same session. A detached conversation can compare different hosts.
+        let [a, b] = captures.map(|c| (c.pane, c.link.generation));
+        self.file_question(id, (a == b).then_some(a))
+            .filter(|target| target.turns != 0)
+    }
+}
+
 impl TerminalApp {
+    pub(in crate::app) fn command_difference_target(
+        &self,
+        captures: [OutputCapture; 2],
+    ) -> Option<(QuoteTarget, openrouter::InputLimit)> {
+        if !self.can_start_analysis() {
+            return None;
+        }
+        self.tabs.entries().iter().find_map(|tab| {
+            let Page::OpenRouter(page) = &tab.value.page else {
+                return None;
+            };
+            Some((page.difference_target(tab.id, captures)?, page.input_limit))
+        })
+    }
+
+    pub(in crate::app) fn attach_command_differences(
+        &mut self,
+        source: TabId,
+        request: Arc<()>,
+        target: QuoteTarget,
+        limit: openrouter::InputLimit,
+        ctx: &ComponentContext<Self>,
+    ) -> Option<()> {
+        let (_, captures) = self.history_difference(source, &request)?;
+        if self.tabs.active_id() != Some(source)
+            || self.command_difference_target(captures) != Some((target, limit))
+        {
+            return None;
+        }
+        // Re-read both retained commands with their original generation and
+        // the offered timestamp mode. Keep this attachment independent of
+        // the conversation's original citation map and command permissions.
+        let (command_differences, _) = self.comparison_preview(source, request, limit)?;
+        self.openrouter_page(target.id)?
+            .stage_excerpt(Attachment::CommandDifferences {
+                command_differences,
+            });
+        self.show_follow_up(target.id, ctx);
+        Some(())
+    }
+
     pub(in crate::app::openrouter_assistance) fn comparison_preview(
         &self,
         source: TabId,
@@ -203,6 +254,50 @@ mod tests {
             ["雪\r\nA\rB\r\nshared", "new\nC\nshared"],
             "Reference line 2 · A\\rB\nSelected line 1 · new\nSelected line 2 · C\n",
         )
+    }
+
+    #[test]
+    fn differences_require_an_empty_follow_up_in_the_right_conversation() {
+        let [a, b] = comparison().captures;
+        let mut second = a;
+        second.link.id += 1;
+        let mut page = PageState::default();
+        page.loaded = true;
+        page.task = Some(Task::CommandOutput);
+        page.evidence = "original evidence".into();
+        page.question = "Why did it slow down?".into();
+        assert!(page.difference_target(10, [a, second]).is_none());
+        page.turns.push(Turn {
+            output: None,
+            question: "earlier".into(),
+            attachment: None,
+            reply: Reply {
+                text: "check the timings".into(),
+                model: None,
+                usage: None,
+                truncated: false,
+            },
+            formatted: Default::default(),
+        });
+        // A separate history can compare two hosts. Once bound, both sides
+        // must belong to the chosen generation, even on the same pane.
+        assert!(page.difference_target(10, [a, b]).is_some());
+        page.pane = Some((a.pane, a.link.generation));
+        let target = page.difference_target(10, [a, second]).unwrap();
+        assert!(page.difference_target(10, [a, b]).is_none());
+        let mut after_restart = second;
+        after_restart.link.generation += 1;
+        assert!(page.difference_target(10, [a, after_restart]).is_none());
+        assert!(page.difference_target(10, [after_restart; 2]).is_none());
+        page.sequence += 1;
+        assert_ne!(page.difference_target(10, [a, second]), Some(target));
+        page.stage_excerpt(Attachment::CommandDifferences {
+            command_differences: "Selected line 1 · sample".into(),
+        });
+        assert!(page.difference_target(10, [a, second]).is_none());
+        assert_eq!(page.question, "Why did it slow down?");
+        assert_eq!(page.evidence, "original evidence");
+        assert_eq!(page.terminal(), Some((a.pane, a.link.generation)));
     }
 
     #[test]

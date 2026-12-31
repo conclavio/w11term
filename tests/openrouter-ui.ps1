@@ -283,18 +283,14 @@ function Review-CommandOutput {
     }
     Click 'Hide original output'
     $null = Wait-Until 'the unredacted original closes' { !(Find-Element 'Original command output') }
-    Set-Field 'Ask a follow-up' ''
+    Click 'Review follow-up'
+    $null = Wait-Until 'the question is ready before selecting new evidence' { Find-Element 'Send reviewed request' $button }
     Confirm-NoRequest 12
     Click 'Back to command history'
     $null = Wait-Until 'return restores the selected command and filter' {
         (Find-Element $entry $button) -and
             (Find-Element 'Search command history' $edit).GetCurrentPattern($value).Current.Value -ceq 'retry'
     }
-    Click ('Explain output with OpenRouter' + [char]0x2026)
-    $null = Wait-Until 'next draft has no previous approval' {
-        (Find-Element 'Explain completed command output') -and !(Find-Element 'Send reviewed request' $button)
-    }
-    Click 'Back to command history'
     Set-Field 'Search command history' 'baseline'
     $null = Wait-Until 'the successful reference command is selected' {
         Find-Element ('Selected, private baseline ' + [char]0xb7 + ' exit 0') $button
@@ -307,7 +303,47 @@ function Review-CommandOutput {
         $labels = @((Get-NativeTextLabels) -clike "Elapsed $([char]0xb7) * $([char]0x2192) *")
         if ($labels.Count -eq 1) { $labels[0] }
     }
+    $attach = 'Attach differences to follow-up'
+    Click $attach
+    $null = Wait-Until 'only the changed rows are added to the same question and approval is cleared' {
+        $field = Find-Element $preview $edit
+        if ($field -and $field.Current.IsEnabled) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains($timing) -and $text.Contains('exit 0') -and $text.Contains('exit 17') -and
+                $text.Contains('Reference line 1') -and $text.Contains('Selected line 1') -and
+                $text.Contains('probe ready') -and $text.Contains('probe failed') -and
+                $text -notmatch 'private|secret42|shared context|palette-ssh|ssh-offscreen-archive' -and
+                (Find-Element 'Review command differences before sending') -and
+                (Read-AnalysisField 'Ask a follow-up') -ceq 'Keep this question' -and
+                !(Find-Element 'Include command line' $button) -and !(Find-Element 'Send reviewed request' $button)
+        }
+    }
+    Confirm-NoRequest 12
+    Click 'Review follow-up'
+    $null = Wait-Until 'review keeps the redacted original alongside the new differences' {
+        $original = Get-ReviewedInput
+        $original -and $original.Current.Name.Contains('2: [redacted]') -and (Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Remove command differences'
+    $null = Wait-Until 'removing the attachment cancels approval without dropping the question' {
+        !(Find-Element $preview $edit) -and !(Find-Element 'Send reviewed request' $button) -and
+            (Read-AnalysisField 'Ask a follow-up') -ceq 'Keep this question'
+    }
+    Set-Field 'Ask a follow-up' ''
+    Confirm-NoRequest 12
+    Click 'Back to command history'
+    $null = Wait-Until 'the original difference view is still open' { Find-Element 'Command output differences' }
+    Click 'Back to command history'
+    Click ('Explain output with OpenRouter' + [char]0x2026)
+    $null = Wait-Until 'next draft has no previous approval' {
+        (Find-Element 'Explain completed command output') -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Back to command history'
+    Click 'Compare with reference'
     $review = 'Review command differences with OpenRouter' + [char]0x2026
+    $null = Wait-Until 'a fresh draft without a reply cannot accept differences as a follow-up' {
+        (Find-Element $review $button).Current.IsEnabled -and !(Find-Element $attach $button).Current.IsEnabled
+    }
     Click $review
     $null = Wait-Until 'draft keeps timing, statuses and only the changed rows with line numbers' {
         $field = Find-Element $preview $edit
