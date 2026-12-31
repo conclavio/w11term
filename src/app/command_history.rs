@@ -1215,7 +1215,7 @@ impl TerminalApp {
         Some((directory, navigation))
     }
 
-    pub(super) fn can_insert_visible_command(
+    pub(super) fn can_insert_shell_text(
         &self,
         origin: clipboard_paste::Origin,
         frame: &Snapshot,
@@ -1566,7 +1566,7 @@ impl TerminalApp {
             {
                 if operation == InView::InsertCommand {
                     if frame.command_in_view() == Some(link)
-                        && self.can_insert_visible_command(origin, &frame)
+                        && self.can_insert_shell_text(origin, &frame)
                         && let Some(text) =
                             w11term::session::ClipboardPaste::recall_line(&frame, link)
                     {

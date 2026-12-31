@@ -25,6 +25,10 @@ pub enum ClipboardPaste {
         connection: u64,
         command: u64,
     },
+    InsertArguments {
+        text: String,
+        connection: u64,
+    },
     // The selected capture may be in a completely different terminal.
     // Resolve the original link again before encoding for the receiving shell.
     RecallHistory {
@@ -262,6 +266,7 @@ impl ClipboardPaste {
         let expected = match &self {
             Self::New { connection, .. }
             | Self::OneLine { connection, .. }
+            | Self::InsertArguments { connection, .. }
             | Self::InsertHistory { connection, .. }
             | Self::RecallHistory { connection, .. } => *connection,
             Self::InsertReviewed { prompt, .. } => prompt.connection,
@@ -271,7 +276,7 @@ impl ClipboardPaste {
             return Err("The pane reconnected. Paste again to use the new connection.".into());
         }
         match self {
-            Self::InsertReviewed { text, .. } => {
+            Self::InsertReviewed { text, .. } | Self::InsertArguments { text, .. } => {
                 if !Self::reviewable_line(&text) {
                     return Err(
                         "Use one line of up to 4096 bytes without hidden formatting.".into(),
@@ -792,6 +797,33 @@ mod tests {
         source.publish(frame);
         for recall in queued {
             assert!(recall.evaluate(&pane, 3, false).is_err());
+        }
+    }
+
+    #[test]
+    fn hint_arguments_stay_one_editable_line_on_the_original_connection() {
+        let pane = Arc::new(());
+        let request = |text: &str| ClipboardPaste::InsertArguments {
+            text: text.into(),
+            connection: 4,
+        };
+        for bracketed in [false, true] {
+            let args = r"'/work directory/x' /tmp/a.rs";
+            assert!(matches!(
+                request(args).evaluate(&pane, 4, bracketed).unwrap(),
+                Decision::Send { text, raw: false } if text == args
+            ));
+            assert!(request(args).evaluate(&pane, 5, bracketed).is_err());
+            for bad in [
+                "",
+                "a\nb",
+                "a\rb",
+                "a\u{202e}b",
+                "\x1b[201~",
+                &"z".repeat(4097),
+            ] {
+                assert!(request(bad).evaluate(&pane, 4, bracketed).is_err());
+            }
         }
     }
 

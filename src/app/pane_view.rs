@@ -833,7 +833,7 @@ impl TerminalApp {
                     .vertical_alignment(VerticalAlignment::Bottom)
                     .content(
                         TextBlock::new()
-                            .text(hints.instructions())
+                            .text(hints.instructions(self.hint_insert_origin(hints).is_some()))
                             .text_wrapping(TextWrapping::Wrap),
                     ),
             ));

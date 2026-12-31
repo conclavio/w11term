@@ -11503,6 +11503,10 @@ async fn native_sftp_file_hint_previews_the_reported_path() {
     let trace = remote.path().join("transfer-trace");
     fs::write(&trace, []).unwrap();
     let state = tempfile::tempdir().unwrap();
+    let root = remote.path();
+    fs::write(root.join("keyboard-input.bin"), []).unwrap();
+    fs::write(root.join("quiet-resize"), []).unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
     drive_mixed_gui("sftp-file-hint-ui.ps1", &ssh, state.path());
     let wire = fs::read_to_string(trace).unwrap();
     assert_eq!(
