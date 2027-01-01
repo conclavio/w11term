@@ -119,6 +119,7 @@ enum MenuKind {
     Earlier(compare::EarlierMenu),
 }
 
+pub(super) const OPEN_READER: &str = "Open output in reader";
 const SHELL_MENU: &str = "Open shell in command directory";
 pub(super) const SHELL_TARGETS: [(&str, &str, directory_split::Destination); 3] = [
     ("tab", "New tab", directory_split::Destination::Tab),
@@ -274,6 +275,7 @@ pub enum HistoryAction {
     Select(u64, u64),
     Copy(u64, u64, CopyPart),
     ExportOutput((u64, u64)),
+    ReadOutput((u64, u64)),
     ExplainOutput((u64, u64)),
     Collect(clipboard_paste::Origin, ScratchpadCapture),
     ShowOutput((u64, u64)),
@@ -1883,6 +1885,15 @@ impl TerminalApp {
                     };
                 }
             }
+            HistoryAction::ReadOutput(target) => {
+                if page.selected == Some(target)
+                    && let Some(entry) = selected_command(&frame, Some(target))
+                    && !Self::open_command_reader(pane, entry, ctx)
+                {
+                    page.feedback = "Could not open the command output reader.".into();
+                }
+                return;
+            }
             HistoryAction::ExportOutput(target) => {
                 if page.selected == Some(target)
                     && let Some(entry) = frame.command_for_link(CommandLink {
@@ -2320,6 +2331,9 @@ impl TerminalApp {
         let export_target = page.selected.filter(|_| {
             selected.is_some_and(|entry| entry.output.is_ok()) && self.export.pending.is_none()
         });
+        let reader_target = page
+            .selected
+            .filter(|_| selected.is_some_and(|entry| CopyPart::Output.available(entry, false)));
         let show_target = page.selected.filter(|_| {
             selected.is_some()
                 && !frame.alternate
@@ -2499,6 +2513,12 @@ impl TerminalApp {
                     "\u{e8a7}",
                     show_target,
                     HistoryAction::ShowOutput,
+                ),
+                tool(
+                    OPEN_READER,
+                    "\u{e8a4}",
+                    reader_target,
+                    HistoryAction::ReadOutput,
                 ),
                 tool(
                     text_export::COMMAND_OUTPUT_LABEL,

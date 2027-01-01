@@ -3,6 +3,9 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+. (Join-Path $PSScriptRoot 'support/log-snapshot.ps1')
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'command-reader-clipboard.txt'
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
@@ -13,6 +16,25 @@ $ellipsis = [char]0x2026
 $dot = ' ' + [char]0xb7 + ' '
 $button = [System.Windows.Automation.ControlType]::Button
 $edit = [System.Windows.Automation.ControlType]::Edit
+
+function Test-CommandReader {
+    $reader = Wait-LogSnapshot "Command output$($dot)Pane $before" 'old result'
+    $readerWindow = [IntPtr]$reader.Current.NativeWindowHandle
+    try {
+        $body = Read-DisplayedHealthLog $readerWindow
+        if ($body -cnotmatch '^\s*1\s+unchanged\s+2\s+old result\s*$') {
+            throw 'Reader must show the full earlier output without its command, prompt or neighbouring commands'
+        }
+        Set-ReaderFilter 'unchanged'
+        $null = Wait-Until 'reader searches the line outside the history match' {
+            (Find-ReaderItem 'Match 1 of 1') -and
+                (Read-DisplayedHealthLog $readerWindow) -cmatch '^\s*1\s+unchanged\s*$'
+        }
+    } finally {
+        $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+    }
+    $null = Wait-Until 'command reader closed' { [FixtureMessages]::WindowRoot($readerWindow) -eq [IntPtr]::Zero }
+}
 
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
@@ -80,6 +102,8 @@ try {
     $firstHistory = Control @('list-commands','--pane',"$before")
     $beforeCommand = $firstHistory.commands[0].id
     Run-Palette 'Command history'
+    Click 'Open output in reader'
+    Test-CommandReader
     Click 'Use output as reference'
     $referenceHeading = "Reference${dot}History before${dot}Pane $before${dot}Capture $beforeCommand${dot}exit 5${dot}check result"
     Wait-ForHistoryText "the selected earlier capture becomes '$referenceHeading'" { Find-Element $referenceHeading }
@@ -332,6 +356,17 @@ try {
     Wait-ForHistoryText 'only the earlier SSH capture matches' {
         (Find-Element $beforeRow $button) -and !(Find-Element $afterRow $button)
     }
+    Invoke-NativeMenuAction 'Command output options' 'Open output in reader'
+    Test-CommandReader
+    Wait-Focus $after
+    $null = Wait-CheckBox 'Include retained command output' ([System.Windows.Automation.ToggleState]::On)
+    Wait-ForHistoryText 'the original search and earlier result survive the reader' {
+        $search = Find-Element 'Search commands across panes' $edit
+        $search -and $search.GetCurrentPattern($valuePattern).Current.Value -ceq 'old result' -and
+            (Find-Element $beforeRow $button) -and !(Find-Element $afterRow $button) -and
+            (Find-Element 'Command output options' $button).Current.IsEnabled
+    }
+    if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Reading a capture changed the clipboard' }
     Invoke-NativeMenuAction 'Command output options' "Save output$ellipsis"
     $transcript = Join-Path $State 'earlier result.md'
     Save-ComparisonDialog 'Save command output' $transcript 'Command and output (*.md)'
