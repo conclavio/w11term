@@ -15,6 +15,7 @@ pub enum Operation {
     Compare,
     UseSelection,
     CompareSelection,
+    Read { selection: bool },
     SaveVisible,
     SaveSelection,
     SaveReference,
@@ -29,6 +30,7 @@ impl Operation {
             Self::Compare => "compare_pane_text",
             Self::UseSelection => "use_selection_as_pane_text_reference",
             Self::CompareSelection => "compare_selected_pane_text",
+            Self::Read { .. } => "open_pane_text_in_reader",
             Self::SaveVisible => "save_visible_pane_text",
             Self::SaveSelection => "save_selected_pane_text",
             Self::SaveReference => "save_pane_text_reference",
@@ -162,7 +164,7 @@ impl State {
         origin: Option<Origin>,
         available: bool,
         selected: bool,
-    ) -> [(Request, &'static str, bool); 9] {
+    ) -> [(Request, &'static str, bool); 10] {
         let ready = available && origin.is_some() && !self.pending;
         [
             (Operation::Use, "Use visible pane text as reference", ready),
@@ -189,6 +191,13 @@ impl State {
             (
                 Operation::UseFile,
                 "Use local file as pane text reference…",
+                ready,
+            ),
+            (
+                Operation::Read {
+                    selection: selected,
+                },
+                "Open pane text in reader",
                 ready,
             ),
             (Operation::SaveVisible, "Save visible pane text…", ready),
@@ -430,6 +439,26 @@ impl TerminalApp {
         );
     }
 
+    pub(super) fn finish_pane_reader(
+        &mut self,
+        origin: Origin,
+        result: Result<Capture, String>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        // A delayed selection reply must never open over a different shell or login prompt.
+        if self.paste_origin() != Some(origin)
+            || !self.can_open_window_dialog()
+            || self.comparison_viewport(origin).is_none()
+        {
+            return;
+        }
+        self.export.status = match result {
+            Ok(capture) if Self::open_pane_reader(&capture.label, &capture.text, ctx) => None,
+            Ok(_) => Some("Could not open the pane text reader.".into()),
+            Err(error) => Some(format!("Could not read pane text. {error}")),
+        };
+    }
+
     pub(super) fn capture_pane_text_action(
         &mut self,
         request: Request,
@@ -482,7 +511,10 @@ impl TerminalApp {
         let label = pane_label(origin.pane, name);
         let (label, input) = if matches!(
             request.operation,
-            Operation::UseSelection | Operation::CompareSelection | Operation::SaveSelection
+            Operation::UseSelection
+                | Operation::CompareSelection
+                | Operation::SaveSelection
+                | Operation::Read { selection: true }
         ) {
             let trim = self
                 .appearance
@@ -513,13 +545,24 @@ impl TerminalApp {
                 self.export.status = Some("The pane closed before reading the selection.".into());
                 return;
             }
-            self.close_copy_mode();
+            if !matches!(request.operation, Operation::Read { .. }) {
+                self.close_copy_mode();
+            }
             (format!("Selection · {label}"), Input::Selection(result))
         } else {
             (label, Input::Viewport(frame))
         };
         self.export.status = None;
         match request.operation {
+            Operation::Read { .. } => {
+                ctx.spawn_background_with_rejection(
+                    move |_| Message::PaneReaderCaptured(origin, input.capture(label)),
+                    Message::PaneReaderCaptured(
+                        origin,
+                        Err("The text reader is unavailable.".into()),
+                    ),
+                );
+            }
             Operation::Use | Operation::UseSelection => {
                 let revision = self.pane_text.begin();
                 ctx.spawn_background_with_rejection(
@@ -589,6 +632,42 @@ mod tests {
             },
         });
         assert!(!readable(&frame, 42));
+    }
+
+    #[test]
+    fn reader_binds_the_chosen_scope_without_changing_the_reference() {
+        let mut state = State::default();
+        state.replace(sample());
+        let origin = Origin {
+            pane: 1,
+            group: 2,
+            connection: 3,
+        };
+        let offered = |origin, selection| {
+            state
+                .actions(origin, true, selection)
+                .into_iter()
+                .find(|(_, label, _)| *label == "Open pane text in reader")
+                .unwrap()
+        };
+        let (viewport, _, ready) = offered(Some(origin), false);
+        assert!(ready);
+        assert_eq!(viewport.operation, Operation::Read { selection: false });
+        let (selection, _, ready) = offered(Some(origin), true);
+        assert!(ready);
+        assert_eq!(selection.operation, Operation::Read { selection: true });
+        assert_eq!(selection.identity(), viewport.identity());
+        assert!(!offered(None, false).2);
+        let (reply, result) = tokio::sync::oneshot::channel();
+        reply.send(Err("Selection expired")).unwrap();
+        assert_eq!(
+            Input::Selection(result)
+                .capture("Selection".into())
+                .err()
+                .as_deref(),
+            Some("Selection expired")
+        );
+        assert_eq!(state.reference.unwrap().text, sample().text);
     }
 
     #[test]

@@ -5397,6 +5397,16 @@ async fn run_palette_fixture(script: &str, expected_input: &[u8], history: Optio
         // Toggling broadcast resizes the grid. Keep the OSC 133 prompt at the cursor.
         fs::write(remote.path().join("quiet-resize"), []).unwrap();
     }
+    if script == "save-pane-text-ui.ps1" {
+        let gate = remote.path().join("hold-shell-output");
+        fs::write(&gate, []).unwrap();
+        fs::write(
+            remote.path().join("deferred-output.vt"),
+            b"\r\nafter-reader",
+        )
+        .unwrap();
+        fs::write(state.path().join("reader-gate"), gate.to_str().unwrap()).unwrap();
+    }
     if let Some(history) = history {
         fs::write(remote.path().join("copy-history.vt"), history).unwrap();
     }

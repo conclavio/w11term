@@ -2118,6 +2118,7 @@ pub enum Message {
     OfflineSftpCopies(file_drawer::recent_copies::Action),
     SavedFileComparison(file_drawer::comparison_archive::Action),
     PaneTextCaptured(u64, Result<Option<pane_text::Capture>, String>),
+    PaneReaderCaptured(clipboard_paste::Origin, Result<pane_text::Capture, String>),
     SavedFolderComparison(file_drawer::folder_report::saved::Action),
     ResumeFileReview(file_drawer::analysis::LiveReview),
     HintRevealed(Arc<()>, Result<(), String>),
@@ -7742,6 +7743,9 @@ impl Component for TerminalApp {
             Message::OfflineSftpCopies(action) => self.offline_sftp_copies_action(action, context),
             Message::SavedFileComparison(action) => {
                 self.saved_file_comparison_action(action, context)
+            }
+            Message::PaneReaderCaptured(origin, result) => {
+                self.finish_pane_reader(origin, result, context);
             }
             Message::PaneTextCaptured(revision, result) => {
                 if let Some(message) = self.pane_text.finish(revision, result) {
