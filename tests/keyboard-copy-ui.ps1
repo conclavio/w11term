@@ -69,6 +69,31 @@ try {
     Press-Key 0x58 # x, move the active end to the first h
     Press-Key 0x4c # l, leave the final s in place
     Wait-Selection 'is' 'trim from the start'
+
+    # F2 takes the reversed range to a local draft without touching the wire.
+    if ($verifyClipboard) { $before = [FixtureClipboard]::GetClipboardSequenceNumber() }
+    Press-Key 0x71
+    $editor = Wait-PickerEditor 'Command draft' 'F2 on selected scrollback'
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    if ($editor.GetCurrentPattern($value).Current.Value -cne 'is') { throw 'F2 lost the exact selection' }
+    $null = Press-FocusedKey 27
+    $null = Wait-Until 'Esc restores the live screen with the draft hidden' {
+        !(Find-Element 'Command draft') -and !(Copy-ModeOpen) -and
+            (Control @('get-text','--pane',"$pane")).text.Contains('history-end')
+    }
+    Press-Key 0x77
+    $null = Wait-Until 'copy mode with a retained draft' { Copy-ModeOpen }
+    foreach ($key in 0x47,0x30,0x56,0x4c,0x4c,0x58) { Press-Key $key } # g 0 v l l x
+    Wait-Selection 'his' 'new selection with the cursor at h'
+    Press-Key 0x7c # F13, remapped Compose command
+    Wait-CopySummary 'Draft already has text'
+    Wait-Selection 'his' 'rejected composition preserves the selected range'
+    Press-Key 0x4c
+    Wait-Selection 'is' 'the original s anchor still holds'
+    if (($verifyClipboard -and [FixtureClipboard]::GetClipboardSequenceNumber() -ne $before) -or
+        (!$verifyClipboard -and (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE))) {
+        throw 'Composing a selection changed the clipboard'
+    }
     Press-Key 0x48
     Press-Key 0x58
     Wait-Selection 'his' 'return to the original end'
@@ -80,6 +105,13 @@ try {
         Press-Key 0x1b
     }
     $null = Wait-Until 'first copy mode closed' { !(Copy-ModeOpen) }
+    Press-Key 0x7c
+    $editor = Wait-PickerEditor 'Command draft' 'reopen the protected draft'
+    $entry = $editor.GetCurrentPattern($value)
+    if ($entry.Current.Value -cne 'is') { throw 'The second selection overwrote the draft' }
+    $entry.SetValue('')
+    $null = Press-FocusedKey 27
+    $null = Wait-Until 'close the draft' { !(Find-Element 'Command draft') }
 
     Press-Key 0x77
     $null = Wait-Until 'copy mode for a count' { Copy-ModeOpen }
@@ -360,6 +392,9 @@ try {
     $null = Wait-Until 'copy mode for a Markdown column' { Copy-ModeOpen }
     foreach ($key in 0x47,0x24,0x4a,0x4c,0x4c,0x4c,0x4c,0x52,0x4a,0x4a,0x4c,0x4c) { Press-Key $key }
     Wait-Selection $column 'column before copying as Markdown'
+    # UI Automation can read the selected cells before WinUI has updated
+    # the menu. Wait for the same rectangle in the rendered overlay too.
+    Wait-CopySummary ('Rectangular selection' + $dot + '3 ' + [char]0xd7 + ' 3')
     $markdown = @('```text', ($column -join "`n"), '```', '') -join "`n"
     if ($verifyClipboard) { $before = [FixtureClipboard]::GetClipboardSequenceNumber() }
     if ($verifyClipboard -and $env:W11TERM_VERIFY_HOSTED_PASTE -ceq '1') {

@@ -173,7 +173,10 @@ impl ActiveCopy {
                     "Copy",
                     "y or Enter copy · o one line · Shift+M Markdown · s save text",
                 ),
-                ("Review", "a analyze · f follow-up · p pin · d compare"),
+                (
+                    "Review",
+                    "a analyze · f follow-up · p pin · d compare · F2 compose",
+                ),
                 ("Close", "F1 or ? hide help · Esc exit copy mode"),
             ];
             let rows = shortcuts.into_iter().map(|(label, keys)| {
@@ -569,6 +572,14 @@ impl TerminalApp {
         let previous = mode.state.top;
         let pane = mode.pane;
         while let Some(key) = mode.queued.pop_front() {
+            // A queued motion can have requested a different viewport.
+            // refresh_copy_mode drains the queue once those rows arrive.
+            if key == CopyKey::Compose
+                && mode.state.top.max(frame.oldest_stable_row) != frame.first_stable_row
+            {
+                mode.queued.push_front(key);
+                break;
+            }
             // Wait for the actual row to skip wide graphemes or check the
             // bookmark revision. Keep the count until the key is consumed.
             if matches!(
@@ -741,6 +752,22 @@ impl TerminalApp {
                         mode.error = Some(
                             "Copy mode · No intact command output here · Requires OSC 133".into(),
                         );
+                    }
+                }
+                CopyKey::Compose => {
+                    let Some(selection) = mode.state.selection() else {
+                        mode.error = Some("Copy mode · Select a command first".into());
+                        continue;
+                    };
+                    // Opening the picker restores the old viewport. Capture
+                    // the exact cells first, after all queued motions.
+                    match self.copy_draft_line(pane, selection, &frame) {
+                        Ok((origin, line)) => {
+                            drop(active);
+                            self.open_copy_draft(origin, line, ctx);
+                            return;
+                        }
+                        Err(reason) => mode.error = Some(format!("Copy mode · {reason}")),
                     }
                 }
                 CopyKey::Analyze | CopyKey::FollowUp => {

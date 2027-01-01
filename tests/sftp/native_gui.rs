@@ -10767,7 +10767,7 @@ async fn native_keyboard_copy_reads_scrollback_and_keeps_mode_keys_off_the_wire(
     .unwrap();
     fs::write(
         state.path().join("appearance.json"),
-        br#"{"shortcuts":{"copy_mode":"F8"},"interaction":{"wordDelimiters":":","trimBlockSelection":false}}"#,
+        br#"{"shortcuts":{"copy_mode":"F8","compose_command":"F13"},"interaction":{"wordDelimiters":":","trimBlockSelection":false}}"#,
     )
     .unwrap();
     let result = std::process::Command::new("powershell.exe")

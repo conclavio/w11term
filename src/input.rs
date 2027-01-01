@@ -3509,6 +3509,7 @@ fn copy_mode_key(
         // just like their local copy-mode keys.
         Some(Action::CopyOneLine) => return Some(CopyKey::CopyOneLine),
         Some(Action::CopySelectionMarkdown) => return Some(CopyKey::CopyMarkdown),
+        Some(Action::ComposeCommand) => return Some(CopyKey::Compose),
         Some(Action::ToggleBookmark) => return Some(CopyKey::ToggleBookmark),
         Some(Action::PreviousBookmark) => (Mark::Bookmark, true),
         Some(Action::NextBookmark) => (Mark::Bookmark, false),
@@ -3920,6 +3921,10 @@ mod tests {
     #[test]
     fn copy_mode_resolves_mark_bindings_at_the_copy_cursor() {
         use w11term::copy_mode::{CopyKey, Mark};
+        assert_eq!(
+            copy_mode_key(Some(Action::ComposeCommand), 0x7c, KeyModifiers::NONE),
+            Some(CopyKey::Compose)
+        );
         assert_eq!(
             copy_mode_key(Some(Action::ToggleBookmark), 0x71, KeyModifiers::NONE),
             Some(CopyKey::ToggleBookmark)
