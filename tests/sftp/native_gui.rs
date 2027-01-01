@@ -10207,6 +10207,8 @@ async fn native_sftp_window_folder_comparison_reads_each_original_connection() {
     else {
         unreachable!()
     };
+    let nested = "nested/config/payload.bin";
+    let payload = b"\x00\xffnested\r\n\x80";
     for (root, contents, unique) in [
         (before_root.path(), "old", "source-only.txt"),
         (
@@ -10216,7 +10218,9 @@ async fn native_sftp_window_folder_comparison_reads_each_original_connection() {
         ),
     ] {
         let directory = root.join("shell directory");
-        fs::create_dir_all(&directory).unwrap();
+        fs::create_dir_all(directory.join("nested/config")).unwrap();
+        fs::write(directory.join(nested), payload).unwrap();
+        fs::write(root.join("mkdir-trace"), []).unwrap();
         fs::write(directory.join("config.txt"), contents).unwrap();
         fs::write(directory.join(unique), []).unwrap();
         let stable = directory.join("stable.txt");
@@ -10266,6 +10270,23 @@ async fn native_sftp_window_folder_comparison_reads_each_original_connection() {
         fs::read(after_root.path().join("late-reply.bin")).unwrap(),
         binary
     );
+    for root in [before_root.path(), after_root.path()] {
+        assert_eq!(
+            fs::read(root.join("shell directory").join(nested)).unwrap(),
+            payload
+        );
+    }
+    assert_eq!(
+        fs::read(before_root.path().join("mkdir-trace")).unwrap(),
+        b""
+    );
+    assert_eq!(
+        fs::read_to_string(after_root.path().join("mkdir-trace"))
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["/shell directory/nested", "/shell directory/nested/config"]
+    );
     for (root, channels, server) in [
         (before_root.path(), before_channels, before_server),
         (after_root.path(), after_channels, after_server),
@@ -10275,13 +10296,17 @@ async fn native_sftp_window_folder_comparison_reads_each_original_connection() {
             .lines()
             .filter(|line| line.starts_with("OPEN "))
             .collect();
-        for _ in 0..2 {
+        for path in ["source-only.txt", nested, "source-only.txt"] {
             let copied = opened.pop().unwrap();
             if root == before_root.path() {
-                assert_eq!(copied, "OPEN /shell directory/source-only.txt");
+                assert_eq!(copied, format!("OPEN /shell directory/{path}"));
             } else {
                 let token = copied
-                    .strip_prefix("OPEN /shell directory/.w11term-copy-")
+                    .strip_prefix(if path == nested {
+                        "OPEN /shell directory/nested/config/.w11term-copy-"
+                    } else {
+                        "OPEN /shell directory/.w11term-copy-"
+                    })
                     .and_then(|name| name.strip_suffix(".tmp"))
                     .unwrap();
                 assert_eq!(token.len(), 32);

@@ -579,7 +579,12 @@ pub enum Operation {
         relative: String,
         mode: ComparedRemoteContent,
     },
-    /// Two steps of the native Files drawer's reviewed, create-only copy.
+    /// Native-only preflight and relay for the Files drawer's reviewed, create-only copy.
+    #[serde(skip)]
+    CheckMissingFolders {
+        root: String,
+        relative: String,
+    },
     #[serde(skip)]
     ReadMissingSource {
         root: String,
@@ -591,6 +596,7 @@ pub enum Operation {
     CreateMissingFile {
         root: String,
         relative: String,
+        folders: Vec<String>,
         bytes: Vec<u8>,
     },
     /// List folder choices for the drawer's move dialog on its existing connection.
@@ -1072,6 +1078,7 @@ pub(crate) async fn run(
                     Some("Missing SSH connection approval; move was not started")
                 }
                 Operation::CopyEntry { .. }
+                | Operation::CheckMissingFolders { .. }
                 | Operation::ReadMissingSource { .. }
                 | Operation::CreateMissingFile { .. } => {
                     Some("Missing SSH connection approval; copy was not started")
@@ -1151,9 +1158,9 @@ pub(crate) async fn run(
                 Operation::EntryProperties { .. } => Some("File properties cancelled"),
                 Operation::OpenLinkTarget { .. } => Some("Opening the link target was cancelled"),
                 Operation::Sha256 { .. } => Some("SHA-256 calculation cancelled"),
-                Operation::ReadMissingSource { .. } | Operation::CreateMissingFile { .. } => {
-                    Some("Copy cancelled")
-                }
+                Operation::CheckMissingFolders { .. }
+                | Operation::ReadMissingSource { .. }
+                | Operation::CreateMissingFile { .. } => Some("Copy cancelled"),
                 _ => None,
             }
         {
@@ -1345,6 +1352,9 @@ pub(crate) async fn run(
                     JobStage::Checking("Rename was not started")
                 }
                 Operation::MoveEntry { .. } => JobStage::Checking("Move was not started"),
+                Operation::CheckMissingFolders { .. } => {
+                    JobStage::Checking("Destination check did not finish")
+                }
                 Operation::ReadMissingSource { .. } => {
                     JobStage::Checking("Copy source was not read")
                 }
@@ -2323,12 +2333,17 @@ impl Engine {
                     .await?;
                 Value::String(STANDARD.encode(bytes))
             }
+            CheckMissingFolders { root, relative } => {
+                let folders = self.check_missing_folders(&root, &relative, cancel).await?;
+                json!({"folders":folders})
+            }
             CreateMissingFile {
                 root,
                 relative,
+                folders,
                 bytes,
             } => {
-                self.create_missing_file(&root, &relative, &bytes, cancel, stage)
+                self.create_missing_file(&root, &relative, &folders, &bytes, cancel, stage)
                     .await?
             }
             EntryProperties { path } => {

@@ -5321,8 +5321,15 @@ impl russh_sftp::server::Handler for Files {
         &mut self,
         id: u32,
         path: String,
-        _: FileAttributes,
+        attrs: FileAttributes,
     ) -> Result<Status, StatusCode> {
+        if self.root.join("trace-copy-folders").is_file() {
+            self.trace_transfer(format_args!(
+                "MKDIR {:o} {path}",
+                attrs.permissions.unwrap_or_default()
+            ))?;
+            self.hold_response("hold-copy-mkdir").await;
+        }
         #[cfg(feature = "ui-smoke")]
         if self.root.join("mkdir-trace").exists() {
             let mut trace = fs::OpenOptions::new()

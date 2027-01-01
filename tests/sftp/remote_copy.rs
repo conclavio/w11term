@@ -235,9 +235,21 @@ fn missing_source(relative: &str, size: u64, mtime: Option<u32>) -> Operation {
 }
 
 fn create_missing(root: &str, relative: &str, bytes: Vec<u8>) -> Operation {
+    create_approved(root, relative, Vec::new(), bytes)
+}
+
+fn check_folders(root: &str, relative: &str) -> Operation {
+    Operation::CheckMissingFolders {
+        root: root.into(),
+        relative: relative.into(),
+    }
+}
+
+fn create_approved(root: &str, relative: &str, folders: Vec<String>, bytes: Vec<u8>) -> Operation {
     Operation::CreateMissingFile {
         root: root.into(),
         relative: relative.into(),
+        folders,
         bytes,
     }
 }
@@ -275,7 +287,14 @@ async fn missing_file_relays_exact_bytes_between_approved_sessions_without_repla
         );
     }
     assert!(serde_json::to_value(read()).is_err());
+    assert!(serde_json::to_value(check_folders("/other", relative)).is_err());
     assert!(serde_json::to_value(write(vec![])).is_err());
+    assert_eq!(
+        run(&to, Some(write_gen), check_folders("/other", relative))
+            .await
+            .unwrap(),
+        json!({"folders":[]})
+    );
     assert!(!target.exists());
     let encoded = run(&from, Some(read_gen), read()).await.unwrap();
     let copied = run(
@@ -287,7 +306,7 @@ async fn missing_file_relays_exact_bytes_between_approved_sessions_without_repla
     .unwrap();
     assert_eq!(
         copied,
-        json!({"path":"/other/data/backup 雪.bin","bytes":bytes.len()})
+        json!({"path":"/other/data/backup 雪.bin","bytes":bytes.len(),"folders":[]})
     );
     assert!(
         run(&to, Some(write_gen), write(vec![]))
@@ -310,10 +329,206 @@ async fn missing_file_relays_exact_bytes_between_approved_sessions_without_repla
     )
     .await
     .unwrap();
-    assert_eq!(empty, json!({"path":"/empty","bytes":0}));
+    assert_eq!(empty, json!({"path":"/empty","bytes":0,"folders":[]}));
     assert!(fs::read(dest.path().join("empty")).unwrap().is_empty());
     source_server.abort();
     dest_server.abort();
+}
+
+const NESTED: &str = "data/nested/config/backup 雪.bin";
+
+fn approved_folders() -> Vec<String> {
+    vec!["data/nested".into(), "data/nested/config".into()]
+}
+
+fn trace_folder_writes(root: &std::path::Path) -> PathBuf {
+    fs::write(root.join("trace-copy-folders"), []).unwrap();
+    let trace = root.join("transfer-trace");
+    fs::write(&trace, []).unwrap();
+    trace
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_folders_preview_is_read_only_and_creates_only_the_approved_private_chain() {
+    let (pane, _, remote, _, server) = fixture(false).await;
+    let generation = Some(pane.frames.load().connection_generation);
+    let root = remote.path();
+    let tree = root.join("tree");
+    fs::create_dir_all(tree.join("data")).unwrap();
+    fs::write(tree.join("data/keep"), b"unchanged").unwrap();
+    let trace = trace_folder_writes(root);
+    let preview = || check_folders("/tree", NESTED);
+    let plan = run(&pane, generation, preview()).await.unwrap();
+    assert_eq!(plan, json!({"folders":approved_folders()}));
+    assert!(!tree.join("data/nested").exists());
+    assert!(fs::read(&trace).unwrap().is_empty());
+
+    let bytes: Vec<u8> = (0..70_000).map(|n| n as u8).collect();
+    let folders = serde_json::from_value(plan["folders"].clone()).unwrap();
+    let create = create_approved("/tree", NESTED, folders, bytes.clone());
+    let copied = run(&pane, generation, create).await.unwrap();
+    assert_eq!(
+        copied,
+        json!({
+            "path":format!("/tree/{NESTED}"), "bytes":bytes.len(), "folders":approved_folders()
+        })
+    );
+    // Inspect the SFTP wire mode, not Windows directory attributes.
+    let log = fs::read_to_string(&trace).unwrap();
+    assert_eq!(
+        log.lines()
+            .filter(|line| line.starts_with("MKDIR "))
+            .collect::<Vec<_>>(),
+        [
+            "MKDIR 700 /tree/data/nested",
+            "MKDIR 700 /tree/data/nested/config"
+        ]
+    );
+    assert!(run(&pane, generation, preview()).await.is_err());
+    assert!(
+        run(&pane, generation, create_missing("/tree", NESTED, vec![1]))
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(&trace).unwrap(), log);
+    assert_eq!(fs::read(tree.join("data/keep")).unwrap(), b"unchanged");
+    assert_eq!(fs::read(tree.join(NESTED)).unwrap(), bytes);
+    assert_eq!(
+        fs::read_dir(tree.join("data/nested/config"))
+            .unwrap()
+            .count(),
+        1
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_folders_require_the_exact_current_plan_and_verified_existing_ancestors() {
+    let (pane, _, remote, _, server) = fixture(false).await;
+    let login = pane.frames.load().connection_generation;
+    let generation = Some(login);
+    let root = remote.path();
+    let data = root.join("tree/data");
+    fs::create_dir_all(&data).unwrap();
+    let trace = trace_folder_writes(root);
+    let preview = || check_folders("/tree", NESTED);
+    let create = |folders| create_approved("/tree", NESTED, folders, vec![1]);
+    for stale in [None, Some(login + 1)] {
+        assert!(run(&pane, stale, preview()).await.is_err());
+        assert!(run(&pane, stale, create(approved_folders())).await.is_err());
+    }
+    for folders in [
+        vec![],
+        vec!["data/nested"],
+        vec!["data/nested", "data/nested/other"],
+        vec!["data/nested/config", "data/nested"],
+        vec!["data/nested", "data/nested/config", "extra"],
+        vec!["data/nested", "../other"],
+    ] {
+        let operation = create(folders.into_iter().map(String::from).collect());
+        assert!(run(&pane, generation, operation).await.is_err());
+    }
+    for (base, file) in [
+        ("/missing-root", "child/file"),
+        ("/tree/..", NESTED),
+        ("/tree", "/absolute"),
+        ("/tree", "data/nested/../file"),
+        ("/tree", "data//file"),
+        ("/tree", "data/nested\\file"),
+    ] {
+        assert!(
+            run(&pane, generation, check_folders(base, file))
+                .await
+                .is_err()
+        );
+    }
+    let link = root.join("folder-list-file-became-link");
+    for path in ["/tree", "/tree/data"] {
+        fs::write(&link, path).unwrap();
+        assert!(run(&pane, generation, preview()).await.is_err());
+        assert!(
+            run(&pane, generation, create(approved_folders()))
+                .await
+                .is_err()
+        );
+    }
+    fs::remove_file(link).unwrap();
+    fs::write(root.join("tree-redirect"), []).unwrap();
+    assert!(run(&pane, generation, preview()).await.is_err());
+    assert!(
+        run(&pane, generation, create(approved_folders()))
+            .await
+            .is_err()
+    );
+    fs::remove_file(root.join("tree-redirect")).unwrap();
+
+    // A directory can appear or disappear between review and confirmation.
+    let planned = run(&pane, generation, preview()).await.unwrap();
+    assert_eq!(planned["folders"], json!(approved_folders()));
+    let nested = data.join("nested");
+    fs::create_dir(&nested).unwrap();
+    assert!(
+        run(&pane, generation, create(approved_folders()))
+            .await
+            .is_err()
+    );
+    let revised = run(&pane, generation, preview()).await.unwrap();
+    assert_eq!(revised["folders"], json!(["data/nested/config"]));
+    fs::remove_dir(&nested).unwrap();
+    assert!(
+        run(&pane, generation, create(vec!["data/nested/config".into()]))
+            .await
+            .is_err()
+    );
+    fs::write(&nested, b"competing file").unwrap();
+    assert!(run(&pane, generation, preview()).await.is_err());
+    assert!(
+        run(&pane, generation, create(approved_folders()))
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read(nested).unwrap(), b"competing file");
+    assert!(!root.join("missing-root").exists());
+    assert!(fs::read(trace).unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_folders_never_adopt_a_competing_mkdir_or_replace_a_racing_file() {
+    let (pane, _, remote, _, server) = fixture(false).await;
+    let generation = Some(pane.frames.load().connection_generation);
+    let root = remote.path();
+    let tree = root.join("tree");
+    fs::create_dir_all(tree.join("data")).unwrap();
+    let trace = trace_folder_writes(root);
+    let gate = root.join("hold-copy-mkdir");
+    fs::write(&gate, []).unwrap();
+    let nested = tree.join("data/nested");
+    let write = create_approved("/tree", NESTED, approved_folders(), vec![2]);
+    let (result, ()) = tokio::join!(run(&pane, generation, write), async {
+        cancellation::wait_for_packet(&trace, "MKDIR 700 /tree/data/nested").await;
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join("keep"), b"racing owner").unwrap();
+        fs::remove_file(gate).unwrap();
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read_dir(&nested).unwrap().count(), 1);
+    assert_eq!(fs::read_to_string(&trace).unwrap().lines().count(), 1);
+
+    // After a fresh review, only config is missing. A different creator
+    // can still win between the final absence check and RENAME.
+    let plan = run(&pane, generation, check_folders("/tree", NESTED))
+        .await
+        .unwrap();
+    assert_eq!(plan["folders"], json!(["data/nested/config"]));
+    fs::write(root.join("race-next-rename"), []).unwrap();
+    let create = create_approved("/tree", NESTED, vec!["data/nested/config".into()], vec![3]);
+    let error = run(&pane, generation, create).await.unwrap_err();
+    assert!(error.contains("folder"), "{error}");
+    assert_eq!(fs::read(nested.join("keep")).unwrap(), b"racing owner");
+    assert_eq!(fs::read(tree.join(NESTED)).unwrap(), b"racing entry");
+    assert_eq!(fs::read_dir(nested.join("config")).unwrap().count(), 1);
+    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -369,24 +584,24 @@ async fn missing_file_refuses_unsafe_paths_and_stale_source_metadata() {
     server.abort();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn missing_file_cancellation_and_racing_create_clean_up_only_our_staging_file() {
+async fn cancel_staged_copy(
+    pane: &Session,
+    root: &std::path::Path,
+    parent: &std::path::Path,
+    operation: Operation,
+) -> String {
     use w11term::sftp::{CHUNK, Job, TransferCancel};
-    let (pane, _, remote, _, server) = fixture(false).await;
     let generation = Some(pane.frames.load().connection_generation);
-    let root = remote.path();
-    fs::create_dir(root.join("archive")).unwrap();
     let gate = root.join("hold-transfer-write");
     let trace = root.join("transfer-trace");
     fs::write(&trace, []).unwrap();
     fs::write(&gate, []).unwrap();
-    let transfer = || create_missing("/archive", "file", vec![42; CHUNK * 3]);
     let (reply, done) = tokio::sync::oneshot::channel();
     let cancel = TransferCancel::default();
     pane.input
         .send(Command::Sftp(Job {
             expected_generation: generation,
-            operation: transfer(),
+            operation,
             deadline: tokio::time::Instant::now() + Duration::from_secs(10),
             reply,
             progress: None,
@@ -394,13 +609,60 @@ async fn missing_file_cancellation_and_racing_create_clean_up_only_our_staging_f
         }))
         .unwrap();
     cancellation::wait_for_packet(&trace, &format!("WRITE {CHUNK}")).await;
-    let staged = archive_names(root);
+    let staged = fs::read_dir(parent)
+        .unwrap()
+        .map(|f| f.unwrap().file_name())
+        .collect::<Vec<_>>();
     assert_eq!(staged.len(), 1);
-    assert!(staged[0].starts_with(".w11term-copy-"));
+    assert!(staged[0].to_string_lossy().starts_with(".w11term-copy-"));
     cancel.cancel();
     fs::remove_file(gate).unwrap();
     let error = done.await.unwrap().unwrap_err();
     assert!(error.contains("cancelled"), "{error}");
+    error
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_folders_survive_failed_or_cancelled_writes_without_staging_files() {
+    let (pane, _, remote, _, server) = fixture(false).await;
+    let generation = Some(pane.frames.load().connection_generation);
+    let root = remote.path();
+    for name in ["failed", "cancelled"] {
+        let data = root.join(name).join("data");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("keep"), b"unchanged").unwrap();
+        let parent = data.join("nested/config");
+        let create = create_approved(
+            &format!("/{name}"),
+            NESTED,
+            approved_folders(),
+            vec![42; w11term::sftp::CHUNK * 3],
+        );
+        let error = if name == "failed" {
+            let marker = root.join("fail-next-write");
+            fs::write(&marker, []).unwrap();
+            let error = run(&pane, generation, create).await.unwrap_err();
+            fs::remove_file(marker).unwrap();
+            error
+        } else {
+            cancel_staged_copy(&pane, root, &parent, create).await
+        };
+        assert!(error.contains("folder"), "{error}");
+        assert_eq!(fs::read(data.join("keep")).unwrap(), b"unchanged");
+        assert_eq!(fs::read_dir(parent).unwrap().count(), 0);
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_file_cancellation_and_racing_create_clean_up_only_our_staging_file() {
+    use w11term::sftp::CHUNK;
+    let (pane, _, remote, _, server) = fixture(false).await;
+    let generation = Some(pane.frames.load().connection_generation);
+    let root = remote.path();
+    fs::create_dir(root.join("archive")).unwrap();
+    let transfer = || create_missing("/archive", "file", vec![42; CHUNK * 3]);
+    cancel_staged_copy(&pane, root, &root.join("archive"), transfer()).await;
     assert!(archive_names(root).is_empty());
 
     fs::write(root.join("race-next-rename"), []).unwrap();

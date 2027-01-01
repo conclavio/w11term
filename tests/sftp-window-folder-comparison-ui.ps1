@@ -237,6 +237,42 @@ try {
             (Find-Element 'Only in reference  0') -and (Find-Element 'Only in current folder  1') -and
             !(Find-Element $copyMissing $button) -and [IO.File]::Exists($destination)
     }
+    # Keep just one eligible row. Move the fixture's matching subtree outside the
+    # comparison so the next scan sees two missing parents and a binary file.
+    $nested = Join-Path $currentFolder 'nested'
+    [IO.Directory]::Move($nested, (Join-Path $peerRoot 'original-nested'))
+    Click 'Compare again'
+    $null = Wait-Until 'only the nested subtree is missing' {
+        (Find-Element 'Only in reference  3') -and (Find-Element $copyMissing $button).Current.IsEnabled
+    }
+    $priorTransfers = [IO.File]::ReadAllText($targetTrace)
+    $mkdirTrace = Join-Path $peerRoot 'mkdir-trace'
+    $approve = 'Create folders and copy'
+    foreach ($choice in @('Cancel copy', $approve)) {
+        Click $copyMissing
+        $null = Wait-Until 'review each planned parent before copying the nested file' {
+            (Find-Element "Create folder $dot nested") -and (Find-Element "Create folder $dot nested/config") -and
+                (Find-Element $approve $button).Current.IsEnabled -and (Find-Element 'Cancel copy' $button) -and
+                !(Find-Element 'Copy file' $button)
+        }
+        if ([IO.Directory]::Exists($nested) -or [IO.File]::ReadAllText($mkdirTrace) -cne '' -or
+            [IO.File]::ReadAllText($targetTrace) -cne $priorTransfers) {
+            throw 'Review or cancellation touched the destination before approval'
+        }
+        Click $choice
+        if ($choice -ceq 'Cancel copy') {
+            $null = Wait-Until 'cancel preserves the nested difference' {
+                !(Find-Element $approve $button) -and (Find-Element 'Only in reference  3') -and
+                    (Find-Element $copyMissing $button).Current.IsEnabled
+            }
+        }
+    }
+    $null = Wait-Until 'the nested copy refreshes the live report' {
+        ((Get-NativeTextLabels) -like 'Copied nested/config/payload.bin*') -and
+            (Find-Element 'Only in reference  0') -and !(Find-Element $copyMissing $button) -and
+            [IO.File]::Exists((Join-Path $nested 'config/payload.bin'))
+    }
+
     # Retain the approved bytes for Rust to verify and make the path missing again.
     [IO.File]::Move($destination, (Join-Path $peerRoot 'approved-copy.bin'))
     Click 'Compare again'

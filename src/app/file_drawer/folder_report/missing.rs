@@ -13,10 +13,12 @@ pub enum Action {
 pub(super) struct Review {
     visit: Arc<()>,
     plan: Plan,
+    folders: Vec<String>,
     state: Phase,
 }
 
 enum Phase {
+    Checking,
     Ready,
     Copying,
     Failed(String),
@@ -53,17 +55,56 @@ impl Review {
         };
         let plan = &self.plan;
         let cancel = Action::Cancel(self.visit.clone());
+        let create = !self.folders.is_empty();
+        let folders = if create {
+            ScrollViewer::new()
+                .max_height(154.0)
+                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                .content(
+                    StackPanel::new()
+                        .spacing(4.)
+                        .keyed_children(self.folders.iter().map(|folder| {
+                            KeyedView::new(
+                                folder.as_str(),
+                                text(format!("Create folder · {}", approval_text(folder))),
+                            )
+                        })),
+                )
+        } else {
+            View::empty()
+        };
         let (status, actions) = match &self.state {
+            Phase::Checking => (
+                "Checking destination folders…".into(),
+                button("Cancel copy", cancel),
+            ),
             Phase::Ready => (
-                "Read the live source and create a private file through SFTP. The destination folder must exist. Existing files will never be replaced.".into(),
-                StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
-                    button("Copy file", Action::Copy(self.visit.clone())),
-                    button("Cancel copy", cancel),
-                )),
+                if create {
+                    "Create these private folders under the destination root and copy only this file. Stopping can leave created folders in place.".into()
+                } else {
+                    "Read the live source and create a private file through SFTP. Existing files will never be replaced.".into()
+                },
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        button(
+                            if create {
+                                "Create folders and copy"
+                            } else {
+                                "Copy file"
+                            },
+                            Action::Copy(self.visit.clone()),
+                        ),
+                        button("Cancel copy", cancel),
+                    )),
             ),
             Phase::Copying if canceled => ("Stopping copy…".into(), View::empty()),
             Phase::Copying => ("Copying through SFTP…".into(), button("Stop copy", cancel)),
-            Phase::Failed(reason) => (format!("Copy failed · {reason}"), button("Back to comparison", cancel)),
+            Phase::Failed(reason) => (
+                format!("Copy failed · {reason}"),
+                button("Back to comparison", cancel),
+            ),
         };
         ContentDialog::new()
             .title("Copy missing file")
@@ -74,6 +115,7 @@ impl Review {
                 text(format!("From  {}", approval_text(&plan.source))),
                 text(format!("To  {}", approval_text(&plan.destination))),
                 text(format!("{} bytes", plan.entry.size.unwrap_or_default())),
+                folders,
                 text(status),
                 actions,
             )))
@@ -164,7 +206,7 @@ impl FileDrawer {
         let panel = self.folder_report.as_ref()?;
         (self.open
             && panel.serial == serial
-            && panel.copied.is_some()
+            && (panel.copied.is_some() || panel.copy_may_have_created_folders)
             && self.directory.as_ref() == Some(&panel.directory))
         .then(|| panel.directory.clone())
     }
@@ -184,10 +226,25 @@ impl FileDrawer {
             if let Some(review) = &panel.missing
                 && Arc::ptr_eq(&review.visit, visit)
             {
-                if matches!(review.state, Phase::Copying) {
-                    panel.cancel.cancel();
-                } else {
-                    panel.missing = None;
+                match review.state {
+                    Phase::Checking => {
+                        panel.cancel.cancel();
+                        panel.cancel = TransferCancel::default();
+                        panel.missing = None;
+                        if matches!(self.pending.as_ref().map(|p| &p.step), Some(Step::CheckMissingFolders(id)) if *id == serial)
+                        {
+                            self.pending.take();
+                        }
+                    }
+                    Phase::Copying => panel.cancel.cancel(),
+                    _ => {
+                        let refresh =
+                            matches!(review.state, Phase::Failed(_)) && !review.folders.is_empty();
+                        panel.missing = None;
+                        if refresh {
+                            self.refresh_after_copy(pane, session, serial, context);
+                        }
+                    }
                 }
             }
             return;
@@ -205,11 +262,35 @@ impl FileDrawer {
         match action {
             Action::Review(revision, row) if panel.missing.is_none() => {
                 if let Some(plan) = plan(revision, row) {
+                    let check = plan
+                        .path
+                        .contains('/')
+                        .then(|| Operation::CheckMissingFolders {
+                            root: panel.directory.clone(),
+                            relative: plan.path.clone(),
+                        });
                     panel.missing = Some(Review {
                         visit: Arc::new(()),
                         plan,
-                        state: Phase::Ready,
+                        folders: Vec::new(),
+                        state: if check.is_some() {
+                            Phase::Checking
+                        } else {
+                            Phase::Ready
+                        },
                     });
+                    if let Some(operation) = check {
+                        panel.cancel = TransferCancel::default();
+                        if let Err(error) = self.job(
+                            pane,
+                            session,
+                            operation,
+                            Step::CheckMissingFolders(serial),
+                            context,
+                        ) {
+                            self.finish_missing_check(serial, Err(format!("{error:#}")));
+                        }
+                    }
                 } else {
                     panel.reveal = reveal::State::Failed(
                         "The source is no longer available. Compare the folders again.".into(),
@@ -266,6 +347,7 @@ impl FileDrawer {
                         },
                         approved.path.clone(),
                         approved.entry,
+                        review.folders.clone(),
                         changed,
                         cancel.clone(),
                     )?;
@@ -275,6 +357,7 @@ impl FileDrawer {
                 let review = panel.missing.as_mut().unwrap();
                 match result {
                     Ok(pending) => {
+                        panel.copy_may_have_created_folders |= !review.folders.is_empty();
                         panel.cancel = cancel;
                         review.state = Phase::Copying;
                         self.pending = Some(pending);
@@ -286,6 +369,32 @@ impl FileDrawer {
                 }
             }
             _ => {}
+        }
+    }
+
+    pub(in crate::app::file_drawer) fn finish_missing_check(
+        &mut self,
+        serial: u64,
+        result: Result<Value, String>,
+    ) {
+        let Some(review) = self
+            .folder_report
+            .as_mut()
+            .filter(|p| p.serial == serial)
+            .and_then(|p| p.missing.as_mut())
+            .filter(|r| matches!(r.state, Phase::Checking))
+        else {
+            return;
+        };
+        match result.and_then(|mut value| {
+            serde_json::from_value::<Vec<String>>(value["folders"].take())
+                .map_err(|_| "Invalid destination folder list".to_string())
+        }) {
+            Ok(folders) => {
+                review.folders = folders;
+                review.state = Phase::Ready;
+            }
+            Err(error) => review.state = Phase::Failed(error),
         }
     }
 
@@ -313,6 +422,16 @@ impl FileDrawer {
         }
         panel.copied = Some(review.plan.path.clone());
         panel.missing = None;
+        self.refresh_after_copy(pane, session, serial, context);
+    }
+
+    fn refresh_after_copy(
+        &mut self,
+        pane: u64,
+        session: &Session,
+        serial: u64,
+        context: &ComponentContext<TerminalApp>,
+    ) {
         if let Some(operation) = self.refresh_folder_report(serial)
             && let Err(error) = self.job(
                 pane,
