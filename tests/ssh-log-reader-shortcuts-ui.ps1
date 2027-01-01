@@ -75,9 +75,13 @@ function Invoke-ReaderCopy([string]$Name) {
     Invoke-NativeMenuAction 'More log copy options' $Name
 }
 
-function Assert-ReaderSave([string]$Name, [string]$File, [string]$Expected, [string]$Notice, [switch]$Cancel) {
+function Assert-ReaderSave([string]$Name, [string]$Page, [string]$File, [string]$Expected, [string]$Notice, [switch]$Cancel) {
     $before = Read-ClipboardFixture
-    $display = Read-DisplayedHealthLog $readerWindow
+    # Updating the notice can retire the UIA text provider. Compare both
+    # readings to the page verified by the caller, never to a missing document.
+    $null = Wait-Until "the verified page is visible before '$Name'" {
+        $Page -and (Read-DisplayedHealthLog $readerWindow) -ceq $Page
+    }
     # Wait-OwnedDialog must find the picker on the detached window.
     $window = $readerWindow
     $title = 'Save SSH log matches'
@@ -98,7 +102,9 @@ function Assert-ReaderSave([string]$Name, [string]$File, [string]$Expected, [str
         }
     }
     if ((Read-ClipboardFixture) -cne $before) { throw 'Saving changed the clipboard' }
-    if ((Read-DisplayedHealthLog $readerWindow) -cne $display) { throw 'Saving changed the reader page' }
+    $null = Wait-Until "the same complete reader page is visible after '$Name'" {
+        (Read-DisplayedHealthLog $readerWindow) -ceq $Page
+    }
 }
 
 function Invoke-ReaderGap([string]$Name) {
@@ -157,15 +163,17 @@ try {
                 $body -like "*$([char]0x2014)*" -and (Find-ReaderItem 'Go to time reference')
         }
         Set-ReaderFilter 'intervening'
-        $null = Wait-Until 'elapsed time is retained when the reference is filtered out' {
-            (Find-ReaderItem 'Match 1 of 1') -and (Read-DisplayedHealthLog $readerWindow) -like '*+1.25 s*'
+        $elapsedPage = Wait-Until 'elapsed time is retained when the reference is filtered out' {
+            $body = Read-DisplayedHealthLog $readerWindow
+            if ((Find-ReaderItem 'Match 1 of 1') -and $body -like '*+1.25 s*event intervening context*' -and
+                    $body -notlike '*event warming up*') { $body }
         }
         $localStart = Get-ReaderTimestamp $startStamp
         $localEnd = Get-ReaderTimestamp $endStamp
         $timedText = "Time from line 2 ($localStart)`r`n4`t+1.25 s`t$localEnd event intervening context"
         [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before export')
-        Assert-ReaderSave 'Save all matches with elapsed times' -Cancel
-        Assert-ReaderSave 'Save all matches with elapsed times' 'reader-elapsed.txt' $timedText 'Saved 1 matching line.'
+        Assert-ReaderSave 'Save all matches with elapsed times' $elapsedPage -Cancel
+        Assert-ReaderSave 'Save all matches with elapsed times' $elapsedPage 'reader-elapsed.txt' $timedText 'Saved 1 matching line.'
         Invoke-ReaderCopy 'Copy all matches with elapsed times'
         Wait-ReaderCopy $timedText
         $null = Wait-Until 'confirmed copying a single complete result' { Find-ReaderItem 'Copied the matching line' }
@@ -272,7 +280,7 @@ try {
         Wait-ReaderCopy $longEntry
         $null = Wait-Until 'copy completed on the selected match' { Find-ReaderItem 'Copied full entry at line 6' }
         $plainMatches = "$jsonEntry`r`n$longEntry"
-        Assert-ReaderSave 'Save all matching lines' 'reader-plain.txt' $plainMatches 'Saved 2 matching lines.'
+        Assert-ReaderSave 'Save all matching lines' $second 'reader-plain.txt' $plainMatches 'Saved 2 matching lines.'
         if ((Wait-ReaderPage "Match 2 of 2${dot}Line 6" '4,5,6,7') -cne $second) { throw 'Save lost the selected match' }
         if ((Read-DisplayedHealthLog $window) -cne $original) { throw 'Saving matches changed the source log' }
         Invoke-ReaderCopy 'Copy all matching lines'
