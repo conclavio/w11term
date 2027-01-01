@@ -7,9 +7,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 mod layout_history;
 mod template;
+mod visit;
 use layout_history::LayoutHistory;
 pub use layout_history::{DividerGesture, LayoutDirection, PaneRestore};
 pub use template::{PaneTemplate, SavedDividers, TemplateMeasurements};
+pub use visit::PaneHistoryTarget;
 
 pub type TabId = u64;
 
@@ -283,6 +285,7 @@ pub struct Tabs<T> {
     active_group: Option<TabId>,
     window: u64,
     visit_order: u64,
+    pane_history: visit::PaneHistory,
 }
 
 impl<T> Default for Tabs<T> {
@@ -294,6 +297,7 @@ impl<T> Default for Tabs<T> {
             active_group: None,
             window: NEXT_WINDOW.fetch_add(1, Ordering::Relaxed),
             visit_order: 0,
+            pane_history: Default::default(),
         }
     }
 }
@@ -344,6 +348,7 @@ impl<T> Tabs<T> {
         let Some(session) = pane(&entry.value) else {
             return;
         };
+        self.pane_history.record(id, session);
         let last = PaneVisit {
             window: self.window,
             session,

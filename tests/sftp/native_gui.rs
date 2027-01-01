@@ -9974,7 +9974,7 @@ async fn native_profile_tab_colors_follow_focused_panes_and_new_launches() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "toggles the previously focused live SSH or PowerShell pane across splits, tabs and Settings"]
 async fn native_previous_pane_reuses_live_shells_across_tabs_and_skips_closed_panes() {
-    let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_connections(false, 2).await else {
         unreachable!()
     };
     let keyboard = remote.path().join("keyboard-input.bin");
@@ -9985,7 +9985,7 @@ async fn native_previous_pane_reuses_live_shells_across_tabs_and_skips_closed_pa
     let state = tempfile::tempdir().unwrap();
     drive_mixed_gui("focus-previous-pane-ui.ps1", &ssh, state.path());
     assert_eq!(fs::read(keyboard).unwrap(), b"ssh-split;ssh-restored");
-    assert_eq!(channels.load(Ordering::Relaxed), 1, "one SSH shell");
+    assert_eq!(channels.load(Ordering::Relaxed), 2, "two SSH shells");
     server.abort();
 }
 

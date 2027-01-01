@@ -268,6 +268,16 @@ impl TerminalApp {
         items
     }
 
+    fn shell_navigation(&self, forward: bool) -> Option<Message> {
+        let Page::Terminal(live) = &self.tabs.active()?.page else {
+            return None;
+        };
+        if live.find.open || self.copy_mode.borrow().is_some() || self.hints.borrow().is_some() {
+            return None;
+        }
+        self.pane_history_message(forward)
+    }
+
     /// Resolve again on activation. Cached title bars must never keep an
     /// action bound to an earlier pane, connection or diagnostic visit.
     pub(super) fn toolbar_forward(&self) -> Option<Message> {
@@ -277,6 +287,7 @@ impl TerminalApp {
         match self.active_drawer() {
             Some(ActiveDrawer::Health) => return self.health.process_forward(),
             Some(ActiveDrawer::Files) => {}
+            None => return self.shell_navigation(true),
             _ => return None,
         }
         let Page::Terminal(live) = &self.tabs.active()?.page else {
@@ -373,6 +384,7 @@ impl TerminalApp {
                     Some(back)
                 }
             }
+            Page::Terminal(_) => self.shell_navigation(false),
             _ => None,
         }
     }

@@ -99,6 +99,8 @@ impl Row {
             CommandId::FindSelectedInHealth(_, item) => item.pin_key(),
             CommandId::FocusPreviousPane(_) => "focus_previous_pane",
             CommandId::FocusLastUsedSplit(_) => "focus_last_used_split",
+            CommandId::PaneHistory(false, _) => "pane_history_back",
+            CommandId::PaneHistory(true, _) => "pane_history_forward",
             CommandId::FocusUnread(false, _) => "focus_next_unread",
             CommandId::FocusUnread(true, _) => "focus_previous_unread",
             CommandId::FocusWaiting(false, _) => "focus_next_waiting",
