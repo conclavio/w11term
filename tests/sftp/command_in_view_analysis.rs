@@ -1,6 +1,70 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "track a running command in an analysis follow-up over loopback SSH and HTTP"]
+async fn native_tracked_follow_up_attaches_only_the_running_capture() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    fs::write(
+        root.join("copy-history.vt"),
+        concat!(
+            "\x1b]133;C;cmdline_url=baseline\x07baseline detail\x1b]133;D;0\x07\r\n",
+            "\x1b]133;C;cmdline_url=retry%20--private-argument\x07tracked start\r\n",
+        ),
+    )
+    .unwrap();
+    fs::write(root.join("quiet-resize"), []).unwrap();
+    fs::write(root.join("hold-shell-output"), []).unwrap();
+    // One batch makes the tracked command immediately cease to be the latest.
+    fs::write(
+        root.join("deferred-output.vt"),
+        concat!(
+            "tracked end \x1b[8mhidden-secret\x1b[28m\x1b]133;D;17\x07\r\n",
+            "\x1b]133;C;cmdline_url=later\x07newer success\x1b]133;D;0\x07\r\n",
+        ),
+    )
+    .unwrap();
+    let input = root.join("keyboard-input.bin");
+    fs::write(&input, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("peer"), root.to_str().unwrap()).unwrap();
+    fs::write(
+        dir.join("profiles.json"),
+        json!({"profiles":{"palette-ssh":ssh}}).to_string(),
+    )
+    .unwrap();
+    drive_approved_reviews(
+        dir,
+        "track-command-analysis-ui.ps1",
+        ["Baseline received", "Tracked result received"],
+        |index, request| {
+            let messages = request["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), if index == 0 { 3 } else { 6 });
+            let baseline = messages[1]["content"].as_str().unwrap();
+            assert!(baseline.contains("baseline detail"));
+            let body = request.to_string();
+            for hidden in ["private-argument", "hidden-secret", "newer success"] {
+                assert!(!body.contains(hidden), "{hidden}");
+            }
+            if index == 0 {
+                assert!(!body.contains("tracked start"));
+            } else {
+                assert_eq!(messages[3]["content"], "Baseline received");
+                let attached = messages[4]["content"].as_str().unwrap();
+                assert!(attached.contains("tracked start") && attached.contains("tracked end"));
+                assert!(attached.contains("exit 17") && !attached.contains("baseline detail"));
+                assert_eq!(messages[5]["content"], "Why did the retry fail?");
+            }
+        },
+    );
+    assert!(fs::read(input).unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "attach filtered scrollback to an existing conversation and inspect both loopback requests"]
 async fn native_scrollback_matches_revoke_previous_review_and_keep_the_question() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_connections(false, 1).await else {

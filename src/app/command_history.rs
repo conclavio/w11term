@@ -12,6 +12,8 @@ mod assistance;
 pub(super) use assistance::{Excerpt, comparison as comparison_excerpt};
 mod browser;
 mod compare;
+mod completion;
+pub(super) use completion::CompletionWatch;
 pub(super) mod filters;
 mod markdown;
 pub(super) use markdown::block as markdown_block;
