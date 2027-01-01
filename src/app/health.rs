@@ -446,7 +446,7 @@ impl Panel {
             )
             || (self.saved.is_none()
                 && self.connection.is_some()
-                && (self.has_free_limit_editor()
+                && (self.has_limit_editor()
                     || self.has_mount_filter()
                     || self.handles.is_some()
                     || self

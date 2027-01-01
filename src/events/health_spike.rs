@@ -1,7 +1,7 @@
 //! A threshold alert carries only the triggering value and the limit.
 //! Keep the host, process list, device names and history out of the event.
 use super::Events;
-use crate::ssh::health::PressureSeries;
+use crate::ssh::health::{PressureSeries, spike::format_rate_limit};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "metric", rename_all = "snake_case")]
@@ -57,6 +57,18 @@ pub enum HealthSpike {
     },
     Oom {
         count: u64,
+    },
+    #[serde(rename = "network-rx")]
+    NetworkRx {
+        ifindex: u32,
+        bytes_per_second: u64,
+        limit_bytes_per_second: u64,
+    },
+    #[serde(rename = "network-tx")]
+    NetworkTx {
+        ifindex: u32,
+        bytes_per_second: u64,
+        limit_bytes_per_second: u64,
     },
     #[serde(rename = "packet-problems")]
     PacketProblems {
@@ -118,6 +130,27 @@ impl HealthSpike {
             }
             Self::Oom { count: 1 } => return "1 new OOM kill".into(),
             Self::Oom { count } => return format!("{count} new OOM kills"),
+            Self::NetworkRx {
+                ifindex,
+                bytes_per_second,
+                limit_bytes_per_second,
+            }
+            | Self::NetworkTx {
+                ifindex,
+                bytes_per_second,
+                limit_bytes_per_second,
+            } => {
+                let direction = if matches!(self, Self::NetworkRx { .. }) {
+                    "RX"
+                } else {
+                    "TX"
+                };
+                return format!(
+                    "Interface {ifindex} · {direction} {} · Limit {}",
+                    format_rate_limit(bytes_per_second),
+                    format_rate_limit(limit_bytes_per_second),
+                );
+            }
             Self::PacketProblems {
                 ifindex,
                 receive_errors,
@@ -224,6 +257,41 @@ mod tests {
                 "metric":"pressure", "series":"io_full", "basis_points":51, "limit_basis_points":50
             })
         );
+    }
+
+    #[test]
+    fn throughput_alerts_report_direction_and_exact_rates_without_the_interface_name() {
+        for (metric, direction, hit) in [
+            (
+                "network-rx",
+                "RX",
+                HealthSpike::NetworkRx {
+                    ifindex: 7,
+                    bytes_per_second: 1025,
+                    limit_bytes_per_second: 1024,
+                },
+            ),
+            (
+                "network-tx",
+                "TX",
+                HealthSpike::NetworkTx {
+                    ifindex: 7,
+                    bytes_per_second: 1025,
+                    limit_bytes_per_second: 1024,
+                },
+            ),
+        ] {
+            let data = json!({
+                "metric": metric, "ifindex": 7,
+                "bytes_per_second": 1025, "limit_bytes_per_second": 1024
+            });
+            assert_eq!(json!(hit), data);
+            assert_eq!(serde_json::from_value::<HealthSpike>(data).unwrap(), hit);
+            assert_eq!(
+                hit.description(),
+                format!("Interface 7 · {direction} 1025 B/s · Limit 1 KiB/s")
+            );
+        }
     }
 
     #[test]

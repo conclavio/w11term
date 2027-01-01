@@ -6,12 +6,15 @@ pub(super) use w11term::events::HealthSpike as Hit;
 pub use w11term::ssh::health::spike::Metric;
 use w11term::ssh::health::{
     DiskUnit, Mount, PressureSeries,
-    spike::{InterfaceKey, Limit, MountKey, Rule, Streak, format_free_limit, parse_free_limit},
+    spike::{
+        InterfaceKey, Limit, MountKey, Rule, Streak, format_free_limit, format_rate_limit,
+        parse_free_limit, parse_rate_limit,
+    },
 };
 
 const COUNTS: [u16; 5] = [1, 2, 3, 6, 12];
 
-const METRICS: [Metric; 15] = [
+const METRICS: [Metric; 17] = [
     Metric::Cpu,
     Metric::Core,
     Metric::Ram,
@@ -22,6 +25,8 @@ const METRICS: [Metric; 15] = [
     Metric::Mount(DiskUnit::Inodes, None),
     Metric::Oom,
     Metric::PacketProblems(None),
+    Metric::NetworkRx(None),
+    Metric::NetworkTx(None),
     Metric::Pressure(PressureSeries::CpuSome),
     Metric::Pressure(PressureSeries::MemorySome),
     Metric::Pressure(PressureSeries::MemoryFull),
@@ -37,9 +42,19 @@ const PRESSURE_LIMITS: &[u16] = &[
     10, 25, 50, 100, 200, 500, 1000, 1500, 2000, 2500, 5000, 7500, 9000, 10000,
 ];
 
+fn is_rate(metric: Metric) -> bool {
+    matches!(metric, Metric::NetworkRx(_) | Metric::NetworkTx(_))
+}
+
+fn supports_streak(metric: Metric) -> bool {
+    !matches!(metric, Metric::Oom | Metric::PacketProblems(_))
+}
+
 fn limits(metric: Metric) -> &'static [u16] {
     match metric {
-        Metric::Oom | Metric::PacketProblems(_) => &[],
+        Metric::Oom | Metric::PacketProblems(_) | Metric::NetworkRx(_) | Metric::NetworkTx(_) => {
+            &[]
+        }
         Metric::Pressure(_) => PRESSURE_LIMITS,
         _ => LIMITS,
     }
@@ -57,6 +72,8 @@ fn label(metric: Metric) -> String {
         Metric::Mount(DiskUnit::Inodes, _) => "Mount inodes used",
         Metric::Oom => "New OOM kill",
         Metric::PacketProblems(_) => "New packet errors or drops",
+        Metric::NetworkRx(_) => "Network receive rate",
+        Metric::NetworkTx(_) => "Network transmit rate",
         Metric::Pressure(series) => return format!("PSI · {}", series.label()),
     }
     .into()
@@ -70,6 +87,8 @@ fn metric_choice(metric: Metric) -> Metric {
     match metric {
         Metric::Mount(unit, _) => Metric::Mount(unit, None),
         Metric::PacketProblems(_) => Metric::PacketProblems(None),
+        Metric::NetworkRx(_) => Metric::NetworkRx(None),
+        Metric::NetworkTx(_) => Metric::NetworkTx(None),
         metric => metric,
     }
 }
@@ -94,6 +113,7 @@ fn measured(mount: &Mount, unit: DiskUnit, limit: Limit) -> bool {
     match limit {
         Limit::BasisPoints(_) => mount.watch_percent(unit).is_some(),
         Limit::AtMost(_) => mount.watch_free(unit).is_some(),
+        Limit::BytesPerSecond(_) => false,
     }
 }
 
@@ -103,6 +123,9 @@ fn can_arm(rule: Rule, sample: Option<&Snapshot>) -> bool {
             .and_then(|snapshot| key.resolve(snapshot))
             .is_some_and(|mount| measured(mount, unit, rule.limit)),
         Metric::PacketProblems(Some(key)) => sample.is_some_and(|s| packets::measured(s, key)),
+        Metric::NetworkRx(key) | Metric::NetworkTx(key) => key
+            .zip(sample)
+            .is_some_and(|(key, sample)| key.resolve(sample).is_some()),
         Metric::PacketProblems(None) | Metric::Mount(_, None) => false,
         _ => true,
     }
@@ -110,7 +133,9 @@ fn can_arm(rule: Rule, sample: Option<&Snapshot>) -> bool {
 
 fn waiting_label(rule: Rule, options: WatchOptions, reading: Option<&Reading>) -> String {
     let mut label = match options.phase {
-        Phase::Baseline => format!("Taking a fresh baseline · {}", description(rule, "≥")),
+        Phase::Baseline | Phase::RecoveryBaseline => {
+            format!("Taking a fresh baseline · {}", description(rule, "≥"))
+        }
         Phase::Recovery => format!("Waiting for recovery · {}", description(rule, "<")),
         Phase::Watching => format!("Watching · {}", description(rule, "≥")),
     };
@@ -131,12 +156,23 @@ fn waiting_label(rule: Rule, options: WatchOptions, reading: Option<&Reading>) -
         } else {
             label.push_str(&format!(" · Mount {} unavailable", key.id()));
         }
-    } else if let Metric::PacketProblems(Some(key)) = rule.metric {
+    } else if let Metric::PacketProblems(Some(key))
+    | Metric::NetworkRx(Some(key))
+    | Metric::NetworkTx(Some(key)) = rule.metric
+    {
         if let Some(sample) = reading
             && let Some(name) = key.resolve(&sample.snapshot)
         {
             label.push_str(&format!(" · {}", packets::display(name)));
-            if !packets::measured(&sample.snapshot, key) {
+            if is_rate(rule.metric) {
+                if !matches!(options.phase, Phase::Baseline | Phase::RecoveryBaseline) {
+                    match rule.interface_rate(&sample.snapshot, sample.previous_snapshot.as_deref())
+                    {
+                        Some(rate) => label.push_str(&format!(" · Now {}/s", bytes(rate))),
+                        None => label.push_str(" · Measuring"),
+                    }
+                }
+            } else if !packets::measured(&sample.snapshot, key) {
                 label.push_str(" · No packet counters");
             }
         } else {
@@ -154,6 +190,13 @@ fn waiting_label(rule: Rule, options: WatchOptions, reading: Option<&Reading>) -
 
 fn description(rule: Rule, comparison: &str) -> String {
     let limit_bp = match rule.limit {
+        Limit::BytesPerSecond(value) => {
+            return format!(
+                "{} {comparison} {}",
+                label(rule.metric),
+                format_rate_limit(value)
+            );
+        }
         Limit::BasisPoints(value) => value,
         Limit::AtMost(value) => {
             let Metric::Mount(unit, _) = rule.metric else {
@@ -180,6 +223,8 @@ enum Phase {
     #[default]
     Watching,
     Baseline,
+    // Only a previously triggered gauge must cool down before another alert.
+    RecoveryBaseline,
     Recovery,
 }
 
@@ -208,7 +253,10 @@ impl Trigger {
         options.streak.reset();
         // Interval measurements must exclude activity during the pause.
         options.phase = match self.rule.metric {
-            Metric::Cpu | Metric::Core | Metric::Oom | Metric::PacketProblems(_) => Phase::Baseline,
+            Metric::Oom | Metric::PacketProblems(_) => Phase::Baseline,
+            Metric::Cpu | Metric::Core | Metric::NetworkRx(_) | Metric::NetworkTx(_) => {
+                Phase::RecoveryBaseline
+            }
             _ => Phase::Recovery,
         };
         Watch::Waiting(self.rule, options)
@@ -238,8 +286,9 @@ pub enum Edit {
     Choose(Metric),
     Free(DiskUnit),
     Amount(DiskUnit, String),
+    Rate(Metric, String),
     Mount(DiskUnit, MountKey),
-    Interface(InterfaceKey),
+    Interface(Metric, InterfaceKey),
     Limit(Metric, u16),
     Consecutive(Metric, u16),
     AcrossTabs(bool),
@@ -291,9 +340,13 @@ impl Watch {
             (Self::Waiting(rule, options), Edit::Open) => {
                 options.streak.reset();
                 options.phase = Phase::Watching;
-                let text = free_setting(*rule).map_or_else(String::new, |(unit, amount)| {
-                    format_free_limit(unit, amount)
-                });
+                let text = if let Limit::BytesPerSecond(rate) = rule.limit {
+                    format_rate_limit(rate)
+                } else {
+                    free_setting(*rule).map_or_else(String::new, |(unit, amount)| {
+                        format_free_limit(unit, amount)
+                    })
+                };
                 *self = Self::Editing(
                     *rule,
                     *options,
@@ -326,13 +379,37 @@ impl Watch {
             {
                 draft.amount = text;
             }
+            (Self::Editing(rule, _, draft), Edit::Rate(metric, text))
+                if is_rate(metric) && metric_choice(rule.metric) == metric =>
+            {
+                draft.amount = text;
+            }
             (Self::Editing(rule, options, draft), Edit::Choose(metric)) => {
+                let link = match rule.metric {
+                    Metric::PacketProblems(key)
+                    | Metric::NetworkRx(key)
+                    | Metric::NetworkTx(key) => key,
+                    _ => None,
+                };
+                if is_rate(metric) {
+                    if !is_rate(rule.metric) {
+                        let rate = 10 << 20;
+                        draft.amount = format_rate_limit(rate);
+                        rule.limit = Limit::BytesPerSecond(rate);
+                    }
+                    rule.metric = if matches!(metric, Metric::NetworkRx(_)) {
+                        Metric::NetworkRx(link)
+                    } else {
+                        Metric::NetworkTx(link)
+                    };
+                    return;
+                }
                 draft.amount.clear();
                 if matches!(metric, Metric::Oom | Metric::PacketProblems(_)) {
                     options.streak = Streak::default();
                 }
                 let pressure = matches!(metric, Metric::Pressure(_));
-                if matches!(rule.limit, Limit::AtMost(_))
+                if !matches!(rule.limit, Limit::BasisPoints(_))
                     || pressure != matches!(rule.metric, Metric::Pressure(_))
                 {
                     rule.limit = Limit::BasisPoints(if pressure { 500 } else { 9000 });
@@ -340,6 +417,7 @@ impl Watch {
                 // Preserve the selection when changing the measurement.
                 rule.metric = match (rule.metric, metric) {
                     (Metric::Mount(_, key), Metric::Mount(unit, None)) => Metric::Mount(unit, key),
+                    (_, Metric::PacketProblems(None)) => Metric::PacketProblems(link),
                     _ => metric,
                 };
             }
@@ -347,10 +425,15 @@ impl Watch {
             {
                 rule.metric = Metric::Mount(unit, Some(key));
             }
-            (Self::Editing(rule, _, _), Edit::Interface(key))
-                if matches!(rule.metric, Metric::PacketProblems(_)) =>
+            (Self::Editing(rule, _, _), Edit::Interface(metric, key))
+                if metric_choice(rule.metric) == metric =>
             {
-                rule.metric = Metric::PacketProblems(Some(key));
+                rule.metric = match metric {
+                    Metric::NetworkRx(_) => Metric::NetworkRx(Some(key)),
+                    Metric::NetworkTx(_) => Metric::NetworkTx(Some(key)),
+                    Metric::PacketProblems(_) => Metric::PacketProblems(Some(key)),
+                    _ => return,
+                };
             }
             (Self::Editing(rule, _, _), Edit::Limit(metric, value))
                 if matches!(rule.limit, Limit::BasisPoints(_))
@@ -360,12 +443,18 @@ impl Watch {
                 rule.limit = Limit::BasisPoints(value)
             }
             (Self::Editing(rule, options, _), Edit::Consecutive(metric, n))
-                if metric == rule.metric && !limits(metric).is_empty() && COUNTS.contains(&n) =>
+                if metric == rule.metric && supports_streak(metric) && COUNTS.contains(&n) =>
             {
                 options.streak = Streak::new(n).expect("positive reading count");
             }
             (Self::Editing(rule, options, draft), Edit::Arm) => {
-                if matches!(rule.metric, Metric::PacketProblems(_)) {
+                if is_rate(rule.metric) {
+                    let Ok(rate) = parse_rate_limit(&draft.amount) else {
+                        return;
+                    };
+                    rule.limit = Limit::BytesPerSecond(rate);
+                }
+                if is_rate(rule.metric) || matches!(rule.metric, Metric::PacketProblems(_)) {
                     // Ignore increases from before the watch was started.
                     options.phase = Phase::Baseline;
                 }
@@ -400,15 +489,20 @@ impl Watch {
         };
         match options.phase {
             Phase::Baseline => {
-                options.phase = if matches!(rule.metric, Metric::Oom | Metric::PacketProblems(_)) {
-                    Phase::Watching
-                } else {
-                    Phase::Recovery
-                };
+                options.phase = Phase::Watching;
+                return None;
+            }
+            Phase::RecoveryBaseline => {
+                options.phase = Phase::Recovery;
                 return None;
             }
             Phase::Recovery => {
-                if rule.recovered(&reading.snapshot, reading.cpu, &reading.core_usage) {
+                if rule.recovered(
+                    &reading.snapshot,
+                    reading.previous_snapshot.as_deref(),
+                    reading.cpu,
+                    &reading.core_usage,
+                ) {
                     options.phase = Phase::Watching;
                 }
                 return None;
@@ -466,16 +560,22 @@ impl Panel {
         self.disk.as_ref()?.is_visit(ticket).then_some(ticket)
     }
 
-    pub(super) fn has_free_limit_editor(&self) -> bool {
+    pub(super) fn has_limit_editor(&self) -> bool {
         self.spike_source().is_some()
-            && matches!(self.spike, Watch::Editing(rule, _, _) if free_setting(rule).is_some())
+            && matches!(self.spike, Watch::Editing(rule, _, _) if is_rate(rule.metric) || free_setting(rule).is_some())
     }
 
     pub(super) fn edit_spike(&mut self, edit: Edit) {
         let snapshot = self.reading.as_ref().map(|r| r.snapshot.as_ref());
         // Recheck identity after inventory changes while the picker was open.
         match edit {
-            Edit::Interface(key) if !snapshot.is_some_and(|s| packets::measured(s, key)) => return,
+            Edit::Interface(metric, key)
+                if !snapshot.is_some_and(|s| {
+                    key.resolve(s).is_some() && (is_rate(metric) || packets::measured(s, key))
+                }) =>
+            {
+                return;
+            }
             Edit::Mount(unit, key) => {
                 let Watch::Editing(rule, _, _) = self.spike else {
                     return;
@@ -576,7 +676,12 @@ impl Panel {
                 let snapshot = self.reading.as_ref().map(|r| r.snapshot.as_ref());
                 let available = can_arm(rule, snapshot);
                 let free = free_setting(rule);
-                let error = free.and_then(|(unit, _)| parse_free_limit(unit, draft).err());
+                let rate = is_rate(rule.metric);
+                let error = if rate {
+                    parse_rate_limit(draft).err()
+                } else {
+                    free.and_then(|(unit, _)| parse_free_limit(unit, draft).err())
+                };
                 let ready = available && error.is_none();
                 let selected = if let Some((unit, _)) = free {
                     FREE_CHOICES
@@ -639,13 +744,17 @@ impl Panel {
                         }))
                         .into()
                 };
-                let free_editor: View = if let Some((unit, _)) = free {
-                    let (placeholder, guidance) = match unit {
-                        DiskUnit::Space => (
+                let amount_editor: View = if rate || free.is_some() {
+                    let (placeholder, guidance) = match free {
+                        None => (
+                            "10 MiB/s",
+                            "Use bytes per second or a binary unit such as KiB/s or MiB/s.",
+                        ),
+                        Some((DiskUnit::Space, _)) => (
                             "5 GiB",
                             "Use whole bytes or a binary unit such as MiB or GiB.",
                         ),
-                        DiskUnit::Inodes => (
+                        Some((DiskUnit::Inodes, _)) => (
                             "1000",
                             "Use a whole number of free inodes. Zero is allowed.",
                         ),
@@ -657,24 +766,31 @@ impl Panel {
                             .column_spacing(6.)
                             .children((
                                 TextBlock::new()
-                                    .text("At most")
+                                    .text(if rate { "At least" } else { "At most" })
                                     .vertical_alignment(VerticalAlignment::Center),
                                 TextBox::new()
                                     .grid_column(1)
                                     .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
-                                    .automation_name("Health watch free limit")
+                                    .automation_name(if rate {
+                                        "Health watch rate limit"
+                                    } else {
+                                        "Health watch free limit"
+                                    })
                                     .placeholder_text(placeholder)
                                     .text(draft)
-                                    .on_text_changed(
-                                        ctx.callback(move |text| message(Edit::Amount(unit, text))),
-                                    ),
+                                    .on_text_changed(ctx.callback(move |text| {
+                                        message(match free {
+                                            Some((unit, _)) => Edit::Amount(unit, text),
+                                            None => Edit::Rate(metric_choice(rule.metric), text),
+                                        })
+                                    })),
                             )),
                         caption(help.as_deref().unwrap_or(guidance)),
                     ))
                 } else {
                     View::empty()
                 };
-                let trigger: View = if limits.is_empty() {
+                let trigger: View = if !supports_streak(rule.metric) {
                     caption(if rule.metric == Metric::Oom {
                         "Pause on the next new OOM kill"
                     } else {
@@ -704,7 +820,11 @@ impl Panel {
                         .into()
                 };
                 let hint: View = match rule.metric {
-                    Metric::PacketProblems(key) => packets::picker(snapshot, key, source, ctx),
+                    Metric::PacketProblems(key)
+                    | Metric::NetworkRx(key)
+                    | Metric::NetworkTx(key) => {
+                        packets::picker(snapshot, metric_choice(rule.metric), key, source, ctx)
+                    }
                     Metric::Mount(unit, key) => {
                         use std::hash::{DefaultHasher, Hash, Hasher};
                         let mut labels = Vec::new();
@@ -783,7 +903,7 @@ impl Panel {
                             .column_spacing(6.)
                             .children((metric, threshold)),
                         hint,
-                        free_editor,
+                        amount_editor,
                         CheckBox::new()
                             .automation_name("Include process CPU, memory and I/O")
                             .is_checked(options.processes)
@@ -827,6 +947,50 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_watch_preserves_exact_drafts_between_directions_and_rejects_stale_edits() {
+        let rx = Metric::NetworkRx(None);
+        let tx = Metric::NetworkTx(None);
+        let mut panel = Panel::default();
+        for edit in [
+            Edit::Open,
+            Edit::Choose(rx),
+            Edit::Rate(rx, "1025 B/s".into()),
+            Edit::Consecutive(rx, 3),
+            Edit::Choose(tx),
+            Edit::Rate(rx, "5 MiB".into()),
+            Edit::Consecutive(rx, 6),
+            Edit::Arm,
+        ] {
+            panel.edit_spike(edit);
+        }
+        let Watch::Editing(rule, options, ref draft) = panel.spike else {
+            panic!("A rate watch needs a measured interface");
+        };
+        assert_eq!(draft.amount, "1025 B/s");
+        assert_eq!(options.streak.required(), 3);
+        assert_eq!(rule.metric, tx);
+        let watch = &mut panel.spike;
+        // Exercise parsing separately from the panel's link check.
+        watch.edit(Edit::Rate(tx, "0".into()));
+        watch.edit(Edit::Arm);
+        assert!(matches!(watch, Watch::Editing(..)));
+        watch.edit(Edit::Rate(tx, "1025".into()));
+        watch.edit(Edit::Arm);
+        let Watch::Waiting(rule, options) = *watch else {
+            panic!("valid threshold")
+        };
+        assert_eq!(description(rule, "≥"), "Network transmit rate ≥ 1025 B/s");
+        assert!(matches!(options.phase, Phase::Baseline));
+        watch.edit(Edit::Open);
+        assert!(matches!(watch, Watch::Editing(_, _, draft) if draft.amount == "1025 B/s"));
+        watch.edit(Edit::Choose(Metric::Ram));
+        watch.edit(Edit::Rate(tx, "99".into()));
+        assert!(
+            matches!(watch, Watch::Editing(Rule { metric: Metric::Ram, limit: Limit::BasisPoints(9000) },_, draft) if draft.amount.is_empty())
+        );
+    }
 
     #[test]
     fn a_packet_watch_requires_a_link_and_ignores_stale_threshold_controls() {
@@ -943,6 +1107,14 @@ mod tests {
     fn rearm_interval_metrics_discard_the_paused_interval() {
         for (metric, hit) in [
             (
+                Metric::NetworkTx(None),
+                Hit::NetworkTx {
+                    ifindex: 7,
+                    bytes_per_second: 1025,
+                    limit_bytes_per_second: 1024,
+                },
+            ),
+            (
                 Metric::Cpu,
                 Hit::Cpu {
                     percent: 82,
@@ -973,20 +1145,22 @@ mod tests {
                 hit,
                 rule: Rule {
                     metric,
-                    limit: Limit::BasisPoints(if metric == Metric::Oom { 0 } else { 8000 }),
+                    limit: if is_rate(metric) {
+                        Limit::BytesPerSecond(1024)
+                    } else {
+                        Limit::BasisPoints(if metric == Metric::Oom { 0 } else { 8000 })
+                    },
                 },
                 options: WatchOptions::default(),
             };
-            assert!(matches!(
-                trigger.rearm(),
-                Watch::Waiting(
-                    _,
-                    WatchOptions {
-                        phase: Phase::Baseline,
-                        ..
-                    }
-                )
-            ));
+            let Watch::Waiting(_, options) = trigger.rearm() else {
+                panic!("The watch did not restart");
+            };
+            if matches!(metric, Metric::Oom | Metric::PacketProblems(_)) {
+                assert!(matches!(options.phase, Phase::Baseline));
+            } else {
+                assert!(matches!(options.phase, Phase::RecoveryBaseline));
+            }
         }
     }
 

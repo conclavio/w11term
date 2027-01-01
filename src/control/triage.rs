@@ -135,6 +135,8 @@ pub struct WaitForSshHealth {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_basis_points: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_bytes_per_second: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at_most: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consecutive: Option<u16>,
@@ -174,6 +176,8 @@ impl WaitForSshHealth {
             "mount-inodes" | "mount-free-inodes" => Metric::Mount(DiskUnit::Inodes, None),
             "oom" => Metric::Oom,
             "packet-problems" => Metric::PacketProblems(None),
+            "network-rx" => Metric::NetworkRx(None),
+            "network-tx" => Metric::NetworkTx(None),
             "cpu-some" => Metric::Pressure(PressureSeries::CpuSome),
             "memory-some" => Metric::Pressure(PressureSeries::MemorySome),
             "memory-full" => Metric::Pressure(PressureSeries::MemoryFull),
@@ -190,7 +194,8 @@ impl WaitForSshHealth {
         } else {
             ensure!(self.mount.is_none(), "--mount requires a mount metric");
         }
-        if matches!(metric, Metric::PacketProblems(_)) {
+        let throughput = matches!(metric, Metric::NetworkRx(_) | Metric::NetworkTx(_));
+        if throughput || matches!(metric, Metric::PacketProblems(_)) {
             let name = self
                 .interface
                 .as_deref()
@@ -207,10 +212,26 @@ impl WaitForSshHealth {
         } else {
             ensure!(
                 self.interface.is_none(),
-                "--interface requires --metric packet-problems"
+                "--interface requires --metric network-rx, network-tx or packet-problems"
             );
         }
-        let limit = if matches!(self.metric.as_str(), "mount-free" | "mount-free-inodes") {
+        ensure!(
+            throughput || self.limit_bytes_per_second.is_none(),
+            "limit_bytes_per_second requires --metric network-rx or network-tx"
+        );
+        let limit = if throughput {
+            ensure!(
+                self.limit_basis_points.is_none() && self.at_most.is_none(),
+                "Use only --at-least in bytes per second for network throughput"
+            );
+            Limit::BytesPerSecond(
+                self.limit_bytes_per_second
+                    .filter(|rate| *rate > 0)
+                    .context(
+                        "Provide --at-least for network throughput in positive bytes per second",
+                    )?,
+            )
+        } else if matches!(self.metric.as_str(), "mount-free" | "mount-free-inodes") {
             ensure!(
                 self.limit_basis_points.is_none(),
                 "Use --at-most for free mount capacity"
@@ -247,9 +268,9 @@ impl WaitForSshHealth {
         };
         let streak = Streak::new(self.consecutive.unwrap_or(1))?;
         if streak.required() > 1 {
-            // The first CPU reading is a baseline. Gauges can match immediately.
+            // Rates need an initial baseline. Gauges can match immediately.
             let intervals = u64::from(streak.required() - 1)
-                + u64::from(matches!(metric, Metric::Cpu | Metric::Core));
+                + u64::from(throughput || matches!(metric, Metric::Cpu | Metric::Core));
             let minimum = intervals * HISTORY_INTERVAL.as_secs();
             ensure!(
                 self.timeout_seconds > minimum,

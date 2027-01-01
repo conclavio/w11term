@@ -195,18 +195,12 @@ impl NetworkSample {
             )
     }
 
-    /// A spike watch must not attribute increments across a missed probe to
-    /// the most recent interval, even when the chart can still show a rate.
-    pub(super) fn packet_spike(&self, before: &Self, name: &[u8]) -> Option<PacketProblems> {
-        if self.uptime.checked_sub(before.uptime)? >= super::HISTORY_INTERVAL * 2 {
-            return None;
-        }
-        match self.packet_problems(Some(before), name) {
-            PacketProblemReading::Counted(counts) if counts != PacketProblems::default() => {
-                Some(counts)
-            }
-            _ => None,
-        }
+    /// Network counters have their own sample clock. A watch cannot attribute
+    /// activity across a missed probe to the most recent interval.
+    pub(super) fn adjacent_for_spike(&self, before: &Self) -> bool {
+        self.uptime
+            .checked_sub(before.uptime)
+            .is_some_and(|elapsed| !elapsed.is_zero() && elapsed < super::HISTORY_INTERVAL * 2)
     }
 
     fn comparable<'a>(

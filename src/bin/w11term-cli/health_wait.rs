@@ -1,12 +1,15 @@
 use anyhow::{Context, Result, bail, ensure};
 use std::{collections::HashSet, path};
 use w11term::control::{Request, WaitForSshHealth};
-use w11term::ssh::health::{DiskUnit, spike::parse_free_limit};
+use w11term::ssh::health::{
+    DiskUnit,
+    spike::{parse_free_limit, parse_rate_limit},
+};
 
 pub(super) const VERB: &str = "wait-for-ssh-health";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] ",
-    "--metric METRIC [--mount PATH | --interface NAME] [--at-least PERCENT | --at-most AMOUNT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]\n",
+    "--metric METRIC [--mount PATH | --interface NAME] [--at-least PERCENT_OR_RATE | --at-most AMOUNT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]\n",
     "  --consecutive N requires N matching samples in a row, about 5 s apart (default 1). Timeout defaults to 30 seconds.\n",
     "  With a file, --processes samples processes on every probe. --process-io also collects storage counters.\n",
     "  cpu, core, ram, swap, root, root-inodes, mount, mount-inodes require whole percentages (1-100).\n",
@@ -15,6 +18,7 @@ pub(super) const HELP: &str = concat!(
     "  mount-free waits for available bytes at or below --at-most AMOUNT (whole bytes or binary units KiB through EiB, e.g. 5GiB).\n",
     "  mount-free-inodes waits for --at-most COUNT free inodes. Use 0 with either free metric to wait for exhaustion.\n",
     "  cpu-some, memory-some, memory-full, io-some, io-full use 10 s PSI (0.01-100).\n",
+    "  network-rx and network-tx require --interface NAME and --at-least RATE in bytes per second (positive whole bytes or binary units, e.g. 10MiB).\n",
     "  oom waits for a new OOM kill. packet-problems requires --interface NAME and waits for a new RX or TX error or drop.\n",
     "  Omit thresholds and --consecutive for oom and packet-problems."
 );
@@ -44,7 +48,7 @@ pub(super) fn parse(
     let mut metric = None;
     let mut mount = None;
     let mut interface = None;
-    let mut limit_basis_points = None;
+    let mut at_least = None;
     let mut at_most = None;
     let mut consecutive = None;
     let mut processes = false;
@@ -72,7 +76,7 @@ pub(super) fn parse(
             "--interface" => interface = Some(value()?),
             "--processes" => processes = true,
             "--process-io" => process_io = true,
-            "--at-least" => limit_basis_points = Some(basis_points(&value()?)?),
+            "--at-least" => at_least = Some(value()?),
             "--at-most" => at_most = Some(value()?),
             "--consecutive" => {
                 consecutive = Some(
@@ -90,6 +94,14 @@ pub(super) fn parse(
     }
     let metric = metric.context("Provide --metric")?;
     // The metric determines which units are legal, regardless of flag order.
+    let (limit_basis_points, limit_bytes_per_second) = match at_least.as_deref() {
+        Some(text) if matches!(metric.as_str(), "network-rx" | "network-tx") => (
+            None,
+            Some(parse_rate_limit(text).context("Invalid --at-least rate")?),
+        ),
+        Some(text) => (Some(basis_points(text)?), None),
+        None => (None, None),
+    };
     let at_most = if let Some(text) = at_most {
         let unit = match metric.as_str() {
             "mount-free" => DiskUnit::Space,
@@ -107,6 +119,7 @@ pub(super) fn parse(
         mount,
         interface,
         limit_basis_points,
+        limit_bytes_per_second,
         at_most,
         consecutive,
         processes,
@@ -185,6 +198,99 @@ mod tests {
             assert!(pipe.validate().is_err());
         }
         Ok(())
+    }
+
+    #[test]
+    fn throughput_waits_use_bytes_per_second_and_allow_flags_in_either_order() -> Result<()> {
+        for (metric, input, expected) in [
+            ("network-rx", "10MiB", 10_u64 << 20),
+            ("network-tx", "10 MiB/s", 10_u64 << 20),
+            ("network-tx", "11", 11),
+            ("network-rx", "18446744073709551615", u64::MAX),
+        ] {
+            let invocation = crate::parse_invocation(
+                [
+                    VERB,
+                    "--pane",
+                    "9",
+                    "--at-least",
+                    input,
+                    "--metric",
+                    metric,
+                    "--interface",
+                    "Bond0.42",
+                    "--consecutive",
+                    "3",
+                    "--timeout",
+                    "16",
+                ]
+                .map(String::from),
+            )?;
+            let request = serde_json::to_value(invocation.request)?;
+            assert_eq!(
+                request,
+                json!({
+                    "verb": VERB, "pane": 9, "metric": metric, "interface": "Bond0.42",
+                    "limit_bytes_per_second": expected, "consecutive": 3, "timeout_seconds": 16
+                })
+            );
+            let Request::WaitForSshHealth(wait) = serde_json::from_value(request)? else {
+                unreachable!()
+            };
+            wait.validate()?;
+        }
+        let wait = |args: &str| parse(args.split_whitespace().map(String::from), Some(1));
+        wait("--metric network-rx --interface eth0 --at-least 1KiB")?;
+        for invalid in [
+            "--metric network-rx --at-least 10MiB",
+            "--metric network-tx --interface eth0",
+            "--metric network-tx --interface eth0 --at-least 0",
+            "--metric network-rx --interface eth0 --at-least 10%",
+            "--metric network-rx --interface eth0 --at-least 16EiB",
+            "--metric network-rx --interface eth0 --at-least 1.5MiB",
+            "--metric network-rx --interface eth0 --at-least 2 --at-most 5",
+            "--metric network-rx --interface eth0 --at-least 2 --at-least 3",
+            "--metric network-tx --interface eth0 --at-least 1 --consecutive 3 --timeout 15",
+            "--metric cpu --at-least 1KiB",
+        ] {
+            assert!(wait(invalid).is_err(), "{invalid}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pipe_throughput_waits_require_one_rate_and_one_valid_interface() -> Result<()> {
+        let mut request: WaitForSshHealth = serde_json::from_value(json!({
+            "pane": 4, "metric": "network-rx", "interface": "eth0", "limit_bytes_per_second": 1
+        }))?;
+        request.validate()?;
+        for invalid in [
+            json!({"interface": null}),
+            json!({"interface": "/eth0"}),
+            json!({"mount": "/"}),
+            json!({"limit_bytes_per_second": 0}),
+            json!({"limit_bytes_per_second": null}),
+            json!({"limit_basis_points": 100}),
+            json!({"at_most": 0}),
+            json!({"metric": "packet-problems"}),
+            json!({"metric": "oom", "interface": null}),
+            json!({"metric": "cpu", "interface": null, "limit_basis_points": 100}),
+            json!({"metric": "mount-free", "interface": null, "mount": "/", "at_most": 0}),
+        ] {
+            let mut modified = serde_json::to_value(&request)?;
+            modified
+                .as_object_mut()
+                .unwrap()
+                .extend(invalid.as_object().unwrap().clone());
+            let wait: WaitForSshHealth = serde_json::from_value(modified)?;
+            assert!(wait.validate().is_err(), "{invalid}");
+        }
+        request.metric = "network-tx".into();
+        request.consecutive = Some(3);
+        request.timeout_seconds = 15;
+        assert!(request.validate().is_err());
+        request.timeout_seconds = 16;
+        request.validate()
     }
 
     #[test]

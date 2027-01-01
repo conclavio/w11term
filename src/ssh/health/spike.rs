@@ -1,7 +1,7 @@
 //! Thresholds shared by the SSH Health sidebar and control clients.
 use super::{
-    DiskUnit, HISTORY_INTERVAL, Memory, Mount, PressureSeries, PressureStalls, ProcessScope,
-    Report, ReportSample, Snapshot, Target,
+    DiskUnit, HISTORY_INTERVAL, Memory, Mount, NetworkSample, PacketProblemReading, PacketProblems,
+    PressureSeries, PressureStalls, ProcessScope, Report, ReportSample, Snapshot, Target,
 };
 use crate::events::HealthSpike as Hit;
 use anyhow::{Context, Result, bail, ensure};
@@ -21,6 +21,8 @@ pub enum Metric {
     Mount(DiskUnit, Option<MountKey>),
     Oom,
     PacketProblems(Option<InterfaceKey>),
+    NetworkRx(Option<InterfaceKey>),
+    NetworkTx(Option<InterfaceKey>),
     Pressure(PressureSeries),
 }
 
@@ -64,16 +66,30 @@ impl InterfaceKey {
         (self == key).then_some(name)
     }
 
-    fn hit(self, current: &Snapshot, previous: &Snapshot) -> Option<Hit> {
+    fn samples<'a>(
+        self,
+        current: &'a Snapshot,
+        previous: &'a Snapshot,
+    ) -> Option<(&'a NetworkSample, &'a NetworkSample, &'a [u8])> {
         if !adjacent(current, previous) {
             return None;
         }
         let name = self.resolve(current)?;
         self.resolve(previous)?;
-        let delta = current
-            .network
-            .as_ref()?
-            .packet_spike(previous.network.as_ref()?, name)?;
+        let now = current.network.as_ref()?;
+        let before = previous.network.as_ref()?;
+        now.adjacent_for_spike(before)
+            .then_some((now, before, name))
+    }
+
+    fn hit(self, current: &Snapshot, previous: &Snapshot) -> Option<Hit> {
+        let (now, before, name) = self.samples(current, previous)?;
+        let PacketProblemReading::Counted(delta) = now.packet_problems(Some(before), name) else {
+            return None;
+        };
+        if delta == PacketProblems::default() {
+            return None;
+        }
         Some(Hit::PacketProblems {
             ifindex: self.index,
             receive_errors: delta.receive_errors,
@@ -150,12 +166,28 @@ impl Mount {
     }
 }
 
-/// Percentage metrics trigger at or above the chosen value. Free capacity
+/// Percentages and byte rates trigger at or above the chosen value. Free capacity
 /// triggers in the opposite direction, in bytes or individual inodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Limit {
     BasisPoints(u16),
     AtMost(u64),
+    BytesPerSecond(u64),
+}
+
+pub fn parse_rate_limit(text: &str) -> Result<u64> {
+    let text = text.trim();
+    let amount = text
+        .strip_suffix("/s")
+        .or_else(|| text.strip_suffix("/S"))
+        .unwrap_or(text);
+    let value = crate::byte_count::parse(amount)?.context("Enter a byte rate such as 10 MiB/s")?;
+    ensure!(value > 0, "Enter a rate of at least 1 B/s");
+    Ok(value)
+}
+
+pub fn format_rate_limit(value: u64) -> String {
+    format!("{}/s", crate::byte_count::exact(value))
 }
 
 pub fn parse_free_limit(unit: DiskUnit, text: &str) -> Result<u64> {
@@ -275,7 +307,9 @@ impl Rule {
     // A control client names a device once. Never follow its name onto a
     // replacement interface, even if the first sample lacked packet counters.
     fn bind_interface(&mut self, snapshot: &Snapshot, interface_name: Option<&str>) {
-        if let Metric::PacketProblems(key @ None) = &mut self.metric
+        if let Metric::PacketProblems(key @ None)
+        | Metric::NetworkRx(key @ None)
+        | Metric::NetworkTx(key @ None) = &mut self.metric
             && let Some(name) = interface_name
             && let Some(network) = &snapshot.network
             && let Some((raw, index)) = network
@@ -286,6 +320,22 @@ impl Rule {
         }
     }
 
+    /// Require the same verified interface on both sides of the interval.
+    /// Byte counters can be measured even if the optional packet counters are absent.
+    pub fn interface_rate(self, current: &Snapshot, previous: Option<&Snapshot>) -> Option<u64> {
+        let key = match self.metric {
+            Metric::NetworkRx(Some(key)) | Metric::NetworkTx(Some(key)) => key,
+            _ => return None,
+        };
+        let (now, before, name) = key.samples(current, previous?)?;
+        let (rx, tx) = now.rates(before, name)?;
+        Some(if matches!(self.metric, Metric::NetworkRx(_)) {
+            rx
+        } else {
+            tx
+        })
+    }
+
     pub fn check(
         self,
         current: &Snapshot,
@@ -293,6 +343,25 @@ impl Rule {
         total: Option<u8>,
         cores: &[(u32, Option<u8>)],
     ) -> Option<Hit> {
+        if let Limit::BytesPerSecond(limit_bytes_per_second) = self.limit {
+            let bytes_per_second = self.interface_rate(current, previous)?;
+            if limit_bytes_per_second == 0 || bytes_per_second < limit_bytes_per_second {
+                return None;
+            }
+            return Some(match self.metric {
+                Metric::NetworkRx(Some(key)) => Hit::NetworkRx {
+                    ifindex: key.index,
+                    bytes_per_second,
+                    limit_bytes_per_second,
+                },
+                Metric::NetworkTx(Some(key)) => Hit::NetworkTx {
+                    ifindex: key.index,
+                    bytes_per_second,
+                    limit_bytes_per_second,
+                },
+                _ => return None,
+            });
+        }
         if let Limit::AtMost(limit) = self.limit {
             let (unit, mount_id, available) = self.free(current)?;
             if available > limit {
@@ -351,10 +420,16 @@ impl Rule {
     pub fn recovered(
         self,
         current: &Snapshot,
+        previous: Option<&Snapshot>,
         total: Option<u8>,
         cores: &[(u32, Option<u8>)],
     ) -> bool {
         let limit_bp = match self.limit {
+            Limit::BytesPerSecond(limit) => {
+                return self
+                    .interface_rate(current, previous)
+                    .is_some_and(|rate| rate < limit);
+            }
             Limit::AtMost(limit) => return self.free(current).is_some_and(|(_, _, n)| n > limit),
             Limit::BasisPoints(bp) => bp,
         };
@@ -420,7 +495,9 @@ impl Rule {
             Metric::Oom
             | Metric::Pressure(_)
             | Metric::Mount(_, None)
-            | Metric::PacketProblems(_) => return None,
+            | Metric::PacketProblems(_)
+            | Metric::NetworkRx(_)
+            | Metric::NetworkTx(_) => return None,
         })
     }
 }
@@ -578,25 +655,25 @@ mod tests {
             metric: Metric::Core,
             limit: Limit::BasisPoints(9000),
         };
-        assert!(!core.recovered(&sample, Some(1), &[]));
+        assert!(!core.recovered(&sample, None, Some(1), &[]));
         for second in [None, Some(90), Some(91)] {
-            assert!(!core.recovered(&sample, Some(1), &[(0, Some(1)), (1, second)]));
+            assert!(!core.recovered(&sample, None, Some(1), &[(0, Some(1)), (1, second)]));
         }
-        assert!(core.recovered(&sample, None, &[(0, Some(1)), (1, Some(89))]));
+        assert!(core.recovered(&sample, None, None, &[(0, Some(1)), (1, Some(89))]));
         let psi = Rule {
             metric: Metric::Pressure(PressureSeries::IoFull),
             limit: Limit::BasisPoints(50),
         };
-        assert!(!psi.recovered(&sample, None, &[]));
+        assert!(!psi.recovered(&sample, None, None, &[]));
         sample.pressure.io.full = Some([0.50, 0., 0.]);
-        assert!(!psi.recovered(&sample, None, &[]));
+        assert!(!psi.recovered(&sample, None, None, &[]));
         sample.pressure.io.full = Some([0.49, 0., 0.]);
-        assert!(psi.recovered(&sample, None, &[]));
+        assert!(psi.recovered(&sample, None, None, &[]));
         let swap = Rule {
             metric: Metric::Swap,
             limit: Limit::BasisPoints(7500),
         };
-        assert!(!swap.recovered(&sample, None, &[]));
+        assert!(!swap.recovered(&sample, None, None, &[]));
     }
 
     #[test]
@@ -624,11 +701,11 @@ mod tests {
         ] {
             let missing = sample(row);
             assert!(rule.check(&missing, None, None, &[]).is_none());
-            assert!(!rule.recovered(&missing, None, &[]));
+            assert!(!rule.recovered(&missing, None, None, &[]));
         }
         let below = sample("space-inodes\t100\t100\t0\t1000\t101\t/");
         assert!(rule.check(&below, None, None, &[]).is_none());
-        assert!(rule.recovered(&below, None, &[]));
+        assert!(rule.recovered(&below, None, None, &[]));
         let at_limit = sample("space-inodes\t100\t1\t99\t1000\t100\t/");
         assert_eq!(
             rule.check(&at_limit, None, None, &[]),
@@ -637,7 +714,7 @@ mod tests {
                 limit: 90,
             })
         );
-        assert!(!rule.recovered(&at_limit, None, &[]));
+        assert!(!rule.recovered(&at_limit, None, None, &[]));
     }
 
     #[test]
@@ -735,6 +812,124 @@ mod tests {
         decoder.record(format!("network-end\t{seconds}\tcomplete").as_bytes());
         sample.network = decoder.finish();
         sample
+    }
+
+    #[test]
+    fn byte_rate_limits_are_positive_and_round_trip_without_rounding() {
+        assert_eq!(parse_rate_limit("10MiB").unwrap(), 10 << 20);
+        assert_eq!(parse_rate_limit(" 2 kib/s ").unwrap(), 2048);
+        assert_eq!(format_rate_limit(1025), "1025 B/s");
+        assert_eq!(format_rate_limit(1 << 20), "1 MiB/s");
+        for rate in [1, 512, 1024, 1025, 123 << 20, 1 << 63, u64::MAX] {
+            assert_eq!(parse_rate_limit(&format_rate_limit(rate)).unwrap(), rate);
+        }
+        for invalid in [
+            "", "0", "0 B/s", "-1", "1.5MiB", "1MB/s", "1%", "1/s/s", "16EiB",
+        ] {
+            assert!(parse_rate_limit(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn interface_rates_use_the_device_clock_and_recover_only_below_the_limit() {
+        let before = network_at(10, b"network\teth0\t7\t100\t200");
+        let key = InterfaceKey::new(&before, b"eth0", 7).unwrap();
+        let mut rx = Rule {
+            metric: Metric::NetworkRx(None),
+            limit: Limit::BytesPerSecond(100),
+        };
+        let mut tx = Rule {
+            metric: Metric::NetworkTx(None),
+            ..rx
+        };
+        rx.bind_interface(&before, Some("eth0"));
+        tx.bind_interface(&before, Some("eth0"));
+        assert_eq!(rx.metric, Metric::NetworkRx(Some(key)));
+        assert_eq!(tx.metric, Metric::NetworkTx(Some(key)));
+
+        // Five seconds elapsed between device samples and six between host
+        // readings. The device supplies only byte counters.
+        let mut now = network_at(15, b"network\teth0\t7\t600\t699");
+        now.uptime = Duration::from_secs(16);
+        assert_eq!(rx.interface_rate(&now, Some(&before)), Some(100));
+        assert_eq!(tx.interface_rate(&now, Some(&before)), Some(99));
+        assert_eq!(
+            rx.check(&now, Some(&before), None, &[]),
+            Some(Hit::NetworkRx {
+                ifindex: 7,
+                bytes_per_second: 100,
+                limit_bytes_per_second: 100
+            })
+        );
+        assert!(!rx.recovered(&now, Some(&before), None, &[]));
+        assert_eq!(tx.check(&now, Some(&before), None, &[]), None);
+        assert!(tx.recovered(&now, Some(&before), None, &[]));
+
+        let after = network_at(20, b"network\teth0\t7\t600\t1204");
+        assert_eq!(
+            tx.check(&after, Some(&now), None, &[]),
+            Some(Hit::NetworkTx {
+                ifindex: 7,
+                bytes_per_second: 101,
+                limit_bytes_per_second: 100
+            })
+        );
+        assert_eq!(rx.interface_rate(&after, Some(&now)), Some(0));
+        assert!(rx.recovered(&after, Some(&now), None, &[]));
+    }
+
+    #[test]
+    fn missing_or_replaced_interfaces_and_gaps_neither_trigger_nor_recover() {
+        let before = network_at(10, b"network\teth0\t7\t100\t200");
+        let mut rule = Rule {
+            metric: Metric::NetworkRx(None),
+            limit: Limit::BytesPerSecond(1),
+        };
+        rule.bind_interface(&before, Some("eth0"));
+        let pinned = rule.metric;
+        assert_eq!(rule.interface_rate(&before, None), None);
+        assert!(!rule.recovered(&before, None, None, &[]));
+        let mut rebooted = network_at(15, b"network\teth0\t7\t200\t200");
+        rebooted.boot_id = Some("211ac91b-443b-45e0-a0dc-774dffd51a52".into());
+        let mut host_gap = network_at(15, b"network\teth0\t7\t200\t200");
+        host_gap.uptime = Duration::from_secs(20);
+        let mut network_gap = network_at(20, b"network\teth0\t7\t200\t200");
+        network_gap.uptime = Duration::from_secs(15);
+        for bad in [
+            rebooted,
+            host_gap,
+            network_gap,
+            sample_at(15),
+            network_at(15, b"network\teth0\t8\t200\t200"),
+            network_at(15, b"network\tother\t7\t200\t200"),
+            network_at(15, b"network\teth0\t7\t99\t200"),
+            network_at(15, b"network\teth0\t7\t200\t199"),
+        ] {
+            rule.bind_interface(&bad, Some("eth0"));
+            assert_eq!(rule.metric, pinned);
+            assert_eq!(rule.interface_rate(&bad, Some(&before)), None);
+            assert_eq!(rule.check(&bad, Some(&before), None, &[]), None);
+            assert!(!rule.recovered(&bad, Some(&before), None, &[]));
+        }
+    }
+
+    #[test]
+    fn throughput_streak_needs_fresh_complete_intervals_after_a_gap() {
+        let mut streak = Streak::new(2).unwrap();
+        let mut rule = Rule {
+            metric: Metric::NetworkTx(None),
+            limit: Limit::BytesPerSecond(10),
+        };
+        let mut previous = None;
+        for (seconds, expected) in [(5, 0), (10, 1), (20, 0), (25, 1), (30, 2)] {
+            let row = format!("network\teth0\t7\t0\t{}", seconds * 10);
+            let sample = network_at(seconds, row.as_bytes());
+            rule.bind_interface(&sample, Some("eth0"));
+            let hit = streak.observe(rule, &sample, previous.as_ref(), None, &[]);
+            assert_eq!(streak.matched(), expected);
+            assert_eq!(hit.is_some(), expected == 2);
+            previous = Some(sample);
+        }
     }
 
     #[test]
@@ -843,7 +1038,7 @@ mod tests {
         ] {
             rule.bind_mount(&selected, Some(missing));
             assert!(rule.check(&selected, None, None, &[]).is_none());
-            assert!(!rule.recovered(&selected, None, &[]));
+            assert!(!rule.recovered(&selected, None, None, &[]));
         }
         rule.bind_mount(&selected, Some("/data archive"));
         let hit = Hit::Mount {
@@ -889,7 +1084,7 @@ mod tests {
                     .is_none()
             );
             rule.limit = Limit::BasisPoints(9500);
-            assert!(!rule.recovered(&replacement, None, &[]));
+            assert!(!rule.recovered(&replacement, None, None, &[]));
             rule.limit = Limit::BasisPoints(8800);
         }
         let mut streak = Streak::new(2).unwrap();
@@ -929,7 +1124,7 @@ mod tests {
             limit: Limit::BasisPoints(10000),
         };
         rule.bind_mount(&current, Some("/var"));
-        assert!(!rule.recovered(&current, None, &[]));
+        assert!(!rule.recovered(&current, None, None, &[]));
         current.mounts[0].id = 43;
         current.mounts[0].inodes = super::super::Inodes::new(1001, 0);
         rule.bind_mount(&current, Some("/var"));
@@ -952,7 +1147,7 @@ mod tests {
             })
         );
         current.mounts[0].inodes = super::super::Inodes::new(1001, 1);
-        assert!(rule.recovered(&current, None, &[]));
+        assert!(rule.recovered(&current, None, None, &[]));
     }
 
     #[test]
@@ -989,7 +1184,7 @@ mod tests {
                 mount.inodes = free.and_then(|n| Inodes::new(limit * 2, n));
                 let hit = rule.check(&sample, None, None, &[]);
                 assert_eq!(hit.is_some(), matches);
-                assert_eq!(rule.recovered(&sample, None, &[]), recovered);
+                assert_eq!(rule.recovered(&sample, None, None, &[]), recovered);
                 if let Some(hit) = hit {
                     let (mount, measured) = sample.spike_mount(hit).unwrap();
                     assert_eq!((mount.id, measured), (5, unit));
@@ -999,7 +1194,7 @@ mod tests {
                     sample.mounts[0].id = 6;
                     assert!(sample.spike_mount(hit).is_none());
                     assert!(rule.check(&sample, None, None, &[]).is_none());
-                    assert!(!rule.recovered(&sample, None, &[]));
+                    assert!(!rule.recovered(&sample, None, None, &[]));
                     sample.mounts[0].id = 5;
                 }
             }
