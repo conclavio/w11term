@@ -215,6 +215,8 @@ impl Component for Actions {
             "Resume with a fresh baseline and watch for the next OOM kill"
         } else if matches!(hit, Hit::PacketProblems { .. }) {
             "Resume with a fresh baseline and watch for new packet errors or drops"
+        } else if matches!(hit, Hit::NetworkRx { .. } | Hit::NetworkTx { .. }) {
+            "Resume with a fresh baseline and watch again after traffic falls below the limit"
         } else if matches!(hit, Hit::MountFree { .. } | Hit::MountFreeInodes { .. }) {
             "Resume now and watch again after free capacity rises above the limit"
         } else {

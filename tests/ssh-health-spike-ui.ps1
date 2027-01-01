@@ -11,7 +11,7 @@ $diskTrace = Join-Path $fixture 'disk-trace'
 [IO.File]::WriteAllText((Join-Path $fixture 'disk-mode'), 'normal')
 
 function Write-SpikeReading([int]$Tick, [int]$Free, [int]$Kills, [string]$Pressure, [int]$FreeInodes = -1, [int]$Used = 1,
-        [int]$ArchiveFreeInodes = -1, [int]$ReceiveDrops = -1, [int]$OtherDrops = 11) {
+        [int]$ArchiveFreeInodes = -1, [int]$ReceiveDrops = -1, [int]$OtherDrops = 11, [int]$RxMiB = -1) {
     $records = @(
         'w11term-health-v1',
         'boot-id 9bad41f7-3825-4cc5-b7e9-28eba53a1615',
@@ -49,6 +49,13 @@ function Write-SpikeReading([int]$Tick, [int]$Free, [int]$Kills, [string]$Pressu
             "network`teth1`t8`t4096`t8192`t2`t$OtherDrops`t4`t8",
             "network-end`t$Tick`tcomplete", 'end'
         )
+    } elseif ($RxMiB -ge 0) {
+        # Older probes supply bytes only. TX and the other interface are deliberately faster.
+        $records = $records[0..($records.Count - 2)] + @(
+            "network`teth0`t7`t$($RxMiB * 1MB)`t$($RxMiB * 2MB)",
+            "network`teth1`t8`t$($RxMiB * 3MB)`t8192",
+            "network-end`t$Tick`tcomplete", 'end'
+        )
     }
     $sample = Join-Path $fixture ('health-samples/{0:D8}.ready' -f $Tick)
     [IO.File]::WriteAllText("$sample.tmp", (($records -join [char]10) + [char]10))
@@ -68,11 +75,12 @@ function Click-Spike([string]$Name) {
     }
 }
 
-function Wait-FreeLimit([string]$Draft, [bool]$Enabled, [switch]$Set) {
+function Wait-WatchLimit([string]$Draft, [bool]$Enabled, [switch]$Set, [switch]$Rate) {
+    $label = if ($Rate) { 'Health watch rate limit' } else { 'Health watch free limit' }
     $search = @{ scroll = $null }
-    $null = Wait-Until "free limit '$Draft' with Start enabled=$Enabled" {
+    $null = Wait-Until "$label '$Draft' with Start enabled=$Enabled" {
         try {
-            $field = Find-Element 'Health watch free limit' ([System.Windows.Automation.ControlType]::Edit)
+            $field = Find-Element $label ([System.Windows.Automation.ControlType]::Edit)
             if (!$field -or !$field.Current.IsEnabled) { return }
             $entry = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
             if ($Set) {
@@ -399,21 +407,21 @@ try {
     $null = Wait-Until 'archive watch canceled' { !(Find-Element 'Cancel health watch' $button) }
     Invoke-NativeMenuAction 'SSH Health options' $watch
     Select-NativeComboItem 'Health watch metric' 'Mount space available' -Close
-    Wait-FreeLimit '5 GiB' $false
+    Wait-WatchLimit '5 GiB' $false
     Select-NativeComboItem 'Health watch mount' "/data archive${dot}ID 22" -Close
-    Wait-FreeLimit '5 GiB' $true
-    Wait-FreeLimit '1 MiB' $true -Set
-    Wait-FreeLimit '1.5 GiB' $false -Set
-    Wait-FreeLimit '' $false -Set
+    Wait-WatchLimit '5 GiB' $true
+    Wait-WatchLimit '1 MiB' $true -Set
+    Wait-WatchLimit '1.5 GiB' $false -Set
+    Wait-WatchLimit '' $false -Set
     # Switching units keeps the selected mount but discards the invalid byte draft.
     Select-NativeComboItem 'Health watch metric' 'Mount inodes free' -Close
-    Wait-FreeLimit '1000' $true
-    Wait-FreeLimit '1 MiB' $false -Set
-    Wait-FreeLimit '' $false -Set
+    Wait-WatchLimit '1000' $true
+    Wait-WatchLimit '1 MiB' $false -Set
+    Wait-WatchLimit '' $false -Set
     # Post to the fixture's focused HWND only. A value-pattern edit alone bypasses key routing.
     $beforeTyping = (Control @('get-text','--pane',"$remote")).text
     $null = Press-FocusedKey 0x30
-    Wait-FreeLimit '0' $true
+    Wait-WatchLimit '0' $true
     if ((Control @('get-text','--pane',"$remote")).text -cne $beforeTyping) {
         throw 'Typing the free inode threshold reached the shell'
     }
@@ -505,9 +513,56 @@ try {
         $recent.buckets[-1].peaks.memory.ram_used_percent -eq 98 -and (Find-Element $packetWatch)
     } 20
     Click-Spike 'Cancel health watch'
+
+    $null = Wait-Until 'packet watch canceled' { !(Find-Element 'Cancel health watch' $button) }
+    Write-SpikeReading 200 64 15 -RxMiB 10
+    Click-Spike 'Refresh SSH Health'
+    $null = Wait-Until 'byte-only interface inventory' {
+        $recent = (Control @('ssh-health-history','--pane',"$remote")).history
+        $recent.buckets[-1].peaks.memory.ram_used_percent -eq 99
+    }
+    Invoke-NativeMenuAction 'SSH Health options' $watch
+    Select-NativeComboItem 'Health watch metric' 'Network receive rate' -Close
+    $null = Wait-Until 'a rate requires an interface and supports consecutive readings' {
+        $start = Find-Element 'Start health watch' $button
+        $start -and !$start.Current.IsEnabled -and (Find-Element $countPicker) -and
+            (Find-Element 'Health watch rate limit') -and !(Find-Element 'Health watch threshold')
+    }
+    Select-NativeComboItem 'Health watch interface' "eth0${dot}Index 7" -Close
+    Wait-WatchLimit '0' $false -Rate -Set
+    Wait-WatchLimit '10MiB' $true -Rate -Set
+    Select-NativeComboItem $countPicker '2 in a row' -Close
+    Click-Spike 'Start health watch'
+    $rate = "Watching${dot}Network receive rate $atLeast 10 MiB/s${dot}0/2 in a row${dot}eth0"
+    Write-SpikeReading 205 0 15 -RxMiB 20
+    Click-Spike 'Refresh SSH Health'
+    $null = Wait-Until 'a fresh rate baseline starts at zero matches' {
+        $recent = (Control @('ssh-health-history','--pane',"$remote")).history
+        $recent.buckets[-1].peaks.memory.ram_used_percent -eq 100 -and ((Get-NativeTextLabels) -like "$rate*")
+    }
+    Write-SpikeReading 210 2048 15 -RxMiB 60
+    Click-Spike 'Refresh SSH Health'
+    $null = Wait-Until 'TX and eth1 rates above the limit do not count toward eth0 RX' {
+        $recent = (Control @('ssh-health-history','--pane',"$remote")).history
+        $link = $recent.buckets[-1].peaks.network.interfaces | Where-Object ifindex -eq 7
+        $link -and $link.receive_bytes_per_second -eq 8MB -and $link.transmit_bytes_per_second -eq 16MB -and
+            ((Get-NativeTextLabels) -like "$rate*")
+    }
+    Write-SpikeReading 215 2048 15 -RxMiB 110
+    Click-Spike 'Refresh SSH Health'
+    $null = Wait-Until 'an exact 10 MiB/s interval counts once' {
+        (Get-NativeTextLabels) -like ($rate.Replace('0/2','1/2') + '*')
+    }
+    Write-SpikeReading 220 2048 15 -RxMiB 170
+    $null = Wait-Until 'the second matching interval pauses and offers capture on eth0' {
+        $action = Find-Element $capture $button
+        $action -and $action.Current.IsEnabled -and
+            (Find-Element "Paused${dot}eth0${dot}Interface 7${dot}RX 12 MiB/s${dot}Limit 10 MiB/s")
+    } 20
+
     $alerts = Control @('events','--pane',"$remote",'--kind','ssh-health-spike','--timeout','0')
     $hits = @($alerts.journal.events)
-    if ($hits.Count -ne 10 -or $hits[0].data.connection -ne $login.connection_generation -or
+    if ($hits.Count -ne 11 -or $hits[0].data.connection -ne $login.connection_generation -or
         $hits[0].data.metric -cne 'ram' -or $hits[0].data.percent -ne 75 -or $hits[0].data.limit -ne 75 -or
         $hits[1].data.metric -cne 'ram' -or $hits[1].data.percent -ne 75 -or $hits[1].data.limit -ne 75 -or
         $hits[2].data.metric -cne 'oom' -or $hits[2].data.count -ne 2 -or
@@ -528,6 +583,10 @@ try {
         $hits[9].data.receive_errors -ne 0 -or $hits[9].data.receive_drops -ne 6 -or
         $hits[9].data.transmit_errors -ne 0 -or $hits[9].data.transmit_drops -ne 0 -or
         (($hits[9].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,ifindex,metric,receive_drops,receive_errors,transmit_drops,transmit_errors' -or
+        $hits[10].data.metric -cne 'network-rx' -or $hits[10].data.ifindex -ne 7 -or
+        $hits[10].data.connection -ne $login.connection_generation -or
+        $hits[10].data.bytes_per_second -ne 12MB -or $hits[10].data.limit_bytes_per_second -ne 10MB -or
+        (($hits[10].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'bytes_per_second,connection,ifindex,limit_bytes_per_second,metric' -or
         (($hits[2].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,count,metric') {
         throw 'Expected one alert per held reading and no events from focus changes, cancel or resume'
     }

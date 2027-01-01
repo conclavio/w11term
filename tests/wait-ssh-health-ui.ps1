@@ -4,7 +4,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 
-function Set-Reading([int]$Tick, [int]$Kills, [string]$Pressure = '0.50', [int]$ReceiveDrops = 9) {
+function Set-Reading([int]$Tick, [int]$Kills, [string]$Pressure = '0.50', [int]$ReceiveDrops = 9,
+        [long]$TxBytes = 4000) {
     $data = @(
         'w11term-health-v1',
         "boot-id`t9bad41f7-3825-4cc5-b7e9-28eba53a1615",
@@ -25,7 +26,7 @@ function Set-Reading([int]$Tick, [int]$Kills, [string]$Pressure = '0.50', [int]$
         "space-inodes`t8388608`t6291456`t1048576`t4096`t512`t/db files",
         "pressure`tio`tfull avg10=$Pressure avg60=3.00 avg300=2.00 total=550",
         "network`tbr0`t2`t1000`t2000`t$Tick`t0`t0`t0",
-        "network`teth0`t7`t3000`t4000`t4`t$ReceiveDrops`t6`t8",
+        "network`teth0`t7`t3000`t$TxBytes`t4`t$ReceiveDrops`t6`t8",
         "network-end`t$Tick`tcomplete",
         'end'
     )
@@ -211,6 +212,43 @@ try {
     if ($report.sampled_at -ne $reply.result.sampled_at -or $link.packet_problems.state -cne 'counted' -or
         $link.packet_problems.receive_drops -ne $hit.receive_drops) {
         throw 'The saved snapshot lost the matching packet interval'
+    }
+
+    # The server signals after reading each probe. Advance its cumulative TX
+    # counter only then. Four samples yield exactly three intervals (10, 12, 11 MiB/s).
+    Expect-WaitFailure ($wait + @('--metric','network-rx','--at-least','10MiB')) '--interface'
+    $ready = Join-Path $fixture 'health-ready'
+    $release = Join-Path $fixture 'health-release'
+    Remove-Item -LiteralPath $ready, $release
+    Set-Reading 120 6 -TxBytes 100MB
+    $log = Join-Path $State 'tx-wait.json'
+    $path = Join-Path $State 'tx snapshot.json'
+    $argsList = @('--pid',"$($app.Id)") + $wait + @('--metric','network-tx','--interface','eth0',
+        '--at-least','10MiB','--consecutive','3','--timeout','25','--output-file',('"' + $path + '"'))
+    $job = Start-Process -FilePath $Cli -ArgumentList $argsList -WindowStyle Hidden -RedirectStandardOutput $log -PassThru
+    $tick = 120
+    foreach ($bytes in @(150MB, 210MB, 265MB)) {
+        $null = Wait-Until "TX counter read at $tick" { Test-Path -LiteralPath $ready }
+        Remove-Item -LiteralPath $ready
+        $tick += 5
+        Set-Reading $tick 6 -TxBytes $bytes
+        if ($tick -eq 125) { [IO.File]::WriteAllText($release, '') }
+    }
+    if (!$job.WaitForExit(28000)) { throw 'The transmit wait never completed' }
+    $job.WaitForExit()
+    $reply = [IO.File]::ReadAllText($log) | ConvertFrom-Json
+    $hit = $reply.result.hit
+    if (!$reply.ok -or $reply.result.samples -ne 4 -or $reply.result.consecutive -ne 3 -or
+        $hit.metric -cne 'network-tx' -or $hit.ifindex -ne 7 -or $hit.bytes_per_second -ne 11MB -or
+        $hit.limit_bytes_per_second -ne 10MB -or
+        (($hit.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'bytes_per_second,ifindex,limit_bytes_per_second,metric') {
+        throw "Expected only the selected TX rate, threshold and index. $($reply | ConvertTo-Json -Compress)"
+    }
+    $report = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+    $link = $report.network.interfaces | Where-Object name -eq 'eth0'
+    if ($report.sampled_at -ne $reply.result.sampled_at -or $link.transmit_bytes_per_second -ne $hit.bytes_per_second -or
+        $link.receive_bytes_per_second -ne 0) {
+        throw 'The saved snapshot lost the matching TX interval'
     }
     Wait-Focus $local
     $events = Control @('events','--pane',"$remote",'--kind','ssh-health-spike','--timeout','0')

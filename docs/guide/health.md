@@ -67,6 +67,10 @@ You can also watch total CPU, RAM, swap or root filesystem usage. The limits use
 
 To catch intermittent packet loss, choose **New packet errors or drops**, select an interface by name and Linux index, then choose **Watch**. The first sample sets a baseline. The next increase in receive or transmit errors or drops freezes Health and opens the interface’s history under **Network**. A missing reading, a counter reset or a gap of ten seconds or more requires two comparable readings. The watch stays tied to the same boot, name and index. If the device is replaced, select it again.
 
+To catch sustained traffic, choose **Network receive rate** or **Network transmit rate** from the host’s perspective. Select an interface and set **At least** to a positive byte rate. For example, choose transmit, enter `10 MiB/s`, and select **3 in a row** to catch a sustained upload. The first sample establishes a baseline. Each interval averages bytes transferred over elapsed time. A gap or counter reset breaks the streak. The watch works even when the host omits packet error counters.
+
+When the limit is reached, Health opens that interface’s history. You can start a packet capture from there. Rearming takes a new baseline and waits for a measured rate below the limit before counting another spike.
+
 Choose **Capture packets on …** beside the frozen reading to review a new capture on that interface when supported. Captures start only after approval, so they can help investigate a recurrence. **Watch for next health spike** takes a new baseline to exclude activity during the pause.
 
 Choose **Root inodes used** to catch a filesystem filling up with small files while plenty of disk space remains. It watches the visible mount at `/`. Choose **≥ 95%** for an early warning or **≥ 100%** to pause only when no inodes remain free. The watch shows **No reading** when the server omits a usable inode count. **Root disk used** continues to check space in bytes.

@@ -17,6 +17,7 @@ pub(super) fn measured(snapshot: &Snapshot, key: InterfaceKey) -> bool {
 
 pub(super) fn picker(
     snapshot: Option<&Snapshot>,
+    metric: Metric,
     selected: Option<InterfaceKey>,
     source: flame_graph::Connection,
     ctx: &ViewContext<TerminalApp>,
@@ -27,7 +28,8 @@ pub(super) fn picker(
         && let Some(sample) = snapshot.network.as_ref()
     {
         for (name, index) in sample.identities() {
-            if sample.packet_problems(None, name) != PacketProblemReading::Unavailable
+            if (is_rate(metric)
+                || sample.packet_problems(None, name) != PacketProblemReading::Unavailable)
                 && let Some(key) = InterfaceKey::new(snapshot, name, index)
             {
                 labels.push(format!("{} · Index {index}", display(name)));
@@ -36,10 +38,14 @@ pub(super) fn picker(
         }
     }
     let position = keys.iter().position(|&key| Some(key) == selected);
-    let hint = if keys.is_empty() {
+    let hint = if keys.is_empty() && is_rate(metric) {
+        "No interface has traffic counters and a verified identity."
+    } else if keys.is_empty() {
         "No interface has packet counters and a verified identity."
     } else if selected.is_some() && position.is_none() {
         "The selected interface is unavailable. Choose an interface again."
+    } else if is_rate(metric) {
+        "Each reading averages traffic since the previous sample. The first sets a baseline."
     } else {
         "Watch receive and transmit errors and drops on one interface."
     };
@@ -58,7 +64,7 @@ pub(super) fn picker(
                 .filter(|&i| Some(i) != position)
                 .and_then(|i| keys.get(i))
                 .map_or(Message::ControlIdle, |&key| {
-                    Message::Health(Action::Spike(source, Edit::Interface(key)))
+                    Message::Health(Action::Spike(source, Edit::Interface(metric, key)))
                 })
         }));
     StackPanel::new().spacing(3.).keyed_children([
@@ -69,10 +75,11 @@ pub(super) fn picker(
 
 impl Trigger {
     pub(super) fn interface(self, sample: &Snapshot) -> Option<network::InterfaceId> {
-        let (Metric::PacketProblems(Some(key)), Hit::PacketProblems { ifindex, .. }) =
-            (self.rule.metric, self.hit)
-        else {
-            return None;
+        let (key, ifindex) = match (self.rule.metric, self.hit) {
+            (Metric::PacketProblems(Some(key)), Hit::PacketProblems { ifindex, .. })
+            | (Metric::NetworkRx(Some(key)), Hit::NetworkRx { ifindex, .. })
+            | (Metric::NetworkTx(Some(key)), Hit::NetworkTx { ifindex, .. }) => (key, ifindex),
+            _ => return None,
         };
         if key.index() != ifindex {
             return None;

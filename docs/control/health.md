@@ -67,7 +67,7 @@ Both replies include `pane`, `connection_generation` and the full `snapshot`. Th
 
 ## Wait for an SSH Health threshold
 
-`w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] --metric METRIC [--mount PATH | --interface NAME] [--at-least PERCENT | --at-most AMOUNT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]`
+`w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] --metric METRIC [--mount PATH | --interface NAME] [--at-least PERCENT_OR_RATE | --at-most AMOUNT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]`
 
 Wait for Linux to report that all non-idle tasks stalled on I/O for at least 0.50% of the last ten seconds. Save the first matching sample for comparison with a healthy snapshot.
 
@@ -87,17 +87,26 @@ if ($reply.ok) { $reply.result.hit }
 | `mount-free-inodes` | Free inodes at `--mount PATH`, at or below `--at-most COUNT`. Use a whole number. |
 | `cpu-some`, `memory-some`, `memory-full`, `io-some`, `io-full` | Linux pressure stall average over 10 seconds, 0.01–100 percent with up to two decimal places |
 | `oom` | Omit `--at-least`. Wait for an increase in the kill count on the same boot |
+| `network-rx`, `network-tx` | Received or transmitted bytes per second on `--interface NAME` at or above `--at-least RATE`. Use a positive whole byte count or a binary unit such as `10MiB`. |
 | `packet-problems` | Use `--interface NAME` to wait for a new kernel receive or transmit error or drop. Omit thresholds and `--consecutive`. |
 
-The command uses the [Health watch rules](../guide/health.md#pause-on-a-spike) on its own SSH tool channel. It samples immediately and then about every five seconds without opening Health, changing focus, pausing graphs or creating inbox alerts. A matching first reading counts for gauges. CPU, OOM and packet problems require two comparable readings. Missing data never matches. A short spike can fall between samples.
+The command uses the [Health watch rules](../guide/health.md#pause-on-a-spike) on its own SSH tool channel. It samples immediately and then about every five seconds without opening Health, changing focus, pausing graphs or creating inbox alerts. A matching first reading counts for gauges. CPU, OOM and all three network metrics require two comparable readings. Missing data never matches. A short spike can fall between samples.
 
-For example, wait up to two minutes for a new packet error or drop on `eth0`.
+For example, wait for `eth0` to receive at least 10 MiB per second for three consecutive intervals. Use `network-tx` to check outgoing traffic.
+
+```powershell
+w11term-cli wait-for-ssh-health --pane 4 --metric network-rx --interface eth0 --at-least 10MiB --consecutive 3 --timeout 120
+```
+
+Each rate is the average for one interval. The CLI accepts `10MiB`, `"10 MiB/s"` or `10485760` for the same rate. The hit includes `ifindex`, `bytes_per_second` and `limit_bytes_per_second` for the final matching interval.
+
+To detect a new packet error or drop on the same device, omit the rate.
 
 ```powershell
 w11term-cli wait-for-ssh-health --pane 4 --metric packet-problems --interface eth0 --timeout 120
 ```
 
-Use the exact interface name from `ssh-health-snapshot` (pipe field `interface`). Names are case-sensitive and limited to 15 UTF-8 bytes. Even `any` and numeric names match only a device with that name. The first valid reading pins the boot ID, name and kernel interface index. Start a new wait after a reboot or interface replacement. Existing counts and counter resets do not trigger a hit.
+For all three network metrics, use the exact interface name from `ssh-health-snapshot` (pipe field `interface`). Names are case-sensitive and limited to 15 UTF-8 bytes. Even `any` and numeric names match only a device with that name. The first valid reading pins the boot ID, name and kernel interface index. Start a new wait after a reboot or interface replacement. Existing counts and counter resets do not trigger a hit.
 
 The `packet-problems` hit contains `ifindex` and the increases in `receive_errors`, `receive_drops`, `transmit_errors` and `transmit_drops` over the matching interval. The interface name stays out of the hit. A saved snapshot includes the names and readings for all sampled interfaces.
 
@@ -126,13 +135,15 @@ To ignore isolated spikes, use `--consecutive` with a positive whole number of r
 w11term-cli wait-for-ssh-health --pane 4 --metric ram --at-least 90 --consecutive 3 --timeout 120 --processes --output-file high-ram.json
 ```
 
-The default is one. For longer runs, a missing or nonmatching reading, changed boot ID, repeated or decreasing uptime, or a gap of at least ten seconds in server uptime breaks the run. CPU metrics need a fresh baseline after a gap. For `core`, any core may meet the threshold on each reading. Omit `--consecutive` for `oom` and `packet-problems`, which match on the first increase. Usage between samples can vary.
+The default is one. For longer runs, a missing or nonmatching reading, changed boot ID, repeated or decreasing uptime, or a gap of at least ten seconds in server uptime breaks the run. CPU and network metrics need a fresh baseline after a gap. For `core`, any core may meet the threshold on each reading. Omit `--consecutive` for `oom` and `packet-problems`, which match on the first increase. Usage between samples can vary.
 
-The pipe accepts the optional integer `consecutive`. When greater than one, the result includes `consecutive` for the matching run and `samples` for all probes including baseline and misses. Allow more than five seconds per interval, including the initial CPU interval. For example, three RAM readings need a timeout above ten seconds and three CPU readings need more than fifteen.
+The pipe accepts the optional integer `consecutive`. When greater than one, the result includes `consecutive` for the matching run and `samples` for all probes including baseline and misses. Allow more than five seconds per interval. For example, three RAM readings need a timeout above ten seconds. Three CPU or network throughput readings need more than fifteen seconds because the first probe establishes a baseline.
 
 The timeout defaults to 30 seconds and accepts 1–3600. The wait fails on timeout, probe error or a changed SSH connection. Supply `--connection-generation` from `wait-ssh-connected` to reject a reconnect that occurred before the wait started.
 
-The pipe verb is `wait-for-ssh-health`. Send `pane` and `metric`. Percentage metrics use `limit_basis_points` in hundredths of a percent. For `mount-free` and `mount-free-inodes`, send `at_most` as a nonnegative integer in bytes or inodes. Omit both limits for `oom` and `packet-problems`. Optional fields are `connection_generation`, `timeout_seconds` and an absolute `output_file`. For example, 75% RAM is `7500` and 0.50% I/O pressure is `50`. The result includes `pane`, `connection_generation`, `sampled_at`, `samples` and a `hit` with the [health spike fields](events.md) for the metric. A successful file save adds `snapshot_path`. The new file holds the exact SSH Health snapshot without process details by default. On a first-sample hit, interval measurements are unavailable. A timeout creates no file and existing files are never replaced.
+The pipe verb is `wait-for-ssh-health`. Send `pane` and `metric`. Percentage metrics use `limit_basis_points` in hundredths of a percent. For example, 75% RAM is `7500` and 0.50% I/O pressure is `50`. For `network-rx` and `network-tx`, send `limit_bytes_per_second` as a positive integer. For `mount-free` and `mount-free-inodes`, send `at_most` as a nonnegative integer in bytes or inodes. Omit all limits for `oom` and `packet-problems`. Optional fields are `connection_generation`, `timeout_seconds` and an absolute `output_file`.
+
+The result includes `pane`, `connection_generation`, `sampled_at`, `samples` and a `hit` with the [health spike fields](events.md) for the metric. A successful file save adds `snapshot_path`. The new file holds the exact SSH Health snapshot without process details by default. On a first-sample hit, interval measurements are unavailable. A timeout creates no file and existing files are never replaced.
 
 To see which programs were busy during a spike, add `--processes` when saving a snapshot. Use `--process-io` for CPU, resident memory and storage rates together. For example, `w11term-cli wait-for-ssh-health --pane 4 --metric core --at-least 90 --timeout 120 --process-io --output-file hot-core.json` captures the processes running when a logical CPU reaches 90%.
 
