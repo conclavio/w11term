@@ -611,6 +611,9 @@ pub struct TerminalState {
     command_history: Arc<VecDeque<Arc<CompletedCommand>>>,
     next_command_id: u64,
     capturing_shell_input: bool,
+    // A resize can make Readline repeat the PS1 input marker without
+    // rerunning PROMPT_COMMAND. Only the next marker can be that redraw.
+    resized_at_input_start: bool,
     track_primary_prints: bool,
     last_primary_print: Option<PrimaryPrint>,
     line_observer: Option<LineObserver>,
@@ -910,6 +913,7 @@ impl TerminalState {
             command_history: Arc::default(),
             next_command_id: 1,
             capturing_shell_input: false,
+            resized_at_input_start: false,
             track_primary_prints: false,
             last_primary_print: None,
             line_observer: None,
@@ -1737,6 +1741,9 @@ impl TerminalState {
         size: TerminalSize,
         viewport: &mut Option<StableRowIndex>,
     ) {
+        self.resized_at_input_start = self.at_shell_input_start()
+            && (size.cols != self.screen().physical_cols
+                || size.rows != self.screen().physical_rows);
         let previous = self
             .report_text_area_resize
             .then(|| self.text_area_dimensions());

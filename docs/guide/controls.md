@@ -215,7 +215,7 @@ From another pane, use **Find unsaved drafts…** and search for the profile or 
 
 At a fresh, empty shell prompt, choose **Insert** or press **Enter** in the editor. Check the line at the prompt, edit it if needed, then press **Enter** in the terminal to run it. A command finishing never triggers an insertion. The editor accepts one line of up to 4,096 UTF-8 bytes. It keeps pasted line breaks visible so you can remove them.
 
-Use a direct SSH shell with OSC 133 prompt markers or a local PowerShell profile with shell integration enabled. Read-only panes, broadcast typing and alternate screens block insertion. If you have typed at the prompt, return to a fresh one even if you moved the cursor back to the start. A right-aligned prompt can also make the line appear occupied.
+Use a direct SSH shell with OSC 133 prompt markers or a local PowerShell profile with shell integration enabled. Read-only panes, broadcast typing and alternate screens block insertion. When opening Files or resizing the window makes Bash redraw the same empty prompt, **Insert** stays available if w11term can verify the input position. If you have typed at the prompt, return to a fresh one even if you moved the cursor back to the start. A right-aligned prompt can also make the line appear occupied.
 
 ## Paste confirmation and OSC 52
 

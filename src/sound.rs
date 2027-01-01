@@ -17,6 +17,10 @@ pub struct Alerts {
     pub player: Arc<RwLock<PlayerOptions>>,
 }
 impl wezterm_term::AlertHandler for Alerts {
+    fn refresh_shell_input(&mut self) -> bool {
+        self.events.refresh_shell_input()
+    }
+
     fn semantic_prompt(
         &mut self,
         marker: &wezterm_term::FinalTermSemanticPrompt,

@@ -1538,6 +1538,80 @@ mod tests {
     }
 
     #[test]
+    fn bash_resize_refreshes_only_an_unused_prompt_at_the_same_input_boundary() {
+        use crate::events::ShellPrompt;
+        let (mut term, events) = watched_terminal();
+        events.command_stream(Some(1));
+        let ready = || match events.shell_prompt() {
+            Some(ShellPrompt::Ready(token)) => token,
+            status => panic!("expected an empty prompt, got {status:?}"),
+        };
+        // Readline on SIGWINCH reprints PS1 (and B), but PROMPT_COMMAND
+        // does not run and therefore no second A precedes the redraw.
+        const PROMPT: &[u8] = b"\x1b]133;A\x07bash-5.3# \x1b]133;B\x07";
+        const REDRAW: &[u8] = b"\r\x1b[K\rbash-5.3# \x1b]133;B\x07";
+        let size = TerminalSize {
+            cols: 145,
+            rows: 34,
+            ..term.get_size()
+        };
+        term.resize(size);
+        term.advance_bytes(PROMPT);
+        for cols in [109, 145, 100] {
+            let old = ready();
+            term.resize(TerminalSize { cols, ..size });
+            term.advance_bytes(REDRAW);
+            assert!(term.at_shell_input_start());
+            assert_ne!(ready(), old);
+            assert!(!events.claim_shell_prompt(old));
+        }
+        let fresh = ready();
+        assert!(events.claim_shell_prompt(fresh));
+        term.resize(size);
+        term.advance_bytes(REDRAW);
+        assert_eq!(events.shell_prompt(), Some(ShellPrompt::InUse));
+        assert!(term.command_history().is_empty());
+
+        term.advance_bytes(b"\r\n");
+        term.advance_bytes(PROMPT);
+        let edited = ready();
+        term.resize(TerminalSize { cols: 109, ..size });
+        events.invalidate_shell_prompt();
+        term.advance_bytes(REDRAW);
+        assert_eq!(events.shell_prompt(), Some(ShellPrompt::InUse));
+        assert!(!events.claim_shell_prompt(edited));
+    }
+
+    #[test]
+    fn a_repeated_input_marker_without_a_matching_resize_does_not_arm_a_prompt() {
+        use crate::events::ShellPrompt;
+        for (resize, redraw) in [
+            (false, b"\r\x1b[K\r$ \x1b]133;B\x07".as_slice()),
+            (true, b"\r\x1b[K\rmore> \x1b]133;B\x07"),
+            (true, b"\r\n$ \x1b]133;B\x07"),
+            (true, b"\r\x1b[K\r$ \x1b]133;I\x07"),
+            (true, b"\r$ \x1b]133;B\x07\x1b]133;B\x07"),
+        ] {
+            let (mut term, events) = watched_terminal();
+            events.command_stream(Some(1));
+            term.advance_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+            if resize {
+                let size = term.get_size();
+                term.resize(TerminalSize {
+                    cols: size.cols + 10,
+                    ..size
+                });
+            }
+            term.advance_bytes(redraw);
+            assert_eq!(
+                events.shell_prompt(),
+                Some(ShellPrompt::InUse),
+                "{redraw:?}"
+            );
+        }
+    }
+
+    #[test]
     fn group_command_prompt_is_one_use_and_bound_to_the_stream() {
         use crate::events::ShellPrompt;
         let (mut term, events) = watched_terminal();
