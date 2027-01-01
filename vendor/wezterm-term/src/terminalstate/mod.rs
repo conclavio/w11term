@@ -611,9 +611,9 @@ pub struct TerminalState {
     command_history: Arc<VecDeque<Arc<CompletedCommand>>>,
     next_command_id: u64,
     capturing_shell_input: bool,
-    // A resize can make Readline repeat the PS1 input marker without
-    // rerunning PROMPT_COMMAND. Only the next marker can be that redraw.
-    resized_at_input_start: bool,
+    // Several PTY changes can reach Readline before its first PS1 redraw
+    // arrives. Each can repeat the input marker without PROMPT_COMMAND.
+    pending_input_redraws: u8,
     track_primary_prints: bool,
     last_primary_print: Option<PrimaryPrint>,
     line_observer: Option<LineObserver>,
@@ -913,7 +913,7 @@ impl TerminalState {
             command_history: Arc::default(),
             next_command_id: 1,
             capturing_shell_input: false,
-            resized_at_input_start: false,
+            pending_input_redraws: 0,
             track_primary_prints: false,
             last_primary_print: None,
             line_observer: None,
@@ -1744,11 +1744,15 @@ impl TerminalState {
         // SSH reports the measured pixel dimensions too. Windows can finish
         // measuring the font after the first prompt without changing the grid.
         // A DPI change alone is not a change to the PTY.
-        self.resized_at_input_start = self.at_shell_input_start()
-            && (size.cols != self.screen().physical_cols
-                || size.rows != self.screen().physical_rows
-                || size.pixel_width != self.pixel_width
-                || size.pixel_height != self.pixel_height);
+        if !self.at_shell_input_start() {
+            self.pending_input_redraws = 0;
+        } else if size.cols != self.screen().physical_cols
+            || size.rows != self.screen().physical_rows
+            || size.pixel_width != self.pixel_width
+            || size.pixel_height != self.pixel_height
+        {
+            self.pending_input_redraws = self.pending_input_redraws.saturating_add(1);
+        }
         let previous = self
             .report_text_area_resize
             .then(|| self.text_area_dimensions());

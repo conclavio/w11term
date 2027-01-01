@@ -1636,6 +1636,65 @@ mod tests {
     }
 
     #[test]
+    fn bash_redraws_can_arrive_after_both_the_pixel_and_drawer_resizes() {
+        use crate::events::ShellPrompt;
+        const REDRAW: &[u8] = b"\r\x1b[K\r$ \x1b]133;B\x07";
+        for claim_after_first in [false, true] {
+            let (mut term, events) = watched_terminal();
+            events.command_stream(Some(1));
+            let initial = TerminalSize {
+                cols: 120,
+                rows: 32,
+                pixel_width: 1080,
+                pixel_height: 576,
+                dpi: 96,
+            };
+            term.resize(initial);
+            term.advance_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+            let ready = || match events.shell_prompt() {
+                Some(ShellPrompt::Ready(token)) => token,
+                state => panic!("expected a fresh prompt, got {state:?}"),
+            };
+            let original = ready();
+            let measured = TerminalSize {
+                pixel_width: 1200,
+                pixel_height: 608,
+                ..initial
+            };
+            term.resize(measured);
+            // A local-only DPI update must leave the pending redraw intact.
+            term.resize(TerminalSize {
+                dpi: 120,
+                ..measured
+            });
+            term.resize(TerminalSize {
+                cols: 84,
+                pixel_width: 840,
+                ..measured
+            });
+            // Delay both replies until Files has already narrowed the pane.
+            term.advance_bytes(REDRAW);
+            term.advance_bytes(b"\x1b]2;redrawn-120\x07");
+            let first = ready();
+            assert!(!events.claim_shell_prompt(original));
+            if claim_after_first {
+                assert!(events.claim_shell_prompt(first));
+            }
+            term.advance_bytes(REDRAW);
+            term.advance_bytes(b"\x1b]2;redrawn-84\x07");
+            if !claim_after_first {
+                let second = ready();
+                assert_ne!(first, second);
+                assert!(!events.claim_shell_prompt(first));
+                // The two replies exhaust the real changes. No third redraw.
+                term.advance_bytes(REDRAW);
+                assert!(!events.claim_shell_prompt(second));
+            }
+            assert_eq!(events.shell_prompt(), Some(ShellPrompt::InUse));
+        }
+    }
+
+    #[test]
     fn a_dpi_change_without_a_pty_size_change_does_not_authorize_a_redraw() {
         use crate::events::ShellPrompt;
         let (mut term, events) = watched_terminal();
