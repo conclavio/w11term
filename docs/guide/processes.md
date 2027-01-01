@@ -276,6 +276,10 @@ When there are more than eight arguments, **Filter command arguments** searches 
 
 The copy icon beside **Command arguments** copies all captured arguments across pages, including argument 0. Each value is quoted separately for a POSIX shell. This preserves spaces, quotes and empty arguments. It copies what the process reported, so the result may differ from the command you originally typed. Check every page for secrets before copying. The button is disabled while filtering, when the list is missing, empty or truncated, or if any value contains escaped bytes.
 
+Choose the pencil **Compose from process arguments** to put the complete, quoted list in the [command editor](controls.md#compose-a-command) on the original SSH pane. You can edit it while the shell is busy. **Esc** keeps the draft and returns to the inspector. Nothing goes to the clipboard or the shell. To insert it, return to an empty prompt and review the line before pressing Enter in the terminal.
+
+The process can change its reported arguments, including the program name. Check the executable, secrets and options before using them. The draft uses your shell’s directory and environment. It requires an empty draft, a nonempty argument 0 and a complete line of at most 4,096 UTF-8 bytes after quoting. Clear the argument filter first.
+
 Each snapshot remembers its own search and page. You can filter a worker’s arguments, browse its parent’s second page, then use **Back** and **Forward** to return to either view. Switching shells on the same SSH connection also keeps your place. Refreshing the details or starting a new inspection clears the search and returns to page one.
 
 Rows containing control characters, invisible formatting or invalid UTF-8 show escaped bytes and disable the copy menu. Refreshing the process returns to the first page.
