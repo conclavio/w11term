@@ -113,6 +113,7 @@ pub(super) struct Panel {
     window: Option<window::WindowComparison>,
     missing: Option<missing::Review>,
     copied: Option<String>,
+    copy_may_have_created_folders: bool,
     digest_archive: Option<digests::Capture>,
     pub(super) cancel: TransferCancel,
 }
@@ -636,6 +637,7 @@ impl FileDrawer {
             window: None,
             missing: None,
             copied: None,
+            copy_may_have_created_folders: false,
             digest_archive: None,
             cancel: TransferCancel::default(),
         });
@@ -835,8 +837,9 @@ impl FileDrawer {
             // receiver alive because the rename may already have succeeded.
             if matches!(
                 self.pending.as_ref().map(|pending| &pending.step),
-                Some(Step::FolderReport(_) | Step::RevealCompared(..))
-                    | Some(Step::VerifyCompared(_) | Step::ReadComparedText(_))
+                Some(
+                    Step::FolderReport(_) | Step::CheckMissingFolders(_) | Step::RevealCompared(..)
+                ) | Some(Step::VerifyCompared(_) | Step::ReadComparedText(_))
             ) {
                 self.pending.take();
             } else if matches!(

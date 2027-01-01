@@ -12,6 +12,7 @@ pub fn copy_missing_folder_file(
     current: FolderComparisonSide<'_>,
     relative: String,
     expected: FolderEntry,
+    folders: Vec<String>,
     mut source_login: watch::Receiver<()>,
     cancel: TransferCancel,
 ) -> Result<Reply> {
@@ -74,6 +75,7 @@ pub fn copy_missing_folder_file(
                     operation: Operation::CreateMissingFile {
                         root: current.root,
                         relative,
+                        folders,
                         bytes,
                     },
                     deadline: Instant::now() + Duration::from_secs(TRANSFER_TIMEOUT),
@@ -124,6 +126,7 @@ mod tests {
             side(&input, 21, "/b"),
             "nested/item".into(),
             FolderEntry::measured_file(4),
+            vec!["nested".to_owned()],
             changes,
             TransferCancel::default(),
         )
@@ -145,8 +148,8 @@ mod tests {
         };
         assert_eq!(write.expected_generation, Some(21));
         assert!(
-            matches!(write.operation, Operation::CreateMissingFile {root, relative, bytes: body}
-            if root == "/b" && relative == "nested/item" && body == bytes)
+            matches!(write.operation, Operation::CreateMissingFile {root, relative, folders, bytes: body}
+            if root == "/b" && relative == "nested/item" && folders == ["nested"] && body == bytes)
         );
         write.reply.send(Ok(Value::Bool(true))).unwrap();
         assert_eq!(request.await.unwrap().unwrap(), Value::Bool(true));
@@ -164,6 +167,7 @@ mod tests {
                 side(&second, 3, "/b"),
                 "file".into(),
                 FolderEntry::measured_file(3),
+                vec![],
                 changes,
                 cancel.clone(),
             )

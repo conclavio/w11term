@@ -962,6 +962,7 @@ enum Step {
     RefreshComparison(u64, u64),
     OpenLinkTarget(u64),
     FolderReport(u64),
+    CheckMissingFolders(u64),
     CopyMissing(u64),
     RevealCompared(u64, u64),
     VerifyCompared(u64),
@@ -3593,7 +3594,7 @@ impl FileDrawer {
             Step::RefreshComparison(..) => self.comparison_cancel(),
             Step::RenamePreflight(batch) => batch.preflight_cancel(),
             Step::Search(..) => self.search.as_ref().and_then(|p| p.cancel.clone()),
-            Step::FolderReport(_) | Step::RevealCompared(..) => self
+            Step::FolderReport(_) | Step::CheckMissingFolders(_) | Step::RevealCompared(..) => self
                 .folder_report
                 .as_ref()
                 .map(|panel| panel.cancel.clone()),
@@ -3789,6 +3790,7 @@ impl FileDrawer {
                 self.compare_refreshed_text(id, serial, attempt, reply, context);
             }
             (Step::FolderReport(serial), reply) => self.finish_folder_report(serial, reply),
+            (Step::CheckMissingFolders(serial), reply) => self.finish_missing_check(serial, reply),
             (Step::CopyMissing(_), reply) if self.folder_report.is_none() => {
                 if let Some(path) = self.closed_copy_result(reply) {
                     self.job(

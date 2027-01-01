@@ -1,4 +1,4 @@
-//! Relay a reference-only file via two separately approved, bounded SFTP jobs.
+//! Check the destination, then relay a reference-only file using bounded SFTP jobs.
 use super::*;
 
 fn checked_path(root: &str, relative: &str) -> Result<String> {
@@ -118,10 +118,57 @@ impl Engine {
         Ok(bytes)
     }
 
+    /// Only descendants of an existing root can be created. Never probe
+    /// through a missing ancestor or interpret a permission error as absence.
+    pub(in crate::sftp) async fn check_missing_folders(
+        &self,
+        root: &str,
+        relative: &str,
+        cancel: Option<&TransferCancel>,
+    ) -> Result<Vec<String>> {
+        let path = checked_path(root, relative)?;
+        let prefixes = relative.match_indices('/').map(|(end, _)| &relative[..end]);
+        ensure!(
+            prefixes.clone().count() <= find::MAX_DEPTH + 1,
+            "Too many containing folders"
+        );
+        let first = relative.split('/').next().unwrap();
+        self.missing_parent(root, &checked_path(root, first)?, cancel)
+            .await?;
+        let mut folders = Vec::new();
+        for prefix in prefixes {
+            if folders.is_empty() {
+                check_cancel(cancel)?;
+                let folder = checked_path(root, prefix)?;
+                match self.raw.lstat(&folder).await {
+                    Ok(reply) => {
+                        ensure!(
+                            EntryKind::from_permissions(reply.attrs.permissions)
+                                == Some(EntryKind::Directory),
+                            "A containing folder is a link, a file or could not be verified"
+                        );
+                        self.check_entry_parent(&folder).await?;
+                        continue;
+                    }
+                    Err(Error::Status(status)) if status.status_code == StatusCode::NoSuchFile => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            folders.push(prefix.to_string());
+        }
+        if folders.is_empty() {
+            self.missing_parent(root, &path, cancel).await?;
+            self.require_new_name(&path).await?;
+        }
+        check_cancel(cancel)?;
+        Ok(folders)
+    }
+
     pub(in crate::sftp) async fn create_missing_file(
         &self,
         root: &str,
         relative: &str,
+        folders: &[String],
         bytes: &[u8],
         cancel: Option<&TransferCancel>,
         stage: &mut JobStage,
@@ -131,8 +178,9 @@ impl Engine {
             "Copy limit is 32 MiB"
         );
         let path = checked_path(root, relative)?;
-        let parent = self.missing_parent(root, &path, cancel).await?;
-        self.require_new_name(&path).await?;
+        let (parent, _) = path
+            .rsplit_once('/')
+            .context("Missing destination folder")?;
         let temporary = format!(
             "{}/.w11term-copy-{:032x}.tmp",
             parent.trim_end_matches('/'),
@@ -142,10 +190,62 @@ impl Engine {
             temporary.len() <= find::MAX_PATH_BYTES,
             "The staging path is too long"
         );
+        if !folders.is_empty() {
+            let current = self.check_missing_folders(root, relative, cancel).await?;
+            ensure!(
+                current == folders,
+                "The missing folders changed. Review the destination again."
+            );
+        }
+        let mut created = 0;
+        let copy = async {
+            for folder in folders {
+                let destination = checked_path(root, folder)?;
+                self.missing_parent(root, &destination, cancel).await?;
+                self.require_new_name(&destination).await?;
+                check_cancel(cancel)?;
+                // MKDIR itself must succeed. Never adopt a racing creator's directory.
+                *stage = JobStage::AwaitingStatus("Check the reviewed folders before retrying. Folder creation may have succeeded.");
+                self.raw.mkdir(&destination, FileAttributes {
+                    permissions: Some(0o700),
+                    ..FileAttributes::empty()
+                }).await.with_context(|| format!("Could not confirm creation of folder {folder}"))?;
+                created += 1;
+            }
+            self.publish_missing_file(root, &path, &temporary, bytes, cancel, stage).await
+        }.await;
+        // SFTP v3 cannot identify a directory after a rename or a disconnect.
+        // Never delete folders by path on a failed copy.
+        if created > 0 {
+            copy.with_context(|| {
+                let last = &folders[created - 1];
+                if created == 1 {
+                    format!("Created folder {last}. Check the destination before retrying.")
+                } else {
+                    format!("Created {created} folders through {last}. Check the destination before retrying.")
+                }
+            })?;
+        } else {
+            copy?;
+        }
+        Ok(json!({"path":path,"bytes":bytes.len(),"folders":folders}))
+    }
+
+    async fn publish_missing_file(
+        &self,
+        root: &str,
+        path: &str,
+        temporary: &str,
+        bytes: &[u8],
+        cancel: Option<&TransferCancel>,
+        stage: &mut JobStage,
+    ) -> Result<()> {
+        self.missing_parent(root, path, cancel).await?;
+        self.require_new_name(path).await?;
         check_cancel(cancel)?;
-        let output = self.open_copy_stage(&temporary, stage).await?;
+        let output = self.open_copy_stage(temporary, stage).await?;
         let write = async {
-            self.missing_parent(root, &path, cancel).await?;
+            self.missing_parent(root, path, cancel).await?;
             let mut offset = 0u64;
             for chunk in bytes.chunks(self.write_size) {
                 check_cancel(cancel)?;
@@ -163,21 +263,21 @@ impl Engine {
         let publish = async {
             self.raw.close(output).await?;
             write?;
-            self.missing_parent(root, &path, cancel).await?;
-            let attrs = self.raw.lstat(&temporary).await?.attrs;
+            self.missing_parent(root, path, cancel).await?;
+            let attrs = self.raw.lstat(temporary).await?.attrs;
             ensure!(
                 EntryKind::from_permissions(attrs.permissions) == Some(EntryKind::File)
                     && attrs.size == Some(bytes.len() as u64),
                 "The server did not stage a complete copy"
             );
-            self.require_new_name(&path).await?;
+            self.require_new_name(path).await?;
             check_cancel(cancel)?;
             if let JobStage::StagedCopy { publishing, .. } = stage {
                 *publishing = true;
             }
             // The v3 RENAME must refuse concurrent creators. Never use
             // posix-rename here, since that extension permits replacement.
-            self.raw.rename(&temporary, &path).await?;
+            self.raw.rename(temporary, path).await?;
             Ok::<_, anyhow::Error>(())
         }
         .await;
@@ -188,8 +288,8 @@ impl Engine {
             }
             // Do not follow a redirected parent even to clean up staging.
             let cleanup = async {
-                self.missing_parent(root, &path, None).await?;
-                self.raw.remove(&temporary).await?;
+                self.missing_parent(root, path, None).await?;
+                self.raw.remove(temporary).await?;
                 Ok::<_, anyhow::Error>(())
             }
             .await;
@@ -200,6 +300,6 @@ impl Engine {
             return Err(error);
         }
         *stage = JobStage::Ordinary;
-        Ok(json!({"path":path,"bytes":bytes.len()}))
+        Ok(())
     }
 }
