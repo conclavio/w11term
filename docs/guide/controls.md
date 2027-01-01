@@ -32,6 +32,8 @@
 | Ctrl+click an SSH path | Select the entry in Files or preview a diagnostic at its source line |
 | Middle-click a command’s output | Inspect that command in [Command history](history.md#navigate-command-output) |
 | Shift+PageUp / Shift+PageDown | Browse scrollback by one visible page |
+| Alt+Shift+PageUp / Alt+Shift+PageDown | Scroll all visible splits by one page of the focused pane |
+| Alt+Shift+mouse wheel | Scroll visible splits together without forwarding wheel input to applications |
 | Scroll up one line / Scroll down one line | Move the focused pane by a single screen row. Use the palette or assign `scroll_up_line` and `scroll_down_line` under **Settings → Keyboard**. Hold the key to repeat. These actions leave alternate-screen apps alone. |
 | Ctrl+Shift+Home / Ctrl+Shift+End | Oldest retained history / return to the live screen |
 | Ctrl+Shift+Up / Ctrl+Shift+Down | Previous / next OSC 133 prompt |
@@ -44,6 +46,10 @@
 | F11 | Toggle borderless fullscreen |
 | F5 in the local lab | Reload the protocol demo |
 | Ctrl+L in the local lab | Clear the display |
+
+To compare two logs, line up each pane independently, then hold **Alt+Shift** while scrolling. Every visible split moves by the same number of rows. Each stops at its own history boundary. Wheel paging uses the pane under the pointer as the page size. Keyboard paging uses the focused pane. Panes hidden by zoom, other tabs and alternate-screen programs stay put. Release the modifiers to scroll one pane again.
+
+The palette commands **Scroll visible panes up a page** and **Scroll visible panes down a page** are also available in **Settings → Keyboard** as `scroll_visible_panes_up` and `scroll_visible_panes_down`.
 
 Double-click either part of a word that wraps at the edge of the pane to select the whole visible word. Triple-click any part of a wrapped line to select all its visible rows. Both gestures stop at a hard line break or the edge of the visible screen. Alt keeps selections rectangular.
 

@@ -109,6 +109,8 @@ pub enum Action {
     ToggleBookmark,
     ScrollUpLine,
     ScrollDownLine,
+    ScrollVisiblePanesUp,
+    ScrollVisiblePanesDown,
     PreviousBookmark,
     NextBookmark,
     PreviousCommandOutput,
@@ -716,6 +718,20 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        ScrollVisiblePanesUp,
+        "scroll_visible_panes_up",
+        "Scroll visible panes up a page",
+        0x21,
+        ALT_SHIFT,
+    ),
+    Binding::new(
+        ScrollVisiblePanesDown,
+        "scroll_visible_panes_down",
+        "Scroll visible panes down a page",
+        0x22,
+        ALT_SHIFT,
+    ),
+    Binding::new(
         PreviousBookmark,
         "previous_bookmark",
         "Previous bookmark",
@@ -1078,6 +1094,8 @@ impl Action {
                 | ToggleBookmark
                 | ScrollUpLine
                 | ScrollDownLine
+                | ScrollVisiblePanesUp
+                | ScrollVisiblePanesDown
                 | PreviousBookmark
                 | NextBookmark
                 | PreviousCommandOutput
@@ -1261,7 +1279,8 @@ impl Chord {
             || (ctrl && key == 0x1b)
             || (ctrl && key == 0x56)
             || (ctrl && !alt && matches!(key, 0x43 | 0x2d | 0xbb | 0xbd | 0x30))
-            || (shift && matches!(key, 0x2d | 0x21 | 0x22))
+            || (shift && key == 0x2d)
+            || (shift && mods != ALT_SHIFT && matches!(key, 0x21 | 0x22))
             || (mods == CTRL_SHIFT && matches!(key, 0x26 | 0x28 | 0x23 | 0x24))
     }
 }
@@ -1527,6 +1546,30 @@ mod tests {
             );
         }
         assert_eq!(serde_json::to_string(&keys).unwrap(), "{}");
+    }
+
+    #[test]
+    fn visible_page_bindings_can_move_without_taking_single_pane_paging() {
+        let mut shortcuts = Shortcuts::default();
+        for (action, key, chord) in [
+            (ScrollVisiblePanesUp, 0x21, "F16"),
+            (ScrollVisiblePanesDown, 0x22, "F17"),
+        ] {
+            let map = shortcuts.keymap().unwrap();
+            assert_eq!(map.resolve(key, ALT_SHIFT, true, false), Some(action));
+            assert_eq!(map.resolve_in_find(key, ALT_SHIFT, false), None);
+            assert_eq!(map.resolve(key, Mods::SHIFT, true, false), None);
+            let chord: Chord = chord.parse().unwrap();
+            shortcuts.set(action, Some(chord)).unwrap();
+            let map = shortcuts.keymap().unwrap();
+            assert_eq!(map.resolve(key, ALT_SHIFT, true, false), None);
+            assert_eq!(
+                map.resolve(chord.key, chord.mods, true, false),
+                Some(action)
+            );
+        }
+        assert!("Shift+PageUp".parse::<Chord>().is_err());
+        assert!("Shift+PageDown".parse::<Chord>().is_err());
     }
 
     #[test]

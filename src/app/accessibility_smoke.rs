@@ -78,6 +78,8 @@ impl TerminalApp {
             };
             if let Some(message) = boundary {
                 self.update(message, context);
+            } else if gesture.starts_with("linked-") {
+                self.keyboard.smoke_scroll_visible(gesture);
             } else {
                 let Page::Terminal(tab) = &self.tabs.get(id).unwrap().page else {
                     panic!("scrollbar probe must target a fixture pane")

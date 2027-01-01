@@ -43,6 +43,86 @@ function Geometry {
     $items | ConvertTo-Json -Compress
 }
 
+# Only the focused pane has a UIA document. Check focus before switching to
+# inspect its neighbor, then reacquire the document after each switch.
+function Focus-Reader([int]$Pane) {
+    if ($Pane -eq $ssh) { Press-Key 0x75 } else { Press-Key 0x77 }
+    Wait-Focus $Pane
+    if ($Pane -eq $ssh) { Reader 'palette-ssh' } else { Reader 'Palette PowerShell' }
+}
+function Test-LinkedPages([switch]$Alternate) {
+    $page = ((Control @('list')).sessions | Where-Object id -eq $ssh).rows - 1
+    if ($localBefore -notmatch '^local-row-(\d{3})') { throw 'Expected numbered PowerShell output' }
+    $expected = 'local-row-{0:D3}' -f ([int]$Matches[1] - $page)
+    $left = Reader 'palette-ssh'
+    Gesture $ssh 'linked-page-up'
+    Wait-Focus $ssh
+    if (!$Alternate) {
+        $null = Wait-Until 'SSH clamps independently at its first row' { (Top-WireRow $left) -eq 0 }
+    }
+    $right = Focus-Reader $local
+    $null = Wait-Until 'PowerShell moves a full keyboard page despite the SSH boundary' {
+        (Visible $right).StartsWith($expected)
+    }
+    $left = Focus-Reader $ssh
+    Gesture $ssh 'linked-page-down'
+    Wait-Focus $ssh
+    if ($Alternate) {
+        if (!(Visible $left).Contains('alternate-proof')) { throw 'Linked paging disturbed the SSH alternate screen' }
+    } else {
+        $null = Wait-Until 'SSH pages down from its clamped position' { (Top-WireRow $left) -eq $page }
+    }
+    $right = Focus-Reader $local
+    $null = Wait-Until 'linked page down restores PowerShell' { (Visible $right) -ceq $localBefore }
+    if ($Alternate) {
+        # The exact SSH byte check also guards against a wheel-to-arrow fallback.
+        Gesture $local 'enter'
+        Gesture $local 'linked-wheel-up'
+        Gesture $local 'linked-wheel-down'
+        Gesture $local 'leave'
+        Wait-Focus $local
+    }
+    Focus-Reader $ssh
+}
+function Test-LinkedWheel([int]$Top) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $lines = [System.Windows.Forms.SystemInformation]::MouseWheelScrollLines
+    if ($lines -eq -1) { $lines = ((Control @('list')).sessions | Where-Object id -eq $local).rows - 1 }
+    if (!$lines) { return (Reader 'palette-ssh') } # Wheel scrolling disabled in Windows.
+    $right = Focus-Reader $local
+    Gesture $local 'enter'
+    # Plain WM_MOUSEWHEEL to the fixture HWND only. The linked gesture must
+    # move the hovered pane by this same amount and scroll SSH as well.
+    if (![FixtureMessages]::PostMessage($window, 0x20A, [UIntPtr]::new([uint32](120 -shl 16)), [IntPtr]::Zero)) {
+        throw 'Could not post the unmodified wheel notch'
+    }
+    $plain = Wait-Until 'ordinary wheel scrolls PowerShell' {
+        $text = Visible $right
+        if ($text -cne $localBefore) { $text }
+    }
+    Wait-Focus $local
+    $right.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern).SetScrollPercent(-1, 100)
+    $null = Wait-Until 'restore PowerShell to live for the linked notch' { (Visible $right) -ceq $localBefore }
+    $left = Focus-Reader $ssh
+    if ((Top-WireRow $left) -ne $Top) { throw 'Ordinary PowerShell wheel scrolled SSH' }
+    $right = Focus-Reader $local
+    Gesture $local 'enter'
+    Gesture $local 'linked-wheel-up'
+    Wait-Focus $local
+    $null = Wait-Until 'linked wheel respects the usual PowerShell notch' { (Visible $right) -ceq $plain }
+    $left = Focus-Reader $ssh
+    $null = Wait-Until 'SSH scrolls the same number of rows' { (Top-WireRow $left) -eq [Math]::Max(0, $Top - $lines) }
+    $right = Focus-Reader $local
+    Gesture $local 'enter'
+    Gesture $local 'linked-wheel-down'
+    Gesture $local 'leave'
+    Wait-Focus $local
+    $null = Wait-Until 'linked wheel returns PowerShell to live' { (Visible $right) -ceq $localBefore }
+    $left = Focus-Reader $ssh
+    $null = Wait-Until 'linked wheel returns SSH to live' { (Top-WireRow $left) -eq $Top }
+    $left
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh','--cols','124','--rows','24') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -53,7 +133,7 @@ try {
     $local = Wait-Until 'neighboring PowerShell' { ((Control @('list')).sessions | Where-Object label -eq 'Palette PowerShell').id }
     Wait-Focus $local
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','PS ')
-    Send-To $local ('function global:prompt { "PS fixture> " }; $global:railPid=$PID; 1..80 | % { "local-row-{0:D3}" -f $_ }; "local-end-"+"ready"' + [char]13)
+    Send-To $local ('function global:prompt { "PS fixture> " }; $global:railPid=$PID; 1..160 | % { "local-row-{0:D3}" -f $_ }; "local-end-"+"ready"' + [char]13)
     $null = Control @('wait-for-text','--pane',"$local",'--regex','--timeout','15','local-end-ready *\r?\nPS fixture>')
     $localBefore = Visible (Reader 'Palette PowerShell')
     Press-Key 0x75
@@ -70,6 +150,8 @@ try {
     $null = Wait-Until 'oldest retained numbered row' { (Top-WireRow $document) -eq 0 -and $scroll.Current.VerticalScrollPercent -eq 0 }
     $scroll.Scroll($no, [System.Windows.Automation.ScrollAmount]::SmallIncrement)
     $null = Wait-Until 'one row below the oldest' { (Top-WireRow $document) -eq 1 }
+    $document = Test-LinkedPages
+    $scroll = $document.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
     $scroll.SetScrollPercent(-1, 50)
     $null = Wait-Until 'middle of SSH history' {
         $top = Top-WireRow $document
@@ -159,6 +241,8 @@ try {
     $null = Wait-Until 'background thumb brought only SSH back to live' {
         $scroll.Current.VerticalScrollPercent -eq 100 -and (Visible $document).Contains('wire-202')
     }
+    $document = Test-LinkedWheel $liveTop
+    $scroll = $document.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
     Send-To $ssh ($esc + '[?1049h' + $esc + '[Halternate-proof')
     $null = Wait-Until 'alternate screen exposes no scrollable history' {
         (Visible $document).Contains('alternate-proof') -and !$scroll.Current.VerticallyScrollable -and
@@ -167,6 +251,8 @@ try {
     # The fixture checks the exact SSH input stream, including here where scrolling is unavailable.
     Press-Key 0x78
     Press-Key 0x79
+    $document = Test-LinkedPages -Alternate
+    $scroll = $document.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
     $refused = $false
     try { $scroll.SetScrollPercent(-1, 0) } catch [System.Management.Automation.MethodInvocationException] { $refused = $true }
     if (!$refused -or !(Visible $document).Contains('alternate-proof')) { throw 'Alternate screen accepted a scrollback request' }

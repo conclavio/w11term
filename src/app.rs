@@ -2039,6 +2039,7 @@ pub enum Message {
     Recording(recordings::Action),
     ClearScrollback(u64),
     ScrollMark(Option<clipboard_paste::Origin>, MarkAction),
+    ScrollVisiblePage(Option<clipboard_paste::Origin>, bool),
     PaneColorScheme(u64, ColorScheme),
     TabTitle(tab_title::Action),
     Attention(attention::Action),
@@ -7459,6 +7460,11 @@ impl Component for TerminalApp {
                 self.recording_action(action, context);
                 self.refresh_open_commands();
             }
+            Message::ScrollVisiblePage(origin, older) => {
+                if origin.is_some() && origin == self.paste_origin() {
+                    self.keyboard.scroll_visible_page(older);
+                }
+            }
             Message::ScrollMark(origin, action) => {
                 if origin.is_some()
                     && origin == self.paste_origin()
@@ -9220,6 +9226,7 @@ impl Component for TerminalApp {
                 | Shortcut::PasteOneLine
                 | Shortcut::ClearScrollback
                 | Shortcut::ScrollMark(_)
+                | Shortcut::ScrollVisiblePage(_)
                 | Shortcut::CommandInView(..) => {}
                 Shortcut::CopyKey(key) => self.copy_key(key, context),
                 Shortcut::KeyboardHints => self.open_hints(),

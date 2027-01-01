@@ -178,6 +178,7 @@ enum FindPress {
 struct WheelPanes {
     visible: HashMap<u64, (Target, i32)>,
     hovered: Option<u64>,
+    linked: Option<(u64, i32)>,
 }
 
 impl WheelPanes {
@@ -197,7 +198,7 @@ impl WheelPanes {
         &mut self,
         panes: impl IntoIterator<Item = (u64, mpsc::UnboundedSender<Command>, FrameStore)>,
     ) {
-        self.visible = panes
+        let visible: HashMap<_, _> = panes
             .into_iter()
             .map(|(id, sender, frames)| {
                 let remainder = self
@@ -208,18 +209,53 @@ impl WheelPanes {
                 (id, (Target { sender, frames }, remainder))
             })
             .collect();
+        // A partial notch must never be completed in a different set of splits.
+        if visible.len() != self.visible.len()
+            || visible.iter().any(|(id, (pane, _))| {
+                self.visible
+                    .get(id)
+                    .is_none_or(|(old, _)| !old.sender.same_channel(&pane.sender))
+            })
+        {
+            self.linked = None;
+        }
+        self.visible = visible;
         self.hovered = self.hovered.filter(|id| self.visible.contains_key(id));
     }
 
-    fn target(&mut self) -> Option<(&Target, &mut i32)> {
+    fn hit(&self) -> Option<u64> {
         // The single canvas has historically accepted wheel input anywhere
         // in the terminal window. Multiple canvases require a pointer hit.
-        let (target, remainder) = if self.visible.len() == 1 {
-            self.visible.values_mut().next()?
+        if self.visible.len() == 1 {
+            self.visible.keys().next().copied()
         } else {
-            self.visible.get_mut(&self.hovered?)?
-        };
+            self.hovered.filter(|id| self.visible.contains_key(id))
+        }
+    }
+
+    fn target(&mut self) -> Option<(&Target, &mut i32)> {
+        let (target, remainder) = self.visible.get_mut(&self.hit()?)?;
         Some((target, remainder))
+    }
+
+    fn linked_steps(&mut self, delta: i16) -> Option<(u64, i32)> {
+        let pane = self.hit()?;
+        let (last, remainder) = self.linked.get_or_insert((pane, 0));
+        if *last != pane {
+            *last = pane;
+            *remainder = 0;
+        }
+        Some((pane, wheel_steps(remainder, delta)))
+    }
+
+    fn scroll_visible(&self, lines: isize) {
+        // Scroll is local and the session rechecks the active screen. Wheel
+        // could deliver mouse events or arrow keys to a remote program.
+        for (target, _) in self.visible.values() {
+            if !target.frames.load().alternate {
+                let _ = target.sender.send(Command::Scroll(lines));
+            }
+        }
     }
 }
 
@@ -418,6 +454,7 @@ pub enum Shortcut {
     ClearSelection,
     ClearScrollback,
     ScrollMark(MarkAction),
+    ScrollVisiblePage(bool),
     CommandInView(InView, Option<w11term::events::CommandLink>),
     FindBookmark,
     FindWindowBookmarks,
@@ -907,6 +944,15 @@ impl KeyboardBridge {
         }
         ime::sync_context();
     }
+    pub fn scroll_visible_page(&self, older: bool) {
+        let _native = self.scope.enter();
+        with_input(|input| {
+            if let Some(state) = input.borrow().as_ref() {
+                state.scroll_visible_page(older);
+            }
+        });
+    }
+
     pub fn set_wheel_panes(
         &self,
         panes: impl IntoIterator<Item = (u64, mpsc::UnboundedSender<Command>, FrameStore)>,
@@ -1316,6 +1362,36 @@ impl KeyboardBridge {
                 s.game_mode = game;
             }
         });
+    }
+
+    #[cfg(feature = "ui-smoke")]
+    pub fn smoke_scroll_visible(&self, gesture: &str) {
+        let _native = self.scope.enter();
+        let _keys = linked_keyboard();
+        match gesture {
+            "linked-wheel-up" => assert!(self.smoke_wheel(120)),
+            "linked-wheel-down" => assert!(self.smoke_wheel(-120)),
+            "linked-page-up" | "linked-page-down" => {
+                let (vk, scan) = if gesture == "linked-page-up" {
+                    (VK_PRIOR, 0x49)
+                } else {
+                    (VK_NEXT, 0x51)
+                };
+                with_input(|input| {
+                    let mut input = input.borrow_mut();
+                    let state = input.as_mut().unwrap();
+                    for message in [WM_SYSKEYDOWN, WM_SYSKEYUP] {
+                        assert!(state.handle(&MSG {
+                            message,
+                            wParam: WPARAM(vk.0 as usize),
+                            lParam: LPARAM((scan << 16) | (1 << 24)),
+                            ..Default::default()
+                        }));
+                    }
+                });
+            }
+            _ => panic!("unknown linked scroll gesture"),
+        }
     }
 
     #[cfg(feature = "ui-smoke")]
@@ -3086,7 +3162,10 @@ impl State {
                 }
                 self.swallowed.insert(slot);
                 if message.lParam.0 & (1 << 30) == 0
-                    || matches!(shortcut, Shortcut::ScrollMark(MarkAction::Line(_)))
+                    || matches!(
+                        shortcut,
+                        Shortcut::ScrollMark(MarkAction::Line(_)) | Shortcut::ScrollVisiblePage(_)
+                    )
                 {
                     if matches!(shortcut, Shortcut::ChooseSplit | Shortcut::SwapWithSplit) {
                         self.switcher_trigger = SwitchTrigger::SplitMap;
@@ -3178,6 +3257,8 @@ impl State {
                         {
                             (self.shortcut)(Shortcut::CommandInView(operation, Some(link)));
                         }
+                    } else if let Shortcut::ScrollVisiblePage(older) = shortcut {
+                        self.scroll_visible_page(older);
                     } else if let Shortcut::ScrollMark(action) = shortcut {
                         // Bind the mark and screen to the pane that owned the keydown.
                         if let Some(target) = &self.target
@@ -3447,6 +3528,14 @@ impl State {
             _ => false,
         }
     }
+    fn scroll_visible_page(&self, older: bool) {
+        if let Some(target) = self.target.as_ref() {
+            let lines = target.frames.load().rows.len().saturating_sub(1).max(1) as isize;
+            self.wheel_panes
+                .scroll_visible(if older { lines } else { -lines });
+        }
+    }
+
     fn wheel(&mut self, delta: i16, mods: KeyModifiers) -> bool {
         if self.modal
             || self.switcher
@@ -3464,6 +3553,16 @@ impl State {
             if steps != 0 {
                 (self.shortcut)(Shortcut::Zoom(steps));
             }
+        } else if mods == (KeyModifiers::ALT | KeyModifiers::SHIFT) {
+            let Some((id, steps)) = self.wheel_panes.linked_steps(delta) else {
+                return false;
+            };
+            if steps != 0 {
+                let lines = wheel_lines(&self.wheel_panes.visible[&id].0, steps);
+                if lines != 0 {
+                    self.wheel_panes.scroll_visible(lines);
+                }
+            }
         } else {
             let (target, remainder) = if self.wheel_panes.visible.is_empty() {
                 (target, &mut self.wheel_remainder)
@@ -3474,25 +3573,9 @@ impl State {
             };
             let steps = wheel_steps(remainder, delta);
             if steps != 0 {
-                let mut lines = 3u32;
-                // Respect Windows' configured lines-per-notch, including page scrolling.
-                let _ = unsafe {
-                    SystemParametersInfoW(
-                        SPI_GETWHEELSCROLLLINES,
-                        0,
-                        Some((&mut lines as *mut u32).cast()),
-                        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-                    )
-                };
-                let count = if lines == u32::MAX {
-                    target.frames.load().rows.len().saturating_sub(1).max(1)
-                } else {
-                    lines.min(1000) as usize
-                };
-                if count != 0 {
-                    let _ = target
-                        .sender
-                        .send(Command::Wheel(steps as isize * count as isize, mods));
+                let lines = wheel_lines(target, steps);
+                if lines != 0 {
+                    let _ = target.sender.send(Command::Wheel(lines, mods));
                 }
             }
         }
@@ -3633,6 +3716,8 @@ impl From<Action> for Shortcut {
             Action::ToggleBookmark => Self::ScrollMark(MarkAction::Toggle),
             Action::ScrollUpLine => Self::ScrollMark(MarkAction::Line(true)),
             Action::ScrollDownLine => Self::ScrollMark(MarkAction::Line(false)),
+            Action::ScrollVisiblePanesUp => Self::ScrollVisiblePage(true),
+            Action::ScrollVisiblePanesDown => Self::ScrollVisiblePage(false),
             Action::PreviousBookmark => Self::ScrollMark(MarkAction::Bookmark(true)),
             Action::NextBookmark => Self::ScrollMark(MarkAction::Bookmark(false)),
             Action::PreviousCommandOutput => Self::ScrollMark(MarkAction::CommandOutput(true)),
@@ -3710,6 +3795,25 @@ impl SwitchTrigger {
 pub fn cell_pixel_offset(coordinate: f32, cell: f32, scale: f32) -> isize {
     ((coordinate.max(0.0) % cell.max(1.0)) * scale).round() as isize
 }
+fn wheel_lines(target: &Target, steps: i32) -> isize {
+    let mut lines = 3u32;
+    // Respect Windows' configured lines-per-notch, including page scrolling.
+    let _ = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWHEELSCROLLLINES,
+            0,
+            Some((&mut lines as *mut u32).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    let count = if lines == u32::MAX {
+        target.frames.load().rows.len().saturating_sub(1).max(1)
+    } else {
+        lines.min(1000) as usize
+    };
+    steps as isize * count as isize
+}
+
 fn wheel_steps(remainder: &mut i32, delta: i16) -> i32 {
     *remainder += delta as i32;
     let steps = *remainder / 120;
@@ -3828,6 +3932,37 @@ fn special_key(vk: u32) -> Option<KeyCode> {
         0x70..=0x87 => KeyCode::Function((vk - 0x6f) as u8),
         _ => return None,
     })
+}
+
+// Test messages carry no modifier state. Set it on the calling test thread's
+// queue only and restore it even when a fixture assertion fails.
+#[cfg(any(test, feature = "ui-smoke"))]
+struct RestoreKeys([u8; 256]);
+
+#[cfg(any(test, feature = "ui-smoke"))]
+impl Drop for RestoreKeys {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SetKeyboardState(&self.0);
+        }
+    }
+}
+
+#[cfg(any(test, feature = "ui-smoke"))]
+fn preserve_keyboard_state() -> RestoreKeys {
+    let mut original = RestoreKeys([0; 256]);
+    unsafe { GetKeyboardState(&mut original.0).unwrap() };
+    original
+}
+
+#[cfg(any(test, feature = "ui-smoke"))]
+fn linked_keyboard() -> RestoreKeys {
+    let restore = preserve_keyboard_state();
+    let mut keys = [0; 256];
+    keys[VK_MENU.0 as usize] = 0x80;
+    keys[VK_SHIFT.0 as usize] = 0x80;
+    unsafe { SetKeyboardState(&keys).unwrap() };
+    restore
 }
 
 #[cfg(test)]
@@ -4089,21 +4224,6 @@ mod tests {
         assert!(!state.handle(&f3(WM_KEYDOWN)));
         assert!(!state.handle(&f3(WM_KEYUP)));
         assert!(input.try_recv().is_err());
-    }
-
-    // SetKeyboardState only affects the current test thread's input queue.
-    struct RestoreKeys([u8; 256]);
-    impl Drop for RestoreKeys {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = SetKeyboardState(&self.0);
-            }
-        }
-    }
-    fn preserve_keyboard_state() -> RestoreKeys {
-        let mut original = RestoreKeys([0; 256]);
-        unsafe { GetKeyboardState(&mut original.0).unwrap() };
-        original
     }
 
     // A synthetic MSG does not establish modifier state for GetKeyState.
@@ -5579,6 +5699,72 @@ mod tests {
         assert_eq!(wheel_steps(&mut remainder, -40), 0);
         assert_eq!(wheel_steps(&mut remainder, -80), -1);
         assert_eq!(wheel_steps(&mut remainder, 360), 3);
+    }
+
+    #[test]
+    fn linked_page_keys_use_one_delta_and_never_deliver_keys_to_a_shell() {
+        let _keys = linked_keyboard();
+        let lab = Session::start(Source::Demo);
+        let (left, mut a) = mpsc::unbounded_channel();
+        let (right, mut b) = mpsc::unbounded_channel();
+        let (alt, mut app) = mpsc::unbounded_channel();
+        let mut short = (*lab.frames.load()).clone();
+        short.rows.truncate(4);
+        let mut alternate = short.clone();
+        alternate.alternate = true;
+        let frames = FrameStore::new(short);
+        let rows = frames.load().rows.len().saturating_sub(1).max(1) as isize;
+        let mut state = State {
+            target: Some(Target {
+                sender: left.clone(),
+                frames: frames.clone(),
+            }),
+            ..State::new(|_| panic!("Linked paging is local"))
+        };
+        state.wheel_panes.replace([
+            (1, left, frames),
+            (2, right, lab.frames.clone()),
+            (3, alt, FrameStore::new(alternate)),
+        ]);
+        for (key, scan, delta) in [(0x21, 0x49, rows), (0x22, 0x51, -rows)] {
+            for repeat in [false, true] {
+                assert!(state.handle(&find_key(WM_SYSKEYDOWN, key, scan, repeat)));
+                assert!(matches!(a.try_recv(), Ok(Command::Scroll(lines)) if lines == delta));
+                assert!(matches!(b.try_recv(), Ok(Command::Scroll(lines)) if lines == delta));
+            }
+            assert!(state.handle(&find_key(WM_SYSKEYUP, key, scan, false)));
+            assert!(a.try_recv().is_err() && b.try_recv().is_err() && app.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn linked_wheel_is_independent_and_discards_incomplete_steps_after_layout_changes() {
+        let lab = Session::start(Source::Demo);
+        let (left, mut a) = mpsc::unbounded_channel();
+        let (right, mut b) = mpsc::unbounded_channel();
+        let mut panes = WheelPanes::default();
+        let visible = || {
+            [
+                (1, left.clone(), lab.frames.clone()),
+                (2, right.clone(), lab.frames.clone()),
+            ]
+        };
+        panes.replace(visible());
+        assert_eq!(panes.linked_steps(120), None);
+        panes.hovered = Some(1);
+        assert_eq!(wheel_steps(panes.target().unwrap().1, 60), 0);
+        assert_eq!(panes.linked_steps(60), Some((1, 0)));
+        panes.replace(visible());
+        assert_eq!(panes.linked_steps(60), Some((1, 1)));
+        assert_eq!(wheel_steps(panes.target().unwrap().1, 60), 1);
+        assert_eq!(panes.linked_steps(60), Some((1, 0)));
+        panes.hovered = Some(2);
+        assert_eq!(panes.linked_steps(60), Some((2, 0)));
+        panes.replace([(2, right.clone(), lab.frames.clone())]);
+        assert_eq!(panes.linked_steps(60), Some((2, 0)));
+        panes.scroll_visible(-3);
+        assert!(a.try_recv().is_err());
+        assert!(matches!(b.try_recv(), Ok(Command::Scroll(-3))));
     }
 
     #[test]
