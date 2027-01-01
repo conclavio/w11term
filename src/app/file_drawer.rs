@@ -292,6 +292,7 @@ pub enum FileAction {
         Result<preview::ComparisonOutput, String>,
     ),
     DismissComparison(u64, u64, u64, u64),
+    DraftComparison(u64, u64, u64, u64),
     ComparisonSource(u64, u64, u64, Arc<()>),
     RefreshComparison(u64, u64, u64, preview::ComparisonRead),
     ReviewComparison(u64, u64, u64, u64, comparison_view::Action),
@@ -4396,6 +4397,7 @@ impl TerminalApp {
             | VerifyChecksum(id, ..)
             | ComparisonReady(id, ..)
             | DismissComparison(id, ..)
+            | DraftComparison(id, ..)
             | ComparisonSource(id, ..)
             | RefreshComparison(id, ..)
             | ReviewComparison(id, ..)
@@ -5604,6 +5606,18 @@ impl TerminalApp {
                         )
                     {
                         files.finish_comparison(serial, attempt, Err(format!("{error:#}")));
+                    }
+                }
+                DraftComparison(_, generation, serial, id) => {
+                    if may_open_dialog
+                        && generation == files.generation
+                        && let Some(connection) = session.ssh_connection_at(generation)
+                    {
+                        files.start_comparison_editor(
+                            serial,
+                            id,
+                            BookmarkPeer::from_connection(&connection),
+                        );
                     }
                 }
                 DismissComparison(_, generation, serial, id) => {

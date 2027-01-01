@@ -65,6 +65,36 @@ function Enter-Change {
     $null = Press-FocusedKey 13
 }
 
+function Wait-ReferenceDraft([string]$TargetName = 'config.txt', [switch]$Conflict) {
+    $statusId = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'sftp-editor-status')
+    $null = Wait-Until 'the complete pinned file in the editable draft with its status' {
+        try {
+            $status = (Find-NativeFixtureElement $statusId).Current.Name
+            if ($Conflict) {
+                if ($status -notlike '*remote file changed*') { return }
+            } elseif ($status -cnotlike '*/shell directory/config.txt*' -or
+                      $status -cnotlike "*/shell directory/$TargetName*") { return }
+            $field = Find-Element 'File text' ([System.Windows.Automation.ControlType]::Edit)
+            if (!$field -or !$field.Current.IsEnabled) { return }
+            $inputValue = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current
+            !$inputValue.IsReadOnly -and
+                $inputValue.Value.Replace("`r`n", "`n").Replace("`r", "`n") -ceq "header`npinned on first host`n"
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+
+function Clear-ReferenceDraft {
+    Click ('Discard draft' + [char]0x2026)
+    Click 'Discard draft'
+    $null = Wait-Until 'draft discarded and drawer available' {
+        !(Find-Element 'Close editor' $button) -and !(Find-Element 'Resume draft' $button) -and
+            (Find-Element 'Close files' $button)
+    }
+}
+
 function Wait-PinnedReference {
     $null = Wait-Until 'the Files drawer identifies the pinned window reference' {
         foreach ($label in (Get-NativeTextLabels) -like "Window reference  $beforeLabel* /shell directory/config.txt") {
@@ -162,7 +192,15 @@ try {
     $null = Wait-Until 'the preview follows the successful comparison' {
         Text-In 'File contents' 'deployed second version'
     }
-    Click 'Close preview'
+    $wireAtDraft = [IO.File]::ReadAllText($afterWire)
+    Click 'Compare with window reference'
+    Click 'Use reference as draft'
+    Wait-ReferenceDraft 'alternate config.txt'
+    Clear-ReferenceDraft
+    if ([IO.File]::ReadAllText($afterWire) -cne $wireAtDraft -or
+        [IO.File]::ReadAllText($alternate) -cne 'deployed second version') {
+        throw 'Preparing and discarding a draft contacted the target or changed its file'
+    }
     Wait-PinnedReference
     Click 'Close files'
     $null = Wait-Until 'close the directly compared file listing' { !(Find-Element 'Close files' $button) }
@@ -264,7 +302,22 @@ try {
         [IO.File]::ReadAllText($afterWire) -cne $afterCapture) {
         throw 'Comparing the captured previews contacted SSH'
     }
-    Click 'Close preview'
+    # The filter only shows a line from the target. The draft must contain the full source.
+    Click 'Use reference as draft'
+    Wait-ReferenceDraft
+    if ([IO.File]::ReadAllText($afterWire) -cne $afterCapture) { throw 'Opening the draft contacted SSH' }
+    $peerText = [Text.Encoding]::UTF8.GetString($afterBytes).Replace('live on second host', 'peer on second host')
+    try {
+        [IO.File]::WriteAllText($afterFile, $peerText)
+        Click 'Save'
+        Wait-ReferenceDraft -Conflict
+        if ([IO.File]::ReadAllText($afterFile) -cne $peerText) {
+            throw 'A stale reference draft replaced the concurrent edit'
+        }
+        Clear-ReferenceDraft
+    } finally {
+        [IO.File]::WriteAllBytes($afterFile, $afterBytes)
+    }
     Click ('Find files' + [char]0x2026)
     Wait-PinnedReference
     $query = Wait-Until 'filename search query' { Find-Element 'Filename contains' }
@@ -306,6 +359,7 @@ try {
     Enter-OpenDialogPath $dialog $archive
     $null = Wait-Until 'open the saved comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-WindowDifference
+    if (Find-Element 'Use reference as draft' $button) { throw 'An offline diff offered a remote edit' }
     if ((Find-Element 'Use first capture as pane text reference' $button) -or
         (Find-Element 'Use second capture as pane text reference' $button)) {
         throw 'An SFTP comparison must not offer pane reference actions'

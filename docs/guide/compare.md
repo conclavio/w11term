@@ -22,6 +22,8 @@ To check the same configuration on another server, open the command palette in t
 
 When a window reference is pinned, **Compare with window reference…** is also available for a selected file and in file search results. It reads the selected file and opens the diff directly. The Files drawer shows the pinned destination and path and lets you clear the reference.
 
+To adapt a working configuration, choose **Edit copy** when the files differ. The editor opens the captured reference, local file or earlier baseline as an unsaved draft for the current remote path. It includes the whole file, even lines hidden by filters. Check the source and destination, make your edits, then choose **Save**. If the target has changed since the comparison, the editor keeps your draft and leaves the remote changes intact. Finish or discard an existing draft first. Offline comparisons are read-only.
+
 After a deployment, choose **Compare again** in a pane or window reference diff. Only the current file is read again. The reference stays as captured. **Return to preview** shows the last successfully read version. If a refresh fails, the previous comparison stays visible with an explanation.
 
 File preview diffs, saved comparisons, and the **Compare text** view in folder reports show up to 256 changed lines per page. Use the arrows beside the range to move one page, or **First** and **Last** to jump to either end.
