@@ -28,10 +28,19 @@ try {
     }
     Invoke-Button (Wait-Until 'probe in the remote working directory' { Find-Element 'probe.txt' $button })
     Invoke-NativeMenuAction 'Folder navigation' 'Append selected entry' -Submenu 'Command draft'
-    $null = Wait-PickerEditor 'Command draft' 'compose from the selected file'
-    $insert = Wait-Until 'the empty redrawn prompt accepts a draft' {
+    $editor = Wait-PickerEditor 'Command draft' 'compose from the selected file'
+    $value = $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($value.Current.Value -cne "ls -ld -- '/draft files/probe.txt'") { throw 'Wrong draft after resize' }
+    try {
+        $insert = Wait-Until 'the empty redrawn prompt accepts a draft' {
+            $action = Find-Element 'Insert draft into prompt' $button
+            if ($action -and $action.Current.IsEnabled) { $action }
+        }
+    } catch {
+        $frame = Control @('get-text','--pane',"$pane")
         $action = Find-Element 'Insert draft into prompt' $button
-        if ($action -and $action.Current.IsEnabled) { $action }
+        $changes = Get-Content -LiteralPath (Join-Path $fixture 'redraw-on-resize')
+        throw "$_ / Grid $($frame.cols)x$($frame.rows) $($frame.title) / Button $([bool]$action) / Input $((Get-Item -LiteralPath $wire).Length) bytes / PTY redraws $changes / Labels $(Get-NativeTextLabels)"
     }
     if ((Get-Item -LiteralPath $wire).Length) { throw 'The draft reached the peer before Insert' }
     Invoke-Button $insert

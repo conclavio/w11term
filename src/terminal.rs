@@ -1583,6 +1583,74 @@ mod tests {
     }
 
     #[test]
+    fn bash_pixel_resize_then_drawer_resize_preserve_only_the_unused_prompt() {
+        use crate::events::ShellPrompt;
+        let (mut term, events) = watched_terminal();
+        events.command_stream(Some(1));
+        let initial = TerminalSize {
+            cols: 120,
+            rows: 32,
+            pixel_width: 1200,
+            pixel_height: 608,
+            dpi: 96,
+        };
+        term.resize(initial);
+        term.advance_bytes(b"ready\r\n\x1b]133;A\x07$ \x1b]133;B\x07");
+        let ready = || match events.shell_prompt() {
+            Some(ShellPrompt::Ready(token)) => token,
+            state => panic!("expected a fresh prompt, got {state:?}"),
+        };
+        const REDRAW: &[u8] = b"\r\x1b[K\r$ \x1b]133;B\x07";
+        // Measured pixels can arrive after the first prompt, before Files
+        // takes any columns. Each real PTY change may elicit its own B.
+        let measured = TerminalSize {
+            pixel_width: 1800,
+            pixel_height: 896,
+            dpi: 144,
+            ..initial
+        };
+        let narrow = TerminalSize {
+            cols: 84,
+            pixel_width: 1260,
+            ..measured
+        };
+        for size in [
+            measured,
+            narrow,
+            TerminalSize {
+                pixel_height: 928,
+                ..narrow
+            },
+        ] {
+            let previous = ready();
+            term.resize(size);
+            term.advance_bytes(REDRAW);
+            assert!(term.at_shell_input_start());
+            assert_ne!(ready(), previous);
+            assert!(!events.claim_shell_prompt(previous));
+        }
+        assert!(events.claim_shell_prompt(ready()));
+        term.resize(narrow);
+        term.advance_bytes(REDRAW);
+        assert_eq!(events.shell_prompt(), Some(ShellPrompt::InUse));
+    }
+
+    #[test]
+    fn a_dpi_change_without_a_pty_size_change_does_not_authorize_a_redraw() {
+        use crate::events::ShellPrompt;
+        let (mut term, events) = watched_terminal();
+        events.command_stream(Some(1));
+        term.advance_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+        let size = term.get_size();
+        term.resize(TerminalSize {
+            dpi: size.dpi + 1,
+            ..size
+        });
+        term.advance_bytes(b"\r\x1b[K\r$ \x1b]133;B\x07");
+        assert_eq!(events.shell_prompt(), Some(ShellPrompt::InUse));
+    }
+
+    #[test]
     fn a_repeated_input_marker_without_a_matching_resize_does_not_arm_a_prompt() {
         use crate::events::ShellPrompt;
         for (resize, redraw) in [

@@ -1741,9 +1741,14 @@ impl TerminalState {
         size: TerminalSize,
         viewport: &mut Option<StableRowIndex>,
     ) {
+        // SSH reports the measured pixel dimensions too. Windows can finish
+        // measuring the font after the first prompt without changing the grid.
+        // A DPI change alone is not a change to the PTY.
         self.resized_at_input_start = self.at_shell_input_start()
             && (size.cols != self.screen().physical_cols
-                || size.rows != self.screen().physical_rows);
+                || size.rows != self.screen().physical_rows
+                || size.pixel_width != self.pixel_width
+                || size.pixel_height != self.pixel_height);
         let previous = self
             .report_text_area_resize
             .then(|| self.text_area_dimensions());
