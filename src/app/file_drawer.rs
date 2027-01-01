@@ -212,6 +212,7 @@ pub enum DraftPaths {
     Folder,
     Selected(ListedEntry),
     Marked(u64),
+    Search(find::ResultsVersion, find::SearchPaths),
 }
 
 #[derive(Clone)]
@@ -1904,6 +1905,18 @@ impl FileDrawer {
     }
 
     fn draft_arguments(&self, revision: u64, paths: &DraftPaths) -> Result<String> {
+        if let DraftPaths::Search(version, selection) = paths {
+            ensure!(
+                self.open && !self.busy() && self.listing_revision == revision,
+                "The current listing changed. Choose paths again."
+            );
+            return self
+                .search
+                .as_ref()
+                .context("The search closed.")?
+                .draft_arguments(*version, selection);
+        }
+        ensure!(self.search.is_none(), "Return to the file listing first.");
         let entry = match paths {
             DraftPaths::Selected(entry) => {
                 ensure!(
@@ -6417,7 +6430,9 @@ impl TerminalApp {
                     {
                         match files.draft_arguments(revision, &paths) {
                             Ok(args) => draft_paths = Some((generation, args)),
-                            Err(error) => files.status = format!("Draft unchanged · {error}"),
+                            Err(error) => {
+                                files.draft_feedback(format!("Draft unchanged · {error}"))
+                            }
                         }
                     }
                 }
@@ -6603,10 +6618,10 @@ impl TerminalApp {
             let result = self.open_path_draft(pane, generation, &args, context);
             if let Some(super::Page::Terminal(tab)) = self.tabs.get_mut(id).map(|tab| &mut tab.page)
             {
-                tab.files.status = match result {
+                tab.files.draft_feedback(match result {
                     Ok(()) => "Added to this pane’s command draft".into(),
                     Err(reason) => format!("Draft unchanged · {reason}"),
-                };
+                });
             }
         }
         if let Some((profile, connection, path, text)) = dotfile_excerpt {

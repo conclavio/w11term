@@ -28,6 +28,20 @@ function Click([string]$Name) {
     })
 }
 
+function Test-SearchDraft([string]$Name, [string]$Expected, [string]$Keep = '') {
+    $clipboard = Read-ClipboardFixture
+    Click $Name
+    $field = Wait-PickerEditor 'Command draft' $Name
+    $draft = $field.GetCurrentPattern($value)
+    if ($draft.Current.Value -cne $Expected) { throw "Unexpected command line from '$Name'" }
+    $draft.SetValue($Keep)
+    $null = Press-FocusedKey 27
+    $null = Wait-Until "Esc returns to the search after '$Name'" {
+        !(Find-Element 'Command draft' $edit) -and (Find-Element 'Filter search results' $edit)
+    }
+    if ((Read-ClipboardFixture) -cne $clipboard) { throw "'$Name' changed the clipboard" }
+}
+
 function Drawer-Status([string]$Id) {
     $condition = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $Id)
@@ -135,14 +149,42 @@ try {
     $query = Wait-SftpSearchFocus 'batch filename query'
     $query.GetCurrentPattern($value).SetValue('scan-copy-')
     Click 'Search'
+    $firstHit = "$parent/archive/scan-copy-01.bin"
+    $secondHit = "$parent/sub/scan-copy-02.bin"
     $null = Wait-Until 'both search rows are ready' {
-        (Find-Element "Reveal $parent/archive/scan-copy-01.bin" $button) -and
-            (Find-Element "Reveal $parent/sub/scan-copy-02.bin" $button)
+        (Find-Element "Reveal $firstHit" $button) -and (Find-Element "Reveal $secondHit" $button)
     }
+    Click 'Copy all paths'
+    $null = Wait-Until 'plain copy keeps both unquoted paths on separate lines' {
+        (Read-ClipboardFixture) -ceq "$firstHit`r`n$secondHit"
+    }
+    Test-SearchDraft "Draft path $secondHit" "ls -ld -- '$secondHit'" 'stat --'
+    Test-SearchDraft 'Draft all paths (2)' "stat -- '$firstHit' '$secondHit'"
+
     Click ('Select results' + [char]0x2026)
     Click 'Mark all results'
-    $null = Wait-CheckBox "Mark $parent/archive/scan-copy-01.bin" $on
-    $null = Wait-CheckBox "Mark $parent/sub/scan-copy-02.bin" $on
+    $null = Wait-CheckBox "Mark $firstHit" $on
+    $null = Wait-CheckBox "Mark $secondHit" $on
+    $resultFilter = Find-Element 'Filter search results' $edit
+    $resultFilter.GetCurrentPattern($value).SetValue('^sub/')
+    $null = Wait-Until 'one of the two marked results is hidden by the filter' {
+        (Find-Element '1 of 2 results shown') -and (Find-Element '1 mark outside the result filter') -and
+            (Find-Element "Reveal $secondHit" $button)
+    }
+    Click 'Copy filtered paths'
+    $null = Wait-Until 'plain filtered copy includes only the visible path' {
+        (Read-ClipboardFixture) -ceq $secondHit
+    }
+    Test-SearchDraft 'Draft filtered paths (1)' "ls -ld -- '$secondHit'"
+    Test-SearchDraft 'Draft marked paths (2)' "ls -ld -- '$firstHit' '$secondHit'"
+    $null = Wait-Until 'drafting hidden marks keeps the original result filter' {
+        $field = Find-Element 'Filter search results' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq '^sub/' -and
+            (Find-Element '1 mark outside the result filter') -and !(Find-Element "Reveal $firstHit" $button)
+    }
+    Click 'Clear result filter'
+    $null = Wait-CheckBox "Mark $firstHit" $on
+    $null = Wait-CheckBox "Mark $secondHit" $on
     Click $batchCopy
     $destination = Wait-Until 'the search batch offers the destination editor' {
         $field = Find-Element 'Destination folder' $edit

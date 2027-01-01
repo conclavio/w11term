@@ -57,6 +57,13 @@ pub struct ResultsVersion {
 }
 
 #[derive(Clone)]
+pub enum SearchPaths {
+    Hit(usize),
+    Filtered,
+    Marked(BTreeSet<usize>),
+}
+
+#[derive(Clone)]
 pub enum MatchOption {
     Regex(bool),
     MatchCase(bool),
@@ -415,6 +422,52 @@ impl Panel {
         self.visible_result_count().div_ceil(RESULTS_PER_PAGE)
     }
 
+    pub(super) fn draft_arguments(
+        &self,
+        version: ResultsVersion,
+        selection: &SearchPaths,
+    ) -> Result<String> {
+        ensure!(
+            version == self.results_version(),
+            "The search changed. Choose paths again."
+        );
+        let hits: Vec<_> = match selection {
+            SearchPaths::Hit(index) => {
+                let hit = self
+                    .visible_results()
+                    .skip(self.page * RESULTS_PER_PAGE)
+                    .take(RESULTS_PER_PAGE)
+                    .find_map(|(i, hit)| (i == *index).then_some(hit))
+                    .context("This result is no longer on the current page.")?;
+                vec![hit]
+            }
+            SearchPaths::Filtered => self.visible_results().map(|(_, hit)| hit).collect(),
+            SearchPaths::Marked(marks) => {
+                // Editing marks doesn't change the search or its filter version.
+                ensure!(
+                    self.marked_downloads.as_ref() == Some(marks),
+                    "The marked results changed. Check the selection and try again."
+                );
+                self.marked_hits(version.search)?.1
+            }
+        };
+        ensure!(!hits.is_empty(), "Choose at least one result.");
+        let mut args = String::new();
+        for hit in hits {
+            let path = remote_child(&hit.parent, &hit.name)?;
+            let quoted = w11term::ssh::posix_shell_path(&path)?;
+            if !args.is_empty() {
+                args.push(' ');
+            }
+            ensure!(
+                args.len() + quoted.len() <= 4096,
+                "The paths exceed 4,096 bytes. Choose fewer results."
+            );
+            args.push_str(&quoted);
+        }
+        Ok(args)
+    }
+
     fn paths_to_copy(
         &self,
         serial: u64,
@@ -708,24 +761,61 @@ impl Panel {
                 ready && self.can_search(),
             )
         };
+        let with_draft = |control: View, name: String, paths: SearchPaths, enabled: bool| {
+            if !shell_ready {
+                return control;
+            }
+            let narrow_bulk_row =
+                layout.content_width() < 236.0 && !matches!(paths, SearchPaths::Hit(_));
+            let draft = title_tools::button(&name)
+                .width(30.0)
+                .height(30.0)
+                .is_enabled(ready && enabled)
+                .on_click(ctx.callback(move |_| {
+                    Message::Files(FileAction::AppendPaths(
+                        pane,
+                        generation,
+                        revision,
+                        DraftPaths::Search(results, paths.clone()),
+                    ))
+                }))
+                .content(FontIcon::new().glyph("\u{e70f}"))
+                .tooltip_with(title_tools::below(format!("Add to command draft · {name}")));
+            StackPanel::new()
+                .orientation(if narrow_bulk_row {
+                    Orientation::Vertical
+                } else {
+                    Orientation::Horizontal
+                })
+                .spacing(4.0)
+                .children((control, draft))
+        };
         let search_actions = if self
             .result
             .as_ref()
             .is_some_and(|result| !result.matches.is_empty())
         {
+            let count = self.visible_result_count();
+            let scope = if result_filtered { "filtered" } else { "all" };
+            let copy = button(
+                &format!("Copy {scope} paths"),
+                Action::CopyPaths(results, None),
+                ready && count > 0,
+            );
             StackPanel::new()
-                .orientation(Orientation::Horizontal)
+                .orientation(if layout.content_width() < 330.0 {
+                    Orientation::Vertical
+                } else {
+                    Orientation::Horizontal
+                })
                 .spacing(6.0)
                 .children((
                     run,
-                    button(
-                        if result_filtered {
-                            "Copy filtered paths"
-                        } else {
-                            "Copy all paths"
-                        },
-                        Action::CopyPaths(results, None),
-                        ready && self.visible_result_count() > 0,
+                    with_draft(
+                        copy,
+                        format!("Draft {scope} paths ({count})"),
+                        SearchPaths::Filtered,
+                        count > 0,
                     ),
                 ))
         } else {
@@ -876,18 +966,23 @@ impl Panel {
                 ));
                 actions.push(KeyedView::new(
                     "download",
-                    Button::new()
-                        .automation_name("Download marked results")
-                        .is_enabled(ready && !marked.is_empty())
-                        .on_click(ctx.callback(move |_| {
-                            Message::Files(FileAction::Pick(
-                                pane,
-                                generation,
-                                revision,
-                                TransferPicker::DownloadSearch(serial),
-                            ))
-                        }))
-                        .content(format!("Download marked ({})…", marked.len())),
+                    with_draft(
+                        Button::new()
+                            .automation_name("Download marked results")
+                            .is_enabled(ready && !marked.is_empty())
+                            .on_click(ctx.callback(move |_| {
+                                Message::Files(FileAction::Pick(
+                                    pane,
+                                    generation,
+                                    revision,
+                                    TransferPicker::DownloadSearch(serial),
+                                ))
+                            }))
+                            .content(format!("Download marked ({})…", marked.len())),
+                        format!("Draft marked paths ({})", marked.len()),
+                        SearchPaths::Marked(marked.clone()),
+                        !marked.is_empty(),
+                    ),
                 ));
                 actions.push(KeyedView::new(
                     "move",
@@ -1231,20 +1326,25 @@ impl Panel {
                 }
                 actions.push(KeyedView::new(
                     "copy",
-                    Button::new()
-                        .automation_name(format!("Copy path {path}"))
-                        .is_enabled(ready)
-                        .on_click({
-                            let hit = hit.clone();
-                            ctx.callback(move |_| {
-                                Message::Files(FileAction::Search(
-                                    pane,
-                                    generation,
-                                    Action::CopyPaths(results, Some(hit.clone())),
-                                ))
+                    with_draft(
+                        Button::new()
+                            .automation_name(format!("Copy path {path}"))
+                            .is_enabled(ready)
+                            .on_click({
+                                let hit = hit.clone();
+                                ctx.callback(move |_| {
+                                    Message::Files(FileAction::Search(
+                                        pane,
+                                        generation,
+                                        Action::CopyPaths(results, Some(hit.clone())),
+                                    ))
+                                })
                             })
-                        })
-                        .content("Copy path"),
+                            .content("Copy path"),
+                        format!("Draft path {path}"),
+                        SearchPaths::Hit(index),
+                        true,
+                    ),
                 ));
                 actions.push(KeyedView::new(
                     "properties",
@@ -1382,6 +1482,14 @@ impl Panel {
 }
 
 impl FileDrawer {
+    pub(super) fn draft_feedback(&mut self, message: String) {
+        if let Some(panel) = &mut self.search {
+            panel.copy_status = Some(message);
+        } else {
+            self.status = message;
+        }
+    }
+
     fn search_progress(&self, serial: u64) -> Option<SearchProgress> {
         let pending = self.pending.as_ref()?;
         if !matches!(pending.step, Step::Search(current, _) if current == serial) {
@@ -2019,6 +2127,89 @@ mod tests {
         panel.bulk_marks(SelectionChange::Clear);
         assert_eq!(panel.marked_downloads, Some(BTreeSet::new()));
         assert!(panel.result.is_some());
+    }
+
+    #[test]
+    fn search_drafts_quote_complete_paths_in_result_order_across_pages_and_filters() {
+        let mut files = vec![("old", EntryKind::File); RESULTS_PER_PAGE + 1];
+        files[0].0 = "it's $HOME";
+        files[RESULTS_PER_PAGE].0 = "final 雪";
+        let mut result = search_result("/project", &files);
+        result.matches[RESULTS_PER_PAGE].parent = "/project/archive".into();
+        let mut drawer = search_drawer(result);
+        let panel = drawer.search.as_mut().unwrap();
+        let initial = panel.results_version();
+        let last = SearchPaths::Hit(RESULTS_PER_PAGE);
+        let marked = BTreeSet::from([0, RESULTS_PER_PAGE]);
+        panel.marked_downloads = Some(marked.clone());
+        let all = panel
+            .draft_arguments(initial, &SearchPaths::Filtered)
+            .unwrap();
+        assert_eq!(shlex::split(&all).unwrap().len(), RESULTS_PER_PAGE + 1);
+        assert!(panel.draft_arguments(initial, &last).is_err());
+        panel.page = 1;
+        assert!(
+            panel
+                .draft_arguments(initial, &SearchPaths::Hit(0))
+                .is_err()
+        );
+        let path = "'/project/archive/final 雪'";
+        assert_eq!(panel.draft_arguments(initial, &last).unwrap(), path);
+        panel.set_result_filter("^archive/".into());
+        let current = panel.results_version();
+        assert!(panel.draft_arguments(initial, &last).is_err());
+        assert_eq!(
+            panel
+                .draft_arguments(current, &SearchPaths::Filtered)
+                .unwrap(),
+            path
+        );
+        let selection = SearchPaths::Marked(marked);
+        let args = panel.draft_arguments(current, &selection).unwrap();
+        assert_eq!(
+            shlex::split(&args).unwrap(),
+            ["/project/nested/it's $HOME", "/project/archive/final 雪"]
+        );
+        panel.marked_downloads = Some(BTreeSet::from([1, RESULTS_PER_PAGE]));
+        assert!(panel.draft_arguments(current, &selection).is_err());
+        drawer.sort_search_results(current.search, ResultSort::Name);
+        assert!(
+            drawer
+                .search
+                .as_ref()
+                .unwrap()
+                .draft_arguments(current, &last)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn search_draft_rejects_stale_listings_and_never_partially_appends() {
+        for unsafe_path in ["unseen\ncommand".to_owned(), "x".repeat(4096)] {
+            let mut drawer = search_drawer(search_result(
+                "/project",
+                &[
+                    ("ok", EntryKind::File),
+                    (unsafe_path.as_str(), EntryKind::File),
+                ],
+            ));
+            let version = drawer.search.as_ref().unwrap().results_version();
+            let one = DraftPaths::Search(version, SearchPaths::Hit(0));
+            let all = DraftPaths::Search(version, SearchPaths::Filtered);
+            let revision = drawer.listing_revision;
+            assert_eq!(
+                drawer.draft_arguments(revision, &one).unwrap(),
+                "/project/nested/ok"
+            );
+            assert!(drawer.draft_arguments(revision, &all).is_err());
+            assert!(
+                drawer
+                    .draft_arguments(revision.wrapping_add(1), &one)
+                    .is_err()
+            );
+            drawer.search = None;
+            assert!(drawer.draft_arguments(revision, &one).is_err());
+        }
     }
 
     #[test]
