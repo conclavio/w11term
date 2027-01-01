@@ -22,7 +22,9 @@ mod launch;
 #[cfg(test)]
 mod recording_tests;
 pub use clipboard::{ClipboardPaste, ClipboardReply, PastePreview, PendingPaste};
-pub use folder_comparison::{FolderComparisonSide, compare_remote_folder_sides};
+pub use folder_comparison::{
+    FolderComparisonSide, compare_remote_folder_sides, copy_missing_folder_file,
+};
 #[cfg(test)]
 mod pane_search_tests;
 mod presentation;

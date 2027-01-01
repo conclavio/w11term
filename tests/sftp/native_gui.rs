@@ -10197,6 +10197,9 @@ async fn native_sftp_window_folder_comparison_reads_each_original_connection() {
             .unwrap();
         fs::write(root.join("transfer-trace"), []).unwrap();
     }
+    let binary: Vec<u8> = (0u8..=255).cycle().take(96 * 1024 + 23).collect();
+    let source = before_root.path().join("shell directory/source-only.txt");
+    fs::write(&source, &binary).unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(
         state.path().join("profiles.json"),
@@ -10221,16 +10224,37 @@ async fn native_sftp_window_folder_comparison_reads_each_original_connection() {
     )
     .unwrap();
     drive_gui("sftp-window-folder-comparison-ui.ps1", state.path());
+    let approved = after_root.path().join("approved-copy.bin");
+    assert_eq!(fs::read(&source).unwrap(), binary);
+    assert_eq!(fs::read(approved).unwrap(), binary);
+    assert_eq!(
+        fs::read(after_root.path().join("late-reply.bin")).unwrap(),
+        binary
+    );
     for (root, channels, server) in [
         (before_root.path(), before_channels, before_server),
         (after_root.path(), after_channels, after_server),
     ] {
         let trace = fs::read_to_string(root.join("transfer-trace")).unwrap();
+        let mut opened: Vec<_> = trace
+            .lines()
+            .filter(|line| line.starts_with("OPEN "))
+            .collect();
+        for _ in 0..2 {
+            let copied = opened.pop().unwrap();
+            if root == before_root.path() {
+                assert_eq!(copied, "OPEN /shell directory/source-only.txt");
+            } else {
+                let token = copied
+                    .strip_prefix("OPEN /shell directory/.w11term-copy-")
+                    .and_then(|name| name.strip_suffix(".tmp"))
+                    .unwrap();
+                assert_eq!(token.len(), 32);
+                assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            }
+        }
         assert_eq!(
-            trace
-                .lines()
-                .filter(|line| line.starts_with("OPEN "))
-                .collect::<Vec<_>>(),
+            opened,
             [
                 "OPEN /shell directory/config.txt",
                 "OPEN /shell directory/config.txt",

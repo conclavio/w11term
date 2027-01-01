@@ -8,8 +8,8 @@ pub struct WindowFolderReference {
     pub(super) inventory: Arc<FolderInventory>,
     pub(super) peer: BookmarkPeer,
     input: mpsc::WeakUnboundedSender<Command>,
-    generation: u64,
-    changed: watch::Receiver<()>,
+    pub(super) generation: u64,
+    pub(super) changed: watch::Receiver<()>,
 }
 
 impl WindowFolderReference {
@@ -17,7 +17,7 @@ impl WindowFolderReference {
         &self.inventory.root
     }
 
-    fn live_input(&self) -> Option<mpsc::UnboundedSender<Command>> {
+    pub(super) fn live_input(&self) -> Option<mpsc::UnboundedSender<Command>> {
         if !matches!(self.changed.has_changed(), Ok(false)) {
             return None;
         }

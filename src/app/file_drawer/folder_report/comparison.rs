@@ -95,6 +95,20 @@ pub(super) struct RowDetails<'a> {
 }
 
 impl RowDetails<'_> {
+    pub(super) fn missing_source(&self, report: &FolderComparison) -> Option<FolderEntry> {
+        self.reference.filter(|entry| {
+            self.change == Some(FolderChange::ReferenceOnly)
+                && self.current.is_none()
+                && report.reference_origin == FolderOrigin::Remote
+                && report.reference_saved_source.is_none()
+                && entry.is_file()
+                && entry
+                    .size
+                    .is_some_and(|n| n <= w11term::sftp::MISSING_FILE_MAX_BYTES)
+                && w11term::sftp::valid_comparison_file_path(self.path)
+        })
+    }
+
     pub(super) fn can_verify(&self) -> bool {
         self.reference.is_some_and(FolderEntry::is_file)
             && self.current.is_some_and(FolderEntry::is_file)
@@ -159,7 +173,7 @@ impl Browser {
         browser
     }
 
-    fn page_rows(&self) -> &[Row] {
+    pub(super) fn page_rows(&self) -> &[Row] {
         let start = self.page * PAGE_SIZE;
         let end = (start + PAGE_SIZE).min(self.matches.len());
         &self.matches[start..end]
@@ -657,8 +671,21 @@ impl Browser {
                                     "Compare contents…"
                                 })
                         });
+                        let secondary = verify.or_else(|| {
+                            if offline || !window.is_none_or(window::WindowComparison::reference_is_live) {
+                                return None;
+                            }
+                            item.missing_source(report)?;
+                            Some(Button::new()
+                                .automation_help_text(format!("Copy {} from the reference without replacing an existing file", item.path))
+                                .is_enabled(reveal_enabled)
+                                .on_click(context.callback(move |_| {
+                                    message(super::Action::Missing(super::missing::Action::Review(revision, row)))
+                                }))
+                                .content("Copy missing file…"))
+                        });
                         let check = checks.get(item.path);
-                        Some(result_row(item, reveal, verify, check, show_saved_digests))
+                        Some(result_row(item, reveal, secondary, check, show_saved_digests))
                     }),
                 )),
         ));
@@ -771,7 +798,7 @@ fn row_summary(item: &RowDetails<'_>, path: &str) -> String {
 fn result_row(
     item: RowDetails<'_>,
     reveal: Option<View>,
-    verify: Option<View>,
+    secondary: Option<View>,
     check: Option<&CompletedCheck>,
     show_saved_digests: bool,
 ) -> KeyedView {
@@ -795,7 +822,7 @@ fn result_row(
                     .spacing(4.0)
                     .children((
                         reveal.unwrap_or_else(View::empty),
-                        verify.unwrap_or_else(View::empty),
+                        secondary.unwrap_or_else(View::empty),
                     )),
             )),
     )

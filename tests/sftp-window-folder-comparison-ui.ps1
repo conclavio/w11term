@@ -212,16 +212,73 @@ try {
         throw 'A single pane should be able to capture both folders'
     }
 
+    $copyMissing = 'Copy missing file' + [char]0x2026
+    $destination = Join-Path $currentFolder 'source-only.txt'
+    $peerRoot = Split-Path -Parent $currentFolder
+    $targetTrace = Join-Path $peerRoot 'transfer-trace'
+    $priorTransfers = [IO.File]::ReadAllText($targetTrace)
+    Click $copyMissing
+    $null = Wait-Until 'review a single missing file before writing it' {
+        (Find-Element 'Copy file' $button) -and (Find-Element 'Cancel copy' $button)
+    }
+    Click 'Cancel copy'
+    $null = Wait-Until 'cancel returns to the unchanged comparison' {
+        !(Find-Element 'Copy file' $button) -and (Find-Element $copyMissing $button)
+    }
+    Wait-FolderReport
+    Click $copyMissing
+    $null = Wait-Until 'review again before copying' { Find-Element 'Copy file' $button }
+    if ([IO.File]::Exists($destination) -or [IO.File]::ReadAllText($targetTrace) -cne $priorTransfers) {
+        throw 'Opening or cancelling the review accessed destination file data before approval'
+    }
+    Click 'Copy file'
+    $null = Wait-Until 'the approved copy refreshes the live report' {
+        ((Get-NativeTextLabels) -like 'Copied source-only.txt*') -and
+            (Find-Element 'Only in reference  0') -and (Find-Element 'Only in current folder  1') -and
+            !(Find-Element $copyMissing $button) -and [IO.File]::Exists($destination)
+    }
+    # Retain the approved bytes for Rust to verify and make the path missing again.
+    [IO.File]::Move($destination, (Join-Path $peerRoot 'approved-copy.bin'))
+    Click 'Compare again'
+    Wait-FolderReport
+    $null = Wait-Until 'a live source still allows copying the missing file' {
+        (Find-Element $copyMissing $button).Current.IsEnabled
+    }
+    # The server may commit just before the user closes the dialog. Hold the
+    # success reply until Files has actually processed the Close callback.
+    $gate = Join-Path $peerRoot 'hold-rename-reply'
+    [IO.File]::WriteAllText($gate, '')
+    try {
+        Click $copyMissing
+        Click 'Copy file'
+        $null = Wait-Until 'server published the file and is holding its reply' {
+            [IO.File]::Exists($destination) -and (Find-Element 'Stop copy' $button)
+        }
+        Click 'Close folder comparison'
+        $null = Wait-Until 'Files retains the pending result' {
+            Find-Element ('Stopping copy' + [char]0x2026)
+        }
+    } finally {
+        [IO.File]::Delete($gate)
+    }
+    $null = Wait-Until 'Files acknowledges the late success and refreshes the listing' {
+        (Find-Element 'Copied /shell directory/source-only.txt') -and (Find-Element 'source-only.txt' $button)
+    }
+    [IO.File]::Move($destination, (Join-Path $peerRoot 'late-reply.bin'))
+    Window-FolderAction $compare
+    Wait-FolderReport
     $null = Control @('close-pane','--pane',"$source")
     $null = Wait-Until 'the captured metadata stays available after the SSH source ends' {
+        $offer = Find-Element $copyMissing $button
         (Find-Element 'The reference connection ended. The captured folder metadata is still available.') -and
-            !(Find-Element 'Compare contents of config.txt' $button)
+            !(Find-Element 'Compare contents of config.txt' $button) -and (!$offer -or !$offer.Current.IsEnabled)
     }
     [IO.File]::WriteAllText((Join-Path $currentFolder 'added-after-close.txt'), 'second host only')
     Click 'Compare again'
     $null = Wait-Until 'refresh scans the current host using the pinned metadata after disconnect' {
+        $offer = Find-Element $copyMissing $button
         (Find-Element 'Only in reference  1') -and (Find-Element 'Only in current folder  2') -and
-            !(Find-Element 'Compare contents of config.txt' $button)
+            !(Find-Element 'Compare contents of config.txt' $button) -and (!$offer -or !$offer.Current.IsEnabled)
     }
     Click 'Close folder comparison'
     Window-FolderAction 'Clear window folder reference'

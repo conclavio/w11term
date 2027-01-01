@@ -8,6 +8,7 @@ pub(super) mod archive;
 mod comparison;
 pub(super) mod digests;
 mod export;
+mod missing;
 mod reveal;
 pub(in crate::app) mod saved;
 pub(super) mod text;
@@ -29,6 +30,7 @@ pub enum Action {
     Stop,
     Close,
     Browse(comparison::Action),
+    Missing(missing::Action),
     Reveal { revision: u64, row: RevealRow },
     Verify(verify::Action),
     ArchiveDigests(digests::Action),
@@ -109,6 +111,8 @@ pub(super) struct Panel {
     reveal: reveal::State,
     verification: verify::Verification,
     window: Option<window::WindowComparison>,
+    missing: Option<missing::Review>,
+    copied: Option<String>,
     digest_archive: Option<digests::Capture>,
     pub(super) cancel: TransferCancel,
 }
@@ -232,6 +236,9 @@ impl Panel {
         let message = move |action| {
             Message::Files(FileAction::FolderReport(pane, generation, serial, action))
         };
+        if let Some(review) = &self.missing {
+            return review.dialog(context, message, self.cancel.is_cancelled());
+        }
         if let Some(capture) = &self.digest_archive {
             return capture.dialog(context, message, self.cancel.is_cancelled(), picker_active);
         }
@@ -263,6 +270,18 @@ impl Panel {
                 ))
                 .text_wrapping(TextWrapping::Wrap),
         )];
+        if let Some(path) = &self.copied {
+            rows.push(KeyedView::new(
+                "copied",
+                TextBlock::new()
+                    .automation_id("sftp-comparison-copied")
+                    .text(format!(
+                        "Copied {}",
+                        w11term::diagnostic_text::approval_text(path)
+                    ))
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+        }
         match &self.state {
             State::Loading => {
                 let loading = match self.kind {
@@ -615,6 +634,8 @@ impl FileDrawer {
             reveal: reveal::State::default(),
             verification: verify::Verification::default(),
             window: None,
+            missing: None,
+            copied: None,
             digest_archive: None,
             cancel: TransferCancel::default(),
         });
@@ -683,6 +704,7 @@ impl FileDrawer {
             || self.directory.as_ref() != Some(&panel.directory)
             || self.pending.is_some()
             || matches!(panel.state, State::Loading)
+            || panel.missing.is_some()
             || panel.reveal.checking()
             || panel.verification.open
         {
@@ -809,12 +831,19 @@ impl FileDrawer {
 
     pub(super) fn cancel_folder_report(&mut self) {
         if self.folder_report.take().is_some() {
+            // Dropping the panel requests cancellation. Keep CopyMissing's
+            // receiver alive because the rename may already have succeeded.
             if matches!(
                 self.pending.as_ref().map(|pending| &pending.step),
                 Some(Step::FolderReport(_) | Step::RevealCompared(..))
                     | Some(Step::VerifyCompared(_) | Step::ReadComparedText(_))
             ) {
                 self.pending.take();
+            } else if matches!(
+                self.pending.as_ref().map(|pending| &pending.step),
+                Some(Step::CopyMissing(_))
+            ) {
+                self.status = "Stopping copy…".into();
             }
             self.cached.get_mut().take();
         }

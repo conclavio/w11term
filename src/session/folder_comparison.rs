@@ -10,6 +10,9 @@ use tokio::{sync::oneshot, time::Instant};
 
 type Reply = oneshot::Receiver<Result<Value, String>>;
 
+mod restore;
+pub use restore::copy_missing_folder_file;
+
 pub struct FolderComparisonSide<'a> {
     pub input: &'a mpsc::UnboundedSender<Command>,
     pub generation: u64,
