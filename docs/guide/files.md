@@ -30,6 +30,10 @@ For a shell command, click the path and choose **Copy for shell → Current fold
 
 In **Select entries…** mode, **Copy for shell → Marked entries** copies one argument per mark in listing order, including marks on other pages and outside the current filter. Check the count in the menu before copying. If any path is unsafe to paste or the result would exceed 1 MiB, the clipboard stays unchanged.
 
+To build a command without using the clipboard, open the path menu in an SSH shell and choose **Command draft**. Append the current folder, selected entry, or marked entries. The [composer](controls.md#compose-a-command) opens with one quoted argument per path. If the draft was empty, it starts with `ls -ld --` so you can inspect the entries or edit the command. Press **Esc** to keep the draft and add more paths from another folder on the same connection.
+
+Appending works with simple commands such as `stat --` or `grep -n 'missing file'`. For a pipeline, substitution, or unfinished quote, use **Copy for shell** and place the arguments yourself. If the selection changes or the line would exceed 4,096 UTF-8 bytes, the draft stays intact. Nothing reaches the terminal until you choose **Insert**.
+
 The **Sort files** dropdown below the list shows the current sort. Expand **File options** for shell-directory following, overwrite, and timestamp or atomic upload preferences. The collapsed header shows when following or overwriting is on.
 
 Choose **More folder actions → Filesystem space…** to check the filesystem containing the displayed remote folder. The report shows total and used capacity, space available to unprivileged users, any reserved free space, and the server’s read-only flag when set. **Refresh space** reads a new snapshot over the same SSH connection. The server must support the OpenSSH `statvfs` extension. [OpenSSH filesystem statistics](https://github.com/openssh/openssh-portable/blob/V_10_2_P1/PROTOCOL#L2206-L2262)

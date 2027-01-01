@@ -96,9 +96,21 @@ try {
         (Wait-CheckBox "Mark $name" $off).Toggle()
         $null = Wait-CheckBox "Mark $name" $on
     }
+    $keyboard = Join-Path $peerRoot 'keyboard-input.bin'
+    [IO.File]::WriteAllBytes($keyboard, [byte[]]@())
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before draft')
+    Invoke-NativeMenuAction 'Folder navigation' 'Append marked entries (3)' -Submenu 'Command draft'
+    $editor = Wait-PickerEditor 'Command draft' 'draft all three marked paths'
+    $arguments = "'$parent/batch-01.bin' '$parent/batch-02.bin' '$parent/batch-03.bin'"
+    if ($editor.GetCurrentPattern($value).Current.Value -cne "ls -ld -- $arguments") {
+        throw 'The draft did not preserve all three marked paths as separate arguments in listing order'
+    }
+    $null = Press-FocusedKey 27
+    $null = Wait-Until 'Esc returns to the marked listing' { !(Find-Element 'Command draft' $edit) }
+    if ((Read-ClipboardFixture) -cne 'before draft') { throw 'Drafting marked paths changed the clipboard' }
     Invoke-NativeMenuAction 'Folder navigation' 'Marked entries (3)' -Submenu 'Copy for shell'
     $null = Wait-Until 'each marked entry is a separate shell argument' {
-        (Read-ClipboardFixture) -ceq "'$parent/batch-01.bin' '$parent/batch-02.bin' '$parent/batch-03.bin'"
+        (Read-ClipboardFixture) -ceq $arguments
     }
     Click $batchCopy
     $destination = Wait-Until 'the listing review contains all three file names' {
@@ -201,6 +213,7 @@ try {
             (Find-Element 'scan-copy-01 copy.bin' $button) -and
             (Find-Element 'scan-copy-01.bin' $button)
     }
+    if ((Get-Item -LiteralPath $keyboard).Length -ne 0) { throw 'Drafting marked paths sent input to the shell' }
 } catch {
     $status = if ($window -and !$app.HasExited) {
         Drawer-Status 'sftp-listing-status'

@@ -86,6 +86,28 @@ try {
     $null = Wait-Until 'plain copy still preserves the literal file path' {
         (Read-ClipboardFixture) -ceq "$parent/$child/witness.txt"
     }
+
+    # Keep an edited command across Esc. Neither path should reach the SSH
+    # keyboard trace or replace the plain clipboard value from the last copy.
+    $fileArg = $quoted + "/witness.txt'"
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    Invoke-NativeMenuAction 'Folder navigation' 'Append selected entry' -Submenu 'Command draft'
+    $editor = Wait-PickerEditor 'Command draft' 'draft the selected remote file'
+    $line = $editor.GetCurrentPattern($value)
+    if ($line.Current.Value -cne "ls -ld -- $fileArg") { throw 'The selected file was not one literal argument' }
+    $line.SetValue("stat -- $fileArg")
+    $null = Press-FocusedKey 27
+    $null = Wait-Until 'Esc keeps the edited file draft' { !(Find-Element 'Command draft' $edit) }
+
+    Invoke-NativeMenuAction 'Folder navigation' 'Append current folder' -Submenu 'Command draft'
+    $editor = Wait-PickerEditor 'Command draft' 'append the folder to the edited file draft'
+    if ($editor.GetCurrentPattern($value).Current.Value -cne "stat -- $fileArg $quoted'") {
+        throw 'Appending the folder replaced the edited draft or changed the quoted paths'
+    }
+    $null = Press-FocusedKey 27
+    $null = Wait-Until 'Esc returns to the listing' { !(Find-Element 'Command draft' $edit) }
+    if ((Read-ClipboardFixture) -cne "$parent/$child/witness.txt") { throw 'Composing remote paths changed the clipboard' }
+
     Enter-Path 'never-requested' 'Cancel'
     Enter-Path 'missing'
     Wait-FolderError 'missing'
