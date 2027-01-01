@@ -37,9 +37,11 @@ read_thread() {
     # /proc/<non-leader-tid>/task is also accessible. Verify the actual
     # thread group in one status snapshot, even for a group leader target.
     local group=$'\nTgid:[ \t]+'"$pid"$'\n'
-    status=$(< "$task/status") || fail 'The selected thread is no longer visible in this process.'
+    # A failed $(< file) redirection can exit older Bash under errexit
+    # before the error handler runs. Check cat's exit status instead.
+    status=$(cat -- "$task/status" 2>/dev/null) || fail 'The selected thread is no longer visible in this process.'
     [[ $status =~ $group ]] || fail 'The thread does not belong to the selected PID.'
-    stat_line=$(< "$task/stat") || fail 'The selected thread is no longer visible in this process.'
+    stat_line=$(cat -- "$task/stat" 2>/dev/null) || fail 'The selected thread is no longer visible in this process.'
     read -r -a fields <<< "${stat_line##*) }"
     thread_started=${fields[19]-}
     [[ $thread_started =~ ^[0-9]+$ ]] || fail 'Could not read the thread start time.'
@@ -49,7 +51,7 @@ read_thread() {
 
 read_process() {
     local stat_line fields
-    stat_line=$(< "/proc/$pid/stat") || fail 'The target process is no longer visible.'
+    stat_line=$(cat -- "/proc/$pid/stat" 2>/dev/null) || fail 'The target process is no longer visible.'
     # The parenthesized comm can contain parentheses, spaces and newlines.
     local tail="${stat_line##*) }"
     read -r -a fields <<< "$tail"
