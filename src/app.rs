@@ -9204,8 +9204,8 @@ impl Component for TerminalApp {
                 Shortcut::FindClosedPane => self.open_closed_pane_search(context),
                 Shortcut::FindCommandHistory => self.open_window_command_history(context),
                 Shortcut::ComposeCommand => self.open_command_draft(self.paste_origin(), context),
-                Shortcut::InsertDraft => self.request_draft_insert(context),
-                Shortcut::HideDraft => self.hide_command_draft(context),
+                Shortcut::InsertDraft(epoch) => self.request_draft_insert(epoch, context),
+                Shortcut::HideDraft(epoch) => self.hide_command_draft(epoch, context),
                 Shortcut::FindWindowBookmarks | Shortcut::FindBookmark => {
                     if self.can_open_window_dialog() && self.picker.is_none() {
                         if shortcut == Shortcut::FindWindowBookmarks {

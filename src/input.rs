@@ -59,6 +59,7 @@ pub enum PickerStage {
     CommandHistory,
     EditHistoryCommand,
     ComposeCommand,
+    SaveDraft,
     RunningCommands,
     FuzzyCommands,
     Placement,
@@ -129,6 +130,7 @@ struct State {
     find_field_focused: bool,
     find_keys: HashMap<KeySlot, FindPress>,
     picker: Option<PickerStage>,
+    picker_epoch: u64,
     local_mode: Option<LocalMode>,
     // A true entry may repeat a movement first pressed in this copy-mode session.
     local_held: HashMap<KeySlot, bool>,
@@ -509,8 +511,8 @@ pub enum Shortcut {
     FindClosedPane,
     FindCommandHistory,
     ComposeCommand,
-    InsertDraft,
-    HideDraft,
+    InsertDraft(u64),
+    HideDraft(u64),
     FindAllPanes,
     ToggleSelectionHighlight,
     ClearPaneHighlights,
@@ -1109,10 +1111,34 @@ impl KeyboardBridge {
             }
         }
     }
+    pub fn set_draft_saving(&self, saving: bool) {
+        let _native = self.scope.enter();
+        with_input(|input| {
+            if let Some(state) = input.borrow_mut().as_mut() {
+                // The picker still owns focus. Do not issue another terminal Focus event.
+                ime::cancel();
+                state.set_draft_saving(saving);
+            }
+        });
+        ime::sync_context();
+    }
+
+    // Keyboard shortcuts can reach the UI queue after the picker switches
+    // fields. Don't reinterpret an old Enter or Escape in the new editor.
+    pub fn current_picker(&self, epoch: u64) -> bool {
+        let _native = self.scope.enter();
+        with_input(|input| {
+            input
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.picker.is_some() && s.picker_epoch == epoch)
+        })
+    }
     pub fn set_picker(&self, stage: Option<PickerStage>) {
         let _native = self.scope.enter();
         with_input(|input| {
             if let Some(s) = input.borrow_mut().as_mut() {
+                s.picker_epoch = s.picker_epoch.wrapping_add(1);
                 s.picker = stage;
                 if stage.is_some() {
                     s.cancel_recording();
@@ -1999,6 +2025,15 @@ fn translated_key(
 }
 
 impl State {
+    fn set_draft_saving(&mut self, saving: bool) {
+        self.picker_epoch = self.picker_epoch.wrapping_add(1);
+        self.picker = Some(if saving {
+            PickerStage::SaveDraft
+        } else {
+            PickerStage::ComposeCommand
+        });
+    }
+
     fn find_binding(&self, vk: u32, mods: KeyModifiers, right_alt: bool) -> Option<Shortcut> {
         self.keymap
             .resolve_in_find(vk, mods, right_alt)
@@ -2039,6 +2074,7 @@ impl State {
             find_field_focused: false,
             find_keys: HashMap::new(),
             picker: None,
+            picker_epoch: 0,
             local_mode: None,
             local_held: HashMap::new(),
             held_resize: None,
@@ -2571,12 +2607,20 @@ impl State {
                     (PickerStage::ComposeCommand, 0x0d)
                         if modifiers().is_empty() && !ime::native_composing(message.hwnd) =>
                     {
-                        Shortcut::InsertDraft
+                        Shortcut::InsertDraft(self.picker_epoch)
                     }
-                    (PickerStage::ComposeCommand, 0x1b) if !ime::native_composing(message.hwnd) => {
-                        Shortcut::HideDraft
+                    (PickerStage::SaveDraft, 0x0d) if !ime::native_composing(message.hwnd) => {
+                        // Saving requires the Save button. Keep repeats and a delayed
+                        // translated Enter local even if the draft regains focus.
+                        self.local_held.insert(slot, false);
+                        return true;
                     }
-                    (PickerStage::ComposeCommand, _) => return false,
+                    (PickerStage::ComposeCommand | PickerStage::SaveDraft, 0x1b)
+                        if !ime::native_composing(message.hwnd) =>
+                    {
+                        Shortcut::HideDraft(self.picker_epoch)
+                    }
+                    (PickerStage::ComposeCommand | PickerStage::SaveDraft, _) => return false,
                     (PickerStage::EditHistoryCommand, 0x0d)
                         if modifiers().is_empty() && !ime::native_composing(message.hwnd) =>
                     {
@@ -5132,8 +5176,8 @@ mod tests {
         let seen = actions.clone();
         let mut state = State::new(move |s| seen.borrow_mut().push(s));
         for (vk, scan, expected) in [
-            (0x0d, 0x1c, Shortcut::InsertDraft),
-            (0x1b, 0x01, Shortcut::HideDraft),
+            (0x0d, 0x1c, Shortcut::InsertDraft(0)),
+            (0x1b, 0x01, Shortcut::HideDraft(0)),
         ] {
             state.picker = Some(PickerStage::ComposeCommand);
             assert!(!state.handle(&find_key(WM_KEYDOWN, 0x41, 0x1e, false)));
@@ -5146,6 +5190,28 @@ mod tests {
             assert!(state.handle(&key(WM_KEYUP, false)));
             assert_eq!(actions.take(), [expected]);
         }
+    }
+
+    #[test]
+    fn saving_a_command_never_turns_enter_into_a_save_or_insert() {
+        let _keys = unmodified_keyboard();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State::new(move |s| seen.borrow_mut().push(s));
+        for (vk, scan) in [(0x0d, 0x1c), (0x1b, 0x01)] {
+            state.set_draft_saving(true);
+            assert!(!state.handle(&find_key(WM_KEYDOWN, 0x41, 0x1e, false)));
+            assert!(!state.handle(&find_key(WM_KEYUP, 0x41, 0x1e, false)));
+            let key = |msg, repeat| find_key(msg, vk, scan, repeat);
+            assert!(state.handle(&key(WM_KEYDOWN, false)));
+            state.set_draft_saving(false);
+            assert!(state.handle(&key(WM_KEYDOWN, true)));
+            assert!(state.handle(&key(WM_CHAR, false)));
+            assert!(state.handle(&key(WM_KEYUP, false)));
+        }
+        assert_eq!(actions.take(), [Shortcut::HideDraft(3)]);
+        assert!(state.handle(&find_key(WM_KEYDOWN, 0x0d, 0x1c, false)));
+        assert_eq!(actions.take(), [Shortcut::InsertDraft(4)]);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! fresh prompt. The picker owns focus. The draft belongs to the login.
 use super::*;
 use clipboard_paste::Origin;
+use w11term::saved_commands::{Commands, Entry};
 use w11term::{
     events::{PromptToken, ShellPrompt},
     session::{ClipboardPaste, PendingPaste},
@@ -22,11 +23,110 @@ pub enum Action {
     Edit(Arc<()>, String),
     UndoPaths(Arc<()>, u64),
     UseSelection(Arc<()>, String),
+    Save(Arc<()>, SaveAction),
     Insert(Arc<()>, PromptToken),
     Delivered(TabId, Arc<()>, Result<(), String>),
 }
 
+pub enum SaveAction {
+    Begin(u64),
+    Name(String),
+    Commit(String),
+    Cancel,
+}
+
+// The picker owns the temporary form. The draft, including its path undo
+// stack, remains with the login. Only the explicit commit writes its text.
+#[derive(Default)]
+pub(super) struct Save {
+    form: Option<NameForm>,
+    saved: Option<(u64, String)>,
+}
+
+struct NameForm {
+    revision: u64,
+    name: String,
+    error: Option<String>,
+}
+
+impl Save {
+    fn update(
+        &mut self,
+        launch: &mut Arc<()>,
+        key: &Arc<()>,
+        action: SaveAction,
+        draft: &Draft,
+        create: impl FnOnce(Entry) -> anyhow::Result<Commands>,
+    ) -> Option<Commands> {
+        if !Arc::ptr_eq(launch, key) {
+            return None;
+        }
+        let mut result = None;
+        match action {
+            SaveAction::Begin(revision) => {
+                if self.form.is_some() || !draft.can_save(revision) {
+                    return None;
+                }
+                self.saved = None;
+                self.form = Some(NameForm {
+                    revision,
+                    name: String::new(),
+                    error: None,
+                });
+            }
+            SaveAction::Name(name) => {
+                let form = self.form.as_mut()?;
+                form.name = name;
+                form.error = None;
+                return None;
+            }
+            SaveAction::Cancel => {
+                self.form.take()?;
+            }
+            SaveAction::Commit(name) => {
+                let form = self.form.as_mut()?;
+                if name != form.name || name.trim().is_empty() {
+                    return None;
+                }
+                if !draft.can_save(form.revision) {
+                    form.error =
+                        Some("The draft changed. Cancel and review the command again.".into());
+                    return None;
+                }
+                let entry = Entry {
+                    name,
+                    text: draft.text.clone(),
+                };
+                match create(entry) {
+                    Ok(commands) => {
+                        result = Some(commands);
+                        self.saved = Some((
+                            form.revision,
+                            format!("Saved command · {}", form.name.trim()),
+                        ));
+                        self.form = None;
+                    }
+                    Err(error) => {
+                        form.error = Some(format!("{error:#}"));
+                        return None;
+                    }
+                }
+            }
+        }
+        // Retire all queued edits, Insert presses and form callbacks from
+        // the previous view, even after canceling and reopening the form.
+        *launch = Arc::new(());
+        result
+    }
+}
+
 impl Draft {
+    fn can_save(&self, revision: u64) -> bool {
+        self.revision == revision
+            && self.sending.is_none()
+            && PendingPaste::edit_error(&self.text).is_none()
+    }
+
     pub(in crate::app) fn insert_pending(&self) -> bool {
         self.sending.is_some()
     }
@@ -176,17 +276,78 @@ impl Picker {
             return View::empty();
         };
         let draft = &live.draft;
+        if let Some(form) = &self.draft_save.form {
+            let edit = self.launch.clone();
+            let save = self.launch.clone();
+            let cancel = self.launch.clone();
+            let offered = form.name.clone();
+            let content = StackPanel::new().spacing(8.).children((
+                TextBlock::new().text(format!("Save as command · Pane {}", origin.pane)),
+                TextBlock::new()
+                    .text(concat!(
+                        "This line will be stored in plaintext in saved-commands.json. ",
+                        "Remove passwords, keys and other secrets first."
+                    ))
+                    .text_wrapping(TextWrapping::Wrap),
+                ScrollViewer::new().max_height(156.).content(
+                    TextBlock::new()
+                        .text(&draft.text)
+                        .text_wrapping(TextWrapping::Wrap),
+                ),
+                saved_commands::name_form_with_input(
+                    &form.name,
+                    ctx.callback(move |name| {
+                        Message::Draft(Action::Save(edit.clone(), SaveAction::Name(name)))
+                    }),
+                    ctx.callback(move |_| {
+                        Message::Draft(Action::Save(
+                            save.clone(),
+                            SaveAction::Commit(offered.clone()),
+                        ))
+                    }),
+                    ctx.callback(move |_| {
+                        Message::Draft(Action::Save(cancel.clone(), SaveAction::Cancel))
+                    }),
+                    Some(&self.input),
+                ),
+                TextBlock::new()
+                    .text(
+                        form.error
+                            .as_deref()
+                            .unwrap_or("Esc to return to the draft"),
+                    )
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+            return Self::overlay(
+                ScrollViewer::new()
+                    .max_height((app.window_height - 68.).max(90.))
+                    .content(content),
+                (app.width - 32.).clamp(1., 740.),
+            );
+        }
         let edit = self.launch.clone();
         let insert = self.launch.clone();
+        let save = self.launch.clone();
+        let revision = draft.revision;
         let prompt = app.insert_prompt(origin);
         let notice = match &prompt {
             Err(reason) => *reason,
             Ok(_) => "Enter inserts without running. Press Enter again in the terminal to run.",
         };
+        let saved = self
+            .draft_save
+            .saved
+            .as_ref()
+            .filter(|(saved, _)| *saved == revision && !draft.insert_pending())
+            .map_or_else(View::empty, |(_, message)| {
+                TextBlock::new()
+                    .text(message)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into()
+            });
         let ready = prompt.ok();
         let accessory = if !draft.path_starts.is_empty() {
             let key = self.launch.clone();
-            let revision = draft.revision;
             Button::new()
                 .grid_column(1)
                 .automation_name("Undo paths")
@@ -235,17 +396,35 @@ impl Picker {
                     .on_text_changed(
                         ctx.callback(move |text| Message::Draft(Action::Edit(edit.clone(), text))),
                     ),
+                saved,
+                TextBlock::new()
+                    .text(draft.error.as_deref().unwrap_or(notice))
+                    .text_wrapping(TextWrapping::Wrap),
                 Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                    .columns([
+                        GridLength::STAR,
+                        GridLength::Auto,
+                        GridLength::Auto,
+                        GridLength::Auto,
+                    ])
                     .column_spacing(10.)
                     .children((
-                        TextBlock::new()
-                            .text(draft.error.as_deref().unwrap_or(notice))
-                            .text_wrapping(TextWrapping::Wrap)
-                            .vertical_alignment(VerticalAlignment::Center),
                         accessory,
-                        Button::new()
+                        title_tools::button("Save as command…")
                             .grid_column(2)
+                            .width(32.)
+                            .height(32.)
+                            .is_enabled(draft.can_save(revision))
+                            .on_click(ctx.callback(move |_| {
+                                Message::Draft(Action::Save(
+                                    save.clone(),
+                                    SaveAction::Begin(revision),
+                                ))
+                            }))
+                            .content(FontIcon::new().glyph("\u{e74e}"))
+                            .tooltip_with(title_tools::below("Save as command…")),
+                        Button::new()
+                            .grid_column(3)
                             .automation_name("Insert draft into prompt")
                             .is_enabled(ready.is_some())
                             .on_click(ctx.callback(move |_| match ready {
@@ -524,14 +703,25 @@ impl TerminalApp {
         }
     }
 
-    pub(in crate::app) fn hide_command_draft(&mut self, ctx: &ComponentContext<Self>) {
-        if self.picker.as_ref().is_some_and(Picker::composing) {
-            self.close_picker(ctx);
+    pub(in crate::app) fn hide_command_draft(&mut self, epoch: u64, ctx: &ComponentContext<Self>) {
+        if self.keyboard.current_picker(epoch)
+            && let Some(picker) = self.picker.as_ref().filter(|picker| picker.composing())
+        {
+            if picker.draft_save.form.is_some() {
+                self.edit_command_draft(
+                    Action::Save(picker.launch.clone(), SaveAction::Cancel),
+                    ctx,
+                );
+            } else {
+                self.close_picker(ctx);
+            }
         }
     }
 
-    pub(in crate::app) fn request_draft_insert(&self, ctx: &ComponentContext<Self>) {
-        if let Some(picker) = &self.picker
+    pub(in crate::app) fn request_draft_insert(&self, epoch: u64, ctx: &ComponentContext<Self>) {
+        if self.keyboard.current_picker(epoch)
+            && let Some(picker) = &self.picker
+            && picker.draft_save.form.is_none()
             && let Mode::Compose(origin) = picker.mode
             && let Some(live) = self.draft_pane(origin)
             && let Some(ShellPrompt::Ready(prompt)) = live.session.events.shell_prompt()
@@ -591,11 +781,43 @@ impl TerminalApp {
                     }
                 }
             }
+            Action::Save(key, action) => {
+                let Some((tab, _)) = self.draft_picker_target(&key) else {
+                    return;
+                };
+                let Some(Page::Terminal(live)) = self.tabs.get_mut(tab).map(|t| &mut t.page) else {
+                    return;
+                };
+                let picker = self.picker.as_mut().unwrap();
+                if let Some(commands) = picker.draft_save.update(
+                    &mut picker.launch,
+                    &key,
+                    action,
+                    &live.draft,
+                    saved_commands::create,
+                ) {
+                    self.saved_commands = commands;
+                    live.draft.error = None;
+                }
+                if !Arc::ptr_eq(&key, &picker.launch) {
+                    picker.input = ElementRef::new();
+                    self.keyboard
+                        .set_draft_saving(picker.draft_save.form.is_some());
+                    self.focus_picker_input(0, ctx);
+                }
+            }
             Action::Insert(key, prompt) => self.insert_draft(key, prompt, ctx),
         }
     }
 
     fn draft_target(&self, key: &Arc<()>) -> Option<(TabId, Origin)> {
+        if self.picker.as_ref()?.draft_save.form.is_some() {
+            return None;
+        }
+        self.draft_picker_target(key)
+    }
+
+    fn draft_picker_target(&self, key: &Arc<()>) -> Option<(TabId, Origin)> {
         let picker = self
             .picker
             .as_ref()
@@ -697,6 +919,97 @@ impl LiveTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_exact_draft_requires_a_current_form_and_preserves_path_undo() {
+        use SaveAction::*;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("saved-commands.json");
+        let create = |entry| Commands::update(&path, None, Some(entry));
+        let mut draft = Draft::default();
+        draft.test_edit("  cat  ");
+        let line = "  cat  '/tmp/a b'";
+        assert!(draft.add_path_line(line.into()));
+        let revision = draft.revision;
+        let mut save = Save::default();
+        let mut launch = Arc::new(());
+        let editor = launch.clone();
+        save.update(&mut launch, &editor, Begin(revision), &draft, create);
+        let first = launch.clone();
+        assert!(!Arc::ptr_eq(&first, &editor));
+        save.update(&mut launch, &first, Name("Old".into()), &draft, create);
+        save.update(&mut launch, &first, Cancel, &draft, create);
+        assert!(save.form.is_none());
+        let reopened = launch.clone();
+        assert!(!Arc::ptr_eq(&first, &reopened));
+        save.update(&mut launch, &editor, Begin(revision), &draft, create);
+        assert!(save.form.is_none());
+        save.update(&mut launch, &reopened, Begin(revision), &draft, create);
+        let second = launch.clone();
+        save.update(&mut launch, &second, Name("Old".into()), &draft, create);
+        save.update(&mut launch, &first, Commit("Old".into()), &draft, create);
+        save.update(&mut launch, &second, Name("Log".into()), &draft, create);
+        save.update(&mut launch, &second, Commit("Old".into()), &draft, create);
+        assert!(!path.exists());
+        let commands = save
+            .update(&mut launch, &second, Commit("Log".into()), &draft, create)
+            .unwrap();
+        assert_eq!(commands.entries()[0].text, line);
+        assert_eq!(commands.entries()[0].name, "Log");
+        assert!(save.form.is_none());
+        assert!(!Arc::ptr_eq(&second, &launch));
+        assert_eq!(draft.close_revision(), Some(revision));
+        assert_eq!(draft.text, line);
+        assert!(draft.undo_paths(revision));
+        assert_eq!(draft.text, "  cat  ");
+        assert_eq!(Commands::load(&path).unwrap().entries(), commands.entries());
+    }
+
+    #[test]
+    fn failed_saves_stay_editable_and_recheck_the_reviewed_line() {
+        use SaveAction::*;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("saved-commands.json");
+        let create = |entry| Commands::update(&path, None, Some(entry));
+        let mut draft = Draft::default();
+        for invalid in ["", "  ", "pwd\nls", "echo \u{202e}x", &"x".repeat(4097)] {
+            draft.test_edit(invalid);
+            assert!(!draft.can_save(draft.revision));
+        }
+        draft.test_edit("ls");
+        let review = draft.revision;
+        draft.sending = Some(Arc::new(()));
+        assert!(!draft.can_save(review));
+        draft.sending = None;
+        let original = create(Entry {
+            name: "Status".into(),
+            text: "date".into(),
+        })
+        .unwrap();
+        let mut save = Save::default();
+        let editor = Arc::new(());
+        let mut launch = editor.clone();
+        save.update(&mut launch, &editor, Begin(review), &draft, create);
+        let form = launch.clone();
+        for name in ["status".to_owned(), "n".repeat(81)] {
+            save.update(&mut launch, &form, Name(name.clone()), &draft, create);
+            assert!(save.form.as_ref().unwrap().error.is_none());
+            assert!(
+                save.update(&mut launch, &form, Commit(name), &draft, create)
+                    .is_none()
+            );
+            assert!(save.form.as_ref().unwrap().error.is_some());
+        }
+        save.update(&mut launch, &form, Name("Files".into()), &draft, create);
+        draft.test_edit("changed");
+        draft.test_edit("ls");
+        assert!(
+            save.update(&mut launch, &form, Commit("Files".into()), &draft, create)
+                .is_none()
+        );
+        assert!(save.form.as_ref().unwrap().error.is_some());
+        assert_eq!(Commands::load(&path).unwrap().entries(), original.entries());
+    }
 
     #[test]
     fn powershell_draft_preserves_literal_arrays_and_never_overwrites_a_line() {

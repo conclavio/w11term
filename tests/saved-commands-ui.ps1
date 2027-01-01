@@ -43,6 +43,65 @@ function Hide-SavedDraft([string]$Keep = '') {
     $null = Wait-Until 'Esc closes the command draft' { !(Find-Element 'Command draft' $edits) }
 }
 
+function Test-DraftSave([int]$Pane) {
+    $saveAs = 'Save as command' + [char]0x2026
+    $line = "'archived-'  +  42"
+    $path = Join-Path $env:W11TERM_DATA_DIR 'saved-commands.json'
+    $before = [IO.File]::ReadAllText($path)
+    $screen = (Control @('get-text','--pane',"$Pane")).text
+    Set-Field 'Command draft' ''
+    $null = Wait-Until 'empty drafts cannot be saved' {
+        $action = Find-Element $saveAs $buttons
+        $action -and !$action.Current.IsEnabled
+    }
+    Set-Field 'Command draft' $line
+    Click $saveAs
+    $null = Wait-PickerEditor 'Saved command name' 'name a local draft'
+    $null = Wait-Until 'preview, storage warning and blank name validation' {
+        $save = Find-Element 'Save to commands' $buttons
+        $save -and !$save.Current.IsEnabled -and (Find-Element $line) -and
+            ((Get-NativeTextLabels) -join ' ').Contains('saved-commands.json')
+    }
+    Set-Field 'Saved command name' 'Discarded name'
+    $null = Wait-Until 'save is enabled for the test name' { (Find-Element 'Save to commands' $buttons).Current.IsEnabled }
+    $null = Press-FocusedKey 13 # Enter must neither submit the name nor insert into the prompt.
+    $null = Press-FocusedKey 27
+    $null = Wait-SavedDraft $Pane $line
+    Click $saveAs
+    $name = Wait-PickerEditor 'Saved command name' 'name the draft again'
+    if ($name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value) {
+        throw 'Escape retained the discarded name'
+    }
+    Set-Field 'Saved command name' 'Canceled name'
+    Click 'Cancel saving command'
+    $null = Wait-SavedDraft $Pane $line
+
+    Click $saveAs
+    Set-Field 'Saved command name' 'status check'
+    Click 'Save to commands'
+    $null = Wait-Until 'case-insensitive duplicate leaves the form editable' {
+        (Find-Element 'A command named status check already exists.') -and (Find-Element 'Saved command name' $edits)
+    }
+    if ([IO.File]::ReadAllText($path) -cne $before) { throw 'Enter, cancellation or a duplicate changed the library' }
+    Set-Field 'Saved command name' 'Archive note'
+    Click 'Save to commands'
+    $null = Wait-SavedDraft $Pane $line
+    $null = Wait-Until 'save confirmed in the draft editor' { Find-Element ('Saved command ' + [char]0xb7 + ' Archive note') }
+    $entries = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+    if ($entries.Count -ne 3 -or ($entries | Where-Object name -ceq 'Archive note').text -cne $line -or
+        ($entries | Where-Object name -ceq 'Status check').text -cne "'saved-' + (40+7)") {
+        throw 'Saving should add only the exact edited line and preserve the original command'
+    }
+    Hide-SavedDraft
+    $search = Open-Palette 'Archive note'
+    $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('^archive\ note$')
+    Click 'Compose Archive note in command draft'
+    $null = Wait-SavedDraft $Pane $line
+    if ((Control @('get-text','--pane',"$Pane")).text -cne $screen) {
+        throw 'Naming or reopening a draft sent input to PowerShell'
+    }
+}
+
 function Wait-SavedReview([string]$Expected) {
     $null = Wait-Until "editable SSH check '$Expected' awaiting explicit approval" {
         $draft = Find-Element 'Scratchpad command' $edits
@@ -148,6 +207,7 @@ try {
     }
     Press-Key 0x74 # F5
     $null = Wait-SavedDraft $local "'saved-' + (40+7)"
+    Test-DraftSave $local
     Hide-SavedDraft
     if ((Control @('get-text','--pane',"$local")).text.Contains('saved-')) { throw 'F5 inserted the command' }
 

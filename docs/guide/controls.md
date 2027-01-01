@@ -211,6 +211,8 @@ Choose **Compose command…** in the command palette to draft the next line whil
 
 To start with a [saved command](commands.md#saved-commands), select it in the palette and press **F5**. If the command has placeholders, use **F2** to fill them before pressing **F5**. The composer requires an empty draft.
 
+To keep a draft for later, select the save icon beside **Insert**, check the line and give it a name. **Save to commands** writes the exact line in plain text to `saved-commands.json`. Remove secrets first. If a name is taken, enter another one. **Esc** or **Cancel** returns to the editor. Saving keeps the draft and its path undo history in place. Nothing goes to the shell.
+
 To add remote paths to a command such as `tail -f`, press **Esc**, open [SSH Files](files.md#open-the-sftp-drawer), and click the folder path. Choose **Command draft → Append selected entry** or add all marked entries. The composer reopens with the paths quoted for the shell.
 
 Choose **Undo paths** to remove the last batch added from Files, search results or keyboard hints. You can undo several batches in reverse order, even after **Esc** and reopening the editor. If you started with an empty draft, undoing the first batch also removes the suggested command. Editing the line yourself or inserting it successfully clears this undo history.

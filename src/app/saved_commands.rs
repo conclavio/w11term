@@ -33,12 +33,26 @@ pub(super) fn name_form(
     save: Callback<()>,
     cancel: Callback<()>,
 ) -> View {
+    name_form_with_input(name, edit, save, cancel, None)
+}
+
+pub(super) fn name_form_with_input(
+    name: &str,
+    edit: Callback<String>,
+    save: Callback<()>,
+    cancel: Callback<()>,
+    input: Option<&ElementRef<TextBox>>,
+) -> View {
+    let mut field = TextBox::new()
+        .automation_name("Saved command name")
+        .placeholder_text("Saved command name")
+        .text(name)
+        .on_text_changed(edit);
+    if let Some(input) = input {
+        field = field.element_ref(input);
+    }
     StackPanel::new().spacing(6.0).children((
-        TextBox::new()
-            .automation_name("Saved command name")
-            .placeholder_text("Saved command name")
-            .text(name)
-            .on_text_changed(edit),
+        field,
         StackPanel::new()
             .orientation(Orientation::Horizontal)
             .spacing(8.0)
