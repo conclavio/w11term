@@ -764,7 +764,7 @@ impl TerminalApp {
                     match self.copy_draft_line(pane, selection, &frame) {
                         Ok((origin, line)) => {
                             drop(active);
-                            self.open_copy_draft(origin, line, ctx);
+                            self.open_seeded_draft(origin, line, ctx);
                             return;
                         }
                         Err(reason) => mode.error = Some(format!("Copy mode · {reason}")),

@@ -191,6 +191,50 @@ try {
     Press-Key 27
     $null = Wait-Until 'close scoped history' { !(Picker-Search) }
     Wait-Focus $remote
+    # An unfinished command permits local composition, but never insertion.
+    $compose = 'Compose from history'
+    $editor = 'Command draft'
+    $beforeDraft = Read-ClipboardFixture
+    $running = (Control @('inspect','--pane',"$remote")).running_command
+    if ($running.command -cne 'build-demo') { throw 'Expected an active SSH command' }
+    Run-Palette $find
+    $field = Wait-PickerEditor 'Search commands across panes' 'compose from retained history'
+    $field.GetCurrentPattern($value).SetValue('exit:5')
+    $null = Wait-Until 'the earlier command is selected' {
+        Find-Element "${source}${dot}exit 5${dot}git log -5" $button -Visible
+    }
+    Click $compose
+    $field = Wait-PickerEditor $editor 'draft the earlier command in the busy SSH pane'
+    $null = Wait-Until 'command text is editable while prompt insertion is blocked' {
+        $insertDraft = Find-Element 'Insert draft into prompt' $button
+        $field.GetCurrentPattern($value).Current.Value -ceq 'git log -5' -and
+            $insertDraft -and !$insertDraft.Current.IsEnabled
+    }
+    $field.GetCurrentPattern($value).SetValue('git log -8')
+    Press-Key 27
+    $null = Wait-Until 'hide the edited command' { !(Find-Element $editor $edit) }
+    Wait-Focus $remote
+    Run-Palette $find
+    $field = Wait-PickerEditor 'Search commands across panes' 'try a different command'
+    $field.GetCurrentPattern($value).SetValue('exit:2')
+    $null = Wait-Until 'another command cannot replace an existing draft' {
+        $action = Find-Element $compose $button
+        (Find-Element "${source}${dot}exit 2${dot}git status --short" $button -Visible) -and
+            (!$action -or !$action.Current.IsEnabled)
+    }
+    Press-Key 27
+    $null = Wait-Until 'close history without changing the draft' { !(Picker-Search) }
+    Run-Palette ('Compose command' + [char]0x2026)
+    $field = Wait-PickerEditor $editor 'resume the retained draft'
+    if ($field.GetCurrentPattern($value).Current.Value -cne 'git log -8' -or
+        (Read-ClipboardFixture) -cne $beforeDraft -or
+        (Control @('inspect','--pane',"$remote")).running_command.start_token -ne $running.start_token) {
+        throw 'History composition lost the edit, changed the clipboard or interrupted the running command'
+    }
+    $field.GetCurrentPattern($value).SetValue('')
+    Press-Key 27
+    $null = Wait-Until 'leave the draft empty' { !(Find-Element $editor $edit) }
+    Wait-Focus $remote
     $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
     Wait-Focus $local
     Wait-Text $local 'PS '

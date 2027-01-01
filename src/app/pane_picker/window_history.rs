@@ -46,6 +46,7 @@ pub enum Action {
     Save(Arc<()>),
     SaveOutput(Arc<()>, Selection),
     Insert(Arc<()>, Selection),
+    Compose(Arc<()>, Selection),
     ChangeDraft(Arc<()>, String),
     ConfirmDraft(Arc<()>),
     Copy(Arc<()>, Selection, CopyPart),
@@ -409,6 +410,17 @@ impl Picker {
         });
         let compare_launch = self.launch.clone();
         let insert_launch = self.launch.clone();
+        let compose_launch = self.launch.clone();
+        let compose = selected
+            .ok_or("Choose a command first.")
+            .and_then(|selection| app.history_draft_target(self, selection));
+        let draft_tip = match &compose {
+            Ok((origin, _)) => format!(
+                "Compose from history · Edit locally for pane {}, even while busy",
+                origin.pane
+            ),
+            Err(reason) => (*reason).to_owned(),
+        };
         let insert = selected
             .ok_or("Choose a command first.")
             .and_then(|selection| app.history_recall_target(self, selection));
@@ -447,6 +459,18 @@ impl Picker {
             .horizontal_alignment(HorizontalAlignment::Right)
             .children((
                 compare.tooltip_with(title_tools::below(format!("{label} · Ctrl+Enter"))),
+                title_tools::button("Compose from history")
+                    .is_enabled(compose.is_ok())
+                    .on_click(ctx.callback(move |_| {
+                        selected.map_or(Message::ControlIdle, |selection| {
+                            Message::WindowHistory(Action::Compose(
+                                compose_launch.clone(),
+                                selection,
+                            ))
+                        })
+                    }))
+                    .content(FontIcon::new().glyph("\u{e70f}"))
+                    .tooltip_with(title_tools::below(draft_tip)),
                 title_tools::button("Insert command into current pane")
                     .is_enabled(insert.is_ok())
                     .on_click(ctx.callback(move |_| {
@@ -477,6 +501,31 @@ impl Picker {
 }
 
 impl TerminalApp {
+    fn history_draft_target(
+        &self,
+        picker: &Picker,
+        target: Selection,
+    ) -> Result<(clipboard_paste::Origin, String), &'static str> {
+        let origin = picker
+            .window_history
+            .destination
+            .ok_or("Start command search from a terminal to compose.")?;
+        self.empty_draft_pane(origin)?;
+        // Re-read the exact retained command, including the source window and search scope.
+        // A result can outlive a source login or remain visible after its command expires.
+        let entry = self
+            .history_result(target)
+            .ok_or("The source command is no longer available.")?;
+        let line = entry
+            .command
+            .as_deref()
+            .ok_or("Choose a retained command with visible text.")?;
+        if let Some(reason) = w11term::session::PendingPaste::edit_error(line) {
+            return Err(reason);
+        }
+        Ok((origin, line.to_owned()))
+    }
+
     fn history_recall_target(
         &self,
         picker: &Picker,
@@ -775,6 +824,21 @@ impl TerminalApp {
                 };
                 if CopyPart::Output.nonempty_text(&command).is_some() {
                     self.export_command_output(target.pane, &command, ctx);
+                }
+            }
+            Action::Compose(launch, target)
+                if Arc::ptr_eq(&launch, &picker.launch)
+                    && picker.mode == Mode::Commands(command_palette::Search::CommandHistory)
+                    && picker
+                        .selected_window_command()
+                        .is_some_and(|(selection, _)| selection == target) =>
+            {
+                match self.history_draft_target(self.picker.as_ref().unwrap(), target) {
+                    Ok((origin, line)) => {
+                        self.close_picker(ctx);
+                        self.open_seeded_draft(origin, line, ctx);
+                    }
+                    Err(reason) => self.window_error = Some(reason.into()),
                 }
             }
             Action::Insert(launch, target)

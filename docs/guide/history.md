@@ -144,6 +144,10 @@ The arrow beside the copy icon opens **Command output options**. Choose **Copy c
 
 To reuse a command from another shell, open **Find command history…** in the pane where you want to type. Highlight a result, even one found by its output.
 
+Choose **Compose from history** (the pencil) to start a local draft in the original SSH or integrated PowerShell pane, even while it’s busy. You can edit it, hide it with **Esc** and resume it with **Compose command**. Finish or clear an existing draft first. Nothing goes to the shell until you choose **Insert** at an empty prompt.
+
+For an idle shell, two shortcuts are also available.
+
 - Press **F2** to edit a local copy. **Esc** discards the edit and returns to the same result. **Enter** inserts the edited line into the original pane.
 - Press **Shift+Enter** or choose **Insert command into current pane** to insert the original command directly.
 
