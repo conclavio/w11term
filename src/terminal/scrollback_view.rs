@@ -701,6 +701,29 @@ pub struct ScrollbackTarget {
 }
 
 impl ScrollbackTarget {
+    /// Save a live edge even before the first row scrolls into history. A
+    /// scrolled reader instead follows the same row as more output arrives.
+    pub(crate) fn before_find(term: &Terminal, connection: u64, offset: usize) -> Option<Self> {
+        if term.is_alt_screen_active() || term.synchronized_output() {
+            return None;
+        }
+        let screen = term.screen();
+        let live = screen.visible_row_to_stable_row(0);
+        let oldest = screen.phys_to_stable_row_index(0);
+        let top = live.saturating_sub_unsigned(offset).max(oldest);
+        let view = ScrollbackView {
+            oldest,
+            top,
+            live,
+            rows: screen.physical_rows,
+            cols: screen.physical_cols,
+            epoch: screen.row_epoch(),
+            connection,
+            clear: screen.history_clear_count(),
+        };
+        Some(view.target((top < live).then_some(top)))
+    }
+
     pub(crate) fn offset(&self, term: &Terminal, connection: u64) -> Option<usize> {
         let max = self.view.max_offset(term, connection)?;
         match self.anchor {

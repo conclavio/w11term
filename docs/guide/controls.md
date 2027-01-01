@@ -41,7 +41,8 @@
 | Ctrl+Shift+K | Search terminal actions and launch profiles |
 | Ctrl+Shift+P | Find a pane by title, profile or SSH destination |
 | Enter in find / F3; Shift+Enter / Shift+F3 | Next / previous find result, wrapping at either end |
-| Escape in find | Close find and restore terminal keyboard input |
+| Escape in Find | Close Find and keep the current position |
+| Shift+Escape in Find | Close Find and return to the original scrollback row, or follow new output if you started at the live edge |
 | Mouse wheel | Scrollback using Windows' wheel-line/page preference, including accumulated fractional deltas; remote wheel events when mouse reporting is enabled |
 | F11 | Toggle borderless fullscreen |
 | F5 in the local lab | Reload the protocol demo |

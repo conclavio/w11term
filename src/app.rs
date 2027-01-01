@@ -291,7 +291,7 @@ impl LiveTab {
         }
     }
 
-    fn close_find(&mut self) {
+    fn close_find(&mut self, restore_view: bool) {
         if self.find.open {
             self.find
                 .remember(self.session.frames.load().search.as_ref());
@@ -300,7 +300,11 @@ impl LiveTab {
         self.find.history.reset(false);
         self.find.focused = false;
         self.find.epoch += 1;
-        let _ = self.session.input.send(Command::SearchClose);
+        let _ = self.session.input.send(if restore_view {
+            Command::SearchReturn
+        } else {
+            Command::SearchClose
+        });
     }
 
     fn find_available(&self) -> bool {
@@ -2854,7 +2858,7 @@ impl TerminalApp {
                 .as_ref()
                 .is_none_or(|s| !tab.find.matches(s));
         if close {
-            tab.close_find();
+            tab.close_find(false);
             self.keyboard.set_search(false);
         } else {
             if tab.find.open && direction.is_some() {
@@ -3008,7 +3012,10 @@ impl TerminalApp {
                                     Message::PaneFind(origin, Shortcut::FindClose)
                                 }),
                             )
-                            .content(TextBlock::new().text("×")),
+                            .content(TextBlock::new().text("×"))
+                            .tooltip_with(title_tools::below(
+                                "Esc closes Find here. Shift+Esc returns to your starting position.",
+                            )),
                         Grid::new()
                             .grid_row(1)
                             .grid_column_span(6)
@@ -6745,7 +6752,8 @@ impl Component for TerminalApp {
                 | Shortcut::FindHistory { .. }
                 | Shortcut::ToggleSelectionHighlight
                 | Shortcut::ClearPaneHighlights
-                | Shortcut::FindClose => Message::PaneFind(paste_origin.get(), shortcut),
+                | Shortcut::FindClose
+                | Shortcut::FindReturn => Message::PaneFind(paste_origin.get(), shortcut),
                 Shortcut::FindAllPanes if paste_origin.get().is_some() => {
                     Message::PaneFind(paste_origin.get(), shortcut)
                 }
@@ -9581,6 +9589,19 @@ impl Component for TerminalApp {
                     }
                 }
                 Shortcut::FindClose => self.find(true, None, context),
+                Shortcut::FindReturn => {
+                    if let Some(id) = self.tabs.active_id()
+                        && let Some(AppTab {
+                            page: Page::Terminal(tab),
+                            ..
+                        }) = self.tabs.get_mut(id)
+                        && tab.find.open
+                    {
+                        tab.close_find(true);
+                        self.keyboard.set_search(false);
+                        self.invalidator.invalidate();
+                    }
+                }
                 Shortcut::NextTab | Shortcut::PreviousTab => {
                     self.switch_tabs(
                         if matches!(shortcut, Shortcut::NextTab) {

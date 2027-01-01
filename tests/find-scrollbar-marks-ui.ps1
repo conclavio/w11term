@@ -95,20 +95,39 @@ function Assert-Failures([int]$Pane) {
     }
     return $rail.Failures
 }
+function Get-SshDocument {
+    Find-Element ('Terminal ' + [char]0xb7 + ' palette-ssh') ([System.Windows.Automation.ControlType]::Document)
+}
 function Top-Of-Ssh {
-    $document = Find-Element ('Terminal ' + [char]0xb7 + ' palette-ssh') ([System.Windows.Automation.ControlType]::Document)
+    $document = Get-SshDocument
     if ($document) {
         $pattern = $document.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
         return ($pattern.GetVisibleRanges()[0].GetText(-1) -split '\r?\n')[0].TrimEnd()
     }
 }
 function Click-Failure([int]$Pane, $Mark) {
+    $center = [int][math]::Floor(($Mark.Top + $Mark.Bottom) / 2.0)
+    Invoke-RailGesture $Pane "failure:$center"
+}
+function Invoke-RailGesture([int]$Pane, [string]$Gesture) {
     $pending = Join-Path $State 'staged-pointer'
     $request = Join-Path $State 'rail-pointer'
-    $center = [int][math]::Floor(($Mark.Top + $Mark.Bottom) / 2.0)
-    [IO.File]::WriteAllText($pending, "$Pane failure:$center")
+    [IO.File]::WriteAllText($pending, "$Pane $Gesture")
     [IO.File]::Move($pending, $request)
-    $null = Wait-Until 'click on failed command mark' { ![IO.File]::Exists($request) }
+    $null = Wait-Until "complete $Gesture" { ![IO.File]::Exists($request) }
+}
+function Follow-SshOutput {
+    $doc = Wait-Until 'SSH document after Find' { Get-SshDocument }
+    $scroll = $doc.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+    $scroll.SetScrollPercent(-1, 100)
+    $null = Wait-Until 'following live SSH output' { $scroll.Current.VerticalScrollPercent -eq 100 }
+}
+function Close-FindAtOrigin([string]$Suffix) {
+    [IO.File]::Delete([IO.File]::ReadAllText((Join-Path $State "find-gate$Suffix")))
+    $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15',"find-append$Suffix-ready")
+    $null = Wait-PickerEditor 'Find in scrollback' 'Shift+Esc with incoming output'
+    Invoke-RailGesture $ssh 'shift-escape'
+    $null = Wait-Until 'Shift+Esc closed Find' { !(Find-Element 'Find in scrollback' $edit) }
 }
 function Status {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
@@ -365,6 +384,43 @@ try {
     Press-Key 27
     $null = Wait-Until 'Find closed' { !(Find-Element 'Find in scrollback' $edit) }
     Assert-Unmarked $ssh $true
+
+    Follow-SshOutput
+    Press-Key 0x75
+    $field = Wait-PickerEditor 'Find in scrollback' 'look up an old line'
+    $field.GetCurrentPattern($value).SetValue('line 100')
+    $null = Wait-Until 'single old match' { (Status) -ceq '1 / 1' }
+    Press-Key 27
+    $origin = Wait-Until 'ordinary Esc leaves the old match in view' {
+        $doc = Get-SshDocument
+        if (!$doc) { return }
+        $text = $doc.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).GetVisibleRanges()[0].GetText(-1)
+        if ($text.Contains('line 100 has a rail-witness')) { ($text -split '\r?\n')[0].TrimEnd() }
+    }
+
+    Press-Key 0x75
+    $field = Wait-PickerEditor 'Find in scrollback' 'search away from that old line'
+    $field.GetCurrentPattern($value).SetValue('failed')
+    $null = Wait-Until 'the next failure is on line 135' { (Status) -ceq '2 / 2' }
+    Press-Key 0x72 # F3 wraps to line 040. Neither match is the original viewport.
+    $null = Wait-Until 'wrapped to the first failure' { (Status) -ceq '1 / 2' }
+    Close-FindAtOrigin ''
+    $null = Wait-Until 'Shift+Esc restores the original row despite new output' { (Top-Of-Ssh) -ceq $origin }
+
+    Follow-SshOutput
+    Press-Key 0x75
+    $field = Wait-PickerEditor 'Find in scrollback' 'repeat search from the live edge'
+    $null = Wait-Until 'restoring the viewport preserves the Find query' {
+        $field.GetCurrentPattern($value).Current.Value -ceq 'failed' -and (Status) -ceq '2 / 2'
+    }
+    Close-FindAtOrigin '-start'
+    $null = Wait-Until 'Shift+Esc follows the new live edge rather than the old tail' {
+        $doc = Get-SshDocument
+        $doc -and $doc.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern).Current.VerticalScrollPercent -eq 100 -and
+            $doc.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).GetVisibleRanges()[0].GetText(-1).Contains('find-append-start-ready')
+    }
+    Assert-Unmarked $ssh $true
+
     foreach ($c in 'mark-search-closed'.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15','mark-search-closed')
     Press-Key 0x79 # F10 focuses the original PowerShell split.

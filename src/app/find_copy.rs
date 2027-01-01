@@ -321,7 +321,7 @@ impl TerminalApp {
             ..
         }) = self.tabs.get_mut(id)
         {
-            tab.close_find();
+            tab.close_find(false);
         }
         self.keyboard.set_search(false);
         self.invalidator.invalidate();

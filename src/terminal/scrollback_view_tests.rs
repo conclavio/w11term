@@ -358,6 +358,24 @@ fn drag_targets_keep_the_same_row_or_clamp_to_the_oldest_survivor() {
 }
 
 #[test]
+fn find_return_follows_live_or_a_stable_row_and_refuses_a_replaced_screen() {
+    let mut term = terminal(8);
+    let remember = |term: &Terminal, offset| super::ScrollbackTarget::before_find(term, 7, offset);
+    let live = remember(&term, 0).unwrap();
+    term.advance_bytes(LINES);
+    let older = remember(&term, 2).unwrap();
+    term.advance_bytes("\r\nG\r\nH");
+    assert_eq!(live.offset(&term, 7), Some(0));
+    assert_eq!(older.offset(&term, 7), Some(4));
+    assert_eq!(older.offset(&term, 8), None);
+    term.advance_bytes("\x1b[3J");
+    term.advance_bytes(LINES);
+    assert_eq!(older.offset(&term, 7), None);
+    term.advance_bytes("\x1b[?1049h");
+    assert!(remember(&term, 0).is_none());
+}
+
+#[test]
 fn absent_history_alternate_screen_and_uncommitted_output_are_ineligible() {
     let mut disabled = terminal(0);
     disabled.advance_bytes(LINES);
