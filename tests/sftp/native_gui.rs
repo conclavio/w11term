@@ -6883,6 +6883,8 @@ async fn native_ssh_host_group_uploads_to_reviewed_connections() {
         if name == "Fleet Stale" {
             fs::write(directory.path().join("exit-on-eot"), []).unwrap();
         }
+        fs::write(directory.path().join("keyboard-input.bin"), []).unwrap();
+        fs::write(directory.path().join("quiet-resize"), []).unwrap();
         profiles.insert(name.into(), serde_json::to_value(ssh).unwrap());
         peers.push((name, directory, opens, server));
     }
@@ -6898,6 +6900,13 @@ async fn native_ssh_host_group_uploads_to_reviewed_connections() {
     .unwrap();
     drive_gui("ssh-host-group-upload-ui.ps1", state.path());
     for (name, root, opens, server) in peers {
+        // The only terminal input is the deliberate restart during review.
+        let expected: &[u8] = if name == "Fleet Stale" { b"\x04" } else { b"" };
+        assert_eq!(
+            fs::read(root.path().join("keyboard-input.bin")).unwrap(),
+            expected,
+            "{name}"
+        );
         let path = root.path().join("incoming/report.bin");
         match name {
             "Fleet East" => assert_eq!(fs::read(path).unwrap(), bytes),

@@ -6,6 +6,7 @@ use w11term::sftp::{
 
 pub(super) mod compare;
 mod run;
+mod selection;
 use run::{Batch, Item, Outcome, Task};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -149,7 +150,9 @@ struct Report {
     direction: Direction,
     local: String,
     remote: String,
-    multiple: bool,
+    offers: Vec<Offer>,
+    files_per_host: usize,
+    notice: Option<&'static str>,
     batch: Batch,
     rows: Vec<Row>,
 }
@@ -175,6 +178,7 @@ pub enum Action {
 
 pub enum Form {
     Back,
+    SelectUploaded(BTreeSet<u64>),
     Pick,
     Picked(Result<Option<Local>, String>),
     Remote(String),
@@ -360,7 +364,7 @@ impl Report {
         let (title, complete, cancel, cancelling_text) = match self.direction {
             Direction::Upload => (
                 "SSH group upload results",
-                if self.multiple {
+                if self.files_per_host > 1 {
                     "files uploaded"
                 } else {
                     "uploaded"
@@ -370,7 +374,7 @@ impl Report {
             ),
             Direction::Download => (
                 "SSH group download results",
-                if self.multiple {
+                if self.files_per_host > 1 {
                     "files downloaded"
                 } else {
                     "downloaded"
@@ -383,6 +387,26 @@ impl Report {
             "{successes} {complete} · {pending} pending · {} skipped, failed or cancelled",
             outcomes.len() - successes - pending
         );
+        let primary: View = if let Some(panes) = self.fully_uploaded(&outcomes) {
+            let count = panes.len();
+            let label = if count == 1 {
+                "Select 1 fully uploaded host".to_owned()
+            } else {
+                format!("Select {count} fully uploaded hosts")
+            };
+            Button::new()
+                .automation_name("Select fully uploaded hosts")
+                .automation_help_text("Keep only hosts that received every file. Review the command draft before sending.")
+                .on_click(ctx.callback(move |_| action(Form::SelectUploaded(panes.clone()))))
+                .content(label)
+        } else if pending > 0 {
+            Button::new()
+                .is_enabled(!cancelling)
+                .on_click(ctx.callback(move |_| action(Form::Cancel)))
+                .content(if cancelling { cancelling_text } else { cancel })
+        } else {
+            View::empty()
+        };
         let details = self
             .rows
             .iter()
@@ -414,18 +438,12 @@ impl Report {
                     ),
                     context_label(&self.remote),
                     TextBlock::new().text(status),
+                    self.notice.map_or_else(View::empty, context_label),
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
                         .spacing(8.0)
                         .children((
-                            Button::new()
-                                .is_enabled(pending > 0 && !cancelling)
-                                .on_click(ctx.callback(move |_| action(Form::Cancel)))
-                                .content(if cancelling && pending > 0 {
-                                    cancelling_text
-                                } else {
-                                    cancel
-                                }),
+                            primary,
                             Button::new()
                                 .is_enabled(pending == 0)
                                 .on_click(ctx.callback(move |_| action(Form::Back)))
@@ -612,7 +630,7 @@ impl TerminalApp {
         let mut states = Vec::new();
         let mut rows = Vec::new();
         let mut tasks = Vec::new();
-        for offer in offers {
+        for offer in &offers {
             let connection = match offer.generation {
                 None => Err("Transfer was unavailable when reviewed."),
                 Some(_) if !selected.contains(&offer.pane) => {
@@ -693,7 +711,9 @@ impl TerminalApp {
             direction,
             local,
             remote,
-            multiple,
+            offers,
+            files_per_host: file_count,
+            notice: None,
             batch: batch.clone(),
             rows,
         }));
@@ -724,6 +744,9 @@ impl TerminalApp {
             Action::Open(direction) => self.open_host_group_transfer(id, direction),
             Action::OpenComparison(checked) => self.review_group_file(id, checked),
             Action::Compare(revision, action) => self.group_file_action(id, revision, action, ctx),
+            Action::Form(revision, Form::SelectUploaded(panes)) => {
+                self.select_uploaded_hosts(id, revision, panes)
+            }
             Action::Form(revision, Form::Pick) => self.pick_host_group_transfer(id, revision, ctx),
             Action::Form(revision, Form::Start { local, remote }) => {
                 self.start_host_group_transfer(id, revision, local, remote, ctx)

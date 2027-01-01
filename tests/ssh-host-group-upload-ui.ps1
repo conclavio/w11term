@@ -119,6 +119,7 @@ try {
     $null = Wait-CheckBox $targets['Fleet East'] On
     (Wait-CheckBox $targets['Fleet Stale'] On).Toggle()
     $null = Wait-CheckBox $targets['Fleet Stale'] Off
+    Set-Field 'Group command' 'keep this draft'
     Invoke-NativeMenuAction 'Roster actions' "Upload files$ellipsis"
     Click "Choose local files$ellipsis"
     $picker = Wait-Until 'owned multi-file picker' { Find-OwnedDialog 'Choose files to upload' }
@@ -140,8 +141,28 @@ try {
         (View-ContainsPrefix "$($targets['Fleet West'])${dot}fleet-source${dot}Upload failed${dot}") -and
         (Find-Element "$($targets['Fleet West'])${dot}second-source${dot}Uploaded${dot}11 bytes")
     }
-    Click 'Back to host group'
+    # West received the last file but its first upload collided. Only East
+    # received both files, and the hidden Witness was never a recipient.
+    Click 'Select fully uploaded hosts'
+    $null = Wait-CheckBox $targets['Fleet East'] On
+    $null = Wait-CheckBox $targets['Fleet West'] Off
+    $null = Wait-CheckBox $targets['Fleet Stale'] Off
+    $null = Wait-Until 'the existing command stays in the draft' {
+        $field = Find-Element 'Group command' $edit
+        $field -and $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'keep this draft'
+    }
     Set-Field 'Host filter' ''
+    $null = Wait-CheckBox $targets['Witness'] Off
+    Click 'Restore draft'
+    $null = Wait-Until 'restore the Fleet filter and the hidden Witness selection' {
+        $field = Find-Element 'Host filter' $edit
+        $field -and $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'Fleet' -and
+            (Find-Element '1 selected host is hidden by the filter.')
+    }
+    Set-Field 'Host filter' ''
+    $null = Wait-CheckBox $targets['Fleet East'] On
+    $null = Wait-CheckBox $targets['Fleet West'] On
+    $null = Wait-CheckBox $targets['Fleet Stale'] Off
     $null = Wait-CheckBox $targets['Witness'] On
 } catch {
     throw "$($_.Exception.Message)`n$($_.ScriptStackTrace)"
