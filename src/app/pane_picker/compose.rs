@@ -22,6 +22,39 @@ pub enum Action {
 }
 
 impl Draft {
+    fn with_paths(&self, args: &str) -> Result<String, &'static str> {
+        if self.sending.is_some() {
+            return Err("Wait for the current insert to finish.");
+        }
+        // These arguments are quoted for a new shell word. Only append after
+        // a simple command with literal words, never inside an unfinished
+        // quote, a substitution, a comment, or a second shell command.
+        static SIMPLE_COMMAND: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(
+                r#"\A *[a-zA-Z0-9_./+-]+(?: (?:[ a-zA-Z0-9_./+,=:@%-]|'[^']*'|"[^"$`!\\]*"|\\['\\])*)?\z"#,
+            ).expect("literal shell arguments")
+        });
+        let prefix = if self.text.is_empty() {
+            "ls -ld --"
+        } else {
+            self.text.as_str()
+        };
+        if let Some(error) = PendingPaste::edit_error(prefix) {
+            return Err(error);
+        }
+        if !SIMPLE_COMMAND.is_match(prefix) {
+            return Err(
+                "Start with a simple command and complete any quoted arguments, or use Copy for shell.",
+            );
+        }
+        let separator = if prefix.ends_with(' ') { "" } else { " " };
+        let line = format!("{prefix}{separator}{args}");
+        if let Some(error) = PendingPaste::edit_error(&line) {
+            return Err(error);
+        }
+        Ok(line)
+    }
+
     fn can_seed(&self) -> bool {
         self.text.is_empty() && self.sending.is_none()
     }
@@ -283,12 +316,48 @@ impl TerminalApp {
         {
             return;
         }
+        self.show_draft_line(origin, line, ctx);
+    }
+
+    pub(in crate::app) fn open_path_draft(
+        &mut self,
+        pane: u64,
+        generation: u64,
+        args: &str,
+        ctx: &ComponentContext<Self>,
+    ) -> Result<(), &'static str> {
+        let origin = self
+            .paste_origin()
+            .filter(|origin| origin.pane == pane && origin.connection == generation)
+            .ok_or("Reopen Files on the original SSH connection.")?;
+        let live = self
+            .draft_pane(origin)
+            .filter(|live| live.session.is_direct_ssh_shell() && live.can_edit_draft())
+            .ok_or("Compose requires the original connected SSH shell.")?;
+        let line = live.draft.with_paths(args)?;
+        if self.picker.is_some() || !self.can_open_window_dialog() {
+            return Err("Close the other dialog first.");
+        }
+        self.show_draft_line(origin, line, ctx)
+            .then_some(())
+            .ok_or("The SSH connection changed. Reopen Files.")
+    }
+
+    fn show_draft_line(
+        &mut self,
+        origin: Origin,
+        line: String,
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
         self.open_command_draft(Some(origin), ctx);
         if let Some(picker) = &self.picker
             && matches!(picker.mode, Mode::Compose(target) if target == origin)
+            && self.draft_target(&picker.launch).is_some()
         {
             self.edit_command_draft(Action::Edit(picker.launch.clone(), line), ctx);
+            return true;
         }
+        false
     }
 
     fn insert_prompt(&self, origin: Origin) -> Result<PromptToken, &'static str> {
@@ -501,6 +570,53 @@ impl LiveTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_start_as_arguments_then_append_without_reinterpreting_quoted_names() {
+        let mut draft = Draft::default();
+        let path = r"/home/a user's $d ; echo [*] \雪\";
+        let quoted = w11term::ssh::posix_shell_path(path).unwrap();
+        let line = draft.with_paths(&quoted).unwrap();
+        assert_eq!(line, format!("ls -ld -- {quoted}"));
+        draft.edit(format!(r#"grep -n "missing text" {quoted}  "#));
+        let next = draft.with_paths("/tmp/a '/tmp/b c'").unwrap();
+        assert_eq!(
+            shlex::split(&next).unwrap(),
+            ["grep", "-n", "missing text", path, "/tmp/a", "/tmp/b c"]
+        );
+        assert!(next.starts_with(&draft.text));
+        draft.edit("stat".into());
+        assert_eq!(draft.with_paths("/tmp").unwrap(), "stat /tmp");
+    }
+
+    #[test]
+    fn paths_never_clobber_a_pending_incomplete_or_overflowing_draft() {
+        let mut draft = Draft::default();
+        for prefix in [
+            " ",
+            "grep 'oops",
+            "cat \\",
+            "echo #",
+            "ls;",
+            "ls &&",
+            "echo $(",
+            "cmd \"",
+            "cmd \"$(echo hi)\"",
+            "cat\nls",
+            "cat '\u{202e}'",
+        ] {
+            draft.edit(prefix.into());
+            assert!(draft.with_paths("/tmp").is_err(), "{prefix:?}");
+            assert_eq!(draft.text, prefix);
+        }
+        draft.edit("cat".into());
+        let path = format!("/{}", "é".repeat(2045));
+        assert_eq!(draft.with_paths(&format!("{path}a")).unwrap().len(), 4096);
+        assert!(draft.with_paths(&format!("{path}é")).is_err());
+        draft.sending = Some(Arc::new(()));
+        assert!(draft.with_paths("/tmp").is_err());
+        assert_eq!(draft.text, "cat");
+    }
 
     #[test]
     fn history_cannot_replace_a_hidden_or_pending_draft() {

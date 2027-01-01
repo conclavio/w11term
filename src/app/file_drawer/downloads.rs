@@ -288,6 +288,13 @@ mod tests {
         let original = files.marks_revision;
         files.set_filter("CON".into());
         let (count, text) = files.marked_arguments(dir, original).unwrap();
+        let marks = DraftPaths::Marked(original);
+        assert_eq!(
+            files
+                .draft_arguments(files.listing_revision, &marks)
+                .unwrap(),
+            text
+        );
         assert_eq!(count, 3);
         let expected: Vec<_> = files
             .entries
@@ -300,6 +307,11 @@ mod tests {
         files.set_download_mark(row.clone(), false);
         files.set_download_mark(row, true);
         assert!(files.marked_arguments(dir, original).is_err());
+        assert!(
+            files
+                .draft_arguments(files.listing_revision, &marks)
+                .is_err()
+        );
         assert!(files.marked_arguments(dir, files.marks_revision).is_ok());
         files.bulk_listing_marks(files.filter_revision, SelectionChange::Clear);
         assert!(files.marked_arguments(dir, files.marks_revision).is_err());

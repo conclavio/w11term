@@ -208,6 +208,13 @@ impl PathFormat {
 }
 
 #[derive(Clone)]
+pub enum DraftPaths {
+    Folder,
+    Selected(ListedEntry),
+    Marked(u64),
+}
+
+#[derive(Clone)]
 pub enum FileAction {
     Toggle,
     OpenHere,
@@ -257,6 +264,7 @@ pub enum FileAction {
     BulkListingMarks(u64, u64, u64, u64, SelectionChange),
     CopyPath(u64, u64, u64, Option<ListedEntry>, PathFormat),
     CopyMarkedArguments(u64, u64, u64, u64),
+    AppendPaths(u64, u64, u64, DraftPaths),
     Preview(u64, u64, FileTarget, PreviewKind),
     RefreshTail(u64, u64, u64),
     BytePreview(u64, u64, u64, preview::ByteAction),
@@ -1893,6 +1901,26 @@ impl FileDrawer {
             Some(entry) => self.selected_path(entry).ok(),
             None => self.directory.clone(),
         }
+    }
+
+    fn draft_arguments(&self, revision: u64, paths: &DraftPaths) -> Result<String> {
+        let entry = match paths {
+            DraftPaths::Selected(entry) => {
+                ensure!(
+                    self.marked_downloads.is_none(),
+                    "Reopen the path menu after changing selection mode."
+                );
+                Some(entry)
+            }
+            _ => None,
+        };
+        let path = self
+            .path_to_copy(revision, entry)
+            .ok_or_else(|| anyhow!("The listing or selection changed. Reopen the path menu."))?;
+        if let DraftPaths::Marked(marks) = paths {
+            return self.marked_arguments(&path, *marks).map(|(_, args)| args);
+        }
+        Ok(w11term::ssh::posix_shell_path(&path)?.into_owned())
     }
 
     pub(super) fn begin_parent_visit(&mut self) {
@@ -4399,6 +4427,7 @@ impl TerminalApp {
             | BulkListingMarks(id, ..)
             | CopyPath(id, ..)
             | CopyMarkedArguments(id, ..)
+            | AppendPaths(id, ..)
             | Preview(id, ..)
             | RefreshTail(id, ..)
             | BytePreview(id, ..)
@@ -4659,6 +4688,7 @@ impl TerminalApp {
                     | FocusFilter(..)
                     | FocusSearch(..)
                     | Sort(..)
+                    | AppendPaths(..)
                     | OptionsExpanded(..)
                     | Log(..)
                     | SetTailLocalTimestamps(..)
@@ -4685,6 +4715,7 @@ impl TerminalApp {
         }
         let mut outcome = TransferOutcome::Failed;
         let mut dotfile_excerpt = None;
+        let mut draft_paths = None;
         let mut text_review = None;
         let mut log_export = None;
         let mut log_review = None;
@@ -6376,6 +6407,20 @@ impl TerminalApp {
                 BulkListingMarks(_, _, _, filter, change) => {
                     files.bulk_listing_marks(filter, change)
                 }
+                AppendPaths(_, generation, revision, paths) => {
+                    if generation == files.generation
+                        && generation == frame.connection_generation
+                        && may_open_dialog
+                        && !covered
+                        && !dialog_was_open
+                        && files.open
+                    {
+                        match files.draft_arguments(revision, &paths) {
+                            Ok(args) => draft_paths = Some((generation, args)),
+                            Err(error) => files.status = format!("Draft unchanged · {error}"),
+                        }
+                    }
+                }
                 CopyMarkedArguments(_, generation, revision, marks) => {
                     if generation == files.generation
                         && may_open_dialog
@@ -6552,6 +6597,16 @@ impl TerminalApp {
             }
             if files_closed {
                 self.resume_health_after_files(pane, connection_generation);
+            }
+        }
+        if let Some((generation, args)) = draft_paths {
+            let result = self.open_path_draft(pane, generation, &args, context);
+            if let Some(super::Page::Terminal(tab)) = self.tabs.get_mut(id).map(|tab| &mut tab.page)
+            {
+                tab.files.status = match result {
+                    Ok(()) => "Added to this pane’s command draft".into(),
+                    Err(reason) => format!("Draft unchanged · {reason}"),
+                };
             }
         }
         if let Some((profile, connection, path, text)) = dotfile_excerpt {
@@ -7224,9 +7279,26 @@ mod tests {
         let path = drawer.path_to_copy(revision, Some(&listed)).unwrap();
         let argument = w11term::ssh::posix_shell_path(&path).unwrap();
         assert_eq!(shlex::split(&argument), Some(vec![path.clone()]));
+        let selected = DraftPaths::Selected(listed.clone());
+        assert_eq!(
+            drawer.draft_arguments(revision, &selected).unwrap(),
+            argument
+        );
+        assert_eq!(
+            drawer
+                .draft_arguments(revision, &DraftPaths::Folder)
+                .unwrap(),
+            "/"
+        );
         drawer.set_filter("other".into());
+        assert!(drawer.draft_arguments(revision, &selected).is_err());
         assert!(drawer.path_to_copy(revision, Some(&listed)).is_none());
         drawer.accept_listing(None, "/new dir".into(), vec![]);
+        assert!(
+            drawer
+                .draft_arguments(revision, &DraftPaths::Folder)
+                .is_err()
+        );
         assert!(drawer.path_to_copy(revision, None).is_none());
         assert_eq!(
             drawer

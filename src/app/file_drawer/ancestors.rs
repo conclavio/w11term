@@ -1,4 +1,4 @@
-//! The path menu uses the current listing for navigation and shell copies.
+//! The path menu uses the current listing for navigation and shell arguments.
 //! Never parse an abbreviated label back into a remote path.
 use super::*;
 
@@ -93,13 +93,24 @@ impl FileDrawer {
         }
         const DIRECTORY: &str = "Current folder";
         const SELECTED: &str = "Selected entry";
+        const APPEND_FOLDER: &str = "Append current folder";
+        const APPEND_SELECTED: &str = "Append selected entry";
         if !items.is_empty() {
             items.push(MenuItem::separator("before-copy"));
         }
         let mut copies = vec![MenuItem::item("copy-folder", DIRECTORY)];
+        let mut drafts = vec![MenuItem::item("draft-folder", APPEND_FOLDER)];
         let marks = self.marks_revision;
+        let mut draft_marked = None;
         let marked = if let Some(entries) = &self.marked_downloads {
             let label = format!("Marked entries ({})", entries.len());
+            let append = format!("Append marked entries ({})", entries.len());
+            drafts.push(command_menu_item(
+                "draft-marked",
+                append.clone(),
+                !entries.is_empty(),
+            ));
+            draft_marked = Some(append);
             copies.push(command_menu_item(
                 "copy-marked",
                 label.clone(),
@@ -107,6 +118,11 @@ impl FileDrawer {
             ));
             Some(label)
         } else {
+            drafts.push(command_menu_item(
+                "draft-entry",
+                APPEND_SELECTED,
+                selected.is_some(),
+            ));
             copies.push(command_menu_item(
                 "copy-entry",
                 SELECTED,
@@ -115,6 +131,7 @@ impl FileDrawer {
             None
         };
         items.push(MenuItem::submenu("copy-shell", "Copy for shell", copies));
+        items.push(MenuItem::submenu("draft", "Command draft", drafts));
         let selected = selected.cloned();
         let generation = self.generation;
         let revision = self.listing_revision;
@@ -133,7 +150,7 @@ impl FileDrawer {
                 .is_enabled(!self.busy() && generation != 0)
                 .content(TextBlock::new().text("▾").font_size(15.0).tooltip_with(
                     title_tools::below(format!(
-                        "{folder}\nNavigate folders or copy a path for the shell"
+                        "{folder}\nNavigate folders, copy paths, or add them to a command draft"
                     )),
                 ))
                 .menu(Menu::new(
@@ -148,7 +165,21 @@ impl FileDrawer {
                                 PathFormat::Shell,
                             ))
                         };
+                        let append = |paths| {
+                            Message::Files(FileAction::AppendPaths(
+                                pane, generation, revision, paths,
+                            ))
+                        };
+                        if name == APPEND_SELECTED
+                            && let Some(entry) = &selected
+                        {
+                            return append(DraftPaths::Selected(entry.clone()));
+                        }
                         match name.as_str() {
+                            APPEND_FOLDER => return append(DraftPaths::Folder),
+                            _ if draft_marked.as_ref() == Some(&name) => {
+                                return append(DraftPaths::Marked(marks));
+                            }
                             DIRECTORY => return shell_copy(None),
                             SELECTED if selected.is_some() => return shell_copy(selected.clone()),
                             _ if marked.as_ref() == Some(&name) => {
