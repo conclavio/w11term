@@ -15,6 +15,13 @@ pub enum HealthSpike {
         percent: u8,
         limit: u8,
     },
+    #[serde(rename = "disk-busy")]
+    DeviceBusy {
+        major: u32,
+        minor: u32,
+        percent: u8,
+        limit: u8,
+    },
     Ram {
         percent: u8,
         limit: u8,
@@ -94,6 +101,14 @@ impl HealthSpike {
                 percent,
                 limit,
             } => (format!("CPU {core}"), percent, limit),
+            Self::DeviceBusy {
+                major,
+                minor,
+                percent,
+                limit,
+            } => {
+                return format!("Device {major}:{minor} · {percent}% busy · Limit {limit}%");
+            }
             Self::Ram { percent, limit } => ("RAM used".into(), percent, limit),
             Self::Swap { percent, limit } => ("Swap used".into(), percent, limit),
             Self::Root { percent, limit } => ("Root disk used".into(), percent, limit),
@@ -229,6 +244,22 @@ mod tests {
             hits,
             [json!({"connection":2,"metric":"core","core":12,"percent":97,"limit":95})]
         );
+    }
+
+    #[test]
+    fn device_busy_alerts_identify_only_the_device_number_and_percentages() {
+        let hit = HealthSpike::DeviceBusy {
+            major: 8,
+            minor: 0,
+            percent: 91,
+            limit: 75,
+        };
+        let data = json!({
+            "metric": "disk-busy", "major": 8, "minor": 0, "percent": 91, "limit": 75
+        });
+        assert_eq!(json!(hit), data);
+        assert_eq!(serde_json::from_value::<HealthSpike>(data).unwrap(), hit);
+        assert_eq!(hit.description(), "Device 8:0 · 91% busy · Limit 75%");
     }
 
     #[test]

@@ -285,6 +285,8 @@ For **New packet errors or drops**, the event identifies the interface by its Li
 
 For `network-rx` and `network-tx`, the event reports the interface index, the received or transmitted bytes per second in the final matching interval and the limit. For example, `{"connection":1,"metric":"network-rx","ifindex":7,"bytes_per_second":12582912,"limit_bytes_per_second":10485760}` means incoming traffic reached 12 MiB/s against a 10 MiB/s limit.
 
+For `disk-busy`, the event identifies the device by major and minor numbers. For example, `{"connection":1,"metric":"disk-busy","major":8,"minor":0,"percent":91,"limit":75}` means device `8:0` was busy for 91% of the final matching interval against a 75% limit. The event omits the device name and disk sequence.
+
 For available space, `{"connection":1,"metric":"mount-free","mount_id":22,"available_bytes":1024,"limit_bytes":2048}` reports the reading and limit in bytes. For free inodes, `{"connection":1,"metric":"mount-free-inodes","mount_id":22,"free_inodes":0,"limit_inodes":0}` reports counts. Both fire at or below the specified limit and omit the mount path.
 
 For [pressure stalls](../guide/health.md#inspect-linux-pressure-stalls), the same event reports the 10-second average in hundredths of a percent. For example, `{"connection":1,"metric":"pressure","series":"io_full","basis_points":51,"limit_basis_points":50}` means 0.51% reached a 0.50% limit. Valid series are `cpu_some`, `memory_some`, `memory_full`, `io_some` and `io_full`.

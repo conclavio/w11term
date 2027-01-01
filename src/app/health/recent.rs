@@ -167,10 +167,11 @@ impl Panel {
             saved.reading = None;
         }
         self.network_history = saved.network;
+        self.disk_history = saved.disk;
         if let Some(trigger) = spike
             && let Some(reading) = &saved.reading
         {
-            self.show_packet_spike(trigger, &reading.snapshot);
+            self.show_spike_history(trigger, reading);
         }
         self.reading = saved.reading.map(|reading| *reading);
         self.history = saved.history;
@@ -191,7 +192,6 @@ impl Panel {
         if !held {
             self.sampling.resume();
         }
-        self.disk_history = saved.disk;
         self.inventory_preferences = saved.lists;
         self.process_preferences = saved.processes;
         self.error = saved.error;

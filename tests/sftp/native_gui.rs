@@ -659,6 +659,26 @@ async fn native_ssh_health_spike_watch_stops_at_the_first_matching_reading() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "checks disk busy thresholds on one SSH device and across all devices"]
+async fn native_ssh_health_disk_busy_watch_keeps_device_identity() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    fs::create_dir(root.join("health-samples")).unwrap();
+    fs::write(root.join("health-mode"), "hold").unwrap();
+    fs::write(root.join("health-trace"), []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-disk-watch-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens frozen recent history at CPU, RAM and pressure peaks from the live charts"]
 async fn native_ssh_health_chart_peaks_choose_their_original_interval() {
     let accepted = Arc::new(AtomicUsize::new(0));

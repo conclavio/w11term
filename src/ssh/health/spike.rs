@@ -10,6 +10,9 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tokio::time::{self, Instant};
 
+mod device;
+pub use device::DeviceKey;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Metric {
     Cpu,
@@ -19,6 +22,8 @@ pub enum Metric {
     Root,
     RootInodes,
     Mount(DiskUnit, Option<MountKey>),
+    AnyDeviceBusy,
+    DeviceBusy(Option<DeviceKey>),
     Oom,
     PacketProblems(Option<InterfaceKey>),
     NetworkRx(Option<InterfaceKey>),
@@ -230,9 +235,11 @@ pub struct Streak {
 // Use remote uptime so a clock change or a repeated snapshot cannot turn
 // one observation into several. Allow ordinary polling jitter.
 fn adjacent(current: &Snapshot, before: &Snapshot) -> bool {
-    current.boot_id == before.boot_id
-        && current.uptime > before.uptime
-        && current.uptime - before.uptime < HISTORY_INTERVAL * 2
+    current.boot_id == before.boot_id && adjacent_clock(current.uptime, before.uptime)
+}
+
+fn adjacent_clock(now: Duration, before: Duration) -> bool {
+    now > before && now - before < HISTORY_INTERVAL * 2
 }
 
 impl Default for Streak {
@@ -382,6 +389,9 @@ impl Rule {
         }
         let percentage = match self.metric {
             Metric::Core => return self.busiest(cores),
+            Metric::AnyDeviceBusy | Metric::DeviceBusy(_) => {
+                return self.device_hit(current, previous);
+            }
             Metric::Pressure(series) => return self.pressure(series, &current.pressure),
             Metric::PacketProblems(key) => return key?.hit(current, previous?),
             // The history and the journal link retain older incidents. Only a
@@ -438,6 +448,9 @@ impl Rule {
             Metric::Core => {
                 !cores.is_empty() && cores.iter().all(|(_, value)| value.is_some_and(below))
             }
+            Metric::AnyDeviceBusy | Metric::DeviceBusy(_) => {
+                self.device_recovered(current, previous)
+            }
             Metric::Pressure(series) => series
                 .ten_second_basis_points(&current.pressure)
                 .is_some_and(|value| value < limit_bp),
@@ -493,6 +506,8 @@ impl Rule {
                 limit,
             },
             Metric::Oom
+            | Metric::AnyDeviceBusy
+            | Metric::DeviceBusy(_)
             | Metric::Pressure(_)
             | Metric::Mount(_, None)
             | Metric::PacketProblems(_)
@@ -593,6 +608,13 @@ pub(crate) struct Match {
     pub report: Report,
 }
 
+#[derive(Default)]
+pub(crate) struct Selectors<'a> {
+    pub mount_path: Option<&'a str>,
+    pub interface_name: Option<&'a str>,
+    pub device_name: Option<&'a str>,
+}
+
 impl Target {
     pub(crate) async fn wait_for_spike(
         &self,
@@ -600,8 +622,7 @@ impl Target {
         mut streak: Streak,
         timeout: Duration,
         processes: ProcessScope,
-        mount_path: Option<&str>,
-        interface_name: Option<&str>,
+        selectors: Selectors<'_>,
     ) -> Result<Match> {
         let mut lease = self.lease.clone();
         let observe = async {
@@ -616,8 +637,9 @@ impl Target {
                 };
                 samples += 1;
                 let before = previous.as_ref().map(|s| s.snapshot.as_ref());
-                rule.bind_mount(&current.snapshot, mount_path);
-                rule.bind_interface(&current.snapshot, interface_name);
+                rule.bind_mount(&current.snapshot, selectors.mount_path);
+                rule.bind_interface(&current.snapshot, selectors.interface_name);
+                rule.bind_device(&current.snapshot, selectors.device_name);
                 let cpu = current.snapshot.cpu_usage(before);
                 if let Some(hit) =
                     streak.observe(rule, &current.snapshot, before, cpu.total, &cpu.cores)
@@ -802,6 +824,152 @@ mod tests {
         super::super::parse(format!(
             "w11term-health-v1\nuptime\t{seconds}\nload\t0\t0\t0\ncpu\tcpu\t1\t0\t0\t5\nmemory\tMemTotal\t8192\nmemory\tMemFree\t4096\nend\n"
         ).as_bytes()).unwrap()
+    }
+
+    fn disks_at(seconds: u64, rows: &[&[u8]]) -> Snapshot {
+        let mut sample = sample_at(seconds);
+        sample.boot_id = Some("01888225-d35a-4c43-ade9-184f8a99bc8c".into());
+        let mut decoder = super::super::block_io::Decoder::default();
+        for row in rows {
+            decoder.record(row);
+        }
+        decoder.record(format!("block-io-end\t{seconds}\tcomplete").as_bytes());
+        sample.block_io = decoder.finish();
+        sample
+    }
+
+    const BUSY: Rule = Rule {
+        metric: Metric::AnyDeviceBusy,
+        limit: Limit::BasisPoints(9000),
+    };
+    const VDA: &[u8] = b"block-io\t8\t0\tvda\t1\t0\t0\t100\t0";
+    const VDB: &[u8] = b"block-io\t8\t16\tvdb\t2\t0\t0\t200\t0";
+    const HOT: &[u8] = b"block-io\t8\t0\tvda\t1\t0\t0\t4600\t0";
+
+    #[test]
+    fn busiest_device_uses_the_io_clock_and_each_intervals_own_winner() {
+        let before = disks_at(10, &[VDA, VDB]);
+        let mut now = disks_at(15, &[HOT, b"block-io\t8\t16\tvdb\t2\t0\t0\t4700\t0"]);
+        now.uptime = Duration::from_secs(16);
+        let mut streak = Streak::new(2).unwrap();
+        assert_eq!(BUSY.device_busy(&now, Some(&before)), Some(((8, 0), 90)));
+        assert_eq!(streak.observe(BUSY, &now, Some(&before), None, &[]), None);
+        let next = disks_at(20, &[HOT, b"block-io\t8\t16\tvdb\t2\t0\t0\t9700\t0"]);
+        let hit = streak.observe(BUSY, &next, Some(&now), None, &[]).unwrap();
+        assert_eq!(
+            hit,
+            Hit::DeviceBusy {
+                major: 8,
+                minor: 16,
+                percent: 100,
+                limit: 90
+            }
+        );
+        assert_eq!(next.spike_device(hit, Some(&now)).unwrap().name, b"vdb");
+        assert!(now.spike_device(hit, Some(&before)).is_none());
+        assert!(!BUSY.recovered(&now, Some(&before), None, &[]));
+        let mut selected = Rule {
+            metric: Metric::DeviceBusy(None),
+            ..BUSY
+        };
+        selected.bind_device(&before, Some("vda"));
+        assert!(selected.check(&now, Some(&before), None, &[]).is_some());
+        assert_eq!(selected.device_busy(&next, Some(&now)), Some(((8, 0), 0)));
+        assert!(selected.recovered(&next, Some(&now), None, &[]));
+    }
+
+    #[test]
+    fn a_hot_device_can_trigger_in_partial_data_but_all_devices_must_recover() {
+        let before = disks_at(10, &[VDA, VDB]);
+        let mut partial = disks_at(15, &[HOT, VDB]);
+        partial.block_io.as_mut().unwrap().partial = true;
+        assert!(BUSY.check(&partial, Some(&before), None, &[]).is_some());
+        let mut idle = disks_at(20, &[HOT, VDB]);
+        assert!(!BUSY.recovered(&idle, Some(&partial), None, &[]));
+        partial.block_io.as_mut().unwrap().partial = false;
+        assert!(BUSY.recovered(&idle, Some(&partial), None, &[]));
+        idle.block_io.as_mut().unwrap().partial = true;
+        for missing in [
+            idle,
+            disks_at(20, &[HOT]),
+            disks_at(20, &[HOT, b"block-io\t8\t16\tvdb\t2\t0\t0\t199\t0"]),
+            disks_at(20, &[HOT, b"block-io\t8\t16\tvdb\t3\t0\t0\t200\t0"]),
+        ] {
+            assert!(!BUSY.recovered(&missing, Some(&partial), None, &[]));
+        }
+        assert!(!BUSY.recovered(&disks_at(15, &[]), Some(&disks_at(10, &[])), None, &[]));
+    }
+
+    #[test]
+    fn disk_watch_pins_the_first_valid_name_and_never_follows_replacements() {
+        let first = disks_at(10, &[VDA]);
+        let mut selected = Rule {
+            metric: Metric::DeviceBusy(None),
+            ..BUSY
+        };
+        selected.bind_device(&first, Some("VDA"));
+        assert_eq!(selected.metric, Metric::DeviceBusy(None));
+        selected.bind_device(&first, Some("vda"));
+        let key = first.watch_devices().next().unwrap().0;
+        assert_eq!(key.identifier(), (8, 0));
+        assert_eq!(key.resolve(&first), Some(b"vda".as_slice()));
+        let mut reboot = disks_at(15, &[HOT]);
+        reboot.boot_id = Some("211ac91b-443b-45e0-a0dc-774dffd51a52".into());
+        for replacement in [
+            reboot,
+            disks_at(15, &[b"block-io\t8\t0\tvda\t9\t0\t0\t4600\t0"]),
+            disks_at(15, &[b"block-io\t8\t1\tvda\t1\t0\t0\t4600\t0"]),
+            disks_at(15, &[b"block-io\t9\t0\tvda\t1\t0\t0\t4600\t0"]),
+            disks_at(15, &[b"block-io\t8\t0\tvdb\t1\t0\t0\t4600\t0"]),
+        ] {
+            selected.bind_device(&replacement, Some("vda"));
+            assert_eq!(selected.metric, Metric::DeviceBusy(Some(key)));
+            assert_eq!(key.resolve(&replacement), None);
+            assert_eq!(selected.device_busy(&replacement, Some(&first)), None);
+        }
+        // A second hot interval on the replacement is real, but not on the pinned disk.
+        let new = disks_at(15, &[b"block-io\t8\t0\tvda\t9\t0\t0\t100\t0"]);
+        let hot = disks_at(20, &[b"block-io\t8\t0\tvda\t9\t0\t0\t4600\t0"]);
+        assert!(BUSY.check(&hot, Some(&new), None, &[]).is_some());
+        assert_eq!(selected.check(&hot, Some(&new), None, &[]), None);
+        assert!(!selected.recovered(&hot, Some(&new), None, &[]));
+    }
+
+    #[test]
+    fn busy_watches_reject_unknown_or_ambiguous_identity_and_gaps_on_either_clock() {
+        let before = disks_at(10, &[VDA]);
+        let mut host_gap = disks_at(15, &[HOT]);
+        host_gap.uptime = Duration::from_secs(20);
+        let mut disk_gap = disks_at(20, &[HOT]);
+        disk_gap.uptime = Duration::from_secs(15);
+        assert_eq!(BUSY.device_busy(&before, None), None);
+        for bad in [
+            host_gap,
+            disk_gap,
+            disks_at(10, &[HOT]),
+            disks_at(15, &[b"block-io\t8\t0\tvda\t1\t0\t0\t99\t0"]),
+        ] {
+            assert_eq!(BUSY.device_busy(&bad, Some(&before)), None);
+            assert!(!BUSY.recovered(&bad, Some(&before), None, &[]));
+        }
+        let mut no_boot = disks_at(15, &[HOT]);
+        no_boot.boot_id = None;
+        for bad in [
+            no_boot,
+            disks_at(15, &[b"block-io\t8\t0\tvda\t0\t0\t0\t4600\t0"]),
+            disks_at(15, &[HOT, b"block-io\t8\t16\tvda\t2\t0\t0\t4600\t0"]),
+            disks_at(15, &[HOT, b"block-io\t8\t0\tvdb\t2\t0\t0\t4600\t0"]),
+            disks_at(15, &[b"block-io\t8\t0\tvdb\t2\tinvalid", HOT]),
+            disks_at(15, &[HOT, b"block-io\t8\t0\tvdb\t2\tinvalid"]),
+        ] {
+            assert_eq!(bad.watch_devices().count(), 0);
+            assert_eq!(BUSY.device_busy(&bad, Some(&before)), None);
+        }
+        let raw = disks_at(10, &[b"block-io\t8\t0\tdisk\xff\t1\t0\t0\t100\t0"]);
+        let different = disks_at(15, &[b"block-io\t8\t0\tdisk\xfe\t1\t0\t0\t4600\t0"]);
+        let key = raw.watch_devices().next().unwrap().0;
+        assert_eq!(key.resolve(&raw), Some(b"disk\xff".as_slice()));
+        assert_eq!(key.resolve(&different), None);
     }
 
     fn network_at(seconds: u64, row: &[u8]) -> Snapshot {

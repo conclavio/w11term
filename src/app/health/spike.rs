@@ -1,4 +1,5 @@
 use super::*;
+mod devices;
 mod logs;
 mod packets;
 pub use logs::Request;
@@ -14,7 +15,7 @@ use w11term::ssh::health::{
 
 const COUNTS: [u16; 5] = [1, 2, 3, 6, 12];
 
-const METRICS: [Metric; 17] = [
+const METRICS: [Metric; 18] = [
     Metric::Cpu,
     Metric::Core,
     Metric::Ram,
@@ -23,6 +24,7 @@ const METRICS: [Metric; 17] = [
     Metric::RootInodes,
     Metric::Mount(DiskUnit::Space, None),
     Metric::Mount(DiskUnit::Inodes, None),
+    Metric::AnyDeviceBusy,
     Metric::Oom,
     Metric::PacketProblems(None),
     Metric::NetworkRx(None),
@@ -74,6 +76,7 @@ fn label(metric: Metric) -> String {
         Metric::PacketProblems(_) => "New packet errors or drops",
         Metric::NetworkRx(_) => "Network receive rate",
         Metric::NetworkTx(_) => "Network transmit rate",
+        Metric::AnyDeviceBusy | Metric::DeviceBusy(_) => "Disk I/O busy",
         Metric::Pressure(series) => return format!("PSI · {}", series.label()),
     }
     .into()
@@ -89,6 +92,7 @@ fn metric_choice(metric: Metric) -> Metric {
         Metric::PacketProblems(_) => Metric::PacketProblems(None),
         Metric::NetworkRx(_) => Metric::NetworkRx(None),
         Metric::NetworkTx(_) => Metric::NetworkTx(None),
+        Metric::DeviceBusy(_) => Metric::AnyDeviceBusy,
         metric => metric,
     }
 }
@@ -123,6 +127,10 @@ fn can_arm(rule: Rule, sample: Option<&Snapshot>) -> bool {
             .and_then(|snapshot| key.resolve(snapshot))
             .is_some_and(|mount| measured(mount, unit, rule.limit)),
         Metric::PacketProblems(Some(key)) => sample.is_some_and(|s| packets::measured(s, key)),
+        Metric::AnyDeviceBusy => sample.is_some_and(|s| s.watch_devices().next().is_some()),
+        Metric::DeviceBusy(key) => key
+            .zip(sample)
+            .is_some_and(|(key, sample)| key.resolve(sample).is_some()),
         Metric::NetworkRx(key) | Metric::NetworkTx(key) => key
             .zip(sample)
             .is_some_and(|(key, sample)| key.resolve(sample).is_some()),
@@ -156,6 +164,8 @@ fn waiting_label(rule: Rule, options: WatchOptions, reading: Option<&Reading>) -
         } else {
             label.push_str(&format!(" · Mount {} unavailable", key.id()));
         }
+    } else if metric_choice(rule.metric) == Metric::AnyDeviceBusy {
+        devices::status(&mut label, rule, options.phase, reading);
     } else if let Metric::PacketProblems(Some(key))
     | Metric::NetworkRx(Some(key))
     | Metric::NetworkTx(Some(key)) = rule.metric
@@ -254,9 +264,12 @@ impl Trigger {
         // Interval measurements must exclude activity during the pause.
         options.phase = match self.rule.metric {
             Metric::Oom | Metric::PacketProblems(_) => Phase::Baseline,
-            Metric::Cpu | Metric::Core | Metric::NetworkRx(_) | Metric::NetworkTx(_) => {
-                Phase::RecoveryBaseline
-            }
+            Metric::Cpu
+            | Metric::Core
+            | Metric::NetworkRx(_)
+            | Metric::NetworkTx(_)
+            | Metric::AnyDeviceBusy
+            | Metric::DeviceBusy(_) => Phase::RecoveryBaseline,
             _ => Phase::Recovery,
         };
         Watch::Waiting(self.rule, options)
@@ -289,6 +302,7 @@ pub enum Edit {
     Rate(Metric, String),
     Mount(DiskUnit, MountKey),
     Interface(Metric, InterfaceKey),
+    Device(Metric, Metric),
     Limit(Metric, u16),
     Consecutive(Metric, u16),
     AcrossTabs(bool),
@@ -425,6 +439,13 @@ impl Watch {
             {
                 rule.metric = Metric::Mount(unit, Some(key));
             }
+            (Self::Editing(rule, _, _), Edit::Device(from, to))
+                if rule.metric == from
+                    && metric_choice(from) == Metric::AnyDeviceBusy
+                    && matches!(to, Metric::AnyDeviceBusy | Metric::DeviceBusy(Some(_))) =>
+            {
+                rule.metric = to;
+            }
             (Self::Editing(rule, _, _), Edit::Interface(metric, key))
                 if metric_choice(rule.metric) == metric =>
             {
@@ -454,7 +475,12 @@ impl Watch {
                     };
                     rule.limit = Limit::BytesPerSecond(rate);
                 }
-                if is_rate(rule.metric) || matches!(rule.metric, Metric::PacketProblems(_)) {
+                if is_rate(rule.metric)
+                    || matches!(
+                        rule.metric,
+                        Metric::PacketProblems(_) | Metric::AnyDeviceBusy | Metric::DeviceBusy(_)
+                    )
+                {
                     // Ignore increases from before the watch was started.
                     options.phase = Phase::Baseline;
                 }
@@ -527,6 +553,18 @@ impl Watch {
 }
 
 impl Panel {
+    pub(super) fn show_spike_history(&mut self, trigger: Trigger, reading: &Reading) {
+        if let Some(id) = trigger.interface(&reading.snapshot) {
+            self.expanded[Resource::Network as usize] = true;
+            self.network_history = Some(id);
+            self.prefer_disk_checks = false;
+        } else if let Some(id) = trigger.device(reading) {
+            self.expanded[Resource::BlockIo as usize] = true;
+            self.disk_history = Some(id);
+            self.prefer_disk_checks = false;
+        }
+    }
+
     fn rearm_spike(&mut self) {
         if let Watch::Held(trigger) = self.spike
             && trigger.can_rearm(&self.recent)
@@ -569,6 +607,11 @@ impl Panel {
         let snapshot = self.reading.as_ref().map(|r| r.snapshot.as_ref());
         // Recheck identity after inventory changes while the picker was open.
         match edit {
+            Edit::Device(_, Metric::DeviceBusy(Some(key)))
+                if !snapshot.is_some_and(|s| key.resolve(s).is_some()) =>
+            {
+                return;
+            }
             Edit::Interface(metric, key)
                 if !snapshot.is_some_and(|s| {
                     key.resolve(s).is_some() && (is_rate(metric) || packets::measured(s, key))
@@ -630,6 +673,7 @@ impl Panel {
                     sample: Arc::downgrade(&self.reading.as_ref()?.snapshot),
                     hit: trigger.hit,
                     interface: trigger.interface(&self.reading.as_ref()?.snapshot),
+                    device: trigger.device(self.reading.as_ref()?).map(|d| d.name),
                     capture_idle: app.packet_capture.pending.is_none(),
                     can_rearm: trigger.can_rearm(&self.recent),
                     sender: ctx.sender(),
@@ -820,6 +864,9 @@ impl Panel {
                         .into()
                 };
                 let hint: View = match rule.metric {
+                    Metric::AnyDeviceBusy | Metric::DeviceBusy(_) => {
+                        devices::picker(snapshot, rule.metric, source, ctx)
+                    }
                     Metric::PacketProblems(key)
                     | Metric::NetworkRx(key)
                     | Metric::NetworkTx(key) => {
@@ -947,6 +994,47 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disk_watch_needs_inventory_and_ignores_stale_choices() {
+        let mut panel = Panel::default();
+        let metric = Metric::AnyDeviceBusy;
+        for edit in [
+            Edit::Open,
+            Edit::Choose(metric),
+            Edit::Limit(metric, 7500),
+            Edit::Consecutive(metric, 2),
+            Edit::Device(metric, Metric::Cpu),
+            Edit::Arm,
+        ] {
+            panel.edit_spike(edit);
+        }
+        let Watch::Editing(rule, options, _) = &panel.spike else {
+            panic!("No disk inventory yet");
+        };
+        assert_eq!(rule.metric, metric);
+        assert_eq!(description(*rule, "≥"), "Disk I/O busy ≥ 75%");
+        assert_eq!(options.streak.required(), 2);
+        panel.spike.edit(Edit::Arm);
+        let Watch::Waiting(_, options) = panel.spike else {
+            panic!()
+        };
+        assert!(matches!(options.phase, Phase::Baseline));
+        panel.edit_spike(Edit::Cancel);
+        panel.edit_spike(Edit::Open);
+        panel.edit_spike(Edit::Choose(Metric::Ram));
+        panel.edit_spike(Edit::Device(metric, metric));
+        assert!(matches!(
+            panel.spike,
+            Watch::Editing(
+                Rule {
+                    metric: Metric::Ram,
+                    ..
+                },
+                ..
+            )
+        ));
+    }
 
     #[test]
     fn network_watch_preserves_exact_drafts_between_directions_and_rejects_stale_edits() {
@@ -1106,6 +1194,15 @@ mod tests {
     #[test]
     fn rearm_interval_metrics_discard_the_paused_interval() {
         for (metric, hit) in [
+            (
+                Metric::AnyDeviceBusy,
+                Hit::DeviceBusy {
+                    major: 8,
+                    minor: 0,
+                    percent: 91,
+                    limit: 80,
+                },
+            ),
             (
                 Metric::NetworkTx(None),
                 Hit::NetworkTx {

@@ -9,10 +9,11 @@ use w11term::ssh::health::{
 pub(super) const VERB: &str = "wait-for-ssh-health";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] ",
-    "--metric METRIC [--mount PATH | --interface NAME] [--at-least PERCENT_OR_RATE | --at-most AMOUNT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]\n",
+    "--metric METRIC [--mount PATH | --interface NAME | --device NAME] [--at-least PERCENT_OR_RATE | --at-most AMOUNT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]\n",
     "  --consecutive N requires N matching samples in a row, about 5 s apart (default 1). Timeout defaults to 30 seconds.\n",
     "  With a file, --processes samples processes on every probe. --process-io also collects storage counters.\n",
     "  cpu, core, ram, swap, root, root-inodes, mount, mount-inodes require whole percentages (1-100).\n",
+    "  disk-busy checks the busiest block device each interval (1-100 whole percent). Use --device NAME to follow one Linux device, e.g. vda.\n",
     "  root checks disk space on /. root-inodes checks inode usage on / (100 means none free).\n",
     "  All mount metrics require --mount with the exact Linux mount path. Use --at-least for mount and mount-inodes usage.\n",
     "  mount-free waits for available bytes at or below --at-most AMOUNT (whole bytes or binary units KiB through EiB, e.g. 5GiB).\n",
@@ -48,6 +49,7 @@ pub(super) fn parse(
     let mut metric = None;
     let mut mount = None;
     let mut interface = None;
+    let mut device = None;
     let mut at_least = None;
     let mut at_most = None;
     let mut consecutive = None;
@@ -74,6 +76,7 @@ pub(super) fn parse(
             "--metric" => metric = Some(value()?),
             "--mount" => mount = Some(value()?),
             "--interface" => interface = Some(value()?),
+            "--device" => device = Some(value()?),
             "--processes" => processes = true,
             "--process-io" => process_io = true,
             "--at-least" => at_least = Some(value()?),
@@ -118,6 +121,7 @@ pub(super) fn parse(
         metric,
         mount,
         interface,
+        device,
         limit_basis_points,
         limit_bytes_per_second,
         at_most,
@@ -196,6 +200,46 @@ mod tests {
         for count in [0, 4, u16::MAX] {
             pipe.consecutive = Some(count);
             assert!(pipe.validate().is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn disk_busy_waits_send_whole_percentages_and_an_optional_kernel_name() -> Result<()> {
+        let wait = |args: &str| parse(args.split_whitespace().map(String::from), Some(4));
+        assert_eq!(
+            serde_json::to_value(wait("--metric disk-busy --at-least 100")?)?,
+            json!({
+                "verb": VERB, "pane": 4, "metric": "disk-busy",
+                "limit_basis_points": 10000, "timeout_seconds": 30
+            })
+        );
+        let selected =
+            wait("--device vda --metric disk-busy --at-least 75% --consecutive 3 --timeout 16")?;
+        assert_eq!(
+            serde_json::to_value(selected)?,
+            json!({
+                "verb": VERB, "pane": 4, "metric": "disk-busy", "device": "vda",
+                "limit_basis_points": 7500, "consecutive": 3, "timeout_seconds": 16
+            })
+        );
+        for invalid in [
+            "--metric disk-busy",
+            "--metric disk-busy --at-least 0",
+            "--metric disk-busy --at-least 101",
+            "--metric disk-busy --at-least 75.5",
+            "--metric disk-busy --at-least 10MiB",
+            "--metric disk-busy --at-least 50 --at-most 5",
+            "--metric disk-busy --at-least 50 --interface eth0",
+            "--metric disk-busy --at-least 50 --device vda --mount /",
+            "--metric disk-busy --at-least 50 --device vda --device vdb",
+            "--metric disk-busy --at-least 50 --device",
+            "--metric disk-busy --at-least 50 --device /dev/vda",
+            "--metric disk-busy --at-least 50 --consecutive 3 --timeout 15",
+            "--metric disk-busy --at-least 50 --device vda --consecutive 3 --timeout 15",
+            "--metric root --at-least 50 --device vda",
+        ] {
+            assert!(wait(invalid).is_err(), "{invalid}");
         }
         Ok(())
     }

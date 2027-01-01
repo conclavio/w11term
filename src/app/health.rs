@@ -902,7 +902,7 @@ impl Panel {
                     && let Some(trigger) = self.spike.observe(&reading)
                 {
                     matched = Some((connection, SampleMatch::Spike(trigger.hit)));
-                    self.show_packet_spike(trigger, &reading.snapshot);
+                    self.show_spike_history(trigger, &reading);
                     self.set_sampling_paused(true);
                 }
                 self.reading = Some(reading);
