@@ -70,6 +70,19 @@ impl Draft {
         Ok(line)
     }
 
+    fn with_powershell_paths(&self, args: &str) -> Result<String, &'static str> {
+        // PowerShell array syntax depends on the parameter. Don't append
+        // a comma list to an arbitrary (possibly unfinished) user command.
+        if !self.can_seed() {
+            return Err("A draft is already open. Use Q to copy the arguments.");
+        }
+        let line = format!("Get-Item -LiteralPath {args}");
+        if let Some(error) = PendingPaste::edit_error(&line) {
+            return Err(error);
+        }
+        Ok(line)
+    }
+
     fn can_seed(&self) -> bool {
         self.text.is_empty() && self.sending.is_none()
     }
@@ -368,7 +381,7 @@ impl TerminalApp {
             .ok_or("The SSH connection changed. Reopen Files.")
     }
 
-    fn show_draft_line(
+    pub(in crate::app) fn show_draft_line(
         &mut self,
         origin: Origin,
         line: String,
@@ -584,6 +597,23 @@ impl TerminalApp {
 }
 
 impl LiveTab {
+    pub(in crate::app) fn can_draft_hint(&self) -> bool {
+        self.can_edit_draft()
+            && self.draft.sending.is_none()
+            && (self.session.is_direct_ssh_shell() || self.draft.can_seed())
+    }
+
+    pub(in crate::app) fn hint_draft_line(&self, args: &str) -> Result<String, &'static str> {
+        if !self.can_edit_draft() {
+            return Err("Compose requires a connected SSH shell or integrated PowerShell.");
+        }
+        if self.session.is_direct_ssh_shell() {
+            self.draft.with_paths(args)
+        } else {
+            self.draft.with_powershell_paths(args)
+        }
+    }
+
     // A shell can exit while a draft is hidden. Allow local recovery until
     // the next connection clears it. Insert still requires a live prompt.
     fn can_resume_draft(&self) -> bool {
@@ -601,6 +631,23 @@ impl LiveTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn powershell_draft_preserves_literal_arrays_and_never_overwrites_a_line() {
+        let mut draft = Draft::default();
+        let args = r"'C:\A [1]', 'C:\it''s $env'";
+        assert_eq!(
+            draft.with_powershell_paths(args).unwrap(),
+            format!("Get-Item -LiteralPath {args}")
+        );
+        assert!(draft.with_powershell_paths(&"a".repeat(4096)).is_err());
+        draft.test_edit("Get-Content");
+        assert!(draft.with_powershell_paths(args).is_err());
+        assert_eq!(draft.text, "Get-Content");
+        draft.test_edit("");
+        draft.sending = Some(Arc::new(()));
+        assert!(draft.with_powershell_paths(args).is_err());
+    }
 
     #[test]
     fn close_revision_tracks_edits_and_protects_a_pending_or_failed_insert() {

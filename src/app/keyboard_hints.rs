@@ -319,6 +319,15 @@ impl Hints {
     }
 
     fn copy_text(&self, kind: CopyKind, source: &Source) -> anyhow::Result<String> {
+        let separator = if kind == CopyKind::Arguments {
+            " "
+        } else {
+            "\r\n"
+        };
+        self.join_text(kind, source, separator)
+    }
+
+    fn join_text(&self, kind: CopyKind, source: &Source, between: &str) -> anyhow::Result<String> {
         let mut text = String::new();
         let single = self
             .selected
@@ -346,13 +355,7 @@ impl Hints {
                     resolved.as_str()
                 }
             };
-            let separator = if text.is_empty() {
-                ""
-            } else if kind == CopyKind::Arguments {
-                " "
-            } else {
-                "\r\n"
-            };
+            let separator = if text.is_empty() { "" } else { between };
             anyhow::ensure!(
                 text.len() + separator.len() + value.len() <= w11term::clipboard::MAX_TEXT,
                 "Hints exceed 1 MiB. Unmark some with Space"
@@ -453,10 +456,15 @@ impl Hints {
             .map(|(i, backend)| (&self.entries[*i], backend))
     }
 
-    pub fn instructions(&self, writable: bool) -> String {
+    pub fn instructions(&self, writable: bool, can_draft: bool) -> String {
         if let Some(message) = &self.message {
             return message.clone();
         }
+        let draft = if can_draft && self.arguments == ArgumentActions::CopyAndInsert {
+            " · F2 draft"
+        } else {
+            ""
+        };
         if !self.marked.is_empty() {
             let count = self.marked.len();
             let Some(&(index, _)) = self.selected.as_ref() else {
@@ -490,7 +498,7 @@ impl Hints {
             let end = text.floor_char_boundary(text.len().min(160));
             let tail = if end < text.len() { "…" } else { "" };
             return format!(
-                "{count} marked · Space {action} · Tab next · C or Enter copy marked{locations} · Esc cancel   {} · {}{tail}",
+                "{count} marked · Space {action} · Tab next · C or Enter copy marked{locations}{draft} · Esc cancel   {} · {}{tail}",
                 hint.label,
                 &text[..end]
             );
@@ -536,10 +544,10 @@ impl Hints {
                     && matches!(backend.resolve(target), Some(Reveal::Sftp(_, Some(_))))
                 {
                     return format!(
-                        "Enter copy{location}{actions} at line {line} · {OPTIONS}   {path}"
+                        "Enter copy{location}{draft}{actions} at line {line} · {OPTIONS}   {path}"
                     );
                 }
-                format!("Enter copy{location}{actions} · {OPTIONS}   {path}")
+                format!("Enter copy{location}{draft}{actions} · {OPTIONS}   {path}")
             }
             target @ Target::Pattern { name, text } => {
                 let action = if target.pattern_url().is_some() {
@@ -552,7 +560,9 @@ impl Hints {
                 } else {
                     ""
                 };
-                format!("{name} · Enter copy{action}{forward}{location} · {OPTIONS}   {text}")
+                format!(
+                    "{name} · Enter copy{action}{forward}{location}{draft} · {OPTIONS}   {text}"
+                )
             }
         }
     }
@@ -685,6 +695,39 @@ impl TerminalApp {
         }
     }
 
+    fn prepare_hint_draft(
+        &self,
+        hints: &Hints,
+        tab: &LiveTab,
+    ) -> anyhow::Result<(clipboard_paste::Origin, String)> {
+        let origin = self
+            .paste_origin()
+            .filter(|o| {
+                o.connection == hints.frame.connection_generation
+                    && o.connection == tab.connection_generation
+                    && o.pane == tab.session.pane_id
+            })
+            .ok_or_else(|| anyhow::anyhow!("The connection changed"))?;
+        anyhow::ensure!(
+            self.picker.is_none() && self.switcher.is_none() && self.can_open_window_dialog(),
+            "Close the current dialog before composing"
+        );
+        // Quote each original path separately. A PowerShell comma array
+        // cannot be reconstructed by splitting the text copied by Q.
+        let between = if tab.session.is_direct_ssh_shell() {
+            " "
+        } else {
+            ", "
+        };
+        let args = hints.join_text(CopyKind::Arguments, &tab.source, between)?;
+        anyhow::ensure!(
+            ClipboardPaste::reviewable_line(&args),
+            "Choose one line of paths up to 4096 bytes"
+        );
+        let line = tab.hint_draft_line(&args).map_err(anyhow::Error::msg)?;
+        Ok((origin, line))
+    }
+
     pub(super) fn hint_key(
         &mut self,
         vk: u32,
@@ -717,6 +760,18 @@ impl TerminalApp {
         h.message = None;
         if h.navigate(&tab.source, vk, mods) {
             tab.surface.invalidator.invalidate();
+            return;
+        }
+        if vk == 0x71 && mods.is_empty() && h.selected.is_some() {
+            // Leave the selection, marks and existing draft intact on error.
+            match self.prepare_hint_draft(h, tab) {
+                Ok((origin, line)) => {
+                    drop(state);
+                    self.close_hints();
+                    self.show_draft_line(origin, line, context);
+                }
+                Err(error) => h.message = Some(format!("Draft unchanged · {error} · Esc close")),
+            }
             return;
         }
         // Before selection I remains part of the label alphabet.
@@ -938,9 +993,9 @@ mod tests {
         assert_eq!(list.copy_kind(0x43), None);
         list.select(&Source::Demo, 2);
         press(&mut list, 0x20);
-        assert!(list.instructions(false).contains("Space unmark"));
+        assert!(list.instructions(false, false).contains("Space unmark"));
         press(&mut list, 0x25);
-        assert!(list.instructions(false).contains("Space mark"));
+        assert!(list.instructions(false, false).contains("Space mark"));
         assert_eq!(list.copy_kind(0x0d), Some(CopyKind::Plain)); // a URL under the cursor must not open
         press(&mut list, 0x20);
         press(&mut list, 0x25);
@@ -1064,7 +1119,7 @@ mod tests {
         assert!(list.copy_text(CopyKind::Locations, &source).is_err());
         assert_eq!(list.marked.len(), 3);
         list.marked.remove(&2);
-        assert!(list.instructions(false).contains("A copy locations"));
+        assert!(list.instructions(false, false).contains("A copy locations"));
         assert_eq!(
             list.copy_text(CopyKind::Locations, &source).unwrap(),
             "/first tree/src/a.rs:12:3\r\n/second/src/a.rs:42"
@@ -1079,22 +1134,34 @@ mod tests {
     fn hint_insert_legend_requires_safe_arguments_and_writable_input() {
         let source = ssh_source();
         let mut list = hint_list("/tmp/x /tmp/y https://example.org");
-        assert!(!list.instructions(true).contains("I insert"));
+        assert!(!list.instructions(true, false).contains("I insert"));
         list.select(&source, 0);
-        assert!(!list.instructions(false).contains("I insert"));
-        assert!(list.instructions(true).contains("I insert argument"));
+        assert!(!list.instructions(false, false).contains("I insert"));
+        assert!(list.instructions(true, false).contains("I insert argument"));
+        assert!(!list.instructions(true, false).contains("F2 draft"));
+        assert!(list.instructions(false, true).contains("F2 draft"));
         list.navigate(&source, 0x20, KeyModifiers::NONE);
         list.select(&source, 1);
         list.navigate(&source, 0x20, KeyModifiers::NONE);
-        assert!(list.instructions(true).contains("I insert arguments"));
+        assert!(
+            list.instructions(true, false)
+                .contains("I insert arguments")
+        );
+        assert!(list.instructions(false, true).contains("F2 draft"));
+        assert_eq!(
+            list.join_text(CopyKind::Arguments, &source, ", ").unwrap(),
+            "/tmp/x, /tmp/y"
+        );
         list.select(&source, 2);
         list.navigate(&source, 0x20, KeyModifiers::NONE);
-        assert!(!list.instructions(true).contains("I insert"));
+        assert!(!list.instructions(true, true).contains("F2 draft"));
+        assert!(!list.instructions(true, false).contains("I insert"));
         list.entries[2].target = Target::Path(format!("/{}", "x".repeat(4096)));
         list.marked.clear();
         list.select(&source, 2);
-        assert!(list.instructions(true).contains("Q copy argument"));
-        assert!(!list.instructions(true).contains("I insert"));
+        assert!(list.instructions(true, false).contains("Q copy argument"));
+        assert!(!list.instructions(true, false).contains("I insert"));
+        assert!(!list.instructions(true, true).contains("F2 draft"));
     }
 
     #[test]
@@ -1109,7 +1176,7 @@ mod tests {
         list.select(&source, 0);
         assert_eq!(list.copy_kind(0x51), Some(CopyKind::Arguments));
         assert!(
-            list.instructions(false)
+            list.instructions(false, false)
                 .contains("A copy location · Q copy argument")
         );
         assert_eq!(
@@ -1124,7 +1191,7 @@ mod tests {
         assert_eq!(list.copy_kind(0x51), None);
         list.select(&source, 3);
         assert!(
-            list.instructions(false)
+            list.instructions(false, false)
                 .contains("A copy locations · Q copy arguments")
         );
         let expected = "'/first tree/src/a.rs' /second/src/a.rs /second/src/a.rs";
@@ -1133,7 +1200,7 @@ mod tests {
             expected
         );
         assert!(list.navigate(&source, 0x20, KeyModifiers::NONE));
-        assert!(!list.instructions(false).contains("Q copy"));
+        assert!(!list.instructions(false, false).contains("Q copy"));
         assert!(
             list.copy_text(CopyKind::Arguments, &source)
                 .unwrap_err()
@@ -1197,7 +1264,7 @@ mod tests {
             local_source("powershell.exe", &[]),
         ] {
             list.select(&source, 0);
-            assert!(list.instructions(false).contains("Q copy argument"));
+            assert!(list.instructions(false, false).contains("Q copy argument"));
             assert_eq!(
                 list.copy_text(CopyKind::Arguments, &source).unwrap(),
                 r"'C:\Build & Test\O''Brien.rs'"
@@ -1209,7 +1276,7 @@ mod tests {
             local_source("wsl.exe", &["-d", "Ubuntu", "--exec", "sh"]),
         ] {
             list.select(&source, 0);
-            assert!(!list.instructions(false).contains("Q copy"));
+            assert!(!list.instructions(false, false).contains("Q copy"));
             assert!(list.copy_text(CopyKind::Arguments, &source).is_err());
             assert_eq!(
                 list.copy_text(CopyKind::Locations, &source).unwrap(),
@@ -1242,7 +1309,7 @@ mod tests {
         for index in [1, 2, 3] {
             list.select(&source, index);
             assert!(list.copy_text(CopyKind::Arguments, &source).is_err());
-            assert!(!list.instructions(false).contains("Q copy"));
+            assert!(!list.instructions(false, false).contains("Q copy"));
         }
         list.select(&source, 4);
         assert_eq!(
