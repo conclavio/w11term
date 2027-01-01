@@ -153,6 +153,7 @@ impl PageState {
         self.sequence += 1;
         self.review = None;
         self.link_picker = None;
+        self.tracked = None;
         self.reviewed_prompt = None;
         self.prepare_result = false;
         self.output_focus = None;

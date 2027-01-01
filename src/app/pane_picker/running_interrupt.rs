@@ -1,10 +1,8 @@
 use super::*;
+use crate::app::command_history::CompletionWatch;
 use std::time::{Duration, Instant};
-use tokio::sync::{
-    mpsc,
-    oneshot::{self, error::TryRecvError},
-};
-use w11term::events::{CommandCompletionResult, CommandLink, RunningCommandTarget};
+use tokio::sync::oneshot::{self, error::TryRecvError};
+use w11term::events::{CommandLink, RunningCommandTarget};
 
 type Selection = (u64, RunningCommandTarget);
 
@@ -33,29 +31,6 @@ pub(in crate::app) struct Pending {
     response: oneshot::Receiver<Result<(), String>>,
     deadline: Instant,
     completion: CompletionWatch,
-}
-
-struct CompletionWatch {
-    input: mpsc::UnboundedSender<Command>,
-    response: oneshot::Receiver<CommandCompletionResult>,
-}
-
-impl CompletionWatch {
-    fn start(input: &mpsc::UnboundedSender<Command>, start_token: u64) -> Self {
-        let (reply, response) = oneshot::channel();
-        let _ = input.send(Command::WaitCommandCapture { start_token, reply });
-        Self {
-            input: input.clone(),
-            response,
-        }
-    }
-}
-
-impl Drop for CompletionWatch {
-    fn drop(&mut self) {
-        self.response.close();
-        let _ = self.input.send(Command::PruneCommandWaits);
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

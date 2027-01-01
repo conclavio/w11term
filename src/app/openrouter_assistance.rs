@@ -52,6 +52,7 @@ mod startup;
 mod streaming;
 mod suggestion;
 mod terminal_output;
+mod tracked;
 pub(crate) use suggestion::ExampleReview;
 pub(super) mod syscalls;
 mod timings;
@@ -175,6 +176,7 @@ pub enum Action {
     AttachInView(FollowUpTarget),
     AttachReviewed(FollowUpTarget),
     AttachReviewedHere(FollowUpTarget),
+    Tracking(TabId, tracked::Action),
     DismissReviewed(TabId, u64, w11term::events::PromptToken),
     AttachSelected(ConversationTarget),
     GoToPane(ConversationTarget),
@@ -684,6 +686,7 @@ pub(super) struct PageState {
     refresh_menu: RefCell<Option<(TabId, u64, Menu)>>,
     pane: Option<(u64, u64)>,
     reviewed_prompt: Option<w11term::events::PromptToken>,
+    tracked: Option<tracked::State>,
     // A chosen follow-up pane is never the source of historical evidence.
     linked: Option<link::Destination>,
     // Only the current conversation may offer insertion on a manual link.
@@ -1743,6 +1746,10 @@ impl TerminalApp {
     }
 
     pub(super) fn openrouter_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        if let Action::Tracking(id, action) = action {
+            self.tracking_action(id, action, ctx);
+            return;
+        }
         if let Action::ReaderEntry(request) = action {
             self.review_reader_entry(request, ctx);
             return;
@@ -1991,6 +1998,7 @@ impl TerminalApp {
             Action::Suggestion(..)
             | Action::Find(..)
             | Action::Scratchpad(..)
+            | Action::Tracking(..)
             | Action::ReaderEntry(_) => unreachable!(),
             Action::OpenSaved => {
                 self.show_openrouter(Task::Draft, Evidence::Saved, ctx);
@@ -2798,6 +2806,7 @@ impl PageState {
     }
 
     fn detach(&mut self) {
+        self.tracked = None;
         self.scratchpad.finish_attachment(false);
         self.edit_primary = false;
         self.prepare_result = false;
@@ -2939,6 +2948,7 @@ impl PageState {
             Err(error) if self.scratchpad.busy() => self.scratchpad.fail(error),
             Ok(Outcome::Startup(saved)) => self.finish_startup(saved),
             Ok(Outcome::Inserted(target, prepare)) => {
+                self.tracked = None;
                 self.reviewed_prompt = Some(target.prompt);
                 self.prepare_result = prepare && self.can_attach();
             }
@@ -3067,6 +3077,7 @@ impl PageState {
                 }
                 self.command = None;
                 self.alternates.clear();
+                self.tracked = None;
                 self.edit_primary = false;
                 if std::mem::take(&mut self.staged_review) {
                     self.reviewed_prompt = None;
@@ -3718,6 +3729,18 @@ impl PageState {
                             .glyph("\u{e896}")
                             .tooltip_with(title_tools::below(latest)),
                     ),
+                )
+            } else if let Some(tracking) = self.tracking_controls(id, app, ctx, idle) {
+                (
+                    tracking,
+                    title_tools::button(latest)
+                        .is_enabled(idle)
+                        .on_click(attach)
+                        .content(
+                            FontIcon::new()
+                                .glyph("\u{e896}")
+                                .tooltip_with(title_tools::below(latest)),
+                        ),
                 )
             } else if let Some(target) = setup {
                 (source::setup_button(target, ctx), View::empty())
