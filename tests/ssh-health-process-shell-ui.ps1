@@ -4,6 +4,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/analysis.ps1')
 . (Join-Path $PSScriptRoot 'support/directory-actions.ps1')
 
+$keymap.shortcuts.compose_command = 'F13'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $working = [IO.Directory]::CreateDirectory((Join-Path $fixture 'work area'))
 [IO.File]::WriteAllText((Join-Path $working.FullName 'worker.txt'), 'working folder')
@@ -15,11 +17,45 @@ $filesAction = 'Open working directory in Files'
 $executableAction = 'Show executable in Files'
 $target = Join-Path $fixture 'process-executable-target'
 $copyAll = 'Copy all arguments for shell'
+$composeAll = 'Compose from process arguments'
 
-function Assert-DisabledVectorCopy {
-    $null = Wait-Until 'unsafe arguments block full copy even when hidden' {
-        $action = Find-Element $copyAll $button
-        $action -and !$action.Current.IsEnabled
+function Assert-DisabledVectorActions {
+    $null = Wait-Until 'unsafe or filtered arguments block full copy and composition' {
+        $copy = Find-Element $copyAll $button
+        $compose = Find-Element $composeAll $button
+        $copy -and !$copy.Current.IsEnabled -and $compose -and !$compose.Current.IsEnabled
+    }
+}
+
+function Test-ArgumentDraft([string]$Expected) {
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $screen = (Control @('get-text','--pane',"$source")).text
+    # The previous copy contains exactly the desired command. Replace it so
+    # an accidental second copy would be visible.
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before compose')
+    Click $composeAll
+    $editor = Wait-PickerEditor 'Command draft' 'compose from the inspected process'
+    if ($editor.GetCurrentPattern($value).Current.Value -cne $Expected) {
+        throw 'The draft did not preserve every quoted argument including argv[0]'
+    }
+    $null = Press-FocusedKey 27
+    $null = Wait-Until 'the hidden draft blocks replacement but still permits copying' {
+        $compose = Find-Element $composeAll $button
+        !(Find-Element 'Command draft') -and $compose -and !$compose.Current.IsEnabled -and
+            (Find-Element $copyAll $button).Current.IsEnabled
+    }
+    Wait-Focus $source
+    Press-Key 0x7c # F13 reopens the retained draft in this pane.
+    $editor = Wait-PickerEditor 'Command draft' 'resume the process arguments'
+    $draft = $editor.GetCurrentPattern($value)
+    if ($draft.Current.Value -cne $Expected) { throw 'Esc changed the process argument draft' }
+    $draft.SetValue('')
+    $null = Press-FocusedKey 27
+    $null = Wait-Until 'clearing the draft enables composition again' {
+        !(Find-Element 'Command draft') -and (Find-Element $composeAll $button).Current.IsEnabled
+    }
+    if ((Read-ClipboardFixture) -cne 'before compose' -or (Control @('get-text','--pane',"$source")).text -cne $screen) {
+        throw 'Composing process arguments changed the clipboard or the SSH screen'
     }
 }
 
@@ -83,6 +119,7 @@ function Test-InspectorShell([string]$Executable, [string]$Back, [string]$Marker
     $null = Wait-Until "complete quoted arguments for $Executable" {
         (Read-ClipboardFixture) -ceq $expected -and (Find-Element $feedback)
     }
+    Test-ArgumentDraft $expected
     Test-ArgumentCopy 2 'Copy value' 'two words'
     $null = Wait-Until "argument copy feedback for $Executable" {
         (Find-Element 'Copied argument 2') -and !(Find-Element $feedback)
@@ -160,7 +197,7 @@ try {
         (Find-Element 'Page 1 of 2') -and (Find-Element 'two words') -and
         (Find-Element 'Empty argument') -and !(Find-Element 'Copy argument 8' $button)
     }
-    Assert-DisabledVectorCopy # The newline and invalid UTF-8 are on page two.
+    Assert-DisabledVectorActions # The newline and invalid UTF-8 are on page two.
     Test-ArgumentCopy 3 'Copy for shell' "''"
     Set-ArgumentFilter 'cfg'
     $null = Wait-Until 'fuzzy match across argument pages' {
@@ -171,7 +208,7 @@ try {
     $null = Wait-Until 'original index selected from the second page' {
         (Find-Element 'Copy argument 8' $button) -and !(Find-Element 'Argument 11 actions' $button)
     }
-    Assert-DisabledVectorCopy # The filter shows only a printable value.
+    Assert-DisabledVectorActions # The filter shows only a printable value.
     Test-ArgumentCopy 8 'Copy value' 'it''s $literal'
     Set-ArgumentFilter '#99'
     $null = Wait-Until 'empty filtered list has no old copy actions' {

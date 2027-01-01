@@ -331,7 +331,10 @@ impl TerminalApp {
         Ok((origin, line))
     }
 
-    pub(super) fn empty_draft_pane(&self, origin: Origin) -> Result<&LiveTab, &'static str> {
+    pub(in crate::app) fn empty_draft_pane(
+        &self,
+        origin: Origin,
+    ) -> Result<&LiveTab, &'static str> {
         let live = self
             .draft_pane(origin)
             .filter(|live| live.can_edit_draft())

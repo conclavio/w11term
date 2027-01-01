@@ -1,6 +1,8 @@
 //! Show captured argv values. Shell copies quote each value independently.
 //! Callbacks identify a snapshot and an index, never a copy of a possible secret.
 use super::*;
+use clipboard_paste::Origin;
+use w11term::session::PendingPaste;
 use w11term::ssh::health::ProcessDetails;
 
 mod filter;
@@ -16,6 +18,7 @@ pub enum Edit {
     Filter(String),
     Copy(usize, Format),
     CopyAll,
+    Compose(Origin),
     Open(usize, path::Action),
     Shell(
         usize,
@@ -38,6 +41,7 @@ pub(super) struct Listing {
     page: usize,
     // Bound to one immutable capture. Never retain a second copy of argv.
     printable: std::cell::OnceCell<bool>,
+    draft_error: std::cell::OnceCell<Option<&'static str>>,
     status: Option<(std::sync::Weak<()>, String)>,
 }
 
@@ -57,6 +61,29 @@ impl Listing {
         } else {
             None
         }
+    }
+
+    fn draft_ready(&self, args: &[Vec<u8>], truncated: bool) -> Result<(), &'static str> {
+        if !self.filter.text.trim().is_empty() {
+            return Err("Clear the filter to compose from all arguments.");
+        }
+        if let Some(reason) = self.copy_blocker(args, truncated) {
+            return Err(reason);
+        }
+        if args[0].is_empty() {
+            return Err("The process reported an empty command name.");
+        }
+        // Cache only the validation result, never a second copy of the command.
+        if let Some(reason) = *self
+            .draft_error
+            .get_or_init(|| match shell_arguments(args) {
+                Some(line) => PendingPaste::edit_error(&line),
+                None => Some("One or more arguments cannot be quoted."),
+            })
+        {
+            return Err(reason);
+        }
+        Ok(())
     }
 
     fn status(&self, owner: &Arc<()>) -> Option<&str> {
@@ -99,6 +126,19 @@ pub(super) fn has_filter(details: &ProcessDetails) -> bool {
 }
 
 impl TerminalApp {
+    fn process_draft_origin(&self, owner: &Arc<()>) -> Result<Origin, &'static str> {
+        let unavailable = "Compose requires the original connected SSH shell.";
+        let (source, _, _) = self.inspected_process(owner).ok_or(unavailable)?;
+        let origin = self
+            .paste_origin()
+            .filter(|o| o.pane == source.pane && o.connection == source.generation)
+            .ok_or(unavailable)?;
+        if !self.empty_draft_pane(origin)?.session.is_direct_ssh_shell() {
+            return Err(unavailable);
+        }
+        Ok(origin)
+    }
+
     pub(super) fn edit_process_arguments(
         &mut self,
         owner: &Arc<()>,
@@ -106,6 +146,14 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         if self.inspected_process(owner).is_none() || self.health.trace_draft.is_some() {
+            return;
+        }
+        if let Edit::Compose(expected) = edit
+            && (self.process_draft_origin(owner) != Ok(expected)
+                || !self.can_open_window_dialog()
+                || self.switcher.is_some()
+                || self.picker.is_some())
+        {
             return;
         }
         let panel = &mut self.health;
@@ -119,6 +167,17 @@ impl TerminalApp {
         let Some(args) = details.arguments.as_deref() else {
             return;
         };
+        if let Edit::Compose(origin) = edit {
+            if listing
+                .draft_ready(args, details.arguments_truncated)
+                .is_ok()
+                && let Some(line) = shell_arguments(args)
+            {
+                listing.status = None;
+                self.open_seeded_draft(origin, line, ctx);
+            }
+            return;
+        }
         if matches!(edit, Edit::CopyAll) {
             if listing
                 .copy_blocker(args, details.arguments_truncated)
@@ -228,14 +287,31 @@ pub(super) fn rows(
         format!("Command arguments · {count}")
     };
     let blocker = listing.copy_blocker(args, details.arguments_truncated);
+    let compose = listing
+        .draft_ready(args, details.arguments_truncated)
+        .and_then(|()| app.process_draft_origin(owner));
+    let compose_visit = owner.clone();
     let visit = owner.clone();
     let header = Grid::new()
-        .columns([GridLength::STAR, GridLength::Auto])
+        .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
         .column_spacing(8.0)
         .children((
             caption(&title).vertical_alignment(VerticalAlignment::Center),
-            title_tools::button(ALL)
+            title_tools::button("Compose from process arguments")
                 .grid_column(1)
+                .is_enabled(compose.is_ok())
+                .on_click(ctx.callback(move |_| match compose {
+                    Ok(origin) => Message::Health(Action::ProcessArguments(
+                        compose_visit.clone(), Edit::Compose(origin)
+                    )),
+                    Err(_) => Message::ControlIdle,
+                }))
+                .content(FontIcon::new().glyph("\u{e70f}"))
+                .tooltip_with(title_tools::below(compose.map_or_else(str::to_owned, |origin| {
+                    format!("Edit all {total} arguments in a local draft for pane {}. Check the program, working directory and secrets before inserting.", origin.pane)
+                }))),
+            title_tools::button(ALL)
+                .grid_column(2)
                 .is_enabled(blocker.is_none())
                 .on_click(ctx.callback(move |_| {
                     Message::Health(Action::ProcessArguments(visit.clone(), Edit::CopyAll))
@@ -537,6 +613,39 @@ mod tests {
         assert!(listing.copy_blocker(&args, false).is_some());
         listing.filter = filter::Filter::default();
         assert!(listing.copy_blocker(&args, false).is_none());
+    }
+
+    #[test]
+    fn draft_requires_every_argument_even_off_page_and_an_empty_filter() {
+        let mut args = vec![b"app".to_vec(); PAGE + 2];
+        args[1] = b"$(date)".to_vec();
+        args[2] = b"quote' space".to_vec();
+        args[PAGE + 1] = Vec::new();
+        let mut listing = Listing::default();
+        assert!(listing.draft_ready(&args, false).is_ok());
+        let parsed = shlex::split(&shell_arguments(&args).unwrap()).unwrap();
+        assert!(
+            parsed
+                .iter()
+                .map(|word| word.as_bytes())
+                .eq(args.iter().map(Vec::as_slice))
+        );
+        listing.filter = filter::Filter::new("#1".into(), &args);
+        assert!(listing.draft_ready(&args, false).is_err());
+        listing.filter = filter::Filter::default();
+        assert!(listing.draft_ready(&args, true).is_err());
+        args[PAGE] = b"unsafe\n".to_vec();
+        assert!(Listing::default().draft_ready(&args, false).is_err());
+    }
+
+    #[test]
+    fn draft_checks_the_quoted_byte_length_and_command_name() {
+        let ready = |args: &[Vec<u8>]| Listing::default().draft_ready(args, false).is_ok();
+        assert!(!ready(&[]));
+        assert!(!ready(&[Vec::new(), b"arg".to_vec()]));
+        assert!(ready(&[vec![b'a'; 4094]]));
+        assert!(!ready(&[vec![b'a'; 4095]]));
+        assert!(!ready(&[vec![b'\''; 1400]]));
     }
 
     #[test]
