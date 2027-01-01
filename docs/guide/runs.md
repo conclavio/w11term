@@ -127,6 +127,10 @@ Choose **Compare results…** from **Run actions** to group the viewed submissio
 
 For timestamped logs, select **Ignore timestamps** to group hosts by message and exit code. Hosts with identical messages and different exits stay separate. A merged group identifies the pane used for its preview. If you picked a reference host, the preview and differences use that host’s own output. **Refresh comparison** keeps the setting when timestamps are present. Clear the checkbox to restore exact groups from the same captures.
 
+When two or more groups differ from the reference, choose **Prepare follow-up for all differences** to select their hosts together. For example, if three servers run the expected version and two others each report a different one, this selects both exceptions. Choose **Use as reference** to change which group to exclude. The selection respects **Ignore timestamps** and omits pending or incomplete results.
+
+Every differing host must still be visible in the roster on its original SSH login. The editor loads your original command for review. Edit it and check the recipients before sending, or choose **Restore draft** to return to your previous command, filter and selection.
+
 Choose **View differences** on a result to see added and removed lines against the reference group with original line numbers and both exit codes. Large differences show a bounded excerpt. Use **View full output** from the comparison to inspect a longer result in its command history. The detail view starts with the group’s timestamp setting. Changing it here only affects the detail view and **Save full differences…**. Going back preserves your groups.
 
 Use **Compare with earlier run…** on a completed host result to compare the same pane and SSH address across two retained runs. Pick the earlier run and choose **Compare output**. Both sides need complete output and a reported exit code. The view shows the two run IDs, command labels, and exit codes. Choose **Save full run differences…** to export the complete line changes.
