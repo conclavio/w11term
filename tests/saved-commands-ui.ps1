@@ -14,6 +14,7 @@ $edits = [System.Windows.Automation.ControlType]::Edit
 $insert = 'Insert command ' + [char]0xb7 + ' Status check'
 $findSaved = 'Find saved command' + [char]0x2026
 $compose = 'Compose Status check in command draft'
+$reviewDraft = 'Review command draft in SSH scratchpad'
 
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled button '$Name'" {
@@ -251,6 +252,7 @@ try {
     }
     Press-Key 0x74 # F5
     $null = Wait-SavedDraft $local "'saved-' + (40+7)"
+    if (Find-Element $reviewDraft $buttons) { throw 'PowerShell offered SSH review of a local command draft' }
     Test-DraftSave $local
     Hide-SavedDraft
     if ((Control @('get-text','--pane',"$local")).text.Contains('saved-')) { throw 'F5 inserted the command' }
@@ -320,6 +322,32 @@ try {
     }
     Press-Key 0x74
     $null = Wait-SavedDraft $remote "'saved-' + (40+7)"
+    # This SSH fixture has no OSC 133 prompt. Review must still work while Insert cannot.
+    $screen = (Control @('get-text','--pane',"$remote")).text
+    Set-Field 'Command draft' ''
+    $null = Wait-Until 'empty command cannot be reviewed' {
+        $action = Find-Element $reviewDraft $buttons
+        $action -and !$action.Current.IsEnabled
+    }
+    $draftLine = "printf  '%s'  'draft review'"
+    Set-Field 'Command draft' $draftLine
+    $null = Wait-Until 'SSH review works independently of Insert' {
+        $action = Find-Element $reviewDraft $buttons
+        $insertDraft = Find-Element 'Insert draft into prompt' $buttons
+        $action -and $action.Current.IsEnabled -and $insertDraft -and !$insertDraft.Current.IsEnabled
+    }
+    foreach ($trigger in 'button','F3') {
+        if ($trigger -eq 'button') { Click $reviewDraft } else { $null = Press-FocusedKey 0x72 }
+        Wait-SavedReview $draftLine
+        Set-Field 'Scratchpad command' 'edited only in review'
+        Wait-SavedReview 'edited only in review'
+        Click 'Cancel'
+        Click 'Back to SSH pane'
+        Wait-Focus $remote
+        Run-Palette ('Compose command' + [char]0x2026)
+        $null = Wait-SavedDraft $remote $draftLine
+    }
+    if ((Control @('get-text','--pane',"$remote")).text -cne $screen) { throw 'Review changed the SSH screen' }
     Hide-SavedDraft 'keep my SSH edit'
 
     $check = 'Review Status check in SSH scratchpad'
@@ -347,6 +375,15 @@ try {
     Set-Field 'Scratchpad command' 'preserve this draft'
     Wait-SavedReview 'preserve this draft'
     Select-Pane $remote
+    Run-Palette ('Compose command' + [char]0x2026)
+    $null = Wait-SavedDraft $remote 'keep my SSH edit'
+    $null = Wait-Until 'the pending scratchpad edit blocks review from Compose' {
+        $action = Find-Element $reviewDraft $buttons
+        $action -and !$action.Current.IsEnabled
+    }
+    $null = Press-FocusedKey 0x72
+    $null = Press-FocusedKey 27
+    $null = Wait-Until 'blocked F3 left the draft open for Escape' { !(Find-Element 'Command draft' $edits) }
     $search = Open-Palette 'Status check'
     $search.GetCurrentPattern($value).SetValue('status check')
     $null = Wait-Until 'another check cannot displace the unsent draft' {

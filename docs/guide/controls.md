@@ -213,6 +213,8 @@ To start with a [saved command](commands.md#saved-commands), select it in the pa
 
 To keep a draft for later, select the save icon beside **Insert** or use **Tab** to focus it and press **Enter**. Check the line and give it a name. **Save to commands** writes the exact line in plain text to `saved-commands.json`. Remove secrets first. If a name is taken, enter another one. **Esc** or **Cancel** returns to the editor. Saving keeps the draft and its path undo history in place. Nothing goes to the shell.
 
+On a direct SSH connection, press **F3** in the editor or choose **Review command draft in SSH scratchpad** to check an edited line while your shell is busy. The [scratchpad](../control/scratchpad.md#run-a-check-in-the-ssh-scratchpad) opens an independent copy. Check the destination and working directory before choosing **Run on SSH**. Return to the pane and reopen **Compose command…** to keep editing your original draft or undo added paths.
+
 To add remote paths to a command such as `tail -f`, press **Esc**, open [SSH Files](files.md#open-the-sftp-drawer), and click the folder path. Choose **Command draft → Append selected entry** or add all marked entries. The composer reopens with the paths quoted for the shell.
 
 Choose **Undo paths** to remove the last batch added from Files, search results or keyboard hints. You can undo several batches in reverse order, even after **Esc** and reopening the editor. If you started with an empty draft, undoing the first batch also removes the suggested command. Editing the line yourself or inserting it successfully clears this undo history.

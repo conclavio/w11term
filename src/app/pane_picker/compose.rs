@@ -25,6 +25,8 @@ pub enum Action {
     Edit(Arc<()>, String),
     UndoPaths(Arc<()>, u64),
     UseSelection(Arc<()>, String),
+    // Clicks name the displayed revision. F3 reads the editor after queued text changes.
+    Review(Arc<()>, Option<u64>),
     Save(Arc<()>, SaveAction),
     Insert(Arc<()>, PromptToken),
     Delivered(TabId, Arc<()>, Result<(), String>),
@@ -129,10 +131,21 @@ impl Save {
 }
 
 impl Draft {
+    fn review_problem(&self, offered: Option<u64>) -> Option<&'static str> {
+        if offered.is_some_and(|revision| revision != self.revision) {
+            return Some("The draft changed. Review the current line.");
+        }
+        if self.sending.is_some() {
+            return Some("Wait for the current insert to finish.");
+        }
+        if self.text.trim().is_empty() {
+            return Some("Enter a command to review.");
+        }
+        PendingPaste::edit_error(&self.text)
+    }
+
     fn can_save(&self, revision: u64) -> bool {
-        self.revision == revision
-            && self.sending.is_none()
-            && PendingPaste::edit_error(&self.text).is_none()
+        self.review_problem(Some(revision)).is_none()
     }
 
     pub(in crate::app) fn insert_pending(&self) -> bool {
@@ -373,6 +386,25 @@ impl Picker {
         let insert = self.launch.clone();
         let save = self.launch.clone();
         let revision = draft.revision;
+        let review =
+            if live.session.is_direct_ssh_shell() {
+                let key = self.launch.clone();
+                let reason = app.draft_review_problem(origin, draft, Some(revision));
+                title_tools::button("Review command draft in SSH scratchpad")
+                    .grid_column(2)
+                    .width(32.)
+                    .height(32.)
+                    .is_enabled(reason.is_none())
+                    .on_click(ctx.callback(move |_| {
+                        Message::Draft(Action::Review(key.clone(), Some(revision)))
+                    }))
+                    .content(FontIcon::new().glyph("\u{e768}"))
+                    .tooltip_with(title_tools::below(
+                        reason.unwrap_or("Review a copy in SSH scratchpad · F3"),
+                    ))
+            } else {
+                View::empty()
+            };
         let prompt = app.insert_prompt(origin);
         let notice = match &prompt {
             Err(reason) => *reason,
@@ -451,12 +483,14 @@ impl Picker {
                         GridLength::Auto,
                         GridLength::Auto,
                         GridLength::Auto,
+                        GridLength::Auto,
                     ])
-                    .column_spacing(10.)
+                    .column_spacing(6.)
                     .children((
                         accessory,
+                        review,
                         title_tools::button("Save as command…")
-                            .grid_column(2)
+                            .grid_column(3)
                             .width(32.)
                             .height(32.)
                             .is_enabled(draft.can_save(revision))
@@ -469,7 +503,7 @@ impl Picker {
                             .content(FontIcon::new().glyph("\u{e74e}"))
                             .tooltip_with(title_tools::below("Save as command…")),
                         Button::new()
-                            .grid_column(3)
+                            .grid_column(4)
                             .automation_name("Insert draft into prompt")
                             .is_enabled(ready.is_some())
                             .on_click(ctx.callback(move |_| match ready {
@@ -763,6 +797,32 @@ impl TerminalApp {
         }
     }
 
+    // The scratchpad uses a separate SSH channel. A fresh interactive prompt
+    // is only required for Insert, never to review a local copy.
+    fn draft_review_problem(
+        &self,
+        origin: Origin,
+        draft: &Draft,
+        offered: Option<u64>,
+    ) -> Option<&'static str> {
+        draft.review_problem(offered).or_else(|| {
+            if self.saved_command_origin() != Some(origin) {
+                return Some("Return to the original writable SSH pane.");
+            }
+            self.new_checks_problem(origin, 1)
+        })
+    }
+
+    pub(in crate::app) fn request_draft_review(&self, epoch: u64, ctx: &ComponentContext<Self>) {
+        if self.keyboard.current_picker(epoch)
+            && let Some(picker) = self.picker.as_ref().filter(|p| p.composing())
+            && picker.draft_save.form.is_none()
+        {
+            ctx.sender()
+                .send(Message::Draft(Action::Review(picker.launch.clone(), None)));
+        }
+    }
+
     pub(in crate::app) fn request_draft_insert(&self, epoch: u64, ctx: &ComponentContext<Self>) {
         if self.keyboard.current_picker(epoch)
             && let Some(picker) = &self.picker
@@ -843,6 +903,24 @@ impl TerminalApp {
                         self.focus_picker_input(0, ctx);
                     }
                 }
+            }
+            Action::Review(key, offered) => {
+                let Some((_, origin)) = self.draft_target(&key) else {
+                    return;
+                };
+                let Some(live) = self.draft_pane(origin) else {
+                    return;
+                };
+                if !live.session.is_direct_ssh_shell()
+                    || self
+                        .draft_review_problem(origin, &live.draft, offered)
+                        .is_some()
+                {
+                    return;
+                }
+                let line = live.draft.text.clone();
+                self.close_picker(ctx);
+                self.review_saved_checks(origin, &[line], ctx);
             }
             Action::Save(key, action) => {
                 let Some((tab, _)) = self.draft_picker_target(&key) else {
@@ -985,6 +1063,25 @@ impl LiveTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draft_review_requires_the_offered_line_and_preserves_path_undo() {
+        let mut draft = Draft::default();
+        assert!(draft.review_problem(None).is_some());
+        draft.test_edit("  cat  ");
+        let before = draft.revision;
+        assert!(draft.add_path_line("  cat  '/tmp/test file'".into()));
+        let current = draft.revision;
+        assert!(draft.review_problem(Some(before)).is_some());
+        assert_eq!(draft.review_problem(Some(current)), None);
+        assert_eq!(draft.review_problem(None), None);
+        assert_eq!(draft.text, "  cat  '/tmp/test file'");
+        assert!(draft.undo_paths(current));
+        assert_eq!(draft.text, "  cat  ");
+        assert!(draft.review_problem(Some(current)).is_some());
+        draft.sending = Some(Arc::new(()));
+        assert!(draft.review_problem(None).is_some());
+    }
 
     #[test]
     fn saving_exact_draft_requires_a_current_form_and_preserves_path_undo() {

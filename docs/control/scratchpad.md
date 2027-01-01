@@ -11,6 +11,8 @@
 
 To start without capturing any terminal text, open the command palette in a writable direct SSH pane and choose **Open SSH scratchpad…**. Enter a new check or choose **Check sets…** and review a saved set. The action returns to an existing scratchpad on the same pane and connection, including unfinished edits. If you switch to another analysis after collecting results, **Recent analyses** keeps the scratchpad as an in-memory draft. Nothing runs until you choose **Run on SSH** or confirm the group.
 
+From the [command composer](../guide/controls.md#compose-a-command), press **F3** to review a copy of the current line on the same SSH connection. This also works without shell integration. Finish or cancel any pending scratchpad edit first. Reviewing a draft leaves the interactive prompt, saved commands and original draft untouched.
+
 Checks stay local. Use **Include scratchpad results** to create an editable copy, then check **Model settings** and review the request if you want an analysis. The first request includes the selected copy and your optional question. The pane, host label and other readings are never added automatically.
 
 If the saved provider is unavailable, the scratchpad still opens and keeps your commands and results. Including results opens **Choose provider**. Choose **Back to SSH scratchpad** to keep working locally, or pick a provider to edit the attached copy. Nothing goes to a model until you review and send the request.

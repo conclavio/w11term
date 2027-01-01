@@ -513,6 +513,7 @@ pub enum Shortcut {
     FindCommandHistory,
     ComposeCommand,
     InsertDraft(u64),
+    ReviewDraft(u64),
     HideDraft(u64),
     FindAllPanes,
     ToggleSelectionHighlight,
@@ -2642,6 +2643,13 @@ impl State {
                         if modifiers().is_empty() && !ime::native_composing(message.hwnd) =>
                     {
                         Shortcut::PickerEditCommand
+                    }
+                    (PickerStage::ComposeCommand, 0x72)
+                        if self.draft_field_focused
+                            && modifiers().is_empty()
+                            && !ime::native_composing(message.hwnd) =>
+                    {
+                        Shortcut::ReviewDraft(self.picker_epoch)
                     }
                     // Only the editor owns the Insert shortcut. Tab can leave focus
                     // on Save, Cancel or Undo while the same overlay is still open.
@@ -5217,13 +5225,14 @@ mod tests {
     }
 
     #[test]
-    fn command_draft_keeps_enter_and_escape_local_after_dismissal() {
+    fn command_draft_keeps_enter_f3_and_escape_local_after_dismissal() {
         let _keys = unmodified_keyboard();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
         let mut state = State::new(move |s| seen.borrow_mut().push(s));
         for (vk, scan, expected) in [
             (0x0d, 0x1c, Shortcut::InsertDraft(0)),
+            (0x72, 0x3d, Shortcut::ReviewDraft(0)),
             (0x1b, 0x01, Shortcut::HideDraft(0)),
         ] {
             state.picker = Some(PickerStage::ComposeCommand);
@@ -5234,9 +5243,25 @@ mod tests {
             assert!(state.handle(&key(WM_KEYDOWN, false)));
             state.picker = None;
             assert!(state.handle(&key(WM_KEYDOWN, true)));
-            assert!(state.handle(&key(WM_CHAR, false)));
+            if vk != 0x72 {
+                // Enter and Escape can post a translated character. F3 only posts keys.
+                assert!(state.handle(&key(WM_CHAR, false)));
+            }
             assert!(state.handle(&key(WM_KEYUP, false)));
             assert_eq!(actions.take(), [expected]);
+        }
+    }
+
+    #[test]
+    fn draft_review_shortcut_is_inactive_on_buttons_and_in_the_name_field() {
+        let _keys = unmodified_keyboard();
+        let mut state = State::new(|s| panic!("Unexpected shortcut {s:?}"));
+        for saving in [false, true] {
+            state.set_draft_saving(saving);
+            state.draft_field_focused = saving;
+            for message in [WM_KEYDOWN, WM_KEYUP] {
+                assert!(!state.handle(&find_key(message, 0x72, 0x3d, false)));
+            }
         }
     }
 
