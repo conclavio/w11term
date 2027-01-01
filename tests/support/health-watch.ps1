@@ -11,8 +11,9 @@ function Click-Spike([string]$Name) {
     }
 }
 
-function Wait-WatchLimit([string]$Draft, [bool]$Enabled, [switch]$Set, [switch]$Rate) {
-    $label = if ($Rate) { 'Health watch rate limit' } else { 'Health watch free limit' }
+function Wait-WatchLimit([string]$Draft, [bool]$Enabled, [switch]$Set, [switch]$Rate, [switch]$Activity) {
+    $label = if ($Activity) { 'Health watch activity limit' }
+        elseif ($Rate) { 'Health watch rate limit' } else { 'Health watch free limit' }
     $search = @{ scroll = $null }
     $null = Wait-Until "$label '$Draft' with Start enabled=$Enabled" {
         try {

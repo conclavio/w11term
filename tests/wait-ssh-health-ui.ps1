@@ -5,7 +5,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 
 function Set-Reading([int]$Tick, [int]$Kills, [string]$Pressure = '0.50', [int]$ReceiveDrops = 9,
-        [long]$TxBytes = 4000, [int]$TotalKiB = 8192, [int]$AvailableKiB = 6144, [int]$FreeKiB = 6144) {
+        [long]$TxBytes = 4000, [int]$TotalKiB = 8192, [int]$AvailableKiB = 6144, [int]$FreeKiB = 6144,
+        [int]$MajorFaults = 100) {
     $data = @(
         'w11term-health-v1',
         "boot-id`t9bad41f7-3825-4cc5-b7e9-28eba53a1615",
@@ -15,6 +16,9 @@ function Set-Reading([int]$Tick, [int]$Kills, [string]$Pressure = '0.50', [int]$
         "memory`tMemTotal`t$TotalKiB",
         "memory`tMemAvailable`t$AvailableKiB",
         "memory`tMemFree`t$FreeKiB",
+        "memory-activity`tpswpin`t$Tick",
+        "memory-activity`tpswpout`t$($Tick * 2)",
+        "memory-activity`tpgmajfault`t$MajorFaults",
         "oom-kill`t$Kills",
         "mount`t1`t/`text4`t8:1",
         "mount`t21`t/data\040archive`text4`t8:2",
@@ -144,6 +148,9 @@ try {
     Expect-WaitFailure ($ram + @('1073741823','--timeout','1')) 'timed out'
     Set-Reading 100 4
 
+    # A nonzero lifetime count alone is not a matching interval.
+    Expect-WaitFailure ($wait + @('--metric','swap-out','--at-least','0.2','--timeout','1')) 'timed out'
+
     $missing = Join-Path $State 'missing.json'
     Expect-WaitFailure ($wait + @('--metric','ram','--at-least','26','--timeout','1','--output-file',$missing)) 'timed out'
     if (Test-Path $missing) { throw 'A timeout left a report behind' }
@@ -266,6 +273,34 @@ try {
     if ($report.sampled_at -ne $reply.result.sampled_at -or $link.transmit_bytes_per_second -ne $hit.bytes_per_second -or
         $link.receive_bytes_per_second -ne 0) {
         throw 'The saved snapshot lost the matching TX interval'
+    }
+    Wait-Focus $local
+
+    # Two major faults over five seconds, with faster swap traffic in both directions.
+    Remove-Item -LiteralPath $ready, $release
+    Set-Reading 140 6 -MajorFaults 100
+    $log = Join-Path $State 'major-wait.json'
+    $path = Join-Path $State 'major snapshot.json'
+    $argsList = @('--pid',"$($app.Id)") + $wait + @('--metric','major-page-faults','--at-least','0.2',
+        '--timeout','18','--output-file',('"' + $path + '"'))
+    $job = Start-Process -FilePath $Cli -ArgumentList $argsList -WindowStyle Hidden -RedirectStandardOutput $log -PassThru
+    $null = Wait-Until 'major fault baseline' { Test-Path -LiteralPath $ready }
+    Set-Reading 145 6 -MajorFaults 102
+    [IO.File]::WriteAllText($release, '')
+    if (!$job.WaitForExit(21000)) { throw 'The major fault wait never completed' }
+    $job.WaitForExit()
+    $reply = [IO.File]::ReadAllText($log) | ConvertFrom-Json
+    $hit = $reply.result.hit
+    if (!$reply.ok -or $reply.result.samples -ne 2 -or $hit.metric -cne 'major-page-faults' -or
+        $hit.rate_thousandths -ne 400 -or $hit.limit_thousandths -ne 200 -or
+        (($hit.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'limit_thousandths,metric,rate_thousandths') {
+        throw "Expected the major fault rate and limit in thousandths. $($reply | ConvertTo-Json -Compress)"
+    }
+    $report = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+    $rates = $report.memory.activity
+    if ($report.sampled_at -ne $reply.result.sampled_at -or $rates.major_millifaults_per_second -ne $hit.rate_thousandths -or
+        $rates.swap_in_millipages_per_second -ne 1000 -or $rates.swap_out_millipages_per_second -ne 2000) {
+        throw 'The saved snapshot lost the matching memory activity interval'
     }
     Wait-Focus $local
     $events = Control @('events','--pane',"$remote",'--kind','ssh-health-spike','--timeout','0')

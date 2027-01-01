@@ -69,6 +69,10 @@ Choose **RAM available** to keep a reserve in bytes. For example, enter `1 GiB` 
 
 A hit expands **Memory**. Select **Include process CPU, memory and I/O** before arming to see which processes were using the most memory at the time. **Watch for next health spike** waits until available RAM rises above the limit before counting another incident.
 
+Choose **Swap in**, **Swap out** or **Major page faults** to catch memory activity even while RAM usage looks steady. Enter a positive rate with up to three decimal places. Swap is measured in pages per second and major faults in faults per second. For example, `0.2` matches one page swapped in over a five-second interval. Major faults can also come from reading file-backed pages.
+
+The first sample sets a baseline. Each later interval at or above the limit counts toward the alert. A missing or reset counter, reboot, repeated uptime or gap of ten seconds or more breaks the run. A hit opens **Memory**. After rearming, Health takes another baseline and waits for a rate below the limit before counting new matches.
+
 To catch sustained storage activity, choose **Disk I/O busy**. Choose a device by its kernel name and major and minor numbers, or leave **Any device** selected. With **≥ 75%** and **2 in a row**, Health takes a fresh baseline and waits for two intervals with at least 75% busy time. In **Any device** mode, different disks can qualify in successive intervals. Health freezes the graphs and opens the last interval’s busiest matching disk under **Disk I/O**.
 
 To spot a slow disk even when it is mostly idle, choose **Disk read wait** or **Disk write wait**. Select a device and enter a limit in milliseconds. For example, `12.5` and **2 in a row** pause Health when the average wait per completed request reaches 12.5 ms for two successive intervals. Only requests in the chosen direction count. An interval with no completions breaks the streak. After rearming, the watch needs a measured average below the limit before it can fire again.

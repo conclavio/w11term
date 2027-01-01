@@ -290,6 +290,8 @@ A [descriptor watch](../guide/processes.md#descriptors-and-sockets) emits one `s
 
 For **New packet errors or drops**, the event identifies the interface by its Linux index and reports the increases since the preceding comparable sample. For example, `{"connection":1,"metric":"packet-problems","ifindex":7,"receive_errors":0,"receive_drops":6,"transmit_errors":0,"transmit_drops":0}` means six newly dropped incoming packets. Interface names stay out of the event.
 
+For `swap-in`, `swap-out` and `major-page-faults`, divide `rate_thousandths` and `limit_thousandths` by 1,000 to get pages or faults per second. For example, `{"connection":1,"metric":"swap-out","rate_thousandths":400,"limit_thousandths":200}` reports a final interval of 0.4 pages/s against a 0.2 pages/s limit.
+
 For `network-rx` and `network-tx`, the event reports the interface index, the received or transmitted bytes per second in the final matching interval and the limit. For example, `{"connection":1,"metric":"network-rx","ifindex":7,"bytes_per_second":12582912,"limit_bytes_per_second":10485760}` means incoming traffic reached 12 MiB/s against a 10 MiB/s limit.
 
 For `disk-busy`, the event identifies the device by major and minor numbers. For example, `{"connection":1,"metric":"disk-busy","major":8,"minor":0,"percent":91,"limit":75}` means device `8:0` was busy for 91% of the final matching interval against a 75% limit. The event omits the device name and disk sequence.

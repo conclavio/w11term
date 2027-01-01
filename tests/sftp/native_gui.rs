@@ -628,7 +628,7 @@ async fn native_wait_for_ssh_health_keeps_the_exact_sample_and_focus() {
     let trace = fs::read_to_string(root.join("health-trace")).unwrap();
     assert_eq!(
         trace.lines().filter(|l| l.starts_with("probe ")).count(),
-        23
+        26
     );
     assert_eq!(trace.matches("process-probe ").count(), 1);
     assert_eq!(trace.matches("process-io-probe ").count(), 2);

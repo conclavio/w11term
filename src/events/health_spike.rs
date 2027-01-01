@@ -1,7 +1,9 @@
 //! A threshold alert carries only the triggering value and the limit.
 //! Keep the host, process list, device names and history out of the event.
 use super::Events;
-use crate::ssh::health::{BlockIoTiming, PressureSeries, spike::format_rate_limit};
+use crate::ssh::health::{
+    BlockIoTiming, PressureSeries, memory_activity::Metric as Activity, spike::format_rate_limit,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "metric", rename_all = "snake_case")]
@@ -39,6 +41,21 @@ pub enum HealthSpike {
     Ram {
         percent: u8,
         limit: u8,
+    },
+    #[serde(rename = "swap-in")]
+    SwapIn {
+        rate_thousandths: u64,
+        limit_thousandths: u64,
+    },
+    #[serde(rename = "swap-out")]
+    SwapOut {
+        rate_thousandths: u64,
+        limit_thousandths: u64,
+    },
+    #[serde(rename = "major-page-faults")]
+    MajorPageFaults {
+        rate_thousandths: u64,
+        limit_thousandths: u64,
     },
     #[serde(rename = "ram-available")]
     RamAvailable {
@@ -113,6 +130,14 @@ pub enum HealthSpike {
 
 impl HealthSpike {
     pub fn description(self) -> String {
+        let activity = |metric: Activity, rate, limit| {
+            format!(
+                "{} · {} · Limit {}",
+                metric.label(),
+                metric.format(rate),
+                metric.format(limit)
+            )
+        };
         let (name, percent, limit) = match self {
             Self::Cpu { percent, limit } => ("Total CPU".into(), percent, limit),
             Self::Core {
@@ -163,6 +188,18 @@ impl HealthSpike {
                 );
             }
             Self::Swap { percent, limit } => ("Swap used".into(), percent, limit),
+            Self::SwapIn {
+                rate_thousandths,
+                limit_thousandths,
+            } => return activity(Activity::SwapIn, rate_thousandths, limit_thousandths),
+            Self::SwapOut {
+                rate_thousandths,
+                limit_thousandths,
+            } => return activity(Activity::SwapOut, rate_thousandths, limit_thousandths),
+            Self::MajorPageFaults {
+                rate_thousandths,
+                limit_thousandths,
+            } => return activity(Activity::MajorFaults, rate_thousandths, limit_thousandths),
             Self::Root { percent, limit } => ("Root disk used".into(), percent, limit),
             Self::RootInodes { percent, limit } => ("Root inodes used".into(), percent, limit),
             Self::Mount {
@@ -259,6 +296,23 @@ mod tests {
     use super::*;
     use crate::events::{Inbox, NoticeCategory, SshConnectionPhase};
     use serde_json::json;
+
+    #[test]
+    fn memory_activity_events_preserve_fractional_readings_and_units() {
+        for (metric, label) in [
+            ("swap-in", "Swap in · 1.025 pages/s · Limit 0.200 pages/s"),
+            ("swap-out", "Swap out · 1.025 pages/s · Limit 0.200 pages/s"),
+            (
+                "major-page-faults",
+                "Major page faults · 1.025 faults/s · Limit 0.200 faults/s",
+            ),
+        ] {
+            let json = json!({"metric":metric,"rate_thousandths":1025,"limit_thousandths":200});
+            let hit: HealthSpike = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(hit.description(), label);
+            assert_eq!(json!(hit), json);
+        }
+    }
 
     #[test]
     fn available_ram_is_reported_in_bytes_without_host_or_process_details() {

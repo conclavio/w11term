@@ -2,6 +2,7 @@
 use super::{
     DiskUnit, HISTORY_INTERVAL, Memory, Mount, NetworkSample, PacketProblemReading, PacketProblems,
     PressureSeries, PressureStalls, ProcessScope, Report, ReportSample, Snapshot, Target,
+    memory_activity,
 };
 use crate::events::HealthSpike as Hit;
 use anyhow::{Context, Result, bail, ensure};
@@ -20,6 +21,7 @@ pub enum Metric {
     Ram,
     RamAvailable,
     Swap,
+    MemoryActivity(memory_activity::Metric),
     Root,
     RootInodes,
     Mount(DiskUnit, Option<MountKey>),
@@ -174,14 +176,22 @@ impl Mount {
     }
 }
 
-/// Percentages, byte rates and waits trigger at or above the chosen value.
+/// Percentages, rates and waits trigger at or above the chosen value.
 /// Free capacity triggers in the opposite direction, in bytes or individual inodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Limit {
     BasisPoints(u16),
     AtMost(u64),
     BytesPerSecond(u64),
+    /// Thousandths of a page or a major fault per second.
+    Activity(u64),
     Micros(u64),
+}
+
+pub fn parse_activity_limit(text: &str) -> Result<u64> {
+    let limit = super::saved::history::parse_thousandths(text.trim())?;
+    ensure!(limit > 0, "Enter a rate of at least 0.001 per second");
+    Ok(limit)
 }
 
 /// Parse decimal milliseconds exactly, down to the chart's microsecond precision.
@@ -368,6 +378,20 @@ impl Rule {
         })
     }
 
+    // Saved charts tolerate wider gaps. A live watch must see adjacent probes
+    // for both a hit and recovery, even for a single-interval threshold.
+    pub fn activity_rate(
+        self,
+        current: &Snapshot,
+        previous: Option<&Snapshot>,
+    ) -> Option<(memory_activity::Metric, u64)> {
+        let Metric::MemoryActivity(metric) = self.metric else {
+            return None;
+        };
+        let before = previous.filter(|before| adjacent(current, before))?;
+        Some((metric, current.memory_activity(Some(before)).get(metric)?))
+    }
+
     pub fn check(
         self,
         current: &Snapshot,
@@ -375,6 +399,26 @@ impl Rule {
         total: Option<u8>,
         cores: &[(u32, Option<u8>)],
     ) -> Option<Hit> {
+        if let Limit::Activity(limit_thousandths) = self.limit {
+            let (metric, rate_thousandths) = self.activity_rate(current, previous)?;
+            if limit_thousandths == 0 || rate_thousandths < limit_thousandths {
+                return None;
+            }
+            return Some(match metric {
+                memory_activity::Metric::SwapIn => Hit::SwapIn {
+                    rate_thousandths,
+                    limit_thousandths,
+                },
+                memory_activity::Metric::SwapOut => Hit::SwapOut {
+                    rate_thousandths,
+                    limit_thousandths,
+                },
+                memory_activity::Metric::MajorFaults => Hit::MajorPageFaults {
+                    rate_thousandths,
+                    limit_thousandths,
+                },
+            });
+        }
         if let Limit::Micros(limit) = self.limit {
             return self.device_wait_hit(current, previous, limit);
         }
@@ -469,6 +513,11 @@ impl Rule {
         cores: &[(u32, Option<u8>)],
     ) -> bool {
         let limit_bp = match self.limit {
+            Limit::Activity(limit) => {
+                return self
+                    .activity_rate(current, previous)
+                    .is_some_and(|(_, rate)| rate < limit);
+            }
             Limit::Micros(limit) => {
                 return self
                     .device_wait(current, previous)
@@ -546,6 +595,7 @@ impl Rule {
             },
             Metric::Oom
             | Metric::RamAvailable
+            | Metric::MemoryActivity(_)
             | Metric::AnyDeviceBusy
             | Metric::DeviceBusy(_)
             | Metric::DeviceReadWait(_)
@@ -1695,6 +1745,125 @@ mod tests {
         };
         assert!(zero.check(&fallback, None, None, &[]).is_some());
         assert!(!zero.recovered(&fallback, None, None, &[]));
+    }
+
+    #[test]
+    fn activity_limits_accept_only_positive_decimal_rates_to_three_places() {
+        for (text, expected) in [(" 0.001 ", 1), ("1.2", 1200), ("17", 17000)] {
+            assert_eq!(parse_activity_limit(text).unwrap(), expected);
+        }
+        for text in ["", "0", "0.000", "-1", "1.0001", "1 pages/s"] {
+            assert!(parse_activity_limit(text).is_err(), "{text:?}");
+        }
+    }
+
+    const SWAP_IN: Rule = Rule {
+        metric: Metric::MemoryActivity(memory_activity::Metric::SwapIn),
+        limit: Limit::Activity(200),
+    };
+
+    fn activity_at(seconds: u64, count: u64) -> Snapshot {
+        let mut sample = sample_at(seconds);
+        sample.boot_id = Some("01888225-d35a-4c43-ade9-184f8a99bc8c".into());
+        for (name, value) in [
+            ("pswpin", count),
+            ("pswpout", 2 * count),
+            ("pgmajfault", 3 * count),
+        ] {
+            sample
+                .memory_activity
+                .record([name, &value.to_string()].into_iter())
+                .unwrap();
+        }
+        sample
+    }
+
+    #[test]
+    fn activity_hits_preserve_the_selected_counter_and_fractional_rate() {
+        use memory_activity::Metric::{MajorFaults, SwapIn, SwapOut};
+        let before = activity_at(10, 10);
+        let after = activity_at(15, 11);
+        let quiet = activity_at(20, 11);
+        let hit = |metric| {
+            let rule = Rule {
+                metric: Metric::MemoryActivity(metric),
+                ..SWAP_IN
+            };
+            assert!(!rule.recovered(&after, Some(&before), None, &[]));
+            assert!(rule.check(&quiet, Some(&after), None, &[]).is_none());
+            assert!(rule.recovered(&quiet, Some(&after), None, &[]));
+            rule.check(&after, Some(&before), None, &[]).unwrap()
+        };
+        assert_eq!(
+            hit(SwapIn),
+            Hit::SwapIn {
+                rate_thousandths: 200,
+                limit_thousandths: 200
+            }
+        );
+        assert_eq!(
+            hit(SwapOut),
+            Hit::SwapOut {
+                rate_thousandths: 400,
+                limit_thousandths: 200
+            }
+        );
+        assert_eq!(
+            hit(MajorFaults),
+            Hit::MajorPageFaults {
+                rate_thousandths: 600,
+                limit_thousandths: 200
+            }
+        );
+    }
+
+    #[test]
+    fn invalid_activity_intervals_neither_trigger_nor_recover() {
+        let before = activity_at(10, 10);
+        let invalid = |now: &Snapshot, previous: Option<&Snapshot>| {
+            assert!(SWAP_IN.check(now, previous, None, &[]).is_none());
+            assert!(!SWAP_IN.recovered(now, previous, None, &[]));
+        };
+        invalid(&before, None);
+        let mut missing = sample_at(15);
+        missing.boot_id = before.boot_id.clone();
+        invalid(&missing, Some(&before));
+        invalid(&activity_at(20, 15), Some(&missing));
+        invalid(&activity_at(15, 9), Some(&before));
+        invalid(&activity_at(10, 15), Some(&before));
+        let mut unknown = activity_at(10, 10);
+        unknown.boot_id = None;
+        // Both quiet and busy intervals must be ignored across a gap or a boot change.
+        for count in [10, 15] {
+            invalid(&activity_at(20, count), Some(&before));
+            let mut rebooted = activity_at(15, count);
+            rebooted.boot_id = Some("211ac91b-443b-45e0-a0dc-774dffd51a52".into());
+            invalid(&rebooted, Some(&before));
+            rebooted.boot_id = None;
+            invalid(&rebooted, Some(&before));
+            invalid(&rebooted, Some(&unknown));
+        }
+    }
+
+    #[test]
+    fn activity_streak_restarts_after_a_counter_reset_or_gap() {
+        let mut streak = Streak::new(2).unwrap();
+        let mut previous = None;
+        for (seconds, count, expected) in [
+            (10, 10, 0),
+            (15, 11, 1),
+            (20, 1, 0),
+            (25, 2, 1),
+            (35, 7, 0),
+            (40, 8, 1),
+            (45, 9, 2),
+        ] {
+            let sample = activity_at(seconds, count);
+            let hit = streak.observe(SWAP_IN, &sample, previous.as_ref(), None, &[]);
+            assert_eq!(streak.matched(), expected);
+            assert_eq!(hit.is_some(), expected == 2);
+            previous = Some(sample);
+        }
     }
 
     #[test]
