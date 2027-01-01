@@ -48,9 +48,10 @@ impl Draft {
         // These arguments are quoted for a new shell word. Only append after
         // a simple command with literal words, never inside an unfinished
         // quote, a substitution, a comment, or a second shell command.
+        // SSH Health quotes the entire executable, escaping apostrophes as '\''.
         static SIMPLE_COMMAND: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
             regex::Regex::new(
-                r#"\A *[a-zA-Z0-9_./+-]+(?: (?:[ a-zA-Z0-9_./+,=:@%-]|'[^']*'|"[^"$`!\\]*"|\\['\\])*)?\z"#,
+                r#"\A *(?:[a-zA-Z0-9_./+-]+|'(?:[^']|'\\'')+')(?: (?:[ a-zA-Z0-9_./+,=:@%-]|'[^']*'|"[^"$`!\\]*"|\\['\\])*)?\z"#,
             ).expect("literal shell arguments")
         });
         let prefix = if self.text.is_empty() {
@@ -662,7 +663,7 @@ impl TerminalApp {
 }
 
 impl LiveTab {
-    pub(in crate::app) fn can_draft_hint(&self) -> bool {
+    pub(in crate::app) fn can_draft_paths(&self) -> bool {
         self.can_edit_draft()
             && self.draft.sending.is_none()
             && (self.session.is_direct_ssh_shell() || self.draft.can_seed())
@@ -831,11 +832,39 @@ mod tests {
     }
 
     #[test]
+    fn paths_append_to_a_quoted_process_command_and_undo_to_the_exact_seed() {
+        for executable in ["worker", "/opt/a team's tools/worker", "'"] {
+            let args = [executable, "--flag", "a'b", "", "$(literal)"];
+            let seed = args
+                .iter()
+                .map(|s| w11term::ssh::posix_shell_argument(s).unwrap())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut draft = Draft::default();
+            draft.edit(seed.clone());
+            let line = draft.with_paths("'/etc/a b'").unwrap();
+            assert_eq!(
+                shlex::split(&line).unwrap(),
+                [executable, "--flag", "a'b", "", "$(literal)", "/etc/a b"]
+            );
+            assert!(draft.add_path_line(line));
+            assert!(draft.undo_paths(draft.revision));
+            assert_eq!(draft.text, seed);
+            assert!(!draft.undo_paths(draft.revision));
+        }
+    }
+
+    #[test]
     fn paths_never_clobber_a_pending_incomplete_or_overflowing_draft() {
         let mut draft = Draft::default();
         for prefix in [
             " ",
             "grep 'oops",
+            "''",
+            "'incomplete",
+            "'worker'$(date)",
+            "'worker' &&",
+            "'worker' 'unfinished",
             "cat \\",
             "echo #",
             "ls;",

@@ -835,7 +835,7 @@ impl TerminalApp {
                         TextBlock::new()
                             .text(hints.instructions(
                                 self.hint_insert_origin(hints).is_some(),
-                                tab.can_draft_hint(),
+                                tab.can_draft_paths(),
                             ))
                             .text_wrapping(TextWrapping::Wrap),
                     ),

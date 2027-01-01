@@ -4,6 +4,7 @@ use super::{Connection, FileAction, printable};
 use crate::app::file_drawer::DocumentView;
 
 pub(super) const LABEL: &str = "Show path in SSH Files";
+pub(super) const DRAFT: &str = "Add path to command draft";
 pub(super) const PREVIEW: &str = "Preview file";
 pub(super) const LOG: &str = "Open as log";
 
@@ -53,7 +54,7 @@ fn option_value(value: &str) -> Option<&str> {
     .then_some(path)
 }
 
-pub(super) fn destination(raw: &[u8], cwd: Option<&str>) -> Option<Destination> {
+fn absolute_path(raw: &[u8], cwd: Option<&str>) -> Option<String> {
     let value = option_value(printable(raw)?)?;
     if value.is_empty() || value.len() > 4096 || value.contains('\\') {
         return None;
@@ -86,10 +87,23 @@ pub(super) fn destination(raw: &[u8], cwd: Option<&str>) -> Option<Destination> 
     {
         return None;
     }
-    let path = w11term::profiles::bookmark_directory(&absolute)?;
-    if value.ends_with('/') {
+    w11term::profiles::bookmark_directory(&absolute)?;
+    Some(absolute)
+}
+
+pub(super) fn draft_argument(raw: &[u8], cwd: Option<&str>) -> Option<String> {
+    let absolute = absolute_path(raw, cwd)?;
+    Some(w11term::ssh::posix_shell_path(&absolute).ok()?.into_owned())
+}
+
+pub(super) fn destination(raw: &[u8], cwd: Option<&str>) -> Option<Destination> {
+    let mut path = absolute_path(raw, cwd)?;
+    if path.ends_with('/') {
+        if path != "/" {
+            path.pop();
+        }
         return Some(Destination {
-            directory: path.to_owned(),
+            directory: path,
             name: None,
         });
     }
@@ -108,6 +122,27 @@ pub(super) fn destination(raw: &[u8], cwd: Option<&str>) -> Option<Destination> 
 mod tests {
     use super::*;
     use crate::app::file_drawer::{LogStart, PreviewKind};
+
+    #[test]
+    fn draft_argument_is_one_absolute_path_without_the_process_option() {
+        for (arg, cwd, expected) in [
+            (
+                "--config=./it's $file.toml",
+                Some("/srv/app dir"),
+                "/srv/app dir/it's $file.toml",
+            ),
+            ("-c=out/logs/", Some("/"), "/out/logs/"),
+            ("--file=/tmp/a=b", None, "/tmp/a=b"),
+            ("/", None, "/"),
+            ("./-dash;echo", Some("/srv"), "/srv/-dash;echo"),
+        ] {
+            let word = draft_argument(arg.as_bytes(), cwd).unwrap();
+            assert_eq!(shlex::split(&word).unwrap(), [expected]);
+        }
+        assert!(draft_argument(b"--config=./local.ini", None).is_none());
+        assert!(draft_argument(b"--log=../outside", Some("/srv")).is_none());
+        assert!(draft_argument(b"bad\nnew.sh", Some("/srv")).is_none());
+    }
 
     #[test]
     fn document_requests_require_a_name_and_keep_the_login_and_literal_path() {
