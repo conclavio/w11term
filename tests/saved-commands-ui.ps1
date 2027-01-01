@@ -6,10 +6,14 @@ $ErrorActionPreference = 'Stop'
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
+$catalog = [IO.File]::ReadAllText($profiles) | ConvertFrom-Json
+$catalog.profiles.'Palette PowerShell' | Add-Member NoteProperty powershell_integration $true
+[IO.File]::WriteAllText($profiles, ($catalog | ConvertTo-Json -Depth 12))
 $buttons = [System.Windows.Automation.ControlType]::Button
 $edits = [System.Windows.Automation.ControlType]::Edit
 $insert = 'Insert command ' + [char]0xb7 + ' Status check'
 $findSaved = 'Find saved command' + [char]0x2026
+$compose = 'Compose Status check in command draft'
 
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled button '$Name'" {
@@ -23,6 +27,22 @@ function Set-Field([string]$Name, [string]$Value) {
     $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Value)
 }
 
+function Wait-SavedDraft([int]$Pane, [string]$Expected) {
+    $field = Wait-PickerEditor 'Command draft' "compose in pane $Pane"
+    Wait-Focus $Pane
+    $draft = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($draft.Current.Value -cne $Expected -or !(Find-Element ('Compose command ' + [char]0xb7 + " Pane $Pane"))) {
+        throw 'Compose lost the exact saved command or its originating pane'
+    }
+    return $draft
+}
+
+function Hide-SavedDraft([string]$Keep = '') {
+    Set-Field 'Command draft' $Keep
+    $null = Press-FocusedKey 27
+    $null = Wait-Until 'Esc closes the command draft' { !(Find-Element 'Command draft' $edits) }
+}
+
 function Wait-SavedReview([string]$Expected) {
     $null = Wait-Until "editable SSH check '$Expected' awaiting explicit approval" {
         $draft = Find-Element 'Scratchpad command' $edits
@@ -34,9 +54,8 @@ function Wait-SavedReview([string]$Expected) {
     }
 }
 
-function Select-Pane([string]$Label, [int]$Pane) {
-    Picker-Query $Label
-    Press-Key 13
+function Select-Pane([int]$Pane) {
+    $null = Control @('focus-pane','--pane',"$Pane")
     Wait-Focus $Pane
 }
 
@@ -121,7 +140,17 @@ try {
     $null = Wait-Until 'template appears in the library' { Find-Element 'Edit command Repeated value' $buttons }
     Click 'Back to settings'
 
-    Select-Pane 'Palette PowerShell' $local
+    Select-Pane $local
+    $search = Open-Palette 'Status check'
+    $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('^status\ check$')
+    $null = Wait-Until 'plain command can be composed in the general palette' {
+        (Find-Element $compose $buttons).Current.IsEnabled
+    }
+    Press-Key 0x74 # F5
+    $null = Wait-SavedDraft $local "'saved-' + (40+7)"
+    Hide-SavedDraft
+    if ((Control @('get-text','--pane',"$local")).text.Contains('saved-')) { throw 'F5 inserted the command' }
+
     $search = Open-Palette 'Repeated value'
     $value = [System.Windows.Automation.ValuePattern]::Pattern
     $search.GetCurrentPattern($value).SetValue('repeated')
@@ -139,6 +168,21 @@ try {
     }
     Click 'Fill placeholders for Repeated value'
     $null = Wait-Until 'values are fresh for the next insertion' { Find-Element "'filled-' + (n+n)" }
+    Set-Field 'Value for n' '23'
+    $null = Wait-Until 'both placeholders have been filled' { Find-Element "'filled-' + (23+23)" }
+    Click 'Compose Repeated value in command draft'
+    $draft = Wait-SavedDraft $local "'filled-' + (23+23)"
+    $draft.SetValue("'edited-' + 46")
+    if ((Control @('get-text','--pane',"$local")).text -match 'filled-|edited-') { throw 'Compose sent the preview to PowerShell' }
+    Click 'Insert draft into prompt'
+    $null = Control @('wait-for-text','--pane',"$local",'--timeout','10','edited-')
+    if ((Control @('get-text','--pane',"$local")).text -match 'edited-46|filled-') { throw 'Insert ran the draft or sent the preview' }
+    Press-Key 13
+    $null = Control @('wait-for-text','--pane',"$local",'--timeout','10','edited-46')
+
+    $search = Open-Palette 'Repeated value'
+    $search.GetCurrentPattern($value).SetValue('repeated')
+    Click 'Fill placeholders for Repeated value'
     Set-Field 'Value for n' '24'
     $null = Wait-Until 'review the exact command' { Find-Element "'filled-' + (24+24)" }
     Click 'Insert into terminal'
@@ -155,11 +199,33 @@ try {
     Press-Key 13
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','10','saved-47')
 
-    Select-Pane 'palette-ssh' $remote
+    Select-Pane $remote
+    Run-Palette $findSaved
+    $search = Wait-PickerEditor 'Search saved commands' 'compose on SSH'
+    $search.GetCurrentPattern($value).SetValue('text:40+7')
+    $null = Wait-Until 'plain command can be composed from a matching line' {
+        (Find-Element $compose $buttons).Current.IsEnabled -and (Find-Element ($insert + "    'saved-' + (40+7)") $buttons)
+    }
+    Press-Key 0x74
+    $null = Wait-SavedDraft $remote "'saved-' + (40+7)"
+    Hide-SavedDraft 'keep my SSH edit'
+
     $check = 'Review Status check in SSH scratchpad'
     Run-Palette $findSaved
     $search = Wait-PickerEditor 'Search saved commands' 'review from saved commands'
     $search.GetCurrentPattern($value).SetValue('text:40+7')
+    $null = Wait-Until 'a hidden draft blocks replacement' {
+        $item = Find-Element $compose $buttons
+        $item -and !$item.Current.IsEnabled
+    }
+    Press-Key 0x74
+    Press-Key 0x70 # Help confirms the disabled shortcut left the same search active.
+    $null = Wait-Until 'blocked F5 kept the search and selection' {
+        (Find-Element 'Saved command search syntax') -and
+            (Find-Element 'Search saved commands' $edits).GetCurrentPattern($value).Current.Value -ceq 'text:40+7'
+    }
+    Press-Key 0x70
+    $null = Wait-Until 'close search help after blocked F5' { !(Find-Element 'Saved command search syntax') }
     $null = Wait-Until 'saved command can be reviewed' {
         $item = Find-Element $check $buttons
         $item -and $item.Current.IsEnabled -and (Find-Element ($insert + "    'saved-' + (40+7)") $buttons)
@@ -168,8 +234,7 @@ try {
     Wait-SavedReview "'saved-' + (40+7)"
     Set-Field 'Scratchpad command' 'preserve this draft'
     Wait-SavedReview 'preserve this draft'
-    $null = Control @('focus-pane','--pane',"$remote")
-    Wait-Focus $remote
+    Select-Pane $remote
     $search = Open-Palette 'Status check'
     $search.GetCurrentPattern($value).SetValue('status check')
     $null = Wait-Until 'another check cannot displace the unsent draft' {
@@ -195,6 +260,28 @@ try {
     Click 'Cancel'
     Click 'Back to SSH pane'
     Wait-Focus $remote
+    Run-Palette ('Compose command' + [char]0x2026)
+    $null = Wait-SavedDraft $remote 'keep my SSH edit'
+    Hide-SavedDraft
+    if ((Control @('get-text','--pane',"$remote")).text -match 'saved-|keep my SSH edit') { throw 'Compose sent SSH input' }
+    # A second window can save a different line under the same name.
+    $search = Open-Palette 'Status check'
+    $search.GetCurrentPattern($value).SetValue('status check')
+    $null = Wait-Until 'can compose the original saved command' { (Find-Element $compose $buttons).Current.IsEnabled }
+    $path = Join-Path $env:W11TERM_DATA_DIR 'saved-commands.json'
+    $original = [IO.File]::ReadAllText($path)
+    try {
+        $other = $original | ConvertFrom-Json
+        ($other | Where-Object name -eq 'Status check').text = 'changed-in-another-window'
+        [IO.File]::WriteAllText($path, ($other | ConvertTo-Json))
+        Press-Key 0x74
+        $changed = 'This saved command changed. Open the palette again.  ' + [char]0xb7 + '  Dismiss'
+        Click $changed
+        if (Find-Element 'Command draft' $edits) { throw 'A stale library entry created a draft' }
+    } finally {
+        [IO.File]::WriteAllText($path, $original)
+    }
+
     # The Rust fixture checks the exact SSH bytes and channel count. Only
     # this normal Enter action may insert a line into the interactive shell.
     Insert-Command -Library
@@ -207,7 +294,7 @@ try {
     $null = Wait-Until 'command removed from Settings' {
         (Find-Element 'Add command' $buttons) -and !(Find-Element 'Edit command Status check' $buttons)
     }
-    Select-Pane 'palette-ssh' $remote
+    Select-Pane $remote
     $search = Open-Palette 'Status check'
     $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('status check')
     $null = Wait-Until 'removed command absent from palette' { Find-Element 'No matching commands' }

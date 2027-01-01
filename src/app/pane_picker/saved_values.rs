@@ -27,6 +27,30 @@ impl Editor {
             SavedCommandTarget::Pane(_) => "Insert into terminal",
             SavedCommandTarget::Group(_) => "Load into group draft",
         };
+        let preview = self.form.preview();
+        let compose = if let Some(text) = &preview {
+            let compose_ticket = ticket.clone();
+            let offered = text.clone();
+            app.saved_compose_button(
+                self.target,
+                &self.entry,
+                text,
+                move || Message::ComposeSavedCommandValues(compose_ticket.clone(), offered.clone()),
+                ctx,
+            )
+        } else {
+            View::empty()
+        };
+        let review = app.saved_check_button(
+            self.target,
+            &self.entry,
+            "Review filled command in SSH scratchpad",
+            preview.map(|text| {
+                let review = ticket.clone();
+                move || Message::ReviewSavedCommandValues(review.clone(), text.clone())
+            }),
+            ctx,
+        );
         let content = StackPanel::new().spacing(8.0).children((
             TextBlock::new()
                 .font_size(18.0)
@@ -39,16 +63,10 @@ impl Editor {
                 &self.text,
                 &self.option,
                 label,
-                app.saved_check_button(
-                    self.target,
-                    &self.entry,
-                    "Review filled command in SSH scratchpad",
-                    self.form.preview().map(|text| {
-                        let review = ticket.clone();
-                        move || Message::ReviewSavedCommandValues(review.clone(), text.clone())
-                    }),
-                    ctx,
-                ),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(4.0)
+                    .children((compose, review)),
                 move |action| Message::SavedCommandValues(ticket.clone(), action),
                 ctx,
             ),
@@ -63,6 +81,54 @@ impl Editor {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn saved_compose_button(
+        &self,
+        target: SavedCommandTarget,
+        entry: &Entry,
+        text: &str,
+        action: impl Fn() -> Message + 'static,
+        ctx: &ViewContext<Self>,
+    ) -> View {
+        if !matches!(target, SavedCommandTarget::Pane(Some(_))) {
+            return View::empty();
+        }
+        let reason = self.saved_draft_problem(target, text);
+        title_tools::button(&format!("Compose {} in command draft", entry.name))
+            .grid_column(1)
+            .width(32.0)
+            .height(32.0)
+            .is_enabled(reason.is_none())
+            .on_click(ctx.callback(move |_| action()))
+            .content(FontIcon::new().glyph("\u{e70f}"))
+            .tooltip_with(title_tools::below(
+                reason.unwrap_or("Compose locally in this pane · F5"),
+            ))
+    }
+
+    pub(in crate::app) fn compose_saved_values(
+        &mut self,
+        offer: Option<(Arc<()>, String)>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(editor) = self.picker.as_ref().and_then(|p| p.saved_values.as_ref()) else {
+            return;
+        };
+        let SavedCommandTarget::Pane(Some(_)) = editor.target else {
+            return;
+        };
+        let Some(text) = editor.form.preview() else {
+            return;
+        };
+        // F5 takes the current preview. A queued click must still match its form and text.
+        if let Some((ticket, offered)) = offer
+            && (!Arc::ptr_eq(&ticket, &editor.ticket) || text != offered)
+        {
+            return;
+        }
+        let (target, entry) = (editor.target, editor.entry.clone());
+        self.compose_palette_command(target, &entry, text, ctx);
+    }
+
     pub(in crate::app) fn saved_check_button(
         &self,
         target: SavedCommandTarget,

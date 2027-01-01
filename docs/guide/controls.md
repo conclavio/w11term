@@ -209,6 +209,8 @@ Terminal URL destinations can use up to 8 KiB of UTF-8 text. An OSC 8 link with 
 
 Choose **Compose command…** in the command palette to draft the next line while a command runs. You can assign `compose_command` in **Settings → Keyboard**. **Esc** keeps the draft in memory for this pane. Reopen the composer to pick up where you left off. Closing a pane, tab or window with a draft offers [Resume draft](tabs.md#focus-pin-and-close). To discard just the line, clear the editor and press **Esc**. If a shell exits, you can still copy the draft before reconnecting. A new connection clears it.
 
+To start with a [saved command](commands.md#saved-commands), select it in the palette and press **F5**. If the command has placeholders, use **F2** to fill them before pressing **F5**. The composer requires an empty draft.
+
 To add remote paths to a command such as `tail -f`, press **Esc**, open [SSH Files](files.md#open-the-sftp-drawer), and click the folder path. Choose **Command draft → Append selected entry** or add all marked entries. The composer reopens with the paths quoted for the shell.
 
 Choose **Undo paths** to remove the last batch added from Files, search results or keyboard hints. You can undo several batches in reverse order, even after **Esc** and reopening the editor. If you started with an empty draft, undoing the first batch also removes the suggested command. Editing the line yourself or inserting it successfully clears this undo history.
