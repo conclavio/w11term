@@ -28,6 +28,7 @@ $target = Join-Path $fixtureDir 'trace.rs'
 $payload = [guid]::NewGuid().ToString('N')
 $env:W11TERM_TEST_EXPLORER_TRACE = Join-Path $State 'explorer-result.json'
 $env:W11TERM_HINT_TEXT = $leaf + '/trace.rs'
+$env:W11TERM_HINT_SECOND = $leaf + '/build.log'
 $explorer = New-Object -ComObject Shell.Application
 $originalHandles = @($explorer.Windows() | ForEach-Object { $_.HWND })
 
@@ -177,7 +178,7 @@ try {
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15',('[pilot] ' + [char]0x96ea + '>'))
     # Scroll earlier prompt paths out of hint mode without erasing the OSC 133
     # output start with ED 2. Only the original directory can resolve this path.
-    $diagnostic = '[Console]::Write([Environment]::NewLine * [Console]::WindowHeight); Write-Output ($env:W11TERM_HINT_TEXT + ":12:8 hint-" + "ready")'
+    $diagnostic = '[Console]::Write([Environment]::NewLine * [Console]::WindowHeight); $env:W11TERM_HINT_TEXT + ":12:8 hint-ready"; $env:W11TERM_HINT_SECOND'
     $expected = $env:W11TERM_HINT_TEXT + ':12:8 hint-ready'
     Send-PowerShellLine $diagnostic
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15',$expected)
@@ -196,7 +197,9 @@ try {
         throw 'The completed diagnostic lost its original working directory or output'
     }
     $entry = Control @('get-command','--pane',"$pane",'--id',"$($saved.id)",'--connection-generation',"$($history.connection_generation)")
-    if (!$entry.output -or !$entry.output.Contains($expected)) { throw 'The diagnostic was outside the saved command output' }
+    if (!$entry.output -or !$entry.output.Contains($expected) -or !$entry.output.Contains($env:W11TERM_HINT_SECOND)) {
+        throw 'A diagnostic was outside the saved command output'
+    }
     # Exercise the pane's Ctrl+click handler before the file exists.
     # Check the exact original path without depending on localized OS text.
     $request = Join-Path $State 'ctrl-click'
@@ -227,7 +230,7 @@ try {
     $dot = ' ' + [char]0xb7 + ' '
     $null = Wait-Until 'viewport hints' { Find-HintText '^Type a hint label' }
     Press-Key 0x41 # the diagnostic is the first visible path
-    $legend = 'Enter copy' + $dot + 'A copy location' + $dot + 'Q copy argument' + $dot + 'I insert argument' + $dot + 'R reveal in File Explorer' + $dot + 'Space mark' + $dot + 'F find' + $dot + 'Shift+F all panes' + $dot + 'V select' + $dot + 'Esc cancel   ' + $env:W11TERM_HINT_TEXT
+    $legend = 'Enter copy' + $dot + 'A copy location' + $dot + 'Q copy argument' + $dot + 'I insert argument' + $dot + 'F2 draft' + $dot + 'R reveal in File Explorer' + $dot + 'Space mark' + $dot + 'F find' + $dot + 'Shift+F all panes' + $dot + 'V select' + $dot + 'Esc cancel   ' + $env:W11TERM_HINT_TEXT
     $null = Wait-Until 'local reveal action for a diagnostic path without its line and column' { Find-Element $legend }
     Press-Key 0x41
     $null = Wait-Until 'copy the original absolute location even before the file exists' {
@@ -251,6 +254,30 @@ try {
     if ([IO.File]::Exists($env:W11TERM_TEST_EXPLORER_TRACE)) { throw 'Quoting opened Explorer' }
     Press-Key 0x77
     $null = Wait-Until 'reopen hints after quoting' { Find-HintText '^Type a hint label' }
+    Press-Key 0x41
+    $null = Wait-Until 'reselect the diagnostic to start marking' { Find-Element $legend }
+    # Mark the second diagnostic first. The original relative paths refer
+    # to the directory reported at output time, not the now-current folder.
+    $screen = (Control @('get-text','--pane',"$pane")).text
+    foreach ($key in 0x09,0x20,0x25,0x20) { Press-Key $key } # Tab Space Left Space
+    $null = Wait-Until 'both PowerShell arguments offer a draft' {
+        Find-HintText '^2 marked.*F2 draft.*trace\.rs$'
+    }
+    Press-Key 0x71 # F2
+    $editor = Wait-PickerEditor 'Command draft' 'inspect two PowerShell files'
+    $draft = $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $second = $literal -creplace 'trace\.rs$', 'build.log'
+    if ($draft.Current.Value -cne "Get-Item -LiteralPath ('$literal'), ('$second')") {
+        throw 'The marked files were not quoted as a PowerShell array in screen order'
+    }
+    $draft.SetValue('')
+    $null = Press-FocusedKey 27
+    $null = Wait-Until 'Esc dismisses the PowerShell draft' { !(Find-Element 'Command draft') }
+    if ((Read-ClipboardFixture) -cne "('$literal')" -or (Control @('get-text','--pane',"$pane")).text -cne $screen) {
+        throw 'Drafting paths changed the clipboard or sent input to PowerShell'
+    }
+    Press-Key 0x77
+    $null = Wait-Until 'reopen hints after drafting' { Find-HintText '^Type a hint label' }
     Press-Key 0x41
     $null = Wait-Until 'reselect the same diagnostic for reveal' { Find-Element $legend }
     Press-Key 0x52

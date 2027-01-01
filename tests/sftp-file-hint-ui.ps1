@@ -30,6 +30,15 @@ function Select-FileHint([uint32]$Key, [string]$Expected) {
     }
 }
 
+function Select-MarkedFileArguments {
+    Select-FileHint 0x44 'Enter copy*Q copy argument*logs/check.log'
+    # Mark D, C and A in reverse order, leaving the unmarked image focused.
+    foreach ($key in 0x20,0x25,0x20,0x25,0x25,0x20,0x09) { Press-Key $key }
+    $null = Wait-Until 'three shell arguments available while the unmarked image has focus' {
+        (Get-NativeTextLabels) -like '*3 marked*Q copy arguments*F2 draft*src/chart.PNG'
+    }
+}
+
 function Invoke-PathClick([string]$Needle) {
     $request = Join-Path $State 'ctrl-click'
     $pending = "$request.tmp"
@@ -133,12 +142,7 @@ try {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($output))
     $null = Control @('send-text','--pane',"$($pane.id)",'--no-paste','--base64',$encoded)
     $null = Control @('wait-for-text','--pane',"$($pane.id)",'--timeout','10','https://example.test')
-    Select-FileHint 0x44 'Enter copy*Q copy argument*logs/check.log'
-    # Mark D, C and A in reverse order, leaving the unmarked image focused.
-    foreach ($key in 0x20,0x25,0x20,0x25,0x25,0x20,0x09) { Press-Key $key }
-    $null = Wait-Until 'three shell arguments available while the unmarked image has focus' {
-        (Get-NativeTextLabels) -like '*3 marked*Q copy arguments*src/chart.PNG'
-    }
+    Select-MarkedFileArguments
     Press-Key 0x51 # Q
     $arguments = "'/shell directory/src/trace.rs' '/shell directory/src/task runner.py' '/shell directory/src/logs/check.log'"
     $null = Wait-Until 'one POSIX argument per file in screen order, using each command directory' {
@@ -173,11 +177,40 @@ try {
         Select-FileHint 0x44 'Enter copy*I insert argument*logs/check.log'
         foreach ($key in 0x20,0x09,0x20,0x25) { Press-Key $key } # Mark D and E, then focus D
         $null = Wait-Until 'the marked set includes the URL' { (Get-NativeTextLabels) -like '*2 marked*logs/check.log' }
+        if ((Get-NativeTextLabels) -like '*2 marked*F2 draft*') { throw 'A URL offered to draft partial arguments' }
         Press-Key 0x49 # I
         $null = Wait-Until 'a URL blocks insertion of the entire set' { (Get-NativeTextLabels) -like 'Insert failed:*' }
         if ((Read-ClipboardFixture) -cne 'before insert') { throw 'A rejected insertion changed the clipboard' }
         Press-Key 0x1b
         $null = Wait-Until 'close the insertion error' { !((Get-NativeTextLabels) -like 'Insert failed:*') }
+
+        # Keep an independent editable prompt on SSH. F2 must touch neither
+        # the prompt nor the clipboard, even when the draft already has text.
+        Select-FileHint 0x42 'Enter copy*F2 draft*src/chart.PNG'
+        Press-Key 0x71
+        $editor = Wait-PickerEditor 'Command draft' 'inspect one hinted SSH file'
+        $value = [System.Windows.Automation.ValuePattern]::Pattern
+        $draft = $editor.GetCurrentPattern($value)
+        $imageArg = "'/shell directory/src/chart.PNG'"
+        if ($draft.Current.Value -cne "ls -ld -- $imageArg") { throw 'Wrong command for a single hinted file' }
+        $draft.SetValue("stat -- $imageArg")
+        $null = Press-FocusedKey 27
+        $null = Wait-Until 'Esc hides the edited draft' { !(Find-Element 'Command draft') }
+
+        Select-MarkedFileArguments
+        Press-Key 0x71
+        $editor = Wait-PickerEditor 'Command draft' 'append the same marked paths as Q'
+        $draft = $editor.GetCurrentPattern($value)
+        if ($draft.Current.Value -cne "stat -- $imageArg $arguments") {
+            throw 'F2 lost the edited prefix, changed path order or appended the unmarked image again'
+        }
+        $draft.SetValue('')
+        $null = Press-FocusedKey 27
+        $null = Wait-Until 'Esc closes the cleared draft' { !(Find-Element 'Command draft') }
+        if ((Read-ClipboardFixture) -cne 'before insert') { throw 'Drafting hinted paths changed the clipboard' }
+        if ([Text.Encoding]::UTF8.GetString((Read-PeerTrace $reader)) -cne ($before + $prompt + 'cat ')) {
+            throw 'Drafting hinted paths sent input to SSH'
+        }
 
         Select-FileHint 0x44 'Enter copy*logs/check.log'
         foreach ($key in 0x20,0x25,0x25,0x25,0x20,0x09) { Press-Key $key } # D then A, focus B

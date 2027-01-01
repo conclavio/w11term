@@ -2502,7 +2502,8 @@ impl State {
                     } else if !repeat {
                         let mods = modifiers();
                         if !mods.intersects(KeyModifiers::CTRL | KeyModifiers::ALT)
-                            && matches!(vk, 0x41..=0x5a | 0x08 | 0x09 | 0x1b | 0x0d | 0x20 | 0x25..=0x28)
+                            && (matches!(vk, 0x41..=0x5a | 0x08 | 0x09 | 0x1b | 0x0d | 0x20 | 0x25..=0x28)
+                                || (vk == 0x71 && mods.is_empty()))
                         {
                             (self.shortcut)(Shortcut::HintKey(vk, mods));
                         } else if let Some(action @ (Action::Find | Action::FindAllPanes)) =
@@ -7090,6 +7091,19 @@ mod tests {
         assert!(matches!(
             toggles.borrow().as_slice(),
             [Shortcut::HintKey(0x20, _)]
+        ));
+        toggles.borrow_mut().clear();
+        for (message, repeat) in [(WM_KEYDOWN, false), (WM_KEYDOWN, true), (WM_KEYUP, false)] {
+            assert!(state.handle(&MSG {
+                message,
+                wParam: WPARAM(0x71),
+                lParam: LPARAM(if repeat { 1 << 30 } else { 0 }),
+                ..Default::default()
+            }));
+        }
+        assert!(matches!(
+            toggles.borrow().as_slice(),
+            [Shortcut::HintKey(0x71, _)]
         ));
         let hint = |msg, repeat| MSG {
             message: msg,
