@@ -298,6 +298,21 @@ impl PageState {
                     ctx.callback(move |_| message(Action::InspectInterval(citation))),
                 );
             }
+        } else if matches!(
+            self.task,
+            Some(Task::ProcessStorage | Task::ProcessStorageComparison)
+        ) {
+            for citation in self.storage_citations(id, app) {
+                add(
+                    citation.label(),
+                    ctx.callback(move |_| message(Action::InspectStorage(citation))),
+                );
+                if self.storage_focus == Some(citation)
+                    && self.expanded.contains(&Section::Citations)
+                {
+                    original = citation.view(self, app);
+                }
+            }
         } else if self.task == Some(Task::ProcessMemoryHistory) {
             for citation in self.memory_citations(id, app) {
                 add(
@@ -358,6 +373,11 @@ impl PageState {
             "Open both original readings locally. A filter that hides the cited row will be cleared. Swap back to the reviewed order to restore links."
         } else if self.task == Some(Task::CpuComparison) {
             "Select the original row in the CPU comparison. The local profile includes names you may have redacted."
+        } else if matches!(
+            self.task,
+            Some(Task::ProcessStorage | Task::ProcessStorageComparison)
+        ) {
+            "Check the measured rates and local time in the open storage history. Before and After each count from their own first sample."
         } else if self.task == Some(Task::ProcessMemoryHistory) {
             "Select the original reading in Health. Its local details can include counters and paths omitted from the request."
         } else if self.task == Some(Task::CpuProfile) {

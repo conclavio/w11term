@@ -2,7 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
-. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+. (Join-Path $PSScriptRoot 'support/storage-analysis.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 
@@ -23,7 +23,7 @@ function Set-Budget([string]$Name, [string]$Value) {
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--demo','--cols','100') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
-    $window = Wait-InputWindow
+    $window = Wait-AnalysisWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
     $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-storage-history',
@@ -136,6 +136,15 @@ try {
         !$text.Contains('After [sample:24] 0 s | 5 | 8192 | 1024') -or
         $text -match 'fixture|\.example|\.json|2026-11|portable pair' -or (Find-Element 'Send reviewed request' $button)) {
         throw 'The archive preview lost measurement order or coverage, included private identifiers, or skipped review'
+    }
+    Submit-StorageReview 2
+    $beforeTime = [DateTimeOffset]::Parse('2026-11-01T01:00:10-08:00').ToLocalTime()
+    $format = 'yyyy-MM-dd HH:mm:ss'
+    $culture = [cultureinfo]::InvariantCulture
+    Assert-StorageCitation 'Before storage sample 24' "Read 0 B/s${dot}Write 3072 B/s" ($beforeTime.ToString($format, $culture))
+    Assert-StorageCitation 'After storage sample 23' "Read unavailable${dot}Write 0 B/s" ($beforeTime.AddSeconds(-5).ToString($format, $culture))
+    foreach ($invalid in 'Before storage sample 23', 'Before storage sample 22', 'After storage sample 22', 'storage sample 22') {
+        if (Find-Element "Inspect $invalid" $button) { throw "Linked gap or ambiguous citation $invalid" }
     }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

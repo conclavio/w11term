@@ -3,7 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
-. (Join-Path $PSScriptRoot 'support/analysis.ps1')
+. (Join-Path $PSScriptRoot 'support/storage-analysis.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
 
@@ -106,7 +106,7 @@ function Test-StorageInspection {
 Write-Counters 100 4096 8192
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
-    $window = Wait-InputWindow
+    $window = Wait-AnalysisWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $remote = (Control @('list')).sessions[0].id
     $null = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')
@@ -250,6 +250,9 @@ try {
         (Find-Element 'Send reviewed request' $button)) {
         throw 'The offline evidence lost measured rates or gaps, exposed local identifiers, or skipped review'
     }
+    Submit-StorageReview 1
+    Assert-StorageCitation 'storage sample 24' "Read 0 B/s${dot}Write 3072 B/s" ($localSampleTime.Substring(0, 19))
+    if (Find-Element 'Inspect storage sample 23' $button) { throw 'The gap before the last reading was linked' }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

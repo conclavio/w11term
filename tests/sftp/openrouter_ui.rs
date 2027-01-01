@@ -353,6 +353,18 @@ fn drive_approved_reviews_with_limit<const N: usize>(
     max_bytes: usize,
     check: impl Fn(usize, &Value) + Send + 'static,
 ) {
+    with_approved_reviews(dir, replies, max_bytes, check, || {
+        super::drive_gui(script, dir)
+    });
+}
+
+pub(super) fn with_approved_reviews<const N: usize>(
+    dir: &Path,
+    replies: [&'static str; N],
+    max_bytes: usize,
+    check: impl Fn(usize, &Value) + Send + 'static,
+    drive: impl FnOnce(),
+) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     fs::write(
         dir.join("port"),
@@ -380,7 +392,7 @@ fn drive_approved_reviews_with_limit<const N: usize>(
             write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
         }
     });
-    super::drive_gui(script, dir);
+    drive();
     server.join().unwrap();
 }
 
