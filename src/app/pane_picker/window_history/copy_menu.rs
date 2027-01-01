@@ -53,6 +53,7 @@ impl Component for CopyMenu {
         const MARKDOWN: &str = "Copy command and output as Markdown";
         const LINE: &str = "Copy matching output line";
         const SAVE: &str = text_export::COMMAND_OUTPUT_LABEL;
+        const READ: &str = command_history::OPEN_READER;
         let Input {
             launch,
             offer,
@@ -82,14 +83,23 @@ impl Component for CopyMenu {
             .content(
                 TextBlock::new()
                     .text("▾")
-                    .tooltip_with(title_tools::below("Copy or save command output")),
+                    .tooltip_with(title_tools::below("Copy, read or save command output")),
             )
             .menu(Menu::new(
-                [MenuItem::item("output", OUTPUT), line, markdown, save],
+                [
+                    MenuItem::item("output", OUTPUT),
+                    line,
+                    markdown,
+                    MenuItem::item("reader", READ),
+                    save,
+                ],
                 sender.callback(move |choice: String| {
                     let Some((target, hit)) = &offer else {
                         return Message::ControlIdle;
                     };
+                    if choice == READ {
+                        return Message::WindowHistory(Action::ReadOutput(launch.clone(), *target));
+                    }
                     if choice == SAVE && can_save {
                         return Message::WindowHistory(Action::SaveOutput(launch.clone(), *target));
                     }

@@ -142,6 +142,8 @@ To copy a command, highlight a result and press **Ctrl+Shift+C** or choose **Cop
 
 The arrow beside the copy icon opens **Command output options**. Choose **Copy command output** or **Save output…** for the whole retained capture, including its line breaks. The suggested filename includes the pane, command ID and local timestamp. When an output match is selected, **Copy matching output line** copies the original line without its line ending. Use **F3** or **Shift+F3** to choose another occurrence. These actions keep the search open and work with results from other windows.
 
+Choose **Command output options → Open output in reader** to search the full output of a single result in a separate window. The same action is on the **Output** toolbar in **Command history**. The reader keeps the captured output, including lines outside the original search, even if the source pane closes. The title identifies the pane, command number and exit status without exposing command arguments.
+
 To reuse a command from another shell, open **Find command history…** in the pane where you want to type. Highlight a result, even one found by its output.
 
 Choose **Compose from history** (the pencil) to start a local draft in the original SSH or integrated PowerShell pane, even while it’s busy. You can edit it, hide it with **Esc** and resume it with **Compose command**. Finish or clear an existing draft first. Nothing goes to the shell until you choose **Insert** at an empty prompt.

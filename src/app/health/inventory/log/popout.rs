@@ -70,6 +70,19 @@ impl PartialEq for Launch {
 
 impl Input {
     fn pane_text(label: &str, text: &str) -> Option<Self> {
+        Self::captured_text(format!("Pane text · {label}"), text)
+    }
+
+    fn command_output(pane: u64, command: &wezterm_term::CompletedCommand) -> Option<Self> {
+        // Window titles can appear outside the app. Keep the raw command line out of them.
+        let mut title = format!("Command output · Pane {pane} · Command {}", command.id);
+        if let Some(code) = command.exit_code {
+            title.push_str(&format!(" · Exit {code}"));
+        }
+        Self::captured_text(title, command.output.as_deref().ok()?)
+    }
+
+    fn captured_text(title: String, text: &str) -> Option<Self> {
         let snapshot = Snapshot::new(text);
         if snapshot.len() == 0 {
             return None;
@@ -79,7 +92,7 @@ impl Input {
         document.timestamps = TimestampFormat::Server;
         document.first = 0;
         Some(Self {
-            opening: document.popout_source(format!("Pane text · {label}"))?,
+            opening: document.popout_source(title)?,
             feed: None,
             sftp_query: None,
         })
@@ -94,6 +107,14 @@ impl Input {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn open_command_reader(
+        pane: u64,
+        command: &wezterm_term::CompletedCommand,
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        Input::command_output(pane, command).is_some_and(|input| input.open(ctx))
+    }
+
     pub(in crate::app) fn open_pane_reader(
         label: &str,
         text: &str,
@@ -101,6 +122,40 @@ impl TerminalApp {
     ) -> bool {
         Input::pane_text(label, text).is_some_and(|input| input.open(ctx))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn history_reader_only_retains_output_and_rejects_unavailable_captures() {
+    let mut entry = wezterm_term::CompletedCommand {
+        id: 14,
+        start_token: None,
+        finished_at: std::time::Instant::now(),
+        timing: Default::default(),
+        command: Some("private command arguments".into()),
+        reported_directory: Some(Arc::from("/private")),
+        exit_code: Some(42),
+        output: Ok("before\r\nmatch\r\nafter\r\n".into()),
+    };
+    let input = Input::command_output(3, &entry).unwrap();
+    entry.output = Err("expired");
+    assert!(Input::command_output(3, &entry).is_none());
+    entry.output = Ok(String::new());
+    assert!(Input::command_output(3, &entry).is_none());
+    assert_eq!(
+        input.opening.source.title,
+        "Command output · Pane 3 · Command 14 · Exit 42"
+    );
+    assert_eq!(
+        input
+            .opening
+            .page
+            .rows
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect::<Vec<_>>(),
+        ["before", "match", "after"]
+    );
 }
 
 #[cfg(test)]

@@ -45,6 +45,7 @@ pub enum Action {
     Ready(Arc<()>, Option<Report>),
     Save(Arc<()>),
     SaveOutput(Arc<()>, Selection),
+    ReadOutput(Arc<()>, Selection),
     Insert(Arc<()>, Selection),
     Compose(Arc<()>, Selection),
     ChangeDraft(Arc<()>, String),
@@ -809,6 +810,21 @@ impl TerminalApp {
                     picker.window_history.copy_notice = Some((target, notice));
                 }
                 self.focus_picker_input(0, ctx);
+            }
+            Action::ReadOutput(launch, target)
+                if Arc::ptr_eq(&launch, &picker.launch)
+                    && picker.mode == Mode::Commands(command_palette::Search::CommandHistory)
+                    && picker
+                        .selected_window_command()
+                        .is_some_and(|(selected, _)| selected == target) =>
+            {
+                let Some(entry) = self.history_result(target) else {
+                    self.search_window_history(None, ctx);
+                    return;
+                };
+                if !Self::open_command_reader(target.pane, &entry, ctx) {
+                    self.window_error = Some("Could not open the command output reader.".into());
+                }
             }
             Action::SaveOutput(launch, target)
                 if Arc::ptr_eq(&launch, &picker.launch)
