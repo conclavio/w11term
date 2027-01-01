@@ -465,6 +465,12 @@ impl server::Handler for Peer {
             && !self.root.join("quiet-resize").exists()
         {
             if self.root.join("redraw-on-resize").is_file() {
+                writeln!(
+                    fs::OpenOptions::new()
+                        .append(true)
+                        .open(self.root.join("redraw-on-resize"))?,
+                    "{cols}x{rows} pixels {width}x{height}"
+                )?;
                 // Readline redraws PS1 with a lone OSC 133 B. Report the PTY
                 // width separately so the UI test can wait for this exact redraw.
                 session.data(channel, b"\r\x1b[K\r$ \x1b]133;B\x07".as_slice())?;
