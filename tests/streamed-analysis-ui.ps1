@@ -729,7 +729,7 @@ try {
     Click 'Review OpenRouter request'
     Click 'Send reviewed request'
     $prefix = "## New answer`n`n" + ("An early observation.`n`n" * 60) + "`n## Next steps"
-    $scroll = Wait-Until 'only the retried request is visible and scrollable' {
+    $null = Wait-Until 'only the retried request is visible and scrollable' {
         $preview = Get-StreamControl 'openrouter-preview'
         if (!$preview -or $preview.Current.Name.Replace("`r", '') -cne $prefix) { return }
         $viewer = Get-StreamControl 'openrouter-stream-viewport'
@@ -747,11 +747,23 @@ try {
         (Find-Element 'Resume scrolling' $button) -and
             (Get-StreamControl 'openrouter-preview').Current.Name.Replace("`r", '') -ceq $prefix
     }
-    $scroll.SetScrollPercent(-1, 35)
-    $position = Wait-Until 'reading in the middle of the reply' {
-        $at = $scroll.Current.VerticalScrollPercent
-        if ($at -ge 32 -and $at -le 38) { $at }
+    # The source text can be visible to UI Automation before the viewport has
+    # measured it. Position the current viewer, then verify on a later poll.
+    # Once Find opens, never reposition it to make the retention checks pass.
+    $reading = Wait-Until 'reading in the middle of the reply' {
+        $viewer = Get-StreamControl 'openrouter-stream-viewport'
+        if (!$viewer) { return }
+        $pattern = $viewer.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+        if (!$pattern.Current.VerticallyScrollable) { return }
+        $at = $pattern.Current.VerticalScrollPercent
+        if ($at -lt 32 -or $at -gt 38) {
+            $pattern.SetScrollPercent(-1, 35)
+            return
+        }
+        [pscustomobject]@{ Scroll = $pattern; Position = $at }
     }
+    $scroll = $reading.Scroll
+    $position = $reading.Position
     Click 'Find in streaming reply'
     Set-Field 'Find in analysis' '##'
     $null = Wait-Until 'search the pending reply before the final event' {
