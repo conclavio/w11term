@@ -37,6 +37,10 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn pending(&self) -> bool {
+        self.task.is_some()
+    }
+
     pub(super) fn cancel(&mut self) {
         self.serial += 1;
         if let Some(task) = self.task.take() {

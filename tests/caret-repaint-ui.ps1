@@ -79,6 +79,25 @@ try {
     }
 
     $search = Find-Element 'Search settings' $edit
+    $search.GetCurrentPattern($value).SetValue('^interaction$ hover')
+    $focusCondition = [System.Windows.Automation.AndCondition]::new(
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, 'Focus follows mouse'),
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsTogglePatternAvailableProperty, $true)
+    )
+    $focusToggle = Wait-Until 'hover finds the opt-in split focus setting' {
+        $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $focusCondition)
+        if ($item -and $item.Current.IsEnabled -and !$item.Current.IsOffscreen) {
+            $pattern = $item.GetCurrentPattern($togglePattern)
+            if ($pattern.Current.ToggleState -eq $toggleState::Off) { $pattern }
+        }
+    }
+    $focusToggle.Toggle()
+    $null = Wait-Until 'focus follows mouse saves without reverting copy on select' {
+        $settings = Read-AtomicFixtureJson $env:W11TERM_SETTINGS_PATH
+        $settings.interaction.focusFollowsMouse -eq $true -and $settings.interaction.copyOnSelect -eq $false
+    }
+
+    $search = Find-Element 'Search settings' $edit
     $search.GetCurrentPattern($value).SetValue('no matching option 7e82b')
     $null = Wait-Until 'a settings search with no matches has a visible status' {
         Find-Element 'No settings match this search.' -Visible

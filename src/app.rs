@@ -558,6 +558,7 @@ pub enum InteractionField {
     TrimPaste,
     Snap,
     ScrollZoom,
+    FocusFollowsMouse,
     DetectUrls,
     Osc52,
     Osc52ForegroundOnly,
@@ -1958,6 +1959,7 @@ pub struct TerminalApp {
     dividers: Rc<RefCell<pane_view::DividerState>>,
     measured_layout: Option<Rc<pane_view::PaneGeometry>>,
     rotation_hover: Option<pane_view::RotationHover>,
+    mouse_motion: pane_view::MouseMotion,
     pointer_over: Option<TabId>,
     overlay_visible: Cell<bool>,
     mru_groups: Vec<TabId>,
@@ -3280,6 +3282,24 @@ impl TerminalApp {
         if !self.tabs.visible(id) {
             return;
         }
+        // Consume even blocked motion, including scrollbar gestures. Releasing
+        // a key or finishing a drag must not replay it as a focus request.
+        let follow = self
+            .appearance
+            .read()
+            .unwrap()
+            .interaction
+            .focus_follows_mouse;
+        let movement = self.mouse_motion.observe(
+            if follow {
+                crate::input::cursor_screen()
+            } else {
+                None
+            },
+            kind,
+            &pointer,
+            modifiers,
+        );
         let keyboard_navigation = self
             .copy_mode
             .borrow()
@@ -3352,7 +3372,11 @@ impl TerminalApp {
         if keyboard_navigation {
             return;
         }
-        if kind == MouseEventKind::Press && self.tabs.active_id() != Some(id) {
+        if self.tabs.active_id() != Some(id)
+            && (kind == MouseEventKind::Press
+                || movement.is_some_and(|point| self.can_follow_pointer(id, point)))
+        {
+            self.header.borrow_mut().take();
             self.focus_pane(id, context);
         }
         self.keyboard.hover_pane(id);
@@ -4206,6 +4230,8 @@ impl TerminalApp {
     }
 
     fn activate(&mut self, context: &ComponentContext<Self>) {
+        // An explicit focus change wins until the pointer moves again.
+        self.mouse_motion = pane_view::MouseMotion::at_cursor();
         if let Some(active) = self.tabs.active_id()
             && let Some(AppTab {
                 page: Page::OpenRouter(page),
@@ -7136,6 +7162,7 @@ impl Component for TerminalApp {
             dividers: Rc::default(),
             measured_layout: None,
             rotation_hover: None,
+            mouse_motion: Default::default(),
             pointer_over: None,
             overlay_visible: Cell::new(false),
             mru_groups: Vec::new(),
@@ -10006,6 +10033,9 @@ impl Component for TerminalApp {
                     InteractionField::TrimPaste => &mut appearance.interaction.trim_paste,
                     InteractionField::Snap => &mut appearance.interaction.snap_to_grid_on_resize,
                     InteractionField::ScrollZoom => &mut appearance.interaction.scroll_to_zoom,
+                    InteractionField::FocusFollowsMouse => {
+                        &mut appearance.interaction.focus_follows_mouse
+                    }
                     InteractionField::FailedCommandMarks => {
                         &mut appearance.interaction.failed_command_marks
                     }

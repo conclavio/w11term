@@ -2,6 +2,9 @@ use super::*;
 use w11term::pane_layout::{Axis, Layout};
 
 const DIVIDER: f64 = 6.0;
+mod follow_mouse;
+pub(super) use follow_mouse::MouseMotion;
+
 fn native_pointer_shape(
     shape: wezterm_term::PointerShape,
 ) -> windows_reactor::InputSystemCursorShape {

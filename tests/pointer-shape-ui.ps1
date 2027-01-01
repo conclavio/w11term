@@ -64,7 +64,7 @@ public static class PointerProbe {
 '@
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"font_family":"Consolas","shortcuts":{"split_right":"F8","focus_left":"F6","focus_right":"F9"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"font_family":"Consolas","shortcuts":{"command_palette":"F7","split_right":"F8","focus_left":"F6","focus_right":"F9"}}')
 $profiles = Join-Path $State 'profiles.json'
 $esc = [string][char]27
 $bell = [string][char]7
@@ -91,6 +91,35 @@ function Move-Pointer([int]$X, [int]$Y) {
     }
 }
 
+function Move-ToCell($Cell) {
+    Move-Pointer ($Cell.X + $Cell.Width / 2) ($Cell.Y + $Cell.Height / 2)
+}
+function Set-FollowMouse([bool]$Enabled) {
+    Run-Palette 'Settings'
+    $field = Wait-Until 'Settings search' { Find-Element 'Search settings' ([System.Windows.Automation.ControlType]::Edit) }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('focus follows mouse')
+    $condition = [System.Windows.Automation.AndCondition]::new(
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, 'Focus follows mouse'),
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsTogglePatternAvailableProperty, $true)
+    )
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $before = if ($Enabled) { 'Off' } else { 'On' }
+    $toggle = Wait-Until "Focus follows mouse initially $before" {
+        $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+        if ($item -and $item.Current.IsEnabled -and !$item.Current.IsOffscreen) {
+            $pattern = $item.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+            if ($pattern.Current.ToggleState -eq $before) { $pattern }
+        }
+    }
+    $toggle.Toggle()
+    $null = Wait-Until "Focus follows mouse saves $Enabled" {
+        $settings = Read-AtomicFixtureJson $env:W11TERM_SETTINGS_PATH
+        $settings.interaction.focusFollowsMouse -eq $Enabled
+    }
+    $null = Control @('focus-pane','--pane',"$right")
+    Wait-Focus $right
+}
+
 $previous = [PointerProbe]::Position()
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh','--cols','80','--rows','16') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -113,11 +142,12 @@ try {
     Move-Pointer ($header.X + $header.Width / 2) ($header.Y + $header.Height / 2)
     Send-Vt $left ($esc + ']22;pointer' + $bell + 'left-shape-ready')
     $null = Control @('wait-for-text','--pane',"$left",'--timeout','15','left-shape-ready')
-    Move-Pointer ($leftCell.X + $leftCell.Width / 2) ($leftCell.Y + $leftCell.Height / 2)
+    Move-ToCell $leftCell
     Expect-Shape 32649 'hand after entering the left pane'
     $stationary = [PointerProbe]::Position()
     Send-Vt $left ($esc + ']22;crosshair' + $bell)
     Expect-Shape 32515 'crosshair in the unfocused left pane'
+    Wait-Focus $right # Hover does not focus a split by default.
     Send-Vt $right ($esc + ']22;wait' + $bell + 'right-shape-ready')
     $null = Control @('wait-for-text','--pane',"$right",'--timeout','15','right-shape-ready')
     if (![PointerProbe]::IsShape(32515)) { throw 'A neighboring SSH pane changed the pointer' }
@@ -135,10 +165,67 @@ try {
     $actual = [PointerProbe]::Position()
     if ($actual.X -ne $stationary.X -or $actual.Y -ne $stationary.Y) { throw 'Pointer moved during stationary checks' }
 
-    Move-Pointer ($rightCell.X + $rightCell.Width / 2) ($rightCell.Y + $rightCell.Height / 2)
+    Move-ToCell $rightCell
     Expect-Shape 32514 'right pane wait'
     Move-Pointer ($header.X + $header.Width / 2) ($header.Y + $header.Height / 2)
     Expect-Shape 32512 'default on the tab menu'
+    Wait-Focus $right
+
+    Set-FollowMouse $true
+    Send-Vt $left ($esc + ']22;crosshair' + $bell + $esc + '[7;1Hkeys-')
+    $null = Control @('wait-for-text','--pane',"$left",'--timeout','15','keys-')
+    Move-ToCell $rightCell
+    Expect-Shape 32514 'right pane after enabling focus follows mouse'
+    Move-ToCell $leftCell
+    Expect-Shape 32515 'crosshair after moving left'
+    Wait-Focus $left
+    foreach ($c in 'moved'.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
+    $null = Control @('wait-for-text','--pane',"$left",'--timeout','15','keys-moved')
+    # Press and release must stay together even if the pointer crosses the divider.
+    Post-Key 0x100 0x31
+    try {
+        $null = Control @('wait-for-text','--pane',"$left",'--timeout','15','keys-moved1')
+        Move-ToCell $rightCell
+        Expect-Shape 32514 'right pane while still typing in the left pane'
+        Wait-Focus $left
+    } finally {
+        Post-Key 0x101 0x31
+    }
+    Post-Key 0x102 0x32
+    $null = Control @('wait-for-text','--pane',"$left",'--timeout','15','keys-moved12')
+    Move-ToCell $leftCell
+    Expect-Shape 32515 'back over the left pane after releasing the key'
+    Move-ToCell $rightCell
+    Expect-Shape 32514 'wait after moving right'
+    Wait-Focus $right
+
+    # Explicit keyboard focus must survive removing and restoring the split under the pointer.
+    $stationary = [PointerProbe]::Position()
+    Press-Key 0x75
+    Wait-Focus $left
+    $null = Control @('zoom-pane','--pane',"$left",'--on')
+    $null = Wait-Until 'only the left split visible' { @((Control @('list')).sessions | Where-Object visible).Count -eq 1 }
+    $null = Control @('zoom-pane','--pane',"$left",'--off')
+    $null = Wait-Until 'both splits restored' { @((Control @('list')).sessions | Where-Object visible).Count -eq 2 }
+    $actual = [PointerProbe]::Position()
+    if ($actual.X -ne $stationary.X -or $actual.Y -ne $stationary.Y) { throw 'Pointer moved during zoom' }
+    Wait-Focus $left
+
+    Move-ToCell $leftCell
+    Expect-Shape 32515 'restored left pane'
+    Run-Palette 'Find in scrollback    Ctrl+Shift+F'
+    $null = Wait-PickerEditor 'Find in scrollback' 'opening Find'
+    Move-ToCell $rightCell
+    Expect-Shape 32514 'right pane while Find owns keyboard input'
+    Wait-Focus $left
+    $null = Wait-PickerEditor 'Find in scrollback' 'crossing the divider during Find'
+    Press-Key 27
+    $null = Wait-Until 'Find dismissed' { !(Find-Element 'Find in scrollback' ([System.Windows.Automation.ControlType]::Edit)) }
+    Wait-Focus $left
+
+    Set-FollowMouse $false
+    Move-ToCell $leftCell
+    Expect-Shape 32515 'left pane after disabling focus follows mouse'
     Wait-Focus $right
 } finally {
     $null = [PointerProbe]::SetPhysicalCursorPos($previous.X, $previous.Y)
