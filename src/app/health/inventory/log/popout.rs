@@ -69,12 +69,51 @@ impl PartialEq for Launch {
 }
 
 impl Input {
+    fn pane_text(label: &str, text: &str) -> Option<Self> {
+        let snapshot = Snapshot::new(text);
+        if snapshot.len() == 0 {
+            return None;
+        }
+        let mut document = Document::new(snapshot);
+        // Preserve the pane's displayed timestamps, including any original offsets.
+        document.timestamps = TimestampFormat::Server;
+        document.first = 0;
+        Some(Self {
+            opening: document.popout_source(format!("Pane text · {label}"))?,
+            feed: None,
+            sftp_query: None,
+        })
+    }
+
     fn open(self, ctx: &ComponentContext<TerminalApp>) -> bool {
         ctx.open_window(View::component::<Reader>(Launch {
             input: self,
             owner: ctx.sender(),
         }))
     }
+}
+
+impl TerminalApp {
+    pub(in crate::app) fn open_pane_reader(
+        label: &str,
+        text: &str,
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        Input::pane_text(label, text).is_some_and(|input| input.open(ctx))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pane_reader_starts_at_the_first_line_with_original_timestamps_and_no_feed() {
+    let timestamp = "2026-07-01T00:01:00Z start";
+    let text = format!("{timestamp}\n{}last", "row\n".repeat(PAGE));
+    let input = Input::pane_text("Pane 8 · build", &text).unwrap();
+    assert!(input.feed.is_none() && input.sftp_query.is_none());
+    assert_eq!(input.opening.source.title, "Pane text · Pane 8 · build");
+    assert_eq!(input.opening.page.rows[0].text, timestamp);
+    assert_eq!(input.opening.source.snapshot.len(), PAGE + 2);
+    assert!(Input::pane_text("empty", " \n").is_none());
 }
 
 #[derive(Clone)]

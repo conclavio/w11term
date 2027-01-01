@@ -1,6 +1,8 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+. (Join-Path $PSScriptRoot 'support/log-snapshot.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'clipboard.txt'
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
@@ -9,6 +11,38 @@ $keymap.shortcuts.copy_pane_text_markdown = 'F14'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 $dot = ' ' + [char]0xb7 + ' '
 $ellipsis = [char]0x2026
+function Test-PaneReader([switch]$Selection) {
+    Run-Palette 'Open pane text in reader'
+    $expected = if ($Selection) { 'this-part' } else { 'ready-to-save' }
+    $reader = Wait-LogSnapshot 'Pane text' $expected
+    $hwnd = [IntPtr]$reader.Current.NativeWindowHandle
+    try {
+        $body = Read-DisplayedHealthLog $hwnd
+        if ($Selection) {
+            if ($body -cnotmatch '^\s*1\s+this-part\s*$') { throw 'Reader included cells outside the selection' }
+        } else {
+            if (!$body.Contains('left      right') -or $body -match 'secret|outside-viewport') {
+                throw 'Reader lost concealed cell width or exposed concealed or offscreen text'
+            }
+            # Release the next SSH output without sending input or activating the terminal.
+            [IO.File]::Delete([IO.File]::ReadAllText((Join-Path $State 'reader-gate')))
+            Wait-Text $remote 'after-reader'
+            Set-ReaderFilter 'choose-this-part'
+            $null = Wait-Until 'reader search isolates a single line' {
+                (Find-ReaderItem 'Match 1 of 1') -and
+                    (Read-DisplayedHealthLog $hwnd) -cmatch '^\s*\d+\s+choose-this-part\s*$'
+            }
+            Set-ReaderFilter ''
+            $null = Wait-Until 'clearing the filter restores the frozen viewport' {
+                (Read-DisplayedHealthLog $hwnd) -ceq $body
+            }
+        }
+        if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Opening or searching the reader copied text' }
+    } finally {
+        $reader.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+    }
+    $null = Wait-Until 'pane reader closed' { [FixtureMessages]::WindowRoot($hwnd) -eq [IntPtr]::Zero }
+}
 function Save-Text([IntPtr]$Dialog, [string]$Name, [string]$Subject) {
     $path = Join-Path $State $Name
     Enter-OpenDialogPath $Dialog $path
@@ -33,6 +67,7 @@ try {
     $null = Wait-Until 'fixture control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $remote = (Control @('list')).sessions[0].id
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','ready-to-save')
+    Test-PaneReader
     Run-Palette 'Copy visible pane text    F13' -Enter
     $copied = Wait-Until 'copy visible SSH text' { Read-ClipboardFixture }
     if (!$copied.Contains('left      right') -or $copied.Contains('secret')) {
@@ -53,6 +88,7 @@ try {
     $fenced = @('```text', $copied.Replace("`r`n", "`n"), '```', '') -join "`n"
     $null = Wait-Until 'one fenced viewport with concealed cells left blank' { (Read-ClipboardFixture) -ceq $fenced }
     [IO.File]::Move($env:W11TERM_TEST_COPY_FILE, (Join-Path $State 'viewport.md'))
+    Test-PaneReader -Selection
     Run-Palette "Save selection as text$ellipsis"
     $selection = Save-Text (Wait-OwnedDialog 'Save selection as text') 'partial.txt' "selection from pane $remote"
     if ($selection -cne 'this-part') { throw 'Selection export included adjacent cells' }
