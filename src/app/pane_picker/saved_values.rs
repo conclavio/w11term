@@ -8,6 +8,7 @@ pub(super) struct Editor {
     entry: Entry,
     target: SavedCommandTarget,
     form: Form,
+    error: Option<String>,
     text: ElementRef<TextBox>,
     option: ElementRef<ComboBox>,
 }
@@ -70,6 +71,9 @@ impl Editor {
                 move |action| Message::SavedCommandValues(ticket.clone(), action),
                 ctx,
             ),
+            self.error.as_deref().map_or_else(View::empty, |error| {
+                TextBlock::new().text(error).text_wrapping(TextWrapping::Wrap).into()
+            }),
         ));
         Picker::overlay(
             ScrollViewer::new()
@@ -81,6 +85,28 @@ impl Editor {
 }
 
 impl TerminalApp {
+    // Check the original template while the preview is still mounted. All
+    // destinations must leave unsaved values recoverable after a library edit.
+    pub(in crate::app) fn finish_saved_choice(
+        &mut self,
+        entry: &Entry,
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        let Some(editor) = self.picker.as_mut().and_then(|p| p.saved_values.as_mut()) else {
+            self.close_picker(ctx);
+            return self.confirm_saved_command(entry);
+        };
+        if &editor.entry != entry {
+            return false;
+        }
+        if let Some(error) = saved_commands::template_error(entry) {
+            editor.error = Some(error);
+            return false;
+        }
+        self.close_picker(ctx);
+        true
+    }
+
     pub(in crate::app) fn saved_compose_button(
         &self,
         target: SavedCommandTarget,
@@ -175,8 +201,7 @@ impl TerminalApp {
         {
             return;
         }
-        self.close_picker(ctx);
-        if self.confirm_saved_command(entry) {
+        if self.finish_saved_choice(entry, ctx) {
             self.review_saved_checks(origin, &[text], ctx);
         }
     }
@@ -220,6 +245,7 @@ impl TerminalApp {
             entry: entry.clone(),
             target,
             form,
+            error: None,
             text: ElementRef::new(),
             option: ElementRef::new(),
         });
@@ -251,15 +277,14 @@ impl TerminalApp {
                     return;
                 }
                 let (target, entry) = (editor.target, editor.entry.clone());
-                self.close_picker(ctx);
                 if !self.saved_command_target_ready(target) {
+                    self.close_picker(ctx);
                     self.window_error = Some(
                         "Command destination changed. Reopen the palette and try again.".into(),
                     );
                     return;
                 }
-                // Compare the original saved line, never the substituted preview, to disk.
-                if !self.confirm_saved_command(&entry) {
+                if !self.finish_saved_choice(&entry, ctx) {
                     return;
                 }
                 match target {

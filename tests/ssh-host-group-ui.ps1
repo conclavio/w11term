@@ -1585,7 +1585,15 @@ try {
     $null = Wait-Until 'preview before the library changes' { Find-Element 'show stale' }
     Save-FixtureCommand 'show  fleet-health'
     Click 'Load into group draft'
-    Click ("This saved command changed. Open the palette again.  " + [char]0xb7 + '  Dismiss')
+    $warning = 'This saved command changed. Copy your preview before reopening the palette.'
+    $null = Wait-Until 'stale group preview stays open with a warning' {
+        (Find-Element $warning) -and (Find-Element 'show stale')
+    }
+    if ((Command-Editor 'Value for service').Current.Value -cne 'stale') { throw 'The filled value was lost' }
+    Press-Key 27
+    $null = Wait-PickerEditor 'Search saved commands' 'Escape from the stale group preview'
+    Press-Key 27
+    $null = Wait-Until 'Escape closes the group library' { !(Find-Element 'Search saved commands' $edit) }
     if ((Command-Editor).Current.Value -cne 'draft before library') { throw 'A stale preview replaced the draft' }
     Invoke-NativeMenuAction 'Command library' $libraryButton
     Click $saved

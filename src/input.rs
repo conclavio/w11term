@@ -128,6 +128,7 @@ struct State {
     grid: Option<Grid>,
     search: bool,
     find_field_focused: bool,
+    draft_field_focused: bool,
     find_keys: HashMap<KeySlot, FindPress>,
     picker: Option<PickerStage>,
     picker_epoch: u64,
@@ -802,6 +803,7 @@ pub struct KeyboardBridge {
     scope: WindowScope,
     drawer_watch: RefCell<Option<drawer_focus::Watch>>,
     find_watch: RefCell<Option<drawer_focus::Watch>>,
+    draft_watch: RefCell<Option<drawer_focus::Watch>>,
     search_field_watch: RefCell<Option<drawer_focus::Watch>>,
     bootstrap: String,
     _hooks: std::rc::Rc<ThreadHooks>,
@@ -886,6 +888,7 @@ impl KeyboardBridge {
             scope,
             drawer_watch: RefCell::default(),
             find_watch: RefCell::default(),
+            draft_watch: RefCell::default(),
             search_field_watch: RefCell::default(),
             bootstrap: format!("w11term-window-{:032x}", rand::random::<u128>()),
             _hooks: window::install_hooks()?,
@@ -1111,6 +1114,35 @@ impl KeyboardBridge {
             }
         }
     }
+    pub fn draft_tag(&self) -> String {
+        format!("{}-command-draft", self.bootstrap)
+    }
+
+    fn watch_draft(&self, visible: bool) {
+        if !visible {
+            self.draft_watch.borrow_mut().take();
+        } else if self.draft_watch.borrow().is_none()
+            && let Some(hwnd) = self.hwnd()
+        {
+            let hwnd = hwnd.0 as usize;
+            match drawer_focus::Watch::new(self.draft_tag(), move |focused| {
+                if let Some(scope) = WindowScope::for_window(HWND(hwnd as *mut _)) {
+                    let _guard = scope.enter();
+                    with_input(|input| {
+                        if let Ok(mut state) = input.try_borrow_mut()
+                            && let Some(state) = state.as_mut()
+                        {
+                            state.draft_field_focused = focused;
+                        }
+                    });
+                }
+            }) {
+                Ok(watch) => *self.draft_watch.borrow_mut() = Some(watch),
+                Err(error) => log::warn!("Tracking command draft focus: {error}"),
+            }
+        }
+    }
+
     pub fn set_draft_saving(&self, saving: bool) {
         let _native = self.scope.enter();
         with_input(|input| {
@@ -1139,6 +1171,7 @@ impl KeyboardBridge {
         with_input(|input| {
             if let Some(s) = input.borrow_mut().as_mut() {
                 s.picker_epoch = s.picker_epoch.wrapping_add(1);
+                s.draft_field_focused = false;
                 s.picker = stage;
                 if stage.is_some() {
                     s.cancel_recording();
@@ -1152,6 +1185,10 @@ impl KeyboardBridge {
                 }
             }
         });
+        self.watch_draft(matches!(
+            stage,
+            Some(PickerStage::ComposeCommand | PickerStage::SaveDraft)
+        ));
         ime::sync_context();
     }
     pub fn set_picker_placement(&self) {
@@ -2026,6 +2063,7 @@ fn translated_key(
 
 impl State {
     fn set_draft_saving(&mut self, saving: bool) {
+        self.draft_field_focused = false;
         self.picker_epoch = self.picker_epoch.wrapping_add(1);
         self.picker = Some(if saving {
             PickerStage::SaveDraft
@@ -2072,6 +2110,7 @@ impl State {
             grid: None,
             search: false,
             find_field_focused: false,
+            draft_field_focused: false,
             find_keys: HashMap::new(),
             picker: None,
             picker_epoch: 0,
@@ -2603,6 +2642,14 @@ impl State {
                         if modifiers().is_empty() && !ime::native_composing(message.hwnd) =>
                     {
                         Shortcut::PickerEditCommand
+                    }
+                    // Only the editor owns the Insert shortcut. Tab can leave focus
+                    // on Save, Cancel or Undo while the same overlay is still open.
+                    (PickerStage::ComposeCommand | PickerStage::SaveDraft, 0x0d)
+                        if !self.draft_field_focused =>
+                    {
+                        self.native_keys.insert(slot);
+                        return false;
                     }
                     (PickerStage::ComposeCommand, 0x0d)
                         if modifiers().is_empty() && !ime::native_composing(message.hwnd) =>
@@ -5180,6 +5227,7 @@ mod tests {
             (0x1b, 0x01, Shortcut::HideDraft(0)),
         ] {
             state.picker = Some(PickerStage::ComposeCommand);
+            state.draft_field_focused = true;
             assert!(!state.handle(&find_key(WM_KEYDOWN, 0x41, 0x1e, false)));
             assert!(!state.handle(&find_key(WM_KEYUP, 0x41, 0x1e, false)));
             let key = |msg, repeat| find_key(msg, vk, scan, repeat);
@@ -5193,6 +5241,22 @@ mod tests {
     }
 
     #[test]
+    fn enter_on_a_draft_button_stays_native_even_if_the_editor_regains_focus() {
+        let _keys = unmodified_keyboard();
+        let mut state = State::new(|s| panic!("Button Enter triggered {s:?}"));
+        for saving in [false, true] {
+            state.set_draft_saving(saving);
+            let key = |msg, repeat| find_key(msg, 0x0d, 0x1c, repeat);
+            assert!(!state.handle(&key(WM_KEYDOWN, false)));
+            state.set_draft_saving(!saving);
+            state.draft_field_focused = true;
+            assert!(!state.handle(&key(WM_KEYDOWN, true)));
+            assert!(!state.handle(&key(WM_CHAR, false)));
+            assert!(!state.handle(&key(WM_KEYUP, false)));
+        }
+    }
+
+    #[test]
     fn saving_a_command_never_turns_enter_into_a_save_or_insert() {
         let _keys = unmodified_keyboard();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
@@ -5200,6 +5264,7 @@ mod tests {
         let mut state = State::new(move |s| seen.borrow_mut().push(s));
         for (vk, scan) in [(0x0d, 0x1c), (0x1b, 0x01)] {
             state.set_draft_saving(true);
+            state.draft_field_focused = true;
             assert!(!state.handle(&find_key(WM_KEYDOWN, 0x41, 0x1e, false)));
             assert!(!state.handle(&find_key(WM_KEYUP, 0x41, 0x1e, false)));
             let key = |msg, repeat| find_key(msg, vk, scan, repeat);
@@ -5210,6 +5275,7 @@ mod tests {
             assert!(state.handle(&key(WM_KEYUP, false)));
         }
         assert_eq!(actions.take(), [Shortcut::HideDraft(3)]);
+        state.draft_field_focused = true;
         assert!(state.handle(&find_key(WM_KEYDOWN, 0x0d, 0x1c, false)));
         assert_eq!(actions.take(), [Shortcut::InsertDraft(4)]);
     }
