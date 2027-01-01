@@ -148,6 +148,7 @@ pub struct CpuProfileCaptureReport {
 }
 
 pub struct Sampling<'a> {
+    pub thread_only: bool,
     pub seconds: u8,
     pub frequency: u8,
     pub call_graph: CpuCallGraph,
@@ -157,6 +158,7 @@ pub struct Sampling<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SamplingField {
+    ThreadScope,
     Event,
     Duration,
     Frequency,
@@ -166,6 +168,7 @@ pub enum SamplingField {
 impl fmt::Display for SamplingField {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
         output.write_str(match self {
+            Self::ThreadScope => "thread scope",
             Self::Event => "event",
             Self::Duration => "duration",
             Self::Frequency => "frequency",
@@ -177,6 +180,10 @@ impl fmt::Display for SamplingField {
 impl Sampling<'_> {
     pub fn differences(&self, other: &Self) -> Vec<SamplingField> {
         [
+            (
+                self.thread_only != other.thread_only,
+                SamplingField::ThreadScope,
+            ),
             (self.event != other.event, SamplingField::Event),
             (self.seconds != other.seconds, SamplingField::Duration),
             (self.frequency != other.frequency, SamplingField::Frequency),
@@ -192,6 +199,10 @@ impl Sampling<'_> {
 }
 
 impl CpuProfileCaptureReport {
+    pub fn thread_only(&self) -> bool {
+        matches!(&self.reviewed.target, Target::Process { options, .. } if options.target_tid.is_some())
+    }
+
     pub fn matches_profile(&self, profile: &Profile) -> bool {
         profile.loaded_sha256() == Some(self.folded.sha256.as_str())
     }
@@ -206,6 +217,7 @@ impl CpuProfileCaptureReport {
             }
         };
         Sampling {
+            thread_only: self.thread_only(),
             seconds,
             frequency,
             call_graph,
@@ -244,7 +256,7 @@ impl CpuProfileCaptureReport {
         );
         match &self.reviewed.target {
             Target::Process { options, .. } => {
-                options.validate()?;
+                options.validate_capture()?;
                 ensure!(
                     self.workload.is_none(),
                     "PID profiles have no command outcome"

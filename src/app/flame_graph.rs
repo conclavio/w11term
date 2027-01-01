@@ -458,11 +458,11 @@ impl Panel {
                     .content("Capture from SSH"),
             ));
             if let Some(loaded) = &self.loaded {
-                if loaded.capture.is_some() {
+                if let Some(capture) = &loaded.capture {
                     actions.push(KeyedView::new(
                         "repeat-profile",
                         Button::new()
-                            .is_enabled(idle)
+                            .is_enabled(idle && capture.repeat.available())
                             .on_click(send(|| Action::Capture(capture::Action::Repeat)))
                             .content("Repeat CPU profile…"),
                     ));

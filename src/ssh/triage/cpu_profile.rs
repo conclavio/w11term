@@ -74,6 +74,10 @@ fn review_error(error: anyhow::Error) -> anyhow::Error {
 #[serde(deny_unknown_fields)]
 pub struct CpuProfileOptions {
     pub target_pid: NonZeroU32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_tid: Option<NonZeroU32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_start_ticks: Option<u64>,
     pub seconds: u8,
     pub frequency: u8,
     pub call_graph: CpuCallGraph,
@@ -88,7 +92,25 @@ impl CpuProfileOptions {
             i32::try_from(self.target_pid.get()).is_ok(),
             "Invalid Linux PID"
         );
+        ensure!(
+            self.target_tid
+                .is_none_or(|tid| i32::try_from(tid.get()).is_ok()),
+            "Invalid Linux TID"
+        );
+        ensure!(
+            self.target_tid.is_some() || self.thread_start_ticks.is_none(),
+            "Thread start ticks require a target TID"
+        );
         validate_sampling(self.seconds, self.frequency)?;
+        Ok(self)
+    }
+
+    pub fn validate_capture(self) -> Result<Self> {
+        self.validate()?;
+        ensure!(
+            self.target_tid.is_none() || self.thread_start_ticks.is_some(),
+            "Review the thread again and provide its start ticks"
+        );
         Ok(self)
     }
 
@@ -201,7 +223,7 @@ impl Target {
         mut self,
         options: CpuProfileOptions,
     ) -> Result<CpuProfilePlan> {
-        let options = options.validate()?;
+        let mut options = options.validate()?;
         let (bytes, _) = self
             .run_diagnostic(
                 "Linux CPU profile preview",
@@ -212,7 +234,7 @@ impl Target {
             .await
             .map_err(review_error)?;
         super::tool_help::check_review(&bytes, super::tool_help::Tool::Perf)?;
-        let (ticks, name, remainder) = process_header(&bytes)?;
+        let (ticks, name, remainder) = process_header(&bytes, &mut options)?;
         ensure!(
             remainder.is_empty(),
             "Unexpected CPU profile preview output"
@@ -265,7 +287,7 @@ impl Target {
         perf_data: Option<PathBuf>,
         stop: Option<&CaptureStop>,
     ) -> Result<Recording> {
-        let options = options.validate()?;
+        let mut options = options.validate_capture()?;
         let raw = perf_data.is_some();
         let deadline = options.worker_seconds() + transfer_seconds(raw);
         let (bytes, stderr, perf_data) = self
@@ -278,7 +300,7 @@ impl Target {
                 stop,
             )
             .await?;
-        let (ticks, name, remainder) = process_header(&bytes)?;
+        let (ticks, name, remainder) = process_header(&bytes, &mut options)?;
         ensure!(
             ticks == expected_ticks,
             "The CPU profile process identity changed"
@@ -294,20 +316,28 @@ impl Target {
             .map(crate::events::display_field)
             .filter(|line| !line.is_empty())
             .collect();
-        let folded = fold(&String::from_utf8_lossy(samples), options.target_pid, &name)
-            .with_context(|| {
-                let message = crate::events::display_field(&stderr);
-                if message.is_empty() {
-                    "Reading perf script samples".to_string()
-                } else {
-                    format!("Reading perf script samples ({message})")
-                }
-            })
-            .map(|mut folded| {
-                folded.summary.diagnostics = diagnostics;
-                folded.summary.stopped_by_user = stopped.is_some();
-                folded
-            });
+        let root = match options.target_tid {
+            Some(tid) => format!("{name} [TID {tid}]"),
+            None => name.clone(),
+        };
+        let folded = fold(
+            &String::from_utf8_lossy(samples),
+            options.target_tid.unwrap_or(options.target_pid),
+            &root,
+        )
+        .with_context(|| {
+            let message = crate::events::display_field(&stderr);
+            if message.is_empty() {
+                "Reading perf script samples".to_string()
+            } else {
+                format!("Reading perf script samples ({message})")
+            }
+        })
+        .map(|mut folded| {
+            folded.summary.diagnostics = diagnostics;
+            folded.summary.stopped_by_user = stopped.is_some();
+            folded
+        });
         let reviewed = report::Review::process(
             self.link.verified_endpoint(),
             options,
@@ -337,8 +367,14 @@ fn command(options: CpuProfileOptions, expected_ticks: Option<u64>, raw: bool) -
         (None, _) => ("inspect", PROBE_SECONDS),
     };
     let worker = format!("runner={}\n{WORKER}", quote(RUNNER));
+    let thread = options.target_tid.map_or_else(String::new, |tid| {
+        let start = options
+            .thread_start_ticks
+            .map_or_else(|| "-".to_owned(), |n| n.to_string());
+        format!(" {tid} {start}")
+    });
     format!(
-        "/bin/sh -c {} w11term-cpu-profile {} {deadline} {mode} {} {} {} {} {} {RECORD_KIB} {STACKS_KIB}",
+        "/bin/sh -c {} w11term-cpu-profile {} {deadline} {mode} {} {} {} {} {} {RECORD_KIB} {STACKS_KIB}{thread}",
         quote(SUPERVISOR),
         quote(&worker),
         options.target_pid,
@@ -349,7 +385,12 @@ fn command(options: CpuProfileOptions, expected_ticks: Option<u64>, raw: bool) -
     )
 }
 
-fn process_header(bytes: &[u8]) -> Result<(u64, String, &[u8])> {
+// Bind the reviewed thread's start time on preview. A capture must echo
+// exactly that identity, even when the thread is the process leader.
+fn process_header<'a>(
+    bytes: &'a [u8],
+    options: &mut CpuProfileOptions,
+) -> Result<(u64, String, &'a [u8])> {
     let boundary = bytes
         .iter()
         .position(|byte| *byte == b'\n')
@@ -360,18 +401,41 @@ fn process_header(bytes: &[u8]) -> Result<(u64, String, &[u8])> {
         header.len() <= PROCESS_WIRE_BYTES,
         "CPU profile process header exceeds its byte limit"
     );
-    let (ticks, name) = std::str::from_utf8(header)?
-        .strip_prefix("w11term-cpu-profile-v1\t")
-        .and_then(|header| header.split_once('\t'))
-        .context("Invalid CPU profile process header")?;
+    let mut fields = std::str::from_utf8(header)?.split('\t');
+    let version = fields.next();
+    let ticks = fields
+        .next()
+        .context("Missing CPU profile process start time")?
+        .parse()?;
+    let name = fields.next().context("Missing CPU profile process name")?;
+    let thread = match (version, options.target_tid) {
+        (Some("w11term-cpu-profile-v1"), None) => None,
+        (Some("w11term-cpu-thread-v1"), Some(tid)) => {
+            let actual: NonZeroU32 = fields.next().context("Missing CPU profile TID")?.parse()?;
+            let start = fields
+                .next()
+                .context("Missing CPU profile thread start time")?
+                .parse()?;
+            ensure!(
+                actual == tid
+                    && options
+                        .thread_start_ticks
+                        .is_none_or(|expected| expected == start),
+                "The CPU profile thread identity changed"
+            );
+            Some(start)
+        }
+        _ => anyhow::bail!("Unexpected CPU profile process or thread scope"),
+    };
+    ensure!(
+        fields.next().is_none(),
+        "Unexpected CPU profile header fields"
+    );
     let name = STANDARD
         .decode(name)
         .context("Invalid profile process name")?;
-    Ok((
-        ticks.parse()?,
-        String::from_utf8_lossy(&name).into(),
-        remainder,
-    ))
+    options.thread_start_ticks = thread;
+    Ok((ticks, String::from_utf8_lossy(&name).into(), remainder))
 }
 
 #[derive(Default)]
@@ -568,7 +632,13 @@ fn fold_with_limits(
     let mut stack: Option<Vec<String>> = None;
     for line in input.lines() {
         let text = line.trim();
-        if let Some(inline_frame) = sample_header(text, pid) {
+        if let Some((reported, inline_frame)) = sample_header(text) {
+            // A numeric ID can also look like a hex address. Reject a foreign
+            // sample before it can become a frame in the previous stack.
+            ensure!(
+                pid.is_none_or(|expected| reported == expected),
+                "Unexpected perf script sample header for another process or thread"
+            );
             finish_sample(&mut result, &process, stack.take(), byte_limit)?;
             let mut frames = Vec::new();
             if !inline_frame.is_empty() {
@@ -591,21 +661,18 @@ fn fold_with_limits(
     Ok(result)
 }
 
-fn sample_header(line: &str, pid: Option<NonZeroU32>) -> Option<&str> {
+fn sample_header(line: &str) -> Option<(NonZeroU32, &str)> {
     let (prefix, event) = line.split_once(": ")?;
     let mut parts = prefix.split_ascii_whitespace();
     let reported_pid: NonZeroU32 = parts.next()?.parse().ok()?;
-    if pid.is_some_and(|pid| reported_pid != pid)
-        || !parts.next()?.contains('.')
-        || parts.next().is_some()
-    {
+    if !parts.next()?.contains('.') || parts.next().is_some() {
         return None;
     }
     let event = event.trim_start();
     event
         .strip_prefix("cpu-clock:u:")
         .or_else(|| event.strip_prefix("cpu-clock:"))
-        .map(str::trim)
+        .map(|frame| (reported_pid, frame.trim()))
 }
 
 fn push_frame(result: &mut Folded, stack: &mut Vec<String>, frame: &str) -> Result<()> {
@@ -730,6 +797,41 @@ mod tests {
         assert_eq!(result.summary.samples, 3);
         assert_eq!(result.summary.distinct_stacks, 2);
         assert_eq!(result.summary.unresolved_frames, 1);
+    }
+
+    #[test]
+    fn review_does_not_widen_the_leader_thread_to_the_whole_process() {
+        let pid = NonZeroU32::new(42).unwrap();
+        let mut options = CpuProfileOptions {
+            target_pid: pid,
+            target_tid: Some(pid),
+            thread_start_ticks: None,
+            seconds: 2,
+            frequency: 99,
+            call_graph: CpuCallGraph::Fp,
+        };
+        let whole = b"w11term-cpu-profile-v1\t70\td29ya2Vy\n";
+        let thread = b"w11term-cpu-thread-v1\t70\td29ya2Vy\t42\t70\n";
+        assert!(options.validate_capture().is_err());
+        assert!(process_header(whole, &mut options).is_err());
+        assert!(command(options, None, false).ends_with(" 42 -"));
+        assert_eq!(process_header(thread, &mut options).unwrap().0, 70);
+        assert_eq!(options.thread_start_ticks, Some(70));
+        assert!(options.validate_capture().is_ok());
+        assert!(command(options, Some(70), true).ends_with(" 42 70"));
+        assert!(
+            process_header(
+                b"w11term-cpu-thread-v1\t70\td29ya2Vy\t42\t71\n",
+                &mut options
+            )
+            .is_err()
+        );
+        assert_eq!(options.thread_start_ticks, Some(70));
+        options.target_tid = None;
+        assert!(options.validate().is_err());
+        options.thread_start_ticks = None;
+        assert!(process_header(thread, &mut options).is_err());
+        assert!(process_header(whole, &mut options).is_ok());
     }
 
     #[test]

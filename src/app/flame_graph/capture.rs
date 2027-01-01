@@ -109,8 +109,13 @@ enum TargetInput {
 
 #[derive(Clone, Copy)]
 enum ProcessOrigin {
-    Triage { start_ticks: Option<u64> },
-    Health { start_ticks: u64 },
+    Triage {
+        start_ticks: Option<u64>,
+    },
+    Health {
+        start_ticks: u64,
+        thread: Option<(NonZeroU32, u64)>,
+    },
 }
 
 pub(super) struct Form {
@@ -297,6 +302,8 @@ impl Form {
                 Ok(Options::Process(
                     CpuProfileOptions {
                         target_pid: pid.trim().parse().context("Enter a positive Linux PID")?,
+                        target_tid: self.health_thread().map(|(tid, _)| tid),
+                        thread_start_ticks: None,
                         seconds,
                         frequency,
                         call_graph,
@@ -316,7 +323,14 @@ impl Form {
 
     fn health_start_ticks(&self) -> Option<u64> {
         match self.source {
-            Some((_, ProcessOrigin::Health { start_ticks })) => Some(start_ticks),
+            Some((_, ProcessOrigin::Health { start_ticks, .. })) => Some(start_ticks),
+            _ => None,
+        }
+    }
+
+    fn health_thread(&self) -> Option<(NonZeroU32, u64)> {
+        match self.source {
+            Some((_, ProcessOrigin::Health { thread, .. })) => thread,
             _ => None,
         }
     }
@@ -398,6 +412,9 @@ impl Form {
                         ctx,
                     )
                 });
+                if let Some((tid, _)) = self.health_thread() {
+                    fields.push(text("thread", format!("Only thread ID {tid}")));
+                }
                 !pid.trim().is_empty()
             }
             TargetInput::Command {
@@ -564,6 +581,8 @@ impl Form {
                 "companion-details",
                 if self.launches() {
                     "Includes the SSH endpoint, working directory, command and literal arguments. Arguments may contain secrets."
+                } else if self.health_thread().is_some() {
+                    "Includes the SSH endpoint, process name, PID, TID, both start times, sample counts and SHA-256."
                 } else {
                     "Includes the SSH endpoint, process name and PID, sample counts and SHA-256."
                 },
@@ -589,6 +608,10 @@ impl Form {
 }
 
 impl Repeat {
+    pub(super) fn available(&self) -> bool {
+        !matches!(&self.review.plan, ReviewedTarget::Process(plan) if plan.options.target_tid.is_some())
+    }
+
     fn draft(&self, active: Option<Connection>, original: ProfileSource) -> Form {
         let settings = match &self.review.plan {
             ReviewedTarget::Process(plan) => plan.options.into(),
@@ -610,10 +633,14 @@ impl ReviewedTarget {
         let (host, user, port, key, seconds, frequency, graph, deadline, record_bytes, stack_bytes) =
             match self {
                 Self::Process(plan) => {
+                    let scope = plan
+                        .options
+                        .target_tid
+                        .map_or_else(String::new, |tid| format!(" · TID {tid} only"));
                     fields.push(text(
                         "process",
                         approval_text(&format!(
-                            "PID {} · {}",
+                            "PID {}{scope} · {}",
                             plan.options.target_pid, plan.process_name
                         )),
                     ));
@@ -752,7 +779,31 @@ impl TerminalApp {
         pid: NonZeroU32,
         start_ticks: u64,
     ) {
-        self.show_process_profile(connection, pid, ProcessOrigin::Health { start_ticks });
+        self.show_process_profile(
+            connection,
+            pid,
+            ProcessOrigin::Health {
+                start_ticks,
+                thread: None,
+            },
+        );
+    }
+
+    pub(in crate::app) fn show_health_thread_profile(
+        &mut self,
+        connection: Connection,
+        pid: NonZeroU32,
+        start_ticks: u64,
+        thread: (NonZeroU32, u64),
+    ) {
+        self.show_process_profile(
+            connection,
+            pid,
+            ProcessOrigin::Health {
+                start_ticks,
+                thread: Some(thread),
+            },
+        );
     }
 
     fn show_process_profile(
@@ -795,6 +846,7 @@ impl TerminalApp {
                 let panel = &mut self.flame_graph;
                 if let Some(graph) = panel.visible_graph()
                     && let Some(capture) = &graph.capture
+                    && capture.repeat.available()
                 {
                     panel.capture = Some(capture.repeat.draft(active, graph.source()));
                     panel.status = None;
@@ -804,6 +856,7 @@ impl TerminalApp {
                 let panel = &mut self.flame_graph;
                 if let Some(graph) = panel.visible_graph()
                     && let Some(verified) = graph.verified_report()
+                    && !verified.report.thread_only()
                 {
                     panel.capture = Some(Form::from_report(&verified.report, graph.source()));
                     panel.status = None;
@@ -970,6 +1023,7 @@ impl TerminalApp {
             return;
         };
         let health_start = form.health_start_ticks();
+        let thread = form.health_thread();
         let expected_start = health_start.or(form.expected_process.map(|(_, ticks)| ticks));
         let result = form.options().and_then(|options| {
             let target = self
@@ -1018,6 +1072,12 @@ impl TerminalApp {
                             } else {
                                 "The original PID now belongs to a different process. Enter the PID you want to profile."
                             }
+                        );
+                    }
+                    if let Some((tid, start)) = thread {
+                        anyhow::ensure!(
+                            matches!(&plan, ReviewedTarget::Process(plan) if plan.options.target_tid == Some(tid) && plan.options.thread_start_ticks == Some(start)),
+                            "This TID now belongs to a different thread. Select a current thread in SSH Health."
                         );
                     }
                     Ok(Some(Outcome::Reviewed(Box::new(Review::new(connection, plan)))))
@@ -1231,7 +1291,10 @@ mod tests {
         panel.capture = Some(Form::from_process(
             source,
             NonZeroU32::new(42).unwrap(),
-            ProcessOrigin::Health { start_ticks: 77 },
+            ProcessOrigin::Health {
+                start_ticks: 77,
+                thread: None,
+            },
         ));
         assert!(panel.health_review_source() == Some(source));
         assert!(panel.triage_review_source().is_none());

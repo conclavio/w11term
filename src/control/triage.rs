@@ -1982,6 +1982,7 @@ impl Registry {
         paths: CapturePaths,
         perf_data_file: Option<PathBuf>,
     ) -> Result<Value> {
+        let options = options.validate_capture()?;
         Recording::check_destinations(
             &paths.capture,
             perf_data_file.as_deref(),
@@ -2013,6 +2014,10 @@ impl Registry {
             "connection_generation": review.generation,
             "target_pid": options.target_pid,
         });
+        if let Some(tid) = options.target_tid {
+            result["target_tid"] = json!(tid);
+            result["thread_start_ticks"] = json!(options.thread_start_ticks);
+        }
         if let Some(job) = review.job_id {
             result["job_id"] = json!(job);
         }

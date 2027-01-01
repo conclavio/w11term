@@ -34,6 +34,7 @@ impl Context {
             };
             let sampling = report.sampling();
             let mode = match report.reviewed.target {
+                CpuProfileReportTarget::Process { .. } if report.thread_only() => "Single thread",
                 CpuProfileReportTarget::Process { .. } => "Process",
                 CpuProfileReportTarget::Command { .. } => "Command",
             };
@@ -155,6 +156,36 @@ fn compare_sampling(before: &CpuProfileCaptureReport, after: &CpuProfileCaptureR
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_thread_and_a_whole_process_are_different_sampling_scopes() {
+        let process = serde_json::json!({
+            "schema_version":1,"kind":"cpu-profile-capture","samples":5,"distinct_stacks":2,
+            "unresolved_frames":0,"stopped_by_user":false,
+            "folded":{"file_name":"a.folded","bytes":18,"sha256":"a".repeat(64)},
+            "reviewed":{"host":"private","user":"private","port":22,"host_key_fingerprint":"private",
+                "event":"cpu-clock:u", "raw_perf_data_requested":false,
+                "target":{"mode":"process","process_name":"private","process_start_ticks":87,
+                          "options":{"target_pid":8711,"seconds":3,"frequency":71,"call_graph":"fp"}}
+            }
+        });
+        let mut thread = process.clone();
+        thread["reviewed"]["target"]["options"]["target_tid"] = 8712.into();
+        thread["reviewed"]["target"]["options"]["thread_start_ticks"] = 89.into();
+        let before = serde_json::from_value(process).unwrap();
+        let after = serde_json::from_value(thread).unwrap();
+        assert_eq!(
+            compare_sampling(&before, &after),
+            "Sampling settings differ · thread scope"
+        );
+        let context = Context::new(
+            [before, after].map(|report| Some(report::Source::Captured(Arc::new(report)))),
+        );
+        let mut text = String::new();
+        context.write_review(&mut text);
+        assert!(text.contains("After · Single thread"));
+        assert!(!text.contains("private") && !text.contains("8712"));
+    }
+
     #[test]
     fn one_sided_review_omits_untrusted_fields_and_reports_the_workload_result() {
         let report:CpuProfileCaptureReport = serde_json::from_value(serde_json::json!({

@@ -194,6 +194,8 @@ Use the arrows to step through measured samples in time order, skipping missed p
 
 To investigate what a busy worker is doing, choose **Trace only TID** beside its current reading. If you’re looking at an older spike, choose **Return to latest threads** first. The draft fixes the SSH connection, process ID and thread ID. Choose the duration and limits, then **Review syscall capture**. A changed process or thread needs a fresh selection.
 
+Choose **Profile only TID** beside a current thread to record just that worker. Check the PID and TID, choose a duration and select **Review CPU profile**. If either ID has been reused, return to the latest thread list and select it again. The saved flame graph names the TID, and the optional capture report records both start times. Choose a fresh thread in Health for another recording.
+
 To see where the whole process spends CPU time, choose **Profile this process** beside the PID on the latest thread sample. The flame graph draft targets the process ID, even if you filtered the list to one thread. Review the capture before recording. Use **Back** to return to the same thread filter and CPU history.
 
 **Trace and save…** starts [a single-thread trace](../control/syscalls.md) after you accept the destination. Other threads and child processes stay out of the trace. Use **Back** in the viewer to return to the chart and its filter. A paused watch stays paused. To trace the worker again, select it from the current list.

@@ -290,7 +290,7 @@ pub(super) fn fields(
             KeyedView::new(
                 "repeat-from-report",
                 Button::new()
-                    .is_enabled(idle)
+                    .is_enabled(idle && !verified.report.thread_only())
                     .on_click(ctx.callback(|_| {
                         message(ViewerAction::Capture(capture::Action::RepeatReport))
                     }))
@@ -308,6 +308,12 @@ pub(super) fn fields(
                     .content("Save settings…"),
             ),
         ];
+        if verified.report.thread_only() {
+            content.push(text(
+                "thread-repeat",
+                "To profile one thread again, select a current thread in SSH Health.",
+            ));
+        }
         if verified.report.raw_perf_data.is_some() {
             content.push(KeyedView::new(
                 "verify-raw",
@@ -432,6 +438,12 @@ pub(super) fn capture_fields(report: &CpuProfileCaptureReport) -> Vec<KeyedView>
                     preview(process_name, 256)
                 ),
             ));
+            if let (Some(tid), Some(ticks)) = (options.target_tid, options.thread_start_ticks) {
+                fields.push(text(
+                    "thread",
+                    format!("TID {tid} only · start ticks {ticks}"),
+                ));
+            }
         }
         CpuProfileReportTarget::Command {
             program,

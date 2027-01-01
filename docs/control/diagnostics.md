@@ -180,6 +180,8 @@ $scan.threads | Format-Table tid, name, state, cpu_tenths_percent, last_cpu, thr
 
 The pipe request takes `pane`, `connection_generation`, `process_pid` and `process_start_ticks`. The reply includes the same fields, `interval_ms`, `partial` and up to 256 threads sorted by CPU usage. A value of 1000 means one logical CPU. A null value means there was no comparable reading, as can happen when a TID is reused. A partial scan can miss a busy worker.
 
+To [profile a single worker](cpu.md#profile-a-single-linux-thread), use the same scan to select the thread and check both start times before recording a CPU flame graph.
+
 To [trace a worker](syscalls.md#capture-linux-syscalls), pass the SSH generation and both start times from the same sample. The preview refuses to issue a review ID if the pane has reconnected, the process has changed or the worker has been replaced. A successful preview leaves the process running without attaching.
 
 ```powershell

@@ -25,9 +25,9 @@ mod settings;
 pub(super) use settings::{SAVE_SETTINGS_HELP, SAVE_SETTINGS_VERB, save_settings};
 
 pub(super) const HELP: &str = concat!(
-    "w11term-cli [--pid PID] preview-cpu-profile --pane ID --target-pid PID ",
+    "w11term-cli [--pid PID] preview-cpu-profile --pane ID --target-pid PID [--tid TID] ",
     "[SAMPLING OPTIONS | --settings-file PATH]\n",
-    "w11term-cli [--pid PID] capture-cpu-profile --pane ID --target-pid PID ",
+    "w11term-cli [--pid PID] capture-cpu-profile --pane ID --target-pid PID [--tid TID --thread-start-ticks N] ",
     "[SAMPLING OPTIONS | --settings-file PATH] ",
     "--connection-generation N --process-start-ticks N --output-file PATH [--job-id HEX] [--perf-data PATH] [--report-file PATH]\n",
     "w11term-cli [--pid PID] stop-cpu-profile --pane ID --connection-generation N --job-id HEX\n",
@@ -420,13 +420,17 @@ pub(super) fn parse(
         flag == "--pane"
             || !preview && matches!(flag, "--connection-generation" | "--job-id")
             || !stop
-                && (matches!(flag, "--target-pid" | "--settings-file")
+                && (matches!(flag, "--target-pid" | "--tid" | "--settings-file")
                     || settings::SAMPLING_FLAGS.contains(&flag))
             || !preview
                 && !stop
                 && matches!(
                     flag,
-                    "--process-start-ticks" | "--output-file" | "--perf-data" | "--report-file"
+                    "--process-start-ticks"
+                        | "--thread-start-ticks"
+                        | "--output-file"
+                        | "--perf-data"
+                        | "--report-file"
                 )
     })?;
     let pane = capture_pane(&mut flags, pane)?;
@@ -445,17 +449,29 @@ pub(super) fn parse(
     let (seconds, frequency, call_graph) = settings::process_sampling(&mut flags)?;
     let options = CpuProfileOptions {
         target_pid,
+        target_tid: flags
+            .remove("--tid")
+            .map(|tid| tid.parse())
+            .transpose()
+            .context("--tid requires a positive Linux thread ID")?,
+        thread_start_ticks: flags
+            .remove("--thread-start-ticks")
+            .map(|ticks| ticks.parse())
+            .transpose()
+            .context("--thread-start-ticks requires the Linux thread start time in ticks")?,
         seconds,
         frequency,
         call_graph,
-    }
-    .validate()?;
+    };
     if preview {
-        return Ok(Request::PreviewCpuProfile { pane, options });
+        return Ok(Request::PreviewCpuProfile {
+            pane,
+            options: options.validate()?,
+        });
     }
     Ok(Request::CaptureCpuProfile {
         pane,
-        options,
+        options: options.validate_capture()?,
         connection_generation: reviewed_generation(&mut flags, "preview-cpu-profile")?,
         process_start_ticks: flags
             .remove("--process-start-ticks")
@@ -616,6 +632,10 @@ mod tests {
         assert!(matches!(request, Request::PreviewCpuProfile { options, .. }
             if options.target_pid.get() == 73 && options.frequency == 71
                 && matches!(options.call_graph, CpuCallGraph::Dwarf)));
+        let worker = [loaded.as_slice(), &["--tid", "75"]].concat();
+        assert!(matches!(invoke("preview-cpu-profile", &worker).unwrap(),
+            Request::PreviewCpuProfile { options, .. }
+            if options.target_tid.map(|tid| tid.get()) == Some(75) && options.frequency == 71));
         assert!(invoke("preview-cpu-profile", &loaded[..2]).is_err());
         let mixed = [&loaded[..], &["--seconds", "7"]].concat();
         assert!(invoke("preview-cpu-profile", &mixed).is_err());
@@ -633,6 +653,80 @@ mod tests {
                 .to_string()
                 .contains("Choose command CPU capture settings")
         );
+    }
+
+    #[test]
+    fn thread_capture_pins_both_start_times_and_keeps_the_connection_generation() {
+        let preview = ["--tid", "75", "--target-pid", "73"];
+        let request = invoke("preview-cpu-profile", &preview).unwrap();
+        let json = serde_json::to_value(request).unwrap();
+        assert_eq!(json["options"]["target_tid"], 75);
+        assert_eq!(json["options"]["target_pid"], 73);
+        assert!(json["options"].get("thread_start_ticks").is_none());
+
+        let capture = [
+            "--target-pid",
+            "73",
+            "--connection-generation",
+            "9",
+            "--process-start-ticks",
+            "800",
+            "--output-file",
+            "thread.folded",
+        ];
+        let thread = ["--tid", "75", "--thread-start-ticks", "885"];
+        let args = [capture.as_slice(), &thread].concat();
+        let json = serde_json::to_value(invoke("capture-cpu-profile", &args).unwrap()).unwrap();
+        assert_eq!(json["connection_generation"], 9);
+        assert_eq!(json["process_start_ticks"], 800);
+        assert_eq!(json["options"]["target_pid"], 73);
+        assert_eq!(json["options"]["target_tid"], 75);
+        assert_eq!(json["options"]["thread_start_ticks"], 885);
+
+        for invalid in [
+            &thread[..2],
+            &thread[2..],
+            &["--tid", "75", "--thread-start-ticks", "-1"],
+            &["--tid", "75", "--thread-start-ticks", "1.5"],
+        ] {
+            let args = [capture.as_slice(), invalid].concat();
+            assert!(invoke("capture-cpu-profile", &args).is_err(), "{invalid:?}");
+        }
+        assert!(invoke("preview-cpu-profile", &thread[..2]).is_err());
+        assert!(invoke("preview-cpu-profile", &args).is_err());
+    }
+
+    #[test]
+    fn thread_flags_are_limited_to_running_process_profiles() {
+        let pid = ["--target-pid", "73"];
+        for invalid in [
+            &["--tid", "0"][..],
+            &["--tid", "2147483648"],
+            &["--tid", "75", "--tid", "76"],
+            &["--tid", "75", "--thread-start-ticks", "885"],
+        ] {
+            let args = [pid.as_slice(), invalid].concat();
+            assert!(invoke("preview-cpu-profile", &args).is_err(), "{invalid:?}");
+        }
+        let stop = ["--connection-generation", "9", "--job-id", "job"];
+        for flag in ["--tid", "--thread-start-ticks"] {
+            assert!(
+                invoke(
+                    "stop-cpu-profile",
+                    &[stop.as_slice(), &[flag, "75"]].concat()
+                )
+                .is_err()
+            );
+            let args = ["--program", "worker", flag, "75"];
+            assert!(
+                parse_command(
+                    "preview-cpu-command",
+                    args.into_iter().map(String::from),
+                    Some(7)
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]
