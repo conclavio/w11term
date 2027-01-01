@@ -628,7 +628,7 @@ async fn native_wait_for_ssh_health_keeps_the_exact_sample_and_focus() {
     let trace = fs::read_to_string(root.join("health-trace")).unwrap();
     assert_eq!(
         trace.lines().filter(|l| l.starts_with("probe ")).count(),
-        21
+        23
     );
     assert_eq!(trace.matches("process-probe ").count(), 1);
     assert_eq!(trace.matches("process-io-probe ").count(), 2);
@@ -638,6 +638,23 @@ async fn native_wait_for_ssh_health_keeps_the_exact_sample_and_focus() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "pauses live Health on a new matching resource sample and resumes without rearming"]
 async fn native_ssh_health_spike_watch_stops_at_the_first_matching_reading() {
+    let trace = run_health_watch("ssh-health-spike-ui.ps1").await;
+    assert!(!trace.contains("process-probe "));
+    assert!(trace.matches("process-io-probe ").count() >= 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "checks available RAM limits, alert delivery and recovery on a live sidebar"]
+async fn native_ssh_health_memory_watch_pauses_and_rearms() {
+    let trace = run_health_watch("ssh-health-memory-threshold-ui.ps1").await;
+    assert!(
+        trace.contains("process-probe "),
+        "Memory should stay expanded after rearming"
+    );
+    assert!(!trace.contains("process-io-probe "));
+}
+
+async fn run_health_watch(script: &str) -> String {
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, _, server) =
         fixture_counting_accepts(false, 1, accepted.clone()).await
@@ -650,12 +667,12 @@ async fn native_ssh_health_spike_watch_stops_at_the_first_matching_reading() {
     fs::write(root.join("health-trace"), []).unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
-    drive_mixed_gui("ssh-health-spike-ui.ps1", &ssh, state.path());
+    drive_mixed_gui(script, &ssh, state.path());
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
     let trace = fs::read_to_string(root.join("health-trace")).unwrap();
-    assert!(trace.contains("probe ") && !trace.contains("process-probe "));
-    assert!(trace.matches("process-io-probe ").count() >= 2);
+    assert!(trace.lines().any(|l| l.starts_with("probe ")));
     server.abort();
+    trace
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

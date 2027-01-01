@@ -62,39 +62,7 @@ function Write-SpikeReading([int]$Tick, [int]$Free, [int]$Kills, [string]$Pressu
     [IO.File]::Move("$sample.tmp", $sample)
 }
 
-function Click-Spike([string]$Name) {
-    try {
-        Invoke-Button (Wait-Until "enabled $Name" {
-            $item = Find-Element $Name $button
-            if ($item -and $item.Current.IsEnabled) { $item }
-        })
-    } catch {
-        $labels = (Get-NativeTextLabels | Select-Object -First 16) -join ' / '
-        $probes = Get-Content (Join-Path $fixture 'health-trace') -Tail 8
-        throw "$_ Health labels: $labels. Latest probes: $probes"
-    }
-}
-
-function Wait-WatchLimit([string]$Draft, [bool]$Enabled, [switch]$Set, [switch]$Rate) {
-    $label = if ($Rate) { 'Health watch rate limit' } else { 'Health watch free limit' }
-    $search = @{ scroll = $null }
-    $null = Wait-Until "$label '$Draft' with Start enabled=$Enabled" {
-        try {
-            $field = Find-Element $label ([System.Windows.Automation.ControlType]::Edit)
-            if (!$field -or !$field.Current.IsEnabled) { return }
-            $entry = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-            if ($Set) {
-                if ($field.Current.IsOffscreen) { Move-NativeControlIntoView $field $search; return }
-                if (!$field.Current.HasKeyboardFocus) { $field.SetFocus(); return }
-                if ($entry.Current.Value -cne $Draft) { $entry.SetValue($Draft); return }
-            }
-            $start = Find-Element 'Start health watch' $button
-            $entry.Current.Value -ceq $Draft -and $start -and $start.Current.IsEnabled -eq $Enabled
-        } catch {
-            if (!(Test-RetiredNativeProvider $_)) { throw }
-        }
-    }
-}
+. (Join-Path $PSScriptRoot 'support/health-watch.ps1')
 
 Write-SpikeReading 100 6144 8
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -540,8 +508,9 @@ try {
         $recent = (Control @('ssh-health-history','--pane',"$remote")).history
         $recent.buckets[-1].peaks.memory.ram_used_percent -eq 100 -and ((Get-NativeTextLabels) -like "$rate*")
     }
+    # Let the timer drive the sequence. A manual refresh racing the next poll
+    # can serve the same uptime twice, which correctly breaks a rate streak.
     Write-SpikeReading 210 2048 15 -RxMiB 60
-    Click-Spike 'Refresh SSH Health'
     $null = Wait-Until 'TX and eth1 rates above the limit do not count toward eth0 RX' {
         $recent = (Control @('ssh-health-history','--pane',"$remote")).history
         $link = $recent.buckets[-1].peaks.network.interfaces | Where-Object ifindex -eq 7
@@ -549,10 +518,9 @@ try {
             ((Get-NativeTextLabels) -like "$rate*")
     }
     Write-SpikeReading 215 2048 15 -RxMiB 110
-    Click-Spike 'Refresh SSH Health'
     $null = Wait-Until 'an exact 10 MiB/s interval counts once' {
         (Get-NativeTextLabels) -like ($rate.Replace('0/2','1/2') + '*')
-    }
+    } 20
     Write-SpikeReading 220 2048 15 -RxMiB 170
     $null = Wait-Until 'the second matching interval pauses and offers capture on eth0' {
         $action = Find-Element $capture $button

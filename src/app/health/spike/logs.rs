@@ -94,6 +94,7 @@ fn process_order(hit: Hit, storage: bool) -> process_list::Order {
     use process_list::Order;
     match hit {
         Hit::Ram { .. }
+        | Hit::RamAvailable { .. }
         | Hit::Swap { .. }
         | Hit::Oom { .. }
         | Hit::Pressure {
@@ -370,6 +371,15 @@ mod tests {
             ) == Order::Memory
         );
         assert!(process_order(Hit::Oom { count: 1 }, false) == Order::Memory);
+        assert!(
+            process_order(
+                Hit::RamAvailable {
+                    available_bytes: 0,
+                    limit_bytes: 0
+                },
+                true
+            ) == Order::Memory
+        );
         assert!(process_order(pressure(PressureSeries::MemorySome), true) == Order::Memory);
         assert!(process_order(pressure(PressureSeries::IoFull), true) == Order::Storage);
         assert!(process_order(pressure(PressureSeries::IoFull), false) == Order::Cpu);

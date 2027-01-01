@@ -65,6 +65,10 @@ To ignore short spikes, change **First match** to **2**, **3**, **6** or **12 in
 
 You can also watch total CPU, RAM, swap or root filesystem usage. The limits use the same whole percentages as the display. **New OOM kill** checks for an increase in the Linux counter on the same boot. Missing measurements and old peaks in history cannot trigger a watch. It uses regular Health samples, including manual refreshes, and can miss a spike between samples.
 
+Choose **RAM available** to keep a reserve in bytes. For example, enter `1 GiB` in **At most** and choose **3 in a row** to pause when three consecutive samples have 1 GiB or less available. The watch uses the Memory panel’s estimate of available RAM, including reclaimable memory. On hosts without `MemAvailable` it uses free memory plus buffers and cache, capped at total RAM. Use a whole number of bytes or a binary unit such as `512 MiB`. Zero is valid.
+
+A hit expands **Memory**. Select **Include process CPU, memory and I/O** before arming to see which processes were using the most memory at the time. **Watch for next health spike** waits until available RAM rises above the limit before counting another incident.
+
 To catch sustained storage activity, choose **Disk I/O busy**. Choose a device by its kernel name and major and minor numbers, or leave **Any device** selected. With **≥ 75%** and **2 in a row**, Health takes a fresh baseline and waits for two intervals with at least 75% busy time. In **Any device** mode, different disks can qualify in successive intervals. Health freezes the graphs and opens the last interval’s busiest matching disk under **Disk I/O**.
 
 To spot a slow disk even when it is mostly idle, choose **Disk read wait** or **Disk write wait**. Select a device and enter a limit in milliseconds. For example, `12.5` and **2 in a row** pause Health when the average wait per completed request reaches 12.5 ms for two successive intervals. Only requests in the chosen direction count. An interval with no completions breaks the streak. After rearming, the watch needs a measured average below the limit before it can fire again.

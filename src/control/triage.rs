@@ -177,6 +177,7 @@ impl WaitForSshHealth {
             "disk-read-wait" => Metric::DeviceReadWait(None),
             "disk-write-wait" => Metric::DeviceWriteWait(None),
             "ram" => Metric::Ram,
+            "ram-available" => Metric::RamAvailable,
             "swap" => Metric::Swap,
             "root" => Metric::Root,
             "root-inodes" => Metric::RootInodes,
@@ -271,14 +272,18 @@ impl WaitForSshHealth {
                         "Provide --at-least for network throughput in positive bytes per second",
                     )?,
             )
-        } else if matches!(self.metric.as_str(), "mount-free" | "mount-free-inodes") {
+        } else if matches!(
+            self.metric.as_str(),
+            "ram-available" | "mount-free" | "mount-free-inodes"
+        ) {
             ensure!(
                 self.limit_basis_points.is_none(),
-                "Use --at-most for free mount capacity"
+                "Use only --at-most for --metric {}",
+                self.metric
             );
             Limit::AtMost(
                 self.at_most
-                    .context("Provide --at-most for free mount capacity")?,
+                    .with_context(|| format!("Provide --at-most for --metric {}", self.metric))?,
             )
         } else if matches!(metric, Metric::Oom | Metric::PacketProblems(_)) {
             ensure!(
@@ -295,7 +300,7 @@ impl WaitForSshHealth {
         } else {
             ensure!(
                 self.at_most.is_none(),
-                "--at-most requires --metric mount-free or mount-free-inodes"
+                "--at-most requires --metric ram-available, mount-free or mount-free-inodes"
             );
             Limit::BasisPoints(match (metric, self.limit_basis_points) {
                 (Metric::Pressure(_), Some(n @ 1..=10000)) => n,
@@ -2263,6 +2268,44 @@ impl Registry {
 mod tests {
     use super::*;
     use crate::ssh::health::spike::{Limit, Metric};
+
+    #[test]
+    fn available_ram_pipe_requests_require_only_an_absolute_byte_limit() -> Result<()> {
+        let request = json!({
+            "pane": 4, "metric": "ram-available", "at_most": 0,
+            "consecutive": 3, "timeout_seconds": 11
+        });
+        for bytes in [0, 1, u64::MAX] {
+            let mut valid = request.clone();
+            valid["at_most"] = json!(bytes);
+            let wait: WaitForSshHealth = serde_json::from_value(valid)?;
+            let (rule, streak) = wait.prepare()?;
+            assert_eq!(rule.metric, Metric::RamAvailable);
+            assert_eq!(rule.limit, Limit::AtMost(bytes));
+            assert_eq!(streak.required(), 3);
+        }
+        for (field, value) in [
+            ("at_most", json!(null)),
+            ("limit_basis_points", json!(50)),
+            ("limit_bytes_per_second", json!(1)),
+            ("limit_micros", json!(1)),
+            ("device", json!("vda")),
+            ("mount", json!("/")),
+            ("interface", json!("eth0")),
+            ("timeout_seconds", json!(10)),
+        ] {
+            let mut invalid = request.clone();
+            invalid[field] = value;
+            let wait: WaitForSshHealth = serde_json::from_value(invalid)?;
+            assert!(wait.validate().is_err(), "{field}");
+        }
+        for invalid in [json!(-1), json!(1.5), json!("1GiB")] {
+            let mut bad = request.clone();
+            bad["at_most"] = invalid;
+            assert!(serde_json::from_value::<WaitForSshHealth>(bad).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn disk_wait_pipe_requests_require_one_device_and_only_a_positive_time() -> Result<()> {

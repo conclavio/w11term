@@ -296,6 +296,8 @@ For `disk-busy`, the event identifies the device by major and minor numbers. For
 
 For `disk-read-wait` and `disk-write-wait`, the event gives the average wait per completed read or write in the final matching interval. For example, `{"connection":1,"metric":"disk-read-wait","major":8,"minor":0,"wait_micros":3500,"limit_micros":2125}` means reads on device `8:0` averaged 3.5 ms against a 2.125 ms limit.
 
+For available RAM, `{"connection":1,"metric":"ram-available","available_bytes":805306368,"limit_bytes":1073741824}` means the host had 768 MiB available against a 1 GiB minimum. The alert fires at or below that minimum.
+
 For available space, `{"connection":1,"metric":"mount-free","mount_id":22,"available_bytes":1024,"limit_bytes":2048}` reports the reading and limit in bytes. For free inodes, `{"connection":1,"metric":"mount-free-inodes","mount_id":22,"free_inodes":0,"limit_inodes":0}` reports counts. Both fire at or below the specified limit and omit the mount path.
 
 For [pressure stalls](../guide/health.md#inspect-linux-pressure-stalls), the same event reports the 10-second average in hundredths of a percent. For example, `{"connection":1,"metric":"pressure","series":"io_full","basis_points":51,"limit_basis_points":50}` means 0.51% reached a 0.50% limit. Valid series are `cpu_some`, `memory_some`, `memory_full`, `io_some` and `io_full`.
