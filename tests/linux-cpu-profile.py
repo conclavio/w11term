@@ -120,13 +120,27 @@ def missing_perf_test(root, target_pid):
     apt.write_text(f"#!/bin/sh\necho package-manager > {marker}\n")
     apt.chmod(0o700)
     release = root / "os-release"
-    release.write_text(f'NAME=$(echo unsafe > {marker})\nID="ubuntu"\n')
     supervisor = SUPERVISOR.replace("/usr/sbin:/usr/bin:/sbin:/bin", str(tools))
     probe = worker().replace("/etc/os-release", str(release))
-    result = run_perf_review(supervisor, probe, target_pid, "0", "2", "99", "fp", "64", "16")
-    expected = f"w11term-perf-unavailable-v1\tubuntu\tapt-get\t{os.geteuid()}\n"
-    assert result.stdout == expected.encode(), result
-    assert not marker.exists(), "review executed os-release or the package manager"
+    for fields, distro in [
+        ('ID="ubuntu"\n', "ubuntu"),
+        ('ID=ubuntu\nVERSION_ID="24.04"', "ubuntu"),
+        ('ID=ubuntu\nVERSION_ID=25.10', "ubuntu"),
+        ('VERSION_ID="26.04"\nID=ubuntu', "ubuntu-linux-perf"),
+        ("ID='ubuntu'\nVERSION_ID='26.10'\n", "ubuntu-linux-perf"),
+        ('ID=ubuntu\nVERSION_ID=26.04-lts', "ubuntu"),
+        ('ID=ubuntu\nVERSION_ID="26.04', "ubuntu"),
+        (f'ID=ubuntu\nVERSION_ID=$(echo unsafe > {marker})', "ubuntu"),
+        ('ID=debian\nVERSION_ID="26.04"', "debian"),
+        ('ID=ubuntu\nVERSION_ID=26.04\n\x00', "unknown"),
+        ('ID=ubuntu\nVERSION_ID=26.04\n' + "x" * 65536, "unknown"),
+    ]:
+        release.write_text(f'NAME=$(echo unsafe > {marker})\n{fields}')
+        result = run_perf_review(supervisor, probe, target_pid, "0", "2", "99", "fp", "64", "16")
+        manager = "unknown" if distro == "unknown" else "apt-get"
+        expected = f"w11term-perf-unavailable-v1\t{distro}\t{manager}\t{os.geteuid()}\n"
+        assert result.stdout == expected.encode(), (distro, result)
+        assert not marker.exists(), "review executed os-release or the package manager"
 
 
 def fixture_tests():

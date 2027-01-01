@@ -35,10 +35,19 @@ struct Peer {
     reject: bool,
 }
 
+fn fixture_distro(root: &Path) -> &'static str {
+    if root.join("ubuntu-linux-perf").exists() {
+        "ubuntu-linux-perf"
+    } else {
+        "ubuntu"
+    }
+}
+
 fn capture_probe_response(root: &Path, tool: &str, normal: impl Into<Vec<u8>>) -> Vec<u8> {
     if fs::read_to_string(root.join("missing-diagnostic-tool")).is_ok_and(|missing| missing == tool)
     {
-        return format!("w11term-{tool}-unavailable-v1\tubuntu\tapt-get\t0\n").into_bytes();
+        let distro = fixture_distro(root);
+        return format!("w11term-{tool}-unavailable-v1\t{distro}\tapt-get\t0\n").into_bytes();
     }
     normal.into()
 }
@@ -3649,7 +3658,8 @@ impl server::Handler for Peer {
         {
             let missing =
                 fs::read_to_string(self.root.join("missing-diagnostic-tool")).unwrap_or_default();
-            let mut response = String::from("w11term-diagnostic-tools-v1\tubuntu\tapt-get\t0\n");
+            let distro = fixture_distro(&self.root);
+            let mut response = format!("w11term-diagnostic-tools-v1\t{distro}\tapt-get\t0\n");
             for name in tools.split_whitespace() {
                 let present = u8::from(!missing.split_whitespace().any(|tool| name == tool));
                 response.push_str(&format!("{name}\t{present}\n"));
