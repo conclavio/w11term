@@ -93,6 +93,13 @@ impl BlockIoTiming {
 }
 
 impl BlockIoSample {
+    /// Timing counters can be available even on a disk with no completed I/O yet.
+    pub fn has_timing(&self, identifier: (u32, u32)) -> bool {
+        self.devices
+            .get(&identifier)
+            .is_some_and(|device| device.counters.timing.is_some())
+    }
+
     pub(super) fn watchable(&self, identifier: (u32, u32)) -> bool {
         self.devices
             .get(&identifier)

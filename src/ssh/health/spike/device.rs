@@ -58,19 +58,27 @@ impl Snapshot {
         hit: Hit,
         previous: Option<&'a Snapshot>,
     ) -> Option<BlockDeviceReading<'a>> {
-        let Hit::DeviceBusy {
-            major,
-            minor,
-            percent,
-            ..
-        } = hit
-        else {
-            return None;
+        let (major, minor) = match hit {
+            Hit::DeviceBusy { major, minor, .. }
+            | Hit::DeviceReadWait { major, minor, .. }
+            | Hit::DeviceWriteWait { major, minor, .. } => (major, minor),
+            _ => return None,
         };
-        Interval::new(self, previous?)?.readings().find(|row| {
-            row.identifier == (major, minor)
-                && row.usage.is_some_and(|usage| usage.busy_percent == percent)
-        })
+        let row = Interval::new(self, previous?)?
+            .readings()
+            .find(|row| row.identifier == (major, minor))?;
+        let usage = row.usage?;
+        let matches = match hit {
+            Hit::DeviceBusy { percent, .. } => usage.busy_percent == percent,
+            Hit::DeviceReadWait { wait_micros, .. } => {
+                usage.timing.read_wait_micros == Some(wait_micros)
+            }
+            Hit::DeviceWriteWait { wait_micros, .. } => {
+                usage.timing.write_wait_micros == Some(wait_micros)
+            }
+            _ => false,
+        };
+        matches.then_some(row)
     }
 }
 
@@ -105,13 +113,67 @@ impl<'a> Interval<'a> {
 
 impl Rule {
     pub(super) fn bind_device(&mut self, snapshot: &Snapshot, name: Option<&str>) {
-        if let Metric::DeviceBusy(key @ None) = &mut self.metric
+        if let Metric::DeviceBusy(key @ None)
+        | Metric::DeviceReadWait(key @ None)
+        | Metric::DeviceWriteWait(key @ None) = &mut self.metric
             && let Some(name) = name
         {
             *key = snapshot
                 .watch_devices()
                 .find_map(|(key, raw)| (raw == name.as_bytes()).then_some(key));
         }
+    }
+
+    /// Average wait for completed requests in the selected direction.
+    /// No completions is a gap, whereas a measured zero can clear an alert.
+    pub fn device_wait(
+        self,
+        current: &Snapshot,
+        previous: Option<&Snapshot>,
+    ) -> Option<((u32, u32), u64)> {
+        let key = match self.metric {
+            Metric::DeviceReadWait(Some(key)) | Metric::DeviceWriteWait(Some(key)) => key,
+            _ => return None,
+        };
+        let interval = Interval::new(current, previous?)?;
+        key.resolve(current)?;
+        let row = interval
+            .readings()
+            .find(|row| row.identifier == key.identifier())?;
+        let timing = row.usage?.timing;
+        let wait = if matches!(self.metric, Metric::DeviceReadWait(_)) {
+            timing.read_wait_micros?
+        } else {
+            timing.write_wait_micros?
+        };
+        Some((row.identifier, wait))
+    }
+
+    pub(super) fn device_wait_hit(
+        self,
+        current: &Snapshot,
+        previous: Option<&Snapshot>,
+        limit_micros: u64,
+    ) -> Option<Hit> {
+        let ((major, minor), wait_micros) = self.device_wait(current, previous)?;
+        if limit_micros == 0 || wait_micros < limit_micros {
+            return None;
+        }
+        Some(match self.metric {
+            Metric::DeviceReadWait(_) => Hit::DeviceReadWait {
+                major,
+                minor,
+                wait_micros,
+                limit_micros,
+            },
+            Metric::DeviceWriteWait(_) => Hit::DeviceWriteWait {
+                major,
+                minor,
+                wait_micros,
+                limit_micros,
+            },
+            _ => return None,
+        })
     }
 
     /// The selected or busiest measured device, even below the threshold.

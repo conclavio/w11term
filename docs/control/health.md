@@ -67,7 +67,7 @@ Both replies include `pane`, `connection_generation` and the full `snapshot`. Th
 
 ## Wait for an SSH Health threshold
 
-`w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] --metric METRIC [--mount PATH | --interface NAME | --device NAME] [--at-least PERCENT_OR_RATE | --at-most AMOUNT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]`
+`w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] --metric METRIC [--mount PATH | --interface NAME | --device NAME] [--at-least THRESHOLD | --at-most AMOUNT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]`
 
 Wait for Linux to report that all non-idle tasks stalled on I/O for at least 0.50% of the last ten seconds. Save the first matching sample for comparison with a healthy snapshot.
 
@@ -81,6 +81,7 @@ if ($reply.ok) { $reply.result.hit }
 | --- | --- |
 | `cpu`, `core` | Total CPU or any single logical CPU, 1–100 whole percent |
 | `disk-busy` | Percentage of the interval a block device spent handling I/O, 1–100 whole percent. Use `--device NAME` for one device or omit it for the busiest device each interval. |
+| `disk-read-wait`, `disk-write-wait` | Average wait per completed read or write on `--device NAME`. Use `--at-least` in positive milliseconds with up to three decimal places. |
 | `ram`, `swap`, `root` | Used RAM, swap or root filesystem, 1–100 whole percent |
 | `root-inodes` | Inodes in use on `/`, 1–100 whole percent, rounded down. 100 means no free inodes. |
 | `mount`, `mount-inodes` | Space or inodes in use at `--mount PATH`, 1–100 whole percent. Space rounds up like `df`. Inodes round down. |
@@ -91,7 +92,7 @@ if ($reply.ok) { $reply.result.hit }
 | `network-rx`, `network-tx` | Received or transmitted bytes per second on `--interface NAME` at or above `--at-least RATE`. Use a positive whole byte count or a binary unit such as `10MiB`. |
 | `packet-problems` | Use `--interface NAME` to wait for a new kernel receive or transmit error or drop. Omit thresholds and `--consecutive`. |
 
-The command uses the [Health watch rules](../guide/health.md#pause-on-a-spike) on its own SSH tool channel. It samples immediately and then about every five seconds without opening Health, changing focus, pausing graphs or creating inbox alerts. A matching first reading counts for gauges. CPU, disk busy time, OOM and all three network metrics require two comparable readings. Missing data never matches. A short spike can fall between samples.
+The command uses the [Health watch rules](../guide/health.md#pause-on-a-spike) on its own SSH tool channel. It samples immediately and then about every five seconds without opening Health, changing focus, pausing graphs or creating inbox alerts. A matching first reading counts for gauges. CPU, disk I/O, OOM and all three network metrics require two comparable readings. Missing data never matches. A short spike can fall between samples.
 
 This example waits until `vda` is busy at least 75% of the time for three consecutive intervals.
 
@@ -99,11 +100,19 @@ This example waits until `vda` is busy at least 75% of the time for three consec
 w11term-cli wait-for-ssh-health --pane 4 --metric disk-busy --at-least 75 --device vda --consecutive 3 --timeout 120
 ```
 
-Both modes require a valid boot ID and a nonzero disk sequence number. Older hosts can show busy time in a snapshot but lack the identity information needed to satisfy a wait.
+A disk can be slow even at low utilization. This example waits for completed reads on `vda` to average at least 2.125 ms in each of two consecutive intervals.
+
+```powershell
+w11term-cli wait-for-ssh-health --pane 4 --metric disk-read-wait --device vda --at-least 2.125ms --consecutive 2 --timeout 120
+```
+
+Use `disk-write-wait` for writes. The `ms` suffix is optional. An interval with no completions in the selected direction or missing timing counters breaks the streak. The hit identifies the device by `major` and `minor`. It gives the final interval average and threshold in microseconds as `wait_micros` and `limit_micros`.
+
+All three disk I/O metrics require a valid boot ID and a nonzero disk sequence number. Older hosts can show busy time in a snapshot but lack the identity information needed to satisfy a wait.
 
 Use the exact kernel name from `block_io.devices[].name` in `ssh-health-snapshot` (pipe field `device`). A name such as `vda` or `nvme0n1` starts with an ASCII letter or digit and can contain up to 63 ASCII letters, digits and `._-!+` characters in total. The first valid match pins the boot, name, major and minor numbers and disk sequence. Start a new wait after reboot or device replacement.
 
-Omit `--device` to check the busiest measured device each interval. Different devices can satisfy successive intervals. The hit identifies the final device by `major` and `minor`, with its busy `percent` and the `limit`. To investigate a high reading, check wait times and queue depth in the [snapshot](#collect-an-ssh-health-snapshot).
+Only `disk-busy` lets you omit `--device` to check the busiest measured device each interval. Different devices can satisfy successive intervals. The hit identifies the final device by `major` and `minor`, with its busy `percent` and the `limit`. To investigate a high reading, check wait times and queue depth in the [snapshot](#collect-an-ssh-health-snapshot).
 
 For example, wait for `eth0` to receive at least 10 MiB per second for three consecutive intervals. Use `network-tx` to check outgoing traffic.
 
@@ -148,13 +157,13 @@ To ignore isolated spikes, use `--consecutive` with a positive whole number of r
 w11term-cli wait-for-ssh-health --pane 4 --metric ram --at-least 90 --consecutive 3 --timeout 120 --processes --output-file high-ram.json
 ```
 
-The default is one. For longer runs, a missing or nonmatching reading, changed boot ID, repeated or decreasing uptime, or a gap of at least ten seconds in server uptime breaks the run. CPU, disk busy time and network metrics need a fresh baseline after a gap. For `core`, any core may meet the threshold on each reading. Omit `--consecutive` for `oom` and `packet-problems`, which match on the first increase. Usage between samples can vary.
+The default is one. For longer runs, a missing or nonmatching reading, changed boot ID, repeated or decreasing uptime, or a gap of at least ten seconds in server uptime breaks the run. CPU, disk I/O and network metrics need a fresh baseline after a gap. For `core`, any core may meet the threshold on each reading. Omit `--consecutive` for `oom` and `packet-problems`, which match on the first increase. Usage between samples can vary.
 
-The pipe accepts the optional integer `consecutive`. When greater than one, the result includes `consecutive` for the matching run and `samples` for all probes including baseline and misses. Allow more than five seconds per interval. For example, three RAM readings need a timeout above ten seconds. Three CPU, disk busy time or network throughput readings need more than fifteen seconds because the first probe establishes a baseline.
+The pipe accepts the optional integer `consecutive`. When greater than one, the result includes `consecutive` for the matching run and `samples` for all probes including baseline and misses. Allow more than five seconds per interval. For example, three RAM readings need a timeout above ten seconds. Three CPU, disk I/O or network throughput readings need more than fifteen seconds because the first probe establishes a baseline.
 
 The timeout defaults to 30 seconds and accepts 1–3600. The wait fails on timeout, probe error or a changed SSH connection. Supply `--connection-generation` from `wait-ssh-connected` to reject a reconnect that occurred before the wait started.
 
-The pipe verb is `wait-for-ssh-health`. Send `pane` and `metric`. Percentage metrics use `limit_basis_points` in hundredths of a percent. For example, 75% RAM is `7500` and 0.50% I/O pressure is `50`. For `network-rx` and `network-tx`, send `limit_bytes_per_second` as a positive integer. For `mount-free` and `mount-free-inodes`, send `at_most` as a nonnegative integer in bytes or inodes. Omit all limits for `oom` and `packet-problems`. Optional fields are `connection_generation`, `timeout_seconds` and an absolute `output_file`.
+The pipe verb is `wait-for-ssh-health`. Send `pane` and `metric`. Percentage metrics use `limit_basis_points` in hundredths of a percent. For example, 75% RAM is `7500` and 0.50% I/O pressure is `50`. For `disk-read-wait` and `disk-write-wait`, send `device` and a positive integer `limit_micros` in microseconds. For `network-rx` and `network-tx`, send `limit_bytes_per_second` as a positive integer. For `mount-free` and `mount-free-inodes`, send `at_most` as a nonnegative integer in bytes or inodes. Omit all limits for `oom` and `packet-problems`. Optional fields are `connection_generation`, `timeout_seconds` and an absolute `output_file`.
 
 The result includes `pane`, `connection_generation`, `sampled_at`, `samples` and a `hit` with the [health spike fields](events.md) for the metric. A successful file save adds `snapshot_path`. The new file holds the exact SSH Health snapshot without process details by default. On a first-sample hit, interval measurements are unavailable. A timeout creates no file and existing files are never replaced.
 

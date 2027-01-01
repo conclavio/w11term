@@ -139,6 +139,8 @@ pub struct WaitForSshHealth {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_bytes_per_second: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_micros: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at_most: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consecutive: Option<u16>,
@@ -172,6 +174,8 @@ impl WaitForSshHealth {
             "core" => Metric::Core,
             "disk-busy" if self.device.is_some() => Metric::DeviceBusy(None),
             "disk-busy" => Metric::AnyDeviceBusy,
+            "disk-read-wait" => Metric::DeviceReadWait(None),
+            "disk-write-wait" => Metric::DeviceWriteWait(None),
             "ram" => Metric::Ram,
             "swap" => Metric::Swap,
             "root" => Metric::Root,
@@ -189,10 +193,18 @@ impl WaitForSshHealth {
             "io-full" => Metric::Pressure(PressureSeries::IoFull),
             _ => anyhow::bail!("Unknown SSH Health metric"),
         };
+        let disk_wait = matches!(
+            metric,
+            Metric::DeviceReadWait(_) | Metric::DeviceWriteWait(_)
+        );
+        ensure!(
+            !disk_wait || self.device.is_some(),
+            "Provide --device with the exact Linux block device name"
+        );
         if let Some(name) = self.device.as_deref() {
             ensure!(
-                matches!(metric, Metric::DeviceBusy(_)),
-                "--device requires --metric disk-busy"
+                disk_wait || matches!(metric, Metric::DeviceBusy(_)),
+                "--device requires --metric disk-busy, disk-read-wait or disk-write-wait"
             );
             ensure!(
                 NamedBlockDevice::valid_name(name),
@@ -233,7 +245,21 @@ impl WaitForSshHealth {
             throughput || self.limit_bytes_per_second.is_none(),
             "limit_bytes_per_second requires --metric network-rx or network-tx"
         );
-        let limit = if throughput {
+        ensure!(
+            disk_wait || self.limit_micros.is_none(),
+            "limit_micros requires --metric disk-read-wait or disk-write-wait"
+        );
+        let limit = if disk_wait {
+            ensure!(
+                self.limit_basis_points.is_none() && self.at_most.is_none(),
+                "Use only --at-least in milliseconds for disk wait"
+            );
+            Limit::Micros(
+                self.limit_micros
+                    .filter(|micros| *micros > 0)
+                    .context("Provide --at-least in positive milliseconds for disk wait")?,
+            )
+        } else if throughput {
             ensure!(
                 self.limit_basis_points.is_none() && self.at_most.is_none(),
                 "Use only --at-least in bytes per second for network throughput"
@@ -284,6 +310,7 @@ impl WaitForSshHealth {
         if streak.required() > 1 {
             // Interval measurements need a baseline. Gauges can match immediately.
             let needs_baseline = throughput
+                || disk_wait
                 || matches!(
                     metric,
                     Metric::Cpu | Metric::Core | Metric::AnyDeviceBusy | Metric::DeviceBusy(_)
@@ -2231,6 +2258,38 @@ impl Registry {
 mod tests {
     use super::*;
     use crate::ssh::health::spike::{Limit, Metric};
+
+    #[test]
+    fn disk_wait_pipe_requests_require_one_device_and_only_a_positive_time() -> Result<()> {
+        let mut request: WaitForSshHealth = serde_json::from_value(json!({
+            "pane": 4, "metric": "disk-read-wait", "device": "vda", "limit_micros": 1
+        }))?;
+        let (rule, _) = request.prepare()?;
+        assert_eq!(rule.metric, Metric::DeviceReadWait(None));
+        assert_eq!(rule.limit, Limit::Micros(1));
+        request.metric = "disk-write-wait".into();
+        assert_eq!(request.prepare()?.0.metric, Metric::DeviceWriteWait(None));
+        for (field, value) in [
+            ("limit_micros", json!(null)),
+            ("limit_micros", json!(0)),
+            ("device", json!(null)),
+            ("device", json!("/dev/vda")),
+            ("limit_basis_points", json!(5000)),
+            ("limit_bytes_per_second", json!(1)),
+            ("at_most", json!(0)),
+            ("mount", json!("/")),
+            ("interface", json!("eth0")),
+        ] {
+            let mut invalid = serde_json::to_value(&request)?;
+            invalid[field] = value;
+            let wait: WaitForSshHealth = serde_json::from_value(invalid)?;
+            assert!(wait.validate().is_err(), "{field}");
+        }
+        request.metric = "disk-busy".into();
+        request.limit_basis_points = Some(5000);
+        assert!(request.validate().is_err());
+        Ok(())
+    }
 
     #[test]
     fn disk_busy_pipe_requests_only_choose_any_device_when_the_name_is_omitted() -> Result<()> {

@@ -24,6 +24,8 @@ pub enum Metric {
     Mount(DiskUnit, Option<MountKey>),
     AnyDeviceBusy,
     DeviceBusy(Option<DeviceKey>),
+    DeviceReadWait(Option<DeviceKey>),
+    DeviceWriteWait(Option<DeviceKey>),
     Oom,
     PacketProblems(Option<InterfaceKey>),
     NetworkRx(Option<InterfaceKey>),
@@ -171,13 +173,35 @@ impl Mount {
     }
 }
 
-/// Percentages and byte rates trigger at or above the chosen value. Free capacity
-/// triggers in the opposite direction, in bytes or individual inodes.
+/// Percentages, byte rates and waits trigger at or above the chosen value.
+/// Free capacity triggers in the opposite direction, in bytes or individual inodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Limit {
     BasisPoints(u16),
     AtMost(u64),
     BytesPerSecond(u64),
+    Micros(u64),
+}
+
+/// Parse decimal milliseconds exactly, down to the chart's microsecond precision.
+pub fn parse_wait_limit(text: &str) -> Result<u64> {
+    let text = text.trim();
+    let amount = text.strip_suffix("ms").unwrap_or(text).trim_end();
+    let (whole, fraction) = amount.split_once('.').unwrap_or((amount, "0"));
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    ensure!(
+        digits(whole) && digits(fraction) && fraction.len() <= 3,
+        "Enter milliseconds with up to three decimal places, such as 2.5 ms"
+    );
+    let fraction = fraction.parse::<u64>()? * 10_u64.pow(3 - fraction.len() as u32);
+    let micros = whole
+        .parse::<u64>()
+        .ok()
+        .and_then(|ms| ms.checked_mul(1000))
+        .and_then(|us| us.checked_add(fraction))
+        .context("Disk wait limit is too large")?;
+    ensure!(micros > 0, "Enter a wait of at least 0.001 ms");
+    Ok(micros)
 }
 
 pub fn parse_rate_limit(text: &str) -> Result<u64> {
@@ -350,6 +374,9 @@ impl Rule {
         total: Option<u8>,
         cores: &[(u32, Option<u8>)],
     ) -> Option<Hit> {
+        if let Limit::Micros(limit) = self.limit {
+            return self.device_wait_hit(current, previous, limit);
+        }
         if let Limit::BytesPerSecond(limit_bytes_per_second) = self.limit {
             let bytes_per_second = self.interface_rate(current, previous)?;
             if limit_bytes_per_second == 0 || bytes_per_second < limit_bytes_per_second {
@@ -435,6 +462,11 @@ impl Rule {
         cores: &[(u32, Option<u8>)],
     ) -> bool {
         let limit_bp = match self.limit {
+            Limit::Micros(limit) => {
+                return self
+                    .device_wait(current, previous)
+                    .is_some_and(|(_, wait)| wait < limit);
+            }
             Limit::BytesPerSecond(limit) => {
                 return self
                     .interface_rate(current, previous)
@@ -508,6 +540,8 @@ impl Rule {
             Metric::Oom
             | Metric::AnyDeviceBusy
             | Metric::DeviceBusy(_)
+            | Metric::DeviceReadWait(_)
+            | Metric::DeviceWriteWait(_)
             | Metric::Pressure(_)
             | Metric::Mount(_, None)
             | Metric::PacketProblems(_)
@@ -845,6 +879,145 @@ mod tests {
     const VDA: &[u8] = b"block-io\t8\t0\tvda\t1\t0\t0\t100\t0";
     const VDB: &[u8] = b"block-io\t8\t16\tvdb\t2\t0\t0\t200\t0";
     const HOT: &[u8] = b"block-io\t8\t0\tvda\t1\t0\t0\t4600\t0";
+
+    #[test]
+    fn disk_wait_limit_parses_positive_decimal_milliseconds_exactly() {
+        for (input, micros) in [
+            ("10", 10000),
+            ("0.001", 1),
+            ("1.2 ms", 1200),
+            (" 1.23ms ", 1230),
+            ("2.125ms", 2125),
+            ("18446744073709551.615", u64::MAX),
+        ] {
+            assert_eq!(parse_wait_limit(input).unwrap(), micros, "{input}");
+        }
+        for input in [
+            "",
+            "ms",
+            "0",
+            "0.000ms",
+            ".5",
+            "5.",
+            "+1",
+            "-1",
+            "1e1",
+            "0.0001",
+            "1.0.0",
+            "15 us",
+            "5 s",
+            "18446744073709551.616",
+            "18446744073709552",
+            "18446744073709551616",
+        ] {
+            assert!(parse_wait_limit(input).is_err(), "{input}");
+        }
+    }
+
+    fn timed_disk(
+        tick: u64,
+        seq: u64,
+        reads: u64,
+        read_ms: u64,
+        writes: u64,
+        write_ms: u64,
+    ) -> Snapshot {
+        let row = format!(
+            "block-io\t8\t0\tvda\t{seq}\t{reads}\t{writes}\t{}\t0\t{reads}\t{read_ms}\t{writes}\t{write_ms}\t0",
+            read_ms + write_ms
+        );
+        disks_at(tick, &[row.as_bytes()])
+    }
+
+    #[test]
+    fn disk_wait_watches_separate_directions_and_require_consecutive_measured_intervals() {
+        let start = timed_disk(10, 1, 0, 0, 0, 0);
+        let first = timed_disk(15, 1, 2, 21, 1, 1);
+        let idle = timed_disk(20, 1, 2, 21, 2, 16);
+        let next = timed_disk(25, 1, 4, 42, 2, 16);
+        let last = timed_disk(30, 1, 6, 63, 2, 16);
+        let fast = timed_disk(35, 1, 7, 63, 2, 16);
+        let mut read = Rule {
+            metric: Metric::DeviceReadWait(None),
+            limit: Limit::Micros(10500),
+        };
+        let mut write = Rule {
+            metric: Metric::DeviceWriteWait(None),
+            ..read
+        };
+        assert_eq!(read.device_wait(&first, Some(&start)), None);
+        read.bind_device(&start, Some("vda"));
+        write.bind_device(&start, Some("vda"));
+        assert_eq!(BUSY.device_busy(&first, Some(&start)), Some(((8, 0), 0)));
+        assert_eq!(
+            write.device_wait(&first, Some(&start)),
+            Some(((8, 0), 1000))
+        );
+        assert_eq!(write.check(&first, Some(&start), None, &[]), None);
+        let hit = write.check(&idle, Some(&first), None, &[]).unwrap();
+        assert_eq!(
+            hit,
+            Hit::DeviceWriteWait {
+                major: 8,
+                minor: 0,
+                wait_micros: 15000,
+                limit_micros: 10500
+            }
+        );
+        assert_eq!(idle.spike_device(hit, Some(&first)).unwrap().name, b"vda");
+        assert!(first.spike_device(hit, Some(&start)).is_none());
+        let mut streak = Streak::new(2).unwrap();
+        assert_eq!(streak.observe(read, &first, Some(&start), None, &[]), None);
+        assert_eq!(streak.matched(), 1);
+        assert_eq!(read.device_wait(&idle, Some(&first)), None);
+        assert!(!read.recovered(&idle, Some(&first), None, &[]));
+        assert_eq!(streak.observe(read, &idle, Some(&first), None, &[]), None);
+        assert_eq!(streak.matched(), 0);
+        assert_eq!(streak.observe(read, &next, Some(&idle), None, &[]), None);
+        let hit = streak.observe(read, &last, Some(&next), None, &[]).unwrap();
+        assert_eq!(
+            hit,
+            Hit::DeviceReadWait {
+                major: 8,
+                minor: 0,
+                wait_micros: 10500,
+                limit_micros: 10500
+            }
+        );
+        assert_eq!(last.spike_device(hit, Some(&next)).unwrap().name, b"vda");
+        assert!(!read.recovered(&last, Some(&next), None, &[]));
+        assert_eq!(read.device_wait(&fast, Some(&last)), Some(((8, 0), 0)));
+        assert!(read.recovered(&fast, Some(&last), None, &[]));
+    }
+
+    #[test]
+    fn disk_wait_watches_never_follow_a_reused_device_or_count_missing_timing_as_recovery() {
+        let start = timed_disk(10, 1, 1, 2, 1, 2);
+        let replaced = timed_disk(15, 2, 2, 22, 2, 22);
+        let later = timed_disk(20, 2, 3, 42, 3, 42);
+        for metric in [Metric::DeviceReadWait(None), Metric::DeviceWriteWait(None)] {
+            let mut rule = Rule {
+                metric,
+                limit: Limit::Micros(1000),
+            };
+            rule.bind_device(&start, Some("vda"));
+            for bad in [
+                &replaced,
+                &disks_at(15, &[b"block-io\t8\t0\tvda\t1\t2\t2\t100\t0"]),
+                &disks_at(
+                    15,
+                    &[b"block-io\t8\t0\tvda\t1\t2\t2\t100\t0\t2\t1\t2\t1\t0"],
+                ),
+                &timed_disk(15, 1, 0, 0, 0, 0),
+                &timed_disk(20, 1, 2, 22, 2, 22),
+            ] {
+                assert_eq!(rule.device_wait(bad, Some(&start)), None);
+                assert!(!rule.recovered(bad, Some(&start), None, &[]));
+            }
+            rule.bind_device(&replaced, Some("vda"));
+            assert_eq!(rule.device_wait(&later, Some(&replaced)), None);
+        }
+    }
 
     #[test]
     fn busiest_device_uses_the_io_clock_and_each_intervals_own_winner() {
