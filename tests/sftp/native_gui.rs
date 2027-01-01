@@ -7052,8 +7052,8 @@ async fn native_ssh_host_group_compares_checked_text_snapshots() {
         ("Witness", Some("mode=hidden\n")),
     ] {
         let stale = name == "Audit Stale";
-        let (Source::Ssh(ssh), root, opens, server) =
-            fixture_connections(false, if stale { 2 } else { 1 }).await
+        let connections = if stale || name == "Audit North" { 2 } else { 1 };
+        let (Source::Ssh(ssh), root, opens, server) = fixture_connections(false, connections).await
         else {
             unreachable!()
         };

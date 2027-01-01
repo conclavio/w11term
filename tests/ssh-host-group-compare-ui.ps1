@@ -53,6 +53,22 @@ function Save-Comparison([string]$Title, [string]$Path) {
 function Remote-Path([string]$HostName) {
     Join-Path ([IO.File]::ReadAllText((Join-Path $State $HostName))) 'server.conf'
 }
+function Show-ComparedFile([string]$HostName) {
+    $pane = ($sessions | Where-Object label -eq $HostName).id
+    Click "Show in SSH Files$dot$($targets[$HostName])"
+    Wait-Focus $pane
+    $null = Wait-Until "file selected on $HostName without opening a preview" {
+        (Find-Element 'server.conf' $button) -and (Find-Element 'Selected entry actions' $button).Current.IsEnabled -and
+            !(Find-Element 'Close preview' $button)
+    }
+    Invoke-SftpEntryAction "Properties$ellipsis"
+    $null = Wait-Until 'the compared file is the selected entry' { Text-In 'File properties' 'Path  /server.conf' }
+    Click 'Close properties'
+    $null = Wait-Until 'properties closed' { !(Find-Element 'Close properties' $button) }
+    Click 'Close files'
+    $null = Wait-Until 'file drawer closed' { !(Find-Element 'Close files' $button) }
+    Run-Palette 'SSH host group'
+}
 function Compare-LocalText([string]$Path) {
     Invoke-NativeMenuAction 'Show comparison results' "Compare with local text file$ellipsis"
     $dialog = Wait-OwnedDialog 'Choose a local file to compare'
@@ -106,6 +122,9 @@ try {
         (Find-Element "Version 1$dot$($targets['Audit North'])$($dot)12 bytes") -and
         (Find-Element "Unavailable$dot$($targets['Audit Stale'])$($dot)SSH connection changed")
     }
+    foreach ($name in 'Audit Stale', 'Audit Missing') {
+        if (Find-Element "Show in SSH Files$dot$($targets[$name])" $button) { throw "Offered a reveal for unavailable $name" }
+    }
     Invoke-NativeMenuAction 'Show comparison results' 'Different from reference (1)'
     $null = Wait-Until 'show only readable hosts that differ from the reference' {
         !(Find-Element "Version 1$dot$($targets['Audit East'])$($dot)12 bytes") -and
@@ -115,6 +134,12 @@ try {
     }
     [IO.File]::Copy((Remote-Path 'Audit East'), (Remote-Path 'Audit West'), $true)
     [IO.File]::Copy((Remote-Path 'Audit East'), (Remote-Path 'Audit Missing'))
+    Show-ComparedFile 'Audit West'
+    $null = Wait-Until 'return preserves the filtered report and its original snapshot' {
+        (Find-Element "Version 2$dot$($targets['Audit West'])$($dot)11 bytes") -and
+        !(Find-Element "Show in SSH Files$dot$($targets['Audit East'])" $button) -and
+        (Find-Element 'Select only this host' $button)
+    }
     Click 'View differences'
     $null = Wait-Until 'inspect the captured text after the file changes' {
         (Find-Element "Version 1$dot$($targets['Audit East'])$($dot)/server.conf") -and
@@ -336,6 +361,7 @@ try {
     (Wait-CheckBox 'Compare by SHA-256' Off).Toggle()
     $null = Wait-CheckBox 'Compare by SHA-256' On
     Click 'Compare on 3 hosts'
+    Show-ComparedFile 'Audit East'
     Click 'Read text differences'
     $null = Wait-Until 'verify the text for the first distinct pair of hashes' {
         (Find-Element "$($targets['Audit East'])$($dot)/server.conf") -and
@@ -359,6 +385,17 @@ try {
         (Text-In 'Text differences' 'mode=stable') -and (Text-In 'Text differences' 'mode=debug')
     }
     Click 'Close comparison'
+    $null = Wait-Until 'back to the digest report before replacing a login' { !(Find-Element 'Close comparison' $button) }
+    $north = (Control @('list')).sessions | Where-Object label -eq 'Audit North'
+    $null = Control @('disconnect-ssh-shell','--pane',"$($north.id)",'--connection-generation',"$($north.connection_generation)")
+    $token = Wait-Until 'North is restartable' { (Control @('events','--pane',"$($north.id)")).restart_token }
+    $null = Control @('restart','--pane',"$($north.id)",'--exit-token',"$token")
+    $null = Control @('wait-ssh-connected','--pane',"$($north.id)",'--after-generation',"$($north.connection_generation)",'--timeout','15')
+    Click "Show in SSH Files$dot$($targets['Audit North'])"
+    $null = Wait-Until 'a replacement login cannot take over the captured file' {
+        (Find-Element 'The original SSH connection is unavailable.') -and
+        (Find-Element 'Read text differences' $button) -and !(Find-Element 'Close files' $button)
+    }
 } catch {
     $message = $_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace
     try { $message += [Environment]::NewLine + ((Get-NativeTextLabels) -join ' | ') } catch {}

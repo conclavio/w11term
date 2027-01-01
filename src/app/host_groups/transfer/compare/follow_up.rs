@@ -126,6 +126,34 @@ mod tests {
     }
 
     #[test]
+    fn reveal_uses_only_readable_visible_rows_on_the_original_login() {
+        let mut view = example();
+        assert_eq!(
+            view.reveal_target(1),
+            Some((2, 20, "/etc".into(), "hosts".into()))
+        );
+        assert!(view.reveal_target(0).is_none()); // reference hidden by Different
+        assert!(view.reveal_target(usize::MAX).is_none());
+        view.report.as_mut().unwrap().show = Show::All;
+        assert!(view.reveal_target(3).is_none()); // failed read
+        view.path = "/name with spaces".into();
+        assert_eq!(
+            view.reveal_target(0),
+            Some((1, 10, "/".into(), "name with spaces".into()))
+        );
+        view.path = "/tmp/../hosts".into();
+        assert!(view.reveal_target(1).is_none());
+        view.path = "/etc/hosts".into();
+        view.hosts[1].generation = None;
+        assert!(view.reveal_target(1).is_none());
+        view.reading = Some(Reading {
+            _guard: InFlight(TransferCancel::default()),
+            pair: None,
+        });
+        assert!(view.reveal_target(0).is_none());
+    }
+
+    #[test]
     fn follow_up_requires_the_exact_filtered_set_and_every_reviewed_connection() {
         let mut view = example();
         let offered = view.filtered_panes().unwrap();

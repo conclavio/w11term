@@ -41,6 +41,7 @@ pub enum Action {
     ReadTextPair([usize; 2]),
     Verified(Result<TextPair, String>),
     InspectLocal(usize),
+    Reveal(usize),
     InspectChange { row: usize, saved: bool },
     Show(Show),
     UseHosts(BTreeSet<u64>),
@@ -340,6 +341,29 @@ fn message(id: TabId, revision: u64, action: Action) -> Message {
 }
 
 impl PageState {
+    fn reveal_target(&self, row: usize) -> Option<(u64, u64, String, String)> {
+        let report = self.report.as_ref()?;
+        let host = self.hosts.get(row)?;
+        report.snapshot(row)?;
+        if self.reading.is_some()
+            || report.verify.pending()
+            || !report.visible(row)
+            || !valid_path(&self.path)
+        {
+            return None;
+        }
+        let (directory, Some(name)) = crate::app::sftp_transfers::remote_location(&self.path)?
+        else {
+            return None;
+        };
+        Some((
+            host.pane,
+            host.generation?,
+            directory.to_owned(),
+            name.to_owned(),
+        ))
+    }
+
     pub(super) fn view(&self, id: TabId, revision: u64, ctx: &ViewContext<TerminalApp>) -> View {
         let send = move |action| message(id, revision, action);
         let path = self.path.clone();
@@ -484,6 +508,26 @@ impl PageState {
                         ))
                 } else {
                     context_label(label)
+                };
+                let row = if host.generation.is_some()
+                    && report.and_then(|r| r.snapshot(index)).is_some()
+                {
+                    Grid::new()
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .column_spacing(4.0)
+                        .children((
+                            row,
+                            title_tools::button(&format!("Show in SSH Files · {name}"))
+                                .grid_column(1)
+                                .is_enabled(!picking)
+                                .on_click(ctx.callback(move |_| send(Action::Reveal(index))))
+                                .content(FontIcon::new().glyph("\u{e8b7}"))
+                                .tooltip_with(title_tools::below(
+                                    "Show the current file in SSH Files",
+                                )),
+                        ))
+                } else {
+                    row
                 };
                 KeyedView::new(host.pane.to_string(), row)
             });
@@ -639,6 +683,14 @@ impl TerminalApp {
         let show_diff = matches!(action, Action::Verified(_))
             && self.tabs.active_id() == Some(id)
             && self.can_open_window_dialog();
+        if matches!(action, Action::Reveal(_))
+            && (self.picker.is_some()
+                || self.switcher.is_some()
+                || self.export.pending.is_some()
+                || !self.can_open_window_dialog())
+        {
+            return;
+        }
         let owner = self.keyboard.hwnd().map(|hwnd| hwnd.0 as usize);
         let Some(page) = self.host_group_by_id_mut(id) else {
             return;
@@ -652,6 +704,19 @@ impl TerminalApp {
         match action {
             Action::Back => page.transfer.view = None,
             Action::UseHosts(offered) => self.use_file_result_hosts(id, offered),
+            Action::Reveal(row) => {
+                let Some((pane, generation, directory, name)) = view.reveal_target(row) else {
+                    return;
+                };
+                view.notice = None;
+                if let Err(reason) =
+                    self.reveal_sftp_item(pane, generation, &directory, Some(&name), ctx)
+                    && let Some(page) = self.host_group_mut(id)
+                    && let Some(Current::Compare(view)) = &mut page.transfer.view
+                {
+                    view.notice = Some(reason.into());
+                }
+            }
             Action::SaveJson => {
                 if let Some(export) = view.capture_export()
                     && self.export.pending.is_none()

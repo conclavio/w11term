@@ -193,7 +193,7 @@ impl TerminalApp {
                 }
             }
             Action::ShowRemoteItem(id, target) => {
-                let Some((tab_id, tab, result)) = self.retained_sftp_transfer(id) else {
+                let Some((_, _, result)) = self.retained_sftp_transfer(id) else {
                     if self.closed_sftp_transfers.get(id).is_some() {
                         self.window_error = Some(CLOSED_PANE.into());
                     }
@@ -202,20 +202,10 @@ impl TerminalApp {
                 let Some((directory, name)) = target.location(&result) else {
                     return;
                 };
-                if let Some(reason) = remote_reveal_blocker(tab, id) {
+                if let Err(reason) =
+                    self.reveal_sftp_item(id.pane, id.generation, directory, name, ctx)
+                {
                     self.window_error = Some(reason.into());
-                } else if self.tabs.select(tab_id) {
-                    self.file_action(
-                        FileAction::Reveal(
-                            id.pane,
-                            id.generation,
-                            directory.into(),
-                            name.map(str::to_owned),
-                        ),
-                        ctx,
-                    );
-                    self.sync_selection(ctx);
-                    self.activate(ctx);
                 }
             }
             Action::ExpandDetails(transfer, expanded) => {
@@ -295,7 +285,7 @@ impl TerminalApp {
                 let show_details = expanded == Some(row.result.id);
                 let remote_blocker = if show_details {
                     row.pane.map_or(Some(CLOSED_PANE), |pane| {
-                        remote_reveal_blocker(pane, row.result.id)
+                        remote_reveal_blocker(pane, row.result.id.generation)
                     })
                 } else {
                     None
@@ -346,6 +336,39 @@ impl TerminalApp {
         self.retained_sftp_transfer(id)
             .map(|(_, _, result)| result)
             .or_else(|| self.closed_sftp_transfers.get(id))
+    }
+
+    /// Follow a retained result to its original login, even after a pane moves.
+    pub(super) fn reveal_sftp_item(
+        &mut self,
+        pane: u64,
+        generation: u64,
+        directory: &str,
+        name: Option<&str>,
+        ctx: &ComponentContext<Self>,
+    ) -> Result<(), &'static str> {
+        let id = self.tab_for_pane(pane).ok_or(CLOSED_PANE)?;
+        let Some(Page::Terminal(tab)) = self.tabs.get(id).map(|tab| &tab.page) else {
+            return Err(CLOSED_PANE);
+        };
+        if let Some(reason) = remote_reveal_blocker(tab, generation) {
+            return Err(reason);
+        }
+        if !self.tabs.select(id) {
+            return Err(CLOSED_PANE);
+        }
+        self.file_action(
+            FileAction::Reveal(
+                pane,
+                generation,
+                directory.to_owned(),
+                name.map(str::to_owned),
+            ),
+            ctx,
+        );
+        self.sync_selection(ctx);
+        self.activate(ctx);
+        Ok(())
     }
 
     fn retained_sftp_transfer(
@@ -741,7 +764,7 @@ fn stopped_location(item: &SftpTransferItem) -> Option<(&str, Option<&str>)> {
     }
 }
 
-fn remote_location(path: &str) -> Option<(&str, Option<&str>)> {
+pub(super) fn remote_location(path: &str) -> Option<(&str, Option<&str>)> {
     let path = bookmark_directory(path)?;
     if path == "/" {
         return Some(("/", None));
@@ -750,8 +773,11 @@ fn remote_location(path: &str) -> Option<(&str, Option<&str>)> {
     Some((if parent.is_empty() { "/" } else { parent }, Some(name)))
 }
 
-fn remote_reveal_blocker(tab: &LiveTab, id: TransferId) -> Option<&'static str> {
-    if tab.session.ssh_connection_generation() != Some(id.generation) {
+fn remote_reveal_blocker(tab: &LiveTab, generation: u64) -> Option<&'static str> {
+    if tab.session.ssh_connection_generation() != Some(generation)
+        || tab.device_busy
+        || tab.session.prompts.current().is_some()
+    {
         Some("The original SSH connection is unavailable.")
     } else if !tab.files.can_reveal_path() {
         Some("Finish the active operation in the SFTP drawer first.")
