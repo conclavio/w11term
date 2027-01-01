@@ -174,6 +174,7 @@ async fn native_window_history_opens_the_selected_capture_and_manual() {
             "\x1b]133;A\x07$ \x1b]133;B\x07git diff\r\n",
             "\x1b]133;C\x07successful output audit-token\r\n\x1b]133;D;0\x07",
             "\x1b]7;file:///srv/Build%20Logs/\x07",
+            "\x1b]133;C;cmdline_url=build-demo\x07",
             "window-history-reference-ready\r\n",
         ))),
     )

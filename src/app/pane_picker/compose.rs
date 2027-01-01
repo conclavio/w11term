@@ -22,8 +22,12 @@ pub enum Action {
 }
 
 impl Draft {
+    fn can_seed(&self) -> bool {
+        self.text.is_empty() && self.sending.is_none()
+    }
+
     fn use_selection(&mut self, offered: &str, current: Option<String>) {
-        if !self.text.is_empty() || self.sending.is_some() {
+        if !self.can_seed() {
             return;
         }
         if let Some(line) = current
@@ -85,8 +89,7 @@ impl Picker {
             Ok(_) => "Enter inserts without running. Press Enter again in the terminal to run.",
         };
         let ready = prompt.ok();
-        let selection = if draft.text.is_empty()
-            && draft.sending.is_none()
+        let selection = if draft.can_seed()
             && let Some(line) = app.draft_selection(origin)
         {
             let key = self.launch.clone();
@@ -240,15 +243,9 @@ impl TerminalApp {
                     && origin.connection == frame.connection_generation
             })
             .ok_or("The connection changed")?;
-        let live = self
-            .draft_pane(origin)
-            .filter(|live| live.can_edit_draft())
-            .ok_or("Compose requires a connected SSH shell or integrated PowerShell")?;
+        let live = self.empty_draft_pane(origin)?;
         if self.picker.is_some() || self.switcher.is_some() || !self.can_open_window_dialog() {
             return Err("Close the current dialog before composing");
-        }
-        if !live.draft.text.is_empty() || live.draft.sending.is_some() {
-            return Err("Draft already has text · Esc to exit, then reopen Compose command");
         }
         let line = Self::selected_command(&selection, frame)
             .ok_or("Select one fully visible command of up to 4,096 bytes")?;
@@ -263,12 +260,29 @@ impl TerminalApp {
         Ok((origin, line))
     }
 
-    pub(in crate::app) fn open_copy_draft(
+    pub(super) fn empty_draft_pane(&self, origin: Origin) -> Result<&LiveTab, &'static str> {
+        let live = self
+            .draft_pane(origin)
+            .filter(|live| live.can_edit_draft())
+            .ok_or("Compose requires the original SSH shell or integrated PowerShell.")?;
+        if !live.draft.can_seed() {
+            return Err("Draft already has text · Esc to exit, then reopen Compose command");
+        }
+        Ok(live)
+    }
+
+    pub(in crate::app) fn open_seeded_draft(
         &mut self,
         origin: Origin,
         line: String,
         ctx: &ComponentContext<Self>,
     ) {
+        if self.picker.is_some()
+            || self.empty_draft_pane(origin).is_err()
+            || PendingPaste::edit_error(&line).is_some()
+        {
+            return;
+        }
         self.open_command_draft(Some(origin), ctx);
         if let Some(picker) = &self.picker
             && matches!(picker.mode, Mode::Compose(target) if target == origin)
@@ -487,6 +501,18 @@ impl LiveTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_cannot_replace_a_hidden_or_pending_draft() {
+        let mut draft = Draft::default();
+        assert!(draft.can_seed());
+        draft.edit(" ".into());
+        assert!(!draft.can_seed());
+        draft.edit(String::new());
+        assert!(draft.can_seed());
+        draft.sending = Some(Arc::new(()));
+        assert!(!draft.can_seed());
+    }
 
     #[test]
     fn selection_never_overwrites_edits_or_accepts_changed_or_hidden_input() {
