@@ -5,14 +5,15 @@ use std::{
     path::Path,
 };
 
-pub(crate) struct BoundedWriter<W: Write> {
+/// Buffered output that rejects writes beyond a byte limit. Flush before publishing.
+pub struct BoundedWriter<W: Write> {
     output: BufWriter<W>,
     remaining: u64,
     too_large: &'static str,
 }
 
 impl<W: Write> BoundedWriter<W> {
-    pub(crate) fn new(output: W, remaining: u64, too_large: &'static str) -> Self {
+    pub fn new(output: W, remaining: u64, too_large: &'static str) -> Self {
         Self {
             output: BufWriter::new(output),
             remaining,
@@ -50,7 +51,8 @@ pub fn save_with(
     save_with_before_publish(path, overwrite, write, || Ok(()))
 }
 
-pub(crate) fn save_with_before_publish(
+/// As with [`save_with`], with a final cancellation or validity check after syncing.
+pub fn save_with_before_publish(
     path: &Path,
     overwrite: bool,
     write: impl FnOnce(&mut File) -> io::Result<()>,

@@ -1,21 +1,22 @@
-//! Full, unabridged hits are an explicit copy action. A partial result never
-//! reaches the system clipboard, even if selection or clipboard changes mid-read.
+//! Copy and save use the same complete, ordered hit list and clock. The
+//! clipboard and the destination file only receive a finished result.
 use super::*;
+use crate::app::file_picker;
 use anyhow::ensure;
-use std::fmt::Write as _;
+use std::io;
+use w11term::transcript::{self, BoundedWriter};
+
+const FILE_LIMIT: u64 = 256 * 1024 * 1024;
 
 impl Filtered {
-    pub(super) fn matching_text(
+    fn write_matches(
         &self,
         snapshot: &Snapshot,
         reference: Option<timing::Reference>,
         cancel: &TransferCancel,
-    ) -> anyhow::Result<String> {
-        const TOO_LARGE: &str =
-            "Matching lines exceed 1 MiB. Narrow the filter or copy the current page.";
-        ensure!(self.len() > 0, "No matching lines to copy");
-        ensure!(self.len() - 1 <= clipboard::MAX_TEXT / 2, TOO_LARGE);
-        let mut output = String::new();
+        mut output: impl io::Write,
+    ) -> anyhow::Result<()> {
+        ensure!(self.len() > 0, "No matching lines to export");
         if let Some(reference) = reference {
             write!(
                 output,
@@ -26,29 +27,71 @@ impl Filtered {
         }
         self.visit(&snapshot.lines, 0, self.len(), cancel, |cursor, text| {
             if cursor.index > 0 {
-                output.push_str("\r\n");
+                output.write_all(b"\r\n")?;
             }
             if let Some(reference) = reference {
                 let delta = reference.difference(timing::stamp(&text));
                 write!(output, "{}\t{delta}\t", snapshot.first + cursor.line + 1)?;
             }
-            ensure!(
-                output.len().saturating_add(text.len()) <= clipboard::MAX_TEXT,
-                TOO_LARGE
-            );
-            output.push_str(&text);
+            output.write_all(text.as_bytes())?;
             Ok(())
         })?;
-        Ok(output)
+        output.flush()?;
+        Ok(())
+    }
+
+    pub(super) fn matching_text(
+        &self,
+        snapshot: &Snapshot,
+        reference: Option<timing::Reference>,
+        cancel: &TransferCancel,
+    ) -> anyhow::Result<String> {
+        const TOO_LARGE: &str =
+            "Matching lines exceed 1 MiB. Save all matches from the arrow beside Copy page.";
+        ensure!(
+            self.len().saturating_sub(1) <= clipboard::MAX_TEXT / 2,
+            TOO_LARGE
+        );
+        let mut bytes = Vec::new();
+        let output = BoundedWriter::new(&mut bytes, clipboard::MAX_TEXT as u64, TOO_LARGE);
+        self.write_matches(snapshot, reference, cancel, output)?;
+        Ok(String::from_utf8(bytes)?)
+    }
+
+    pub(super) fn save_matches(
+        &self,
+        snapshot: &Snapshot,
+        reference: Option<timing::Reference>,
+        cancel: &TransferCancel,
+        path: &std::path::Path,
+        overwrite: bool,
+    ) -> anyhow::Result<()> {
+        transcript::save_with_before_publish(
+            path,
+            overwrite,
+            |file| {
+                let output = BoundedWriter::new(
+                    file,
+                    FILE_LIMIT,
+                    "Matching lines exceed 256 MiB. Narrow the filter.",
+                );
+                self.write_matches(snapshot, reference, cancel, output)
+                    .map_err(io::Error::other)
+            },
+            || {
+                ensure!(!cancel.is_cancelled(), "Save canceled");
+                Ok(())
+            },
+        )
     }
 }
 
 impl Reader {
-    pub(super) fn copy_matches(&mut self, timed: bool, ctx: &ComponentContext<Self>) {
+    pub(super) fn export_matches(&mut self, name: &str, ctx: &ComponentContext<Self>) {
         let Some(filter) = self.page.filter.clone().filter(|f| f.query == self.query) else {
             return;
         };
-        let reference = if timed {
+        let reference = if matches!(name, TIMED | SAVE_TIMED) {
             let Some(reference) = self.reference else {
                 return;
             };
@@ -56,11 +99,54 @@ impl Reader {
         } else {
             None
         };
-        let sequence = clipboard::sequence();
         let source = self.source.clone();
         let ticket = self.prepare();
         let Some(job) = &self.pending else { return };
         let cancel = job.cancel.clone();
+        if matches!(name, SAVE | SAVE_TIMED) {
+            let Some(owner) = self
+                .keys
+                .navigation
+                .as_ref()
+                .and_then(|binding| binding.hwnd())
+            else {
+                self.pending = None;
+                self.notice = Some("The log reader window is unavailable.".into());
+                return;
+            };
+            let owner = owner.0 as usize;
+            let rejected =
+                Edit::MatchesSaved(ticket.clone(), Err("File picker unavailable.".into()));
+            ctx.spawn_background_with_rejection(
+                move |_| {
+                    let save = || -> anyhow::Result<Option<usize>> {
+                        if cancel.is_cancelled() {
+                            return Ok(None);
+                        }
+                        let Some(file) =
+                            file_picker::pick(owner, file_picker::Purpose::SshLogMatches)?
+                        else {
+                            return Ok(None);
+                        };
+                        if cancel.is_cancelled() {
+                            return Ok(None);
+                        }
+                        filter.save_matches(
+                            &source.snapshot,
+                            reference,
+                            &cancel,
+                            &file.path,
+                            file.overwrite,
+                        )?;
+                        Ok(Some(filter.len()))
+                    };
+                    Edit::MatchesSaved(ticket, save().map_err(|e| format!("{e:#}")))
+                },
+                rejected,
+            );
+            return;
+        }
+        let sequence = clipboard::sequence();
         let rejected = Edit::MatchesReady(
             ticket.clone(),
             sequence,

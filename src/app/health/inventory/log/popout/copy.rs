@@ -1,4 +1,4 @@
-//! Copy visible previews immediately or read complete entries on a worker.
+//! Copy visible previews immediately or copy and save complete matches on a worker.
 use super::*;
 use w11term::clipboard;
 
@@ -7,6 +7,8 @@ const NUMBER: &str = "Copy line number";
 const NUMBERED: &str = "Copy page with line numbers";
 const MATCHES: &str = "Copy all matching lines";
 const TIMED: &str = "Copy all matches with elapsed times";
+const SAVE: &str = "Save all matching lines…";
+const SAVE_TIMED: &str = "Save all matches with elapsed times…";
 
 mod matches;
 
@@ -40,8 +42,8 @@ impl Reader {
         }
         self.live.pause();
         let (text, status) = match &choice {
-            Choice::Menu(name) if name == MATCHES || name == TIMED => {
-                self.copy_matches(name == TIMED, ctx);
+            Choice::Menu(name) if matches!(name.as_str(), MATCHES | TIMED | SAVE | SAVE_TIMED) => {
+                self.export_matches(name, ctx);
                 return;
             }
             Choice::Menu(name) if name == FULL => {
@@ -108,6 +110,11 @@ impl Reader {
             if self.reference.is_some() {
                 items.push(MenuItem::item("timed", TIMED));
             }
+            items.push(MenuItem::separator("save"));
+            items.push(MenuItem::item("save-all", SAVE));
+            if self.reference.is_some() {
+                items.push(MenuItem::item("save-timed", SAVE_TIMED));
+            }
         }
         StackPanel::new()
             .grid_column(3)
@@ -147,7 +154,7 @@ impl Reader {
                     .height(32.0)
                     .is_enabled(enabled)
                     .content(TextBlock::new().text("▾").tooltip_with(title_tools::below(
-                        "Copy a highlighted entry or include line numbers",
+                        "Copy entries or line numbers, or save all matches",
                     )))
                     .menu(Menu::new(
                         items,
