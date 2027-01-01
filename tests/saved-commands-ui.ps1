@@ -77,20 +77,27 @@ function Test-DraftSave([int]$Pane) {
         $action -and !$action.Current.IsEnabled
     }
     Set-Field 'Command draft' $line
-    # Enter on the focused save icon must open naming, even when the shell is ready to accept the draft.
-    $null = Wait-Until 'Save as command has keyboard focus beside enabled Insert' {
-        try {
-            $save = Find-Element $saveAs $buttons
-            $insertDraft = Find-Element 'Insert draft into prompt' $buttons
-            if (!$save -or !$save.Current.IsEnabled -or !$insertDraft -or !$insertDraft.Current.IsEnabled) { return }
-            if (!$save.Current.HasKeyboardFocus) { $save.SetFocus(); return }
-            $true
-        } catch {
-            if (!(Test-RetiredNativeProvider $_)) { throw }
+    # Replacing a focused Save button used to send focus to the title bar intermittently.
+    # Require the newly mounted field to own focus on each open, including after Escape.
+    for ($cycle = 1; $cycle -le 5; $cycle++) {
+        $null = Wait-Until 'Save as command has keyboard focus beside enabled Insert' {
+            try {
+                $save = Find-Element $saveAs $buttons
+                $insertDraft = Find-Element 'Insert draft into prompt' $buttons
+                if (!$save -or !$save.Current.IsEnabled -or !$insertDraft -or !$insertDraft.Current.IsEnabled) { return }
+                if (!$save.Current.HasKeyboardFocus) { $save.SetFocus(); return }
+                $true
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+            }
+        }
+        $null = Press-FocusedKey 13
+        $null = Wait-PickerEditor 'Saved command name' "name a local draft on open $cycle"
+        if ($cycle -lt 5) {
+            $null = Press-FocusedKey 27
+            $null = Wait-SavedDraft $Pane $line
         }
     }
-    $null = Press-FocusedKey 13
-    $null = Wait-PickerEditor 'Saved command name' 'name a local draft'
     $null = Wait-Until 'preview, storage warning and blank name validation' {
         $save = Find-Element 'Save to commands' $buttons
         $save -and !$save.Current.IsEnabled -and (Find-Element $line) -and
