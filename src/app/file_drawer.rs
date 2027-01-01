@@ -332,6 +332,7 @@ pub enum FileAction {
     Pick(u64, u64, u64, TransferPicker),
     Picked(u64, u64, u64, TransferPicker, Result<Vec<PathBuf>, String>),
     Drop(DropTarget, Vec<PathBuf>),
+    UploadCopied(DropTarget),
     PreparedDrop(DropTarget, TransferId, Result<Vec<DropSource>, String>),
     #[cfg(feature = "ui-smoke")]
     SmokeDrop(DropTarget, PathBuf),
@@ -672,6 +673,7 @@ enum EditAction {
     Rename(ListedEntry),
     RenameSearch(u64, FilenameMatch),
     RenameMarked(rename_batch::Review),
+    UploadCopied(uploads::Copied),
     Move(FileTarget, Option<EntryKind>),
     Copy(FileTarget, CopyFileMode),
     FolderBatch(FolderBatchKind, FolderBatchOrigin, Vec<FilenameMatch>),
@@ -700,6 +702,7 @@ impl EditAction {
             | Self::VerifyDownload(_)
             | Self::RenameSearch(..)
             | Self::RenameMarked(..)
+            | Self::UploadCopied(_)
             | Self::FolderBatch(..)
             | Self::Move(FileTarget::Search(..), _)
             | Self::Copy(FileTarget::Search(..), _)
@@ -881,6 +884,7 @@ impl EntryDialog {
                 Ok(folder.to_owned())
             }
             EditAction::RenameMarked(_) => bail!("Confirm the rename from its preview"),
+            EditAction::UploadCopied(_) => Ok(parent()?.to_owned()),
             EditAction::Delete(target, _) => delete_path(parent()?, target.name()),
             EditAction::VerifyDownload(_) => normalize_sha256(&self.name),
             EditAction::Rename(_) | EditAction::RenameSearch(..) | EditAction::Create => {
@@ -2321,6 +2325,9 @@ impl FileDrawer {
         if let EditAction::RenameMarked(review) = &dialog.action {
             return Some(review.dialog(dialog, pane, generation, ssh, context));
         }
+        if let EditAction::UploadCopied(review) = &dialog.action {
+            return Some(review.dialog(dialog, pane, generation, ssh, context));
+        }
         if let EditAction::FolderBatch(FolderBatchKind::Delete, _, hits) = &dialog.action {
             let paths = hits
                 .iter()
@@ -2439,6 +2446,7 @@ impl FileDrawer {
                 ("Copy marked files", "Destination folder", "Copy")
             }
             EditAction::RenameMarked(_)
+            | EditAction::UploadCopied(_)
             | EditAction::FolderBatch(FolderBatchKind::Rename | FolderBatchKind::Delete, ..) => {
                 unreachable!()
             }
@@ -4345,7 +4353,7 @@ impl TerminalApp {
         use FileAction::*;
         let pane = match &action {
             CancelTransfer(target) => target.pane,
-            Drop(target, ..) | PreparedDrop(target, ..) => target.pane,
+            Drop(target, ..) | PreparedDrop(target, ..) | UploadCopied(target) => target.pane,
             #[cfg(feature = "ui-smoke")]
             SmokeDrop(target, ..) => target.pane,
             Toggle | OpenHere => match self.tabs.active().and_then(AppTab::pane_id) {
@@ -5946,6 +5954,10 @@ impl TerminalApp {
                             .search_hit()
                             .map(|(serial, hit)| (serial, hit.clone()));
                         let (change, operation) = match action {
+                            EditAction::UploadCopied(review) => {
+                                review.upload(files, pane, &path, session, context)?;
+                                return Ok(());
+                            }
                             EditAction::OpenFile { view, line, .. } => {
                                 let request =
                                     match view.reference(self.window_file_reference.as_ref())? {
@@ -6410,6 +6422,14 @@ impl TerminalApp {
                 PreserveMtime(_, _, enabled) => files.preserve_mtime = enabled,
                 AtomicUploads(_, _, atomic) => files.atomic_uploads = atomic,
                 PreserveUploadTimes(_, _, enabled) => files.preserve_upload_times = enabled,
+                UploadCopied(target) => {
+                    if may_open_dialog
+                        && !dialog_was_open
+                        && session.ssh_connection_generation() == Some(files.generation)
+                    {
+                        files.review_copied_items(target)?;
+                    }
+                }
                 Drop(target, paths) => {
                     if drop_allowed {
                         files.classify_drop(target, paths, session, context);

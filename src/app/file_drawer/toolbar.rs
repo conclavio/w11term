@@ -365,6 +365,12 @@ impl FileDrawer {
                     TransferPicker::UploadFolder(folder.into()),
                 ),
             ),
+            item(
+                "upload-copied",
+                "Upload copied items…",
+                writable && generation != 0,
+                UploadCopied(DropTarget::new(pane, self, folder)),
+            ),
             MenuItem::separator("write-end"),
             MenuItem::submenu(
                 "download-folder-default",

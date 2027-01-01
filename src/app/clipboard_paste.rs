@@ -111,7 +111,7 @@ impl State {
     }
 }
 
-fn read_clipboard(allow_files: bool) -> anyhow::Result<PasteContent> {
+pub(super) fn read_clipboard(allow_files: bool) -> anyhow::Result<PasteContent> {
     #[cfg(feature = "ui-smoke")]
     if let Some(path) = std::env::var_os("W11TERM_TEST_PASTE_FILE") {
         return std::fs::read_to_string(path)
