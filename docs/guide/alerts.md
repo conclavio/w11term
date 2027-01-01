@@ -12,6 +12,8 @@ When [a Health spike watch](health.md#pause-on-a-spike) pauses the overview, the
 
 If you choose **Pause on next process match** in [SSH Health](processes.md#find-linux-processes), the inbox gets one SSH alert when a new reading matches. Select it to acknowledge the alert and return to the source pane. The captured rows stay available while Health retains that result. Resuming sampling leaves the alert in the inbox and releases the paused rows.
 
+When a [descriptor watch](processes.md#descriptors-and-sockets) pauses at 90% of the soft limit, the inbox shows the PID, open descriptor count and soft limit. Select the alert to return to the source pane. Arm the watch again to receive another alert.
+
 Use **Pause on next matching Docker event** while [following Docker or Compose activity](docker.md#container-details-and-activity). SSH Health pauses at the first new match and sends one SSH alert. The alert omits the event and filter text.
 
 Use **Pause on next match** in a [live SSH Health log](logs.md#timestamps-and-live-logs) or a [followed SFTP file](edit.md). A completed match sends one SSH alert with the reader and line number. The file path, search terms and matching text stay out of the alert.

@@ -261,6 +261,21 @@ impl Inbox {
                 NoticeCategory::Ssh,
                 "SSH Health paused · Matching Docker event".to_owned(),
             ),
+            "ssh-descriptor-limit" => {
+                let (Some(pid), Some(count), Some(limit)) = (
+                    event.data["pid"].as_u64().filter(|&n| n != 0),
+                    event.data["count"].as_u64().filter(|&n| n != 0),
+                    event.data["soft_limit"].as_u64().filter(|&n| n != 0),
+                ) else {
+                    return;
+                };
+                (
+                    NoticeCategory::Ssh,
+                    format!(
+                        "Descriptor watch paused · PID {pid} · {count} open · Soft limit {limit}"
+                    ),
+                )
+            }
             "ssh-process-match" => {
                 let Some(count) = event.data["count"].as_u64().filter(|&n| n != 0) else {
                     return;
@@ -386,6 +401,7 @@ impl Inbox {
                         | "pane-quiet"
                         | "pane-match"
                         | "pane-program"
+                        | "ssh-descriptor-limit"
                         | "ssh-process-match"
                         | "ssh-health-spike"
                         | "ssh-log-match"

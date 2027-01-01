@@ -1775,6 +1775,19 @@ impl Events {
         }
     }
 
+    /// Record the reading that paused the watch without exposing paths or command lines.
+    pub fn record_descriptor_limit(&self, generation: u64, pid: u32, count: u32, soft_limit: u64) {
+        if pid != 0 && count != 0 && soft_limit != 0 {
+            self.record_health_match(
+                generation,
+                "ssh-descriptor-limit",
+                serde_json::json!({
+                    "connection": generation, "pid": pid, "count": count, "soft_limit": soft_limit,
+                }),
+            );
+        }
+    }
+
     pub fn record_docker_activity_match(&self, generation: u64) {
         self.record_health_match(
             generation,
@@ -2449,6 +2462,52 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].category, NoticeCategory::Ssh);
         assert_eq!(rows[0].message, "SSH Health paused · Matching Docker event");
+    }
+
+    #[test]
+    fn descriptor_limit_alerts_only_report_the_current_ssh_reading_to_its_pane() {
+        let inbox = Inbox::new(|| {});
+        let pane = Events::default();
+        pane.connect_inbox(12, "Loopback", &inbox);
+        pane.terminal_connected(1, false);
+        pane.record_descriptor_limit(1, 42, 58, 64);
+        pane.terminal_connected(2, true);
+        pane.set_ssh_connection_phase(SshConnectionPhase::Disconnected);
+        pane.record_descriptor_limit(2, 42, 58, 64);
+        pane.terminal_connected(3, true);
+        pane.record_descriptor_limit(2, 42, 58, 64);
+        pane.record_descriptor_limit(3, 0, 58, 64);
+        pane.record_descriptor_limit(3, 42, 0, 64);
+        pane.record_descriptor_limit(3, 42, 58, 0);
+        assert_eq!(inbox.unread_count(), 0);
+
+        pane.record_descriptor_limit(3, 42, 58, 64);
+        let hits: Vec<_> = pane
+            .since(0)
+            .events
+            .into_iter()
+            .filter(|event| event.kind == "ssh-descriptor-limit")
+            .collect();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0].data,
+            serde_json::json!({"connection":3,"pid":42,"count":58,"soft_limit":64})
+        );
+        assert!(inbox.acknowledge_wake().flash_taskbar);
+        let rows = inbox.rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].category, NoticeCategory::Ssh);
+        assert_eq!(
+            rows[0].message,
+            "Descriptor watch paused · PID 42 · 58 open · Soft limit 64"
+        );
+        assert_eq!(
+            rows[0].target,
+            NoticeTarget::Pane {
+                pane: 12,
+                sequence: hits[0].sequence
+            }
+        );
     }
 
     #[test]

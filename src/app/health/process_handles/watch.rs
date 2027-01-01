@@ -1,8 +1,32 @@
 use super::*;
 use w11term::ssh::health::{
     HISTORY_INTERVAL, HISTORY_SLOTS,
-    process_handles::{DescriptorHistory, DescriptorObservation},
+    process_handles::{DescriptorHistory, DescriptorObservation, DescriptorUsage, OpenFileLimit},
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct LimitHit {
+    pub count: u32,
+    pub soft: u64,
+}
+
+fn finite_limit(usage: DescriptorUsage) -> Option<u64> {
+    match usage.soft_limit {
+        Some(OpenFileLimit::Finite(limit)) if limit > 0 => Some(limit),
+        _ => None,
+    }
+}
+
+impl LimitHit {
+    fn check(usage: DescriptorUsage) -> Option<Self> {
+        let soft = finite_limit(usage)?;
+        // Compare before rounding. The limit can be as large as u64::MAX.
+        (usage.complete && u128::from(usage.count) * 10 >= u128::from(soft) * 9).then_some(Self {
+            count: usage.count,
+            soft,
+        })
+    }
+}
 
 #[derive(Default)]
 pub(super) struct State {
@@ -13,6 +37,8 @@ pub(super) struct State {
     last_slot: u64,
     missed: u8,
     history: Option<Arc<DescriptorHistory>>,
+    armed: bool,
+    hit: Option<LimitHit>,
     error: Option<String>,
 }
 
@@ -31,14 +57,20 @@ impl State {
                 self.boot_id = boot_id.map(str::to_owned);
             }
             self.error = None;
+            self.hit = None;
             self.next = Some(Instant::now());
         }
     }
 
     pub(super) fn pause(&mut self) {
+        self.armed = false;
         self.next = None;
         self.missed = 0;
         self.pending = None;
+    }
+
+    pub(super) fn arm(&mut self, enabled: bool) {
+        self.armed = enabled && self.next.is_some();
     }
 
     fn fail(&mut self, error: String) {
@@ -57,10 +89,10 @@ impl State {
         self.history.clone()
     }
 
-    fn record(&mut self, slot: u64, sample: DescriptorSample) {
+    fn record(&mut self, slot: u64, sample: DescriptorSample) -> Option<LimitHit> {
         if self.boot_id.is_some() && self.boot_id != sample.boot_id {
             self.fail("The Linux boot identity changed or is unavailable. Select a current process in SSH Health.".into());
-            return;
+            return None;
         }
         self.boot_id = sample.boot_id.clone();
         self.missed = 0;
@@ -76,19 +108,27 @@ impl State {
             sample.usage,
         ));
         self.last_slot = slot;
+        if self.armed
+            && let Some(hit) = LimitHit::check(sample.usage)
+        {
+            self.pause();
+            self.hit = Some(hit);
+            return Some(hit);
+        }
+        None
     }
 
     pub(super) fn finish(
         &mut self,
         ticket: &Arc<()>,
         result: Result<Option<DescriptorSample>, String>,
-    ) {
+    ) -> Option<LimitHit> {
         if let Some((_, slot)) = self
             .pending
             .take_if(|(pending, _)| Arc::ptr_eq(&pending.ticket, ticket))
         {
             match result {
-                Ok(Some(sample)) => self.record(slot, sample),
+                Ok(Some(sample)) => return self.record(slot, sample),
                 Ok(None) => {
                     // Preserve the last real reading for snapshots. The next
                     // success rotates the skipped slots into the chart as gaps.
@@ -103,6 +143,7 @@ impl State {
                 Err(error) => self.fail(error),
             }
         }
+        None
     }
 
     pub(super) fn view(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
@@ -114,6 +155,7 @@ impl State {
         } else {
             "Watch descriptor count"
         };
+        let toggle = visit.clone();
         let visit = visit.clone();
         let mut views = vec![KeyedView::new(
             "watch-count",
@@ -125,9 +167,39 @@ impl State {
                 )
                 .content(button),
         )];
+        if running || self.history.is_some() {
+            views.push(KeyedView::new(
+                "pause-at-limit",
+                CheckBox::new()
+                    .is_enabled(running)
+                    .is_checked(self.armed)
+                    .on_is_checked_changed(ctx.callback(move |checked| {
+                        dispatch(Action::PauseAtLimit(toggle.clone(), checked))
+                    }))
+                    .content("Pause at 90% of soft limit"),
+            ));
+        }
         if let Some(history) = &self.history
             && let Some(latest) = history.latest()
         {
+            if let Some(hit) = self.hit {
+                views.push(KeyedView::new(
+                    "limit-hit",
+                    caption(&format!(
+                        "Descriptor watch paused · {} open · Soft limit {}",
+                        hit.count, hit.soft
+                    )),
+                ));
+            } else if self.armed {
+                let status = match finite_limit(latest.usage) {
+                    None => "Waiting for a finite, positive soft limit".to_owned(),
+                    Some(_) if !latest.usage.complete => {
+                        "Waiting for a complete descriptor count".to_owned()
+                    }
+                    Some(limit) => format!("Watching the live soft limit · {limit}"),
+                };
+                views.push(KeyedView::new("limit-status", caption(&status)));
+            }
             views.push(KeyedView::new(
                 "watched-count",
                 caption(&format!(
@@ -293,7 +365,6 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use w11term::ssh::health::process_handles::DescriptorUsage;
 
     fn sample(count: u32, complete: bool, boot: &str) -> DescriptorSample {
         DescriptorSample {
@@ -610,6 +681,93 @@ mod tests {
         assert!(watch.next.is_none());
         assert_eq!(watch.error.as_deref(), Some("PID reused"));
         assert_eq!(watch.history().unwrap().latest().unwrap().usage.count, 7);
+    }
+
+    #[test]
+    fn limit_uses_the_current_complete_sample_without_rounding_or_overflow() {
+        let mut usage = sample(57, true, "boot").usage;
+        usage.soft_limit = Some(OpenFileLimit::Finite(64));
+        assert!(LimitHit::check(usage).is_none());
+        usage.count = 58;
+        assert_eq!(
+            LimitHit::check(usage),
+            Some(LimitHit {
+                count: 58,
+                soft: 64
+            })
+        );
+        usage.complete = false;
+        assert!(LimitHit::check(usage).is_none());
+        usage.complete = true;
+        usage.count = u32::MAX;
+        usage.hard_limit = Some(OpenFileLimit::Finite(1));
+        for soft in [
+            None,
+            Some(OpenFileLimit::Unlimited),
+            Some(OpenFileLimit::Finite(0)),
+            Some(OpenFileLimit::Finite(u64::MAX)),
+        ] {
+            usage.soft_limit = soft;
+            assert!(LimitHit::check(usage).is_none());
+        }
+    }
+
+    #[test]
+    fn limit_pauses_once_on_a_fresh_reading_and_keeps_the_triggering_count() {
+        let mut watch = State::default();
+        let begin = |watch: &mut State, slot| {
+            let (_cancel, _rx) = oneshot::channel();
+            let ticket = Arc::new(());
+            watch.pending = Some((
+                Pending {
+                    ticket: ticket.clone(),
+                    _cancel,
+                },
+                slot,
+            ));
+            ticket
+        };
+        let reading = |boot: &str| {
+            let mut value = sample(18, true, boot);
+            value.usage.soft_limit = Some(OpenFileLimit::Finite(20));
+            Ok(Some(value))
+        };
+        watch.start(Some("boot"));
+        let first = begin(&mut watch, 0);
+        assert!(watch.finish(&first, reading("boot")).is_none());
+        watch.arm(true);
+        let deadline = begin(&mut watch, 1);
+        assert!(watch.finish(&first, reading("boot")).is_none());
+        assert!(watch.finish(&deadline, Ok(None)).is_none());
+        assert!(watch.armed && watch.next.is_some());
+        let trigger = begin(&mut watch, 2);
+        let hit = watch.finish(&trigger, reading("boot")).unwrap();
+        assert_eq!(
+            hit,
+            LimitHit {
+                count: 18,
+                soft: 20
+            }
+        );
+        assert_eq!(watch.hit, Some(hit));
+        assert_eq!(watch.history().unwrap().latest().unwrap().usage.count, 18);
+        assert!(watch.next.is_none() && !watch.armed);
+        assert!(watch.finish(&trigger, reading("boot")).is_none());
+        watch.arm(true);
+        watch.start(Some("boot"));
+        assert!(!watch.armed && watch.hit.is_none());
+        let resumed = begin(&mut watch, 3);
+        assert!(watch.finish(&resumed, reading("boot")).is_none());
+        assert!(watch.next.is_some());
+        watch.arm(true);
+        let canceled = begin(&mut watch, 4);
+        watch.pause();
+        assert!(watch.finish(&canceled, reading("boot")).is_none());
+        watch.start(Some("boot"));
+        watch.arm(true);
+        let changed = begin(&mut watch, 5);
+        assert!(watch.finish(&changed, reading("other")).is_none());
+        assert!(watch.failed() && !watch.armed && watch.hit.is_none());
     }
 
     #[test]

@@ -1295,6 +1295,45 @@ try {
         [IO.File]::Exists((Join-Path $fixture 'syscall-started'))) {
         throw 'Opening the trace draft started a capture or reread the handles or descriptor count'
     }
+
+    # The watch reports its own limit of 64. The separate full snapshot
+    # above reports 128, so only the live count can trip this one-shot alert.
+    $limitCheck = 'Pause at 90% of soft limit'
+    $limitEvents = @('events','--pane',"$remote",'--kind','ssh-descriptor-limit','--timeout','0')
+    Click-ProcessView 'Resume descriptor history'
+    (Wait-CheckBox $limitCheck Off).Toggle()
+    $null = Wait-CheckBox $limitCheck On
+    [IO.File]::WriteAllText($watchFixture, '58')
+    try {
+        $null = Wait-Until '58 of 64 descriptors pauses history and disarms the threshold' {
+            $box = Find-Element $limitCheck ([System.Windows.Automation.ControlType]::CheckBox)
+            $box -and $box.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'Off' -and
+                (Find-Element 'Resume descriptor history' $button) -and (Find-Element "Latest watched count${dot}58")
+        } 20
+        $entries = @((Control $limitEvents).journal.events)
+        if ($entries.Count -ne 1 -or $entries[0].data.pid -ne 42 -or $entries[0].data.count -ne 58 -or
+            $entries[0].data.soft_limit -ne 64 -or $entries[0].data.connection -ne $generation) {
+            throw 'Expected one descriptor alert for PID 42 at 58 of 64 on the original SSH connection'
+        }
+
+        # The label is already 58. Wait for a second request to prove the
+        # first resumed reading did not immediately pause the watch again.
+        $held = @(Get-Content -LiteralPath $watchTrace).Count
+        Click-ProcessView 'Resume descriptor history'
+        $null = Wait-Until 'descriptor history keeps sampling above the threshold after resume' {
+            @(Get-Content -LiteralPath $watchTrace).Count -ge ($held + 2) -and
+                (Find-Element 'Pause descriptor history' $button) -and (Find-Element "Latest watched count${dot}58")
+        } 20
+        $null = Wait-CheckBox $limitCheck Off
+        Click-ProcessView 'Pause descriptor history'
+        $null = Wait-Until 'manually paused after resuming' { Find-Element 'Resume descriptor history' $button }
+        if (@((Control $limitEvents).journal.events).Count -ne 1) {
+            throw 'Resuming the descriptor watch repeated the alert'
+        }
+    } finally {
+        [IO.File]::WriteAllText($watchFixture, '9')
+    }
+
     Click-ProcessView 'Back to process details'
     Click-ProcessView 'Back to processes'
     $null = Wait-Until 'all Files visits preserve the original process filter' {

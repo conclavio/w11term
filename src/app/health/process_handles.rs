@@ -32,6 +32,7 @@ pub enum Action {
     PathRead(Arc<()>, Result<HandleLocation, String>),
     Loaded(Arc<()>, Result<ProcessHandles, String>),
     WatchCount(Arc<()>, bool),
+    PauseAtLimit(Arc<()>, bool),
     CountSample(Arc<()>, Result<Option<DescriptorSample>, String>),
     SavedLoaded(Arc<()>, review::Source, Result<Option<Box<Report>>, String>),
     SwapSavedPair(Arc<()>),
@@ -705,6 +706,11 @@ fn display_target(target: &[u8]) -> String {
     }
 }
 
+enum HandleUpdate {
+    Visible(Action),
+    LimitReached(Connection, NonZeroU32, watch::LimitHit),
+}
+
 impl Panel {
     fn live_process_panel_visible(&self) -> bool {
         self.open
@@ -721,7 +727,7 @@ impl Panel {
                 .is_some_and(|browser| browser.matches_live(self))
     }
 
-    fn finish_process_handle_read(&mut self, action: Action) -> Option<Action> {
+    fn finish_process_handle_read(&mut self, action: Action) -> Option<HandleUpdate> {
         match action {
             Action::Loaded(ticket, result) => {
                 if let Some(browser) = &mut self.handles {
@@ -729,8 +735,15 @@ impl Panel {
                 }
             }
             Action::CountSample(ticket, result) => {
-                if let Some(browser) = &mut self.handles {
-                    browser.watch.finish(&ticket, result);
+                if let Some(browser) = &mut self.handles
+                    && let Some(hit) = browser.watch.finish(&ticket, result)
+                    && let Some(live) = &browser.live
+                {
+                    return Some(HandleUpdate::LimitReached(
+                        live.source,
+                        browser.identity.0,
+                        hit,
+                    ));
                 }
             }
             Action::PathRead(ticket, _) if !self.active_process_handles() => {
@@ -741,7 +754,7 @@ impl Panel {
             }
             // Files can cover a running descriptor watch. Finish the outstanding
             // reads above, but never handle UI actions while Health is hidden.
-            action if self.open => return Some(action),
+            action if self.open => return Some(HandleUpdate::Visible(action)),
             _ => {}
         }
         None
@@ -767,8 +780,21 @@ impl Panel {
 
 impl TerminalApp {
     pub(super) fn process_handles_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
-        let Some(action) = self.health.finish_process_handle_read(action) else {
-            return;
+        let action = match self.health.finish_process_handle_read(action) {
+            Some(HandleUpdate::Visible(action)) => action,
+            Some(HandleUpdate::LimitReached(source, pid, hit)) => {
+                // An outstanding count can finish while Files covers Health.
+                if let Some(session) = self.history_log_session(source.pane, source.generation) {
+                    session.events.record_descriptor_limit(
+                        source.generation,
+                        pid.get(),
+                        hit.count,
+                        hit.soft,
+                    );
+                }
+                return;
+            }
+            None => return,
         };
         if let Action::SavedLoaded(ticket, path, result) = action {
             self.saved_process_handles_loaded(ticket, path, result, ctx);
@@ -891,6 +917,9 @@ impl TerminalApp {
             }
             Action::Refresh(visit) if Arc::ptr_eq(&browser.visit, &visit) && !browser.pending() => {
                 self.load_process_handles(ctx)
+            }
+            Action::PauseAtLimit(visit, checked) if Arc::ptr_eq(&browser.visit, &visit) => {
+                browser.watch.arm(checked);
             }
             Action::WatchCount(visit, watch) if Arc::ptr_eq(&browser.visit, &visit) => {
                 if watch {
