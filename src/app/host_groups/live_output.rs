@@ -338,7 +338,12 @@ pub(super) fn armed_alert_view(
     ))
 }
 
-pub(super) fn output_expectation_view(expectation: &GroupOutputExpectation) -> Option<View> {
+pub(super) fn output_expectation_view(
+    tab: TabId,
+    run: u64,
+    expectation: &GroupOutputExpectation,
+    ctx: &ViewContext<TerminalApp>,
+) -> Option<View> {
     let mut hosts = expectation
         .hosts
         .iter()
@@ -354,12 +359,33 @@ pub(super) fn output_expectation_view(expectation: &GroupOutputExpectation) -> O
         })
         .peekable();
     hosts.peek()?;
+    let missing = expectation.missing_panes();
     Some(
         StackPanel::new().spacing(4.0).children((
             TextBlock::new()
                 .text(format!("Expected output · {}", expectation.rule.query))
                 .text_wrapping(TextWrapping::Wrap),
             StackPanel::new().spacing(2.0).keyed_children(hosts),
+            if missing.is_empty() {
+                View::empty()
+            } else {
+                let label = "Follow up on missing output";
+                let count = missing.len();
+                Button::new()
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .automation_name(label)
+                    .on_click(ctx.callback(move |_| {
+                        Message::HostGroup(super::Action::FollowUpMissing(
+                            tab,
+                            run,
+                            missing.clone(),
+                        ))
+                    }))
+                    .content(format!("{label} ({count})"))
+                    .tooltip_with(title_tools::below(
+                        "Start a blank draft for these hosts. Unverified results stay out.",
+                    ))
+            },
         )),
     )
 }

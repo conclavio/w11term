@@ -53,6 +53,8 @@ In **Send with alert…**, turn on **Alert if expected output is missing** to lo
 
 Select **Require a match from every host** when each recipient needs to produce its own confirmation. Scripts can arm the same check with `submit-ssh-group-command --expect-output`. The inbox summarizes missing and unverified hosts at settlement. Open the notice to see which hosts fall into each group. Copied results, saved text and JSON reports, and the CLI run detail include each recipient's resolved check, including successful matches.
 
+When a run settles, **Follow up on missing output** opens a blank group command for just the hosts that finished without printing the expected line, even if they exited successfully. Hosts that matched or had incomplete evidence stay out. If an affected host is hidden or its login changed, the draft stays untouched. Review the checked hosts before sending, or choose **Restore draft** to bring back your previous command and selection.
+
 ## Follow up on matching hosts
 
 In **Live output…**, search for a message such as `No space left on device`. Choose **Prepare follow-up** to edit the original command with just the matching hosts selected. Check the count, replace the command with your next check and review the recipients before sending. **Restore draft** recovers the previous command and selection.

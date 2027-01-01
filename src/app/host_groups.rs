@@ -843,6 +843,7 @@ pub enum Action {
     OrderResults(TabId, u64, progress::ResultOrder),
     LoadCommand(TabId, u64),
     PrepareRetry(TabId, u64, BTreeSet<u64>),
+    FollowUpMissing(TabId, u64, BTreeSet<u64>),
     PromptSetup(TabId, prompt_setup::Action),
     Transfer(TabId, transfer::Action),
     Deployment(TabId, deployment::Action),
@@ -1703,6 +1704,18 @@ impl TerminalApp {
                     && page.load_command(submission)
                 {
                     let _ = page.command_editor.request_focus();
+                }
+            }
+            Action::FollowUpMissing(id, run, panes) => {
+                if self.host_group_command_target() == Some(id)
+                    && let Some(generations) = self.follow_up_logins(id, &panes)
+                {
+                    let roster = self.host_group_targets();
+                    if let Some(page) = self.host_group_mut(id)
+                        && page.prepare_missing_draft(run, panes, &roster, &generations)
+                    {
+                        let _ = page.command_editor.request_focus();
+                    }
                 }
             }
             Action::PrepareRetry(id, submission, offered) => {
@@ -2673,7 +2686,8 @@ impl TerminalApp {
             )),
         ));
         if let Some(expectation) = submission.transcript.output_expectation()
-            && let Some(view) = live_output::output_expectation_view(&expectation)
+            && let Some(view) =
+                live_output::output_expectation_view(id, submission.id, &expectation, ctx)
         {
             details.push(KeyedView::new("output-expectation", view));
         }
