@@ -560,6 +560,40 @@ mod tests {
     }
 
     #[test]
+    fn exceeded_addresses_use_current_spelling_and_exclude_passing_or_uncertain_hosts() {
+        let baseline = parse(&document(vec![
+            host("old", "ops@EAST:22"),
+            host("pass", "ops@west:22"),
+            host("ambiguous", "ops@south:22"),
+        ]))
+        .unwrap();
+        let hot = |address| {
+            let mut row = host("same title", address);
+            row["reading"]["cpu_percent"] = json!(77);
+            row
+        };
+        let current = parse(&document(vec![
+            hot("ops@south:22"),
+            host("same title", "ops@west:22"),
+            hot("ops@east:22"),
+            hot("ops@SOUTH:22"),
+            hot("ops@new:22"),
+        ]))
+        .unwrap();
+        let diff = Comparison::new(&baseline, &current).unwrap();
+        let result = diff
+            .check(&Limits {
+                cpu_increase_hundredths_pp: Some(500),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            result.exceeded_endpoints().collect::<Vec<_>>(),
+            ["ops@east:22"]
+        );
+    }
+
+    #[test]
     fn duplicate_endpoints_do_not_select_an_arbitrary_reading() {
         let old = parse(&document(vec![host("One", "pilot@host:22")])).unwrap();
         let new = parse(&document(vec![

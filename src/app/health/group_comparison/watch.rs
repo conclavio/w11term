@@ -27,6 +27,8 @@ use w11term::ssh::health::{
 };
 use windows_reactor::*;
 
+mod affected;
+
 #[derive(Clone, Copy)]
 pub enum Field {
     Samples,
@@ -42,6 +44,7 @@ pub enum Action {
     Cancel,
     Reset,
     Select(usize),
+    GroupExceeded(u64, usize),
     SaveRound,
     SaveWatch,
     CompareOriginal,
@@ -172,6 +175,7 @@ pub struct Round {
     comparison: Arc<Comparison>,
     outcome: Outcome,
     hosts: Arc<[(Outcome, String)]>,
+    exceeded: affected::Logins,
 }
 
 struct Job {
@@ -190,12 +194,14 @@ struct WatchNotice {
 
 impl Job {
     fn collect(self) -> Result<Arc<Round>> {
+        let sampled = affected::Logins::capture(&self.plan);
         let current = self.plan.collect_blocking(self.timeout, self.canceled)?;
         let comparison = Arc::new(Comparison::new(&self.baseline, &current)?);
         let report = comparison.check(&self.limits)?;
         Ok(Arc::new(Round {
             outcome: report.outcome,
             hosts: report.host_results().collect(),
+            exceeded: sampled.over_limits(report.exceeded_endpoints()),
             comparison: Arc::clone(&comparison),
         }))
     }
@@ -567,7 +573,30 @@ impl ViewState {
                             .on_click(action(Action::CompareOriginal))
                             .content("Compare with original…")
                     }),
-                    round_selection,
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            round_selection,
+                            match selection {
+                                Some((index, round))
+                                    if matches!(target, Target::Live(..))
+                                        && round.exceeded.count() > 0 =>
+                                {
+                                    Button::new()
+                                        .automation_name("Group hosts over limits")
+                                        .on_click(action(Action::GroupExceeded(run.id, index)))
+                                        .content(format!(
+                                            "Group hosts over limits ({})",
+                                            round.exceeded.count()
+                                        ))
+                                }
+                                _ => View::empty(),
+                            },
+                        )),
+                    self.error
+                        .as_ref()
+                        .map_or_else(View::empty, |error| caption(error.clone()).into()),
                     selection.map_or_else(View::empty, |(_, round)| {
                         caption(round.comparison.current_caption()).into()
                     }),
@@ -652,6 +681,10 @@ impl TerminalApp {
             self.start_group_health_watch(target, ctx);
             return;
         }
+        if let Action::GroupExceeded(watch, index) = action {
+            self.group_exceeded_hosts(target, watch, index, ctx);
+            return;
+        }
         let background = matches!(action, Action::Finished(..));
         let Some(page) = self.group_comparison_mut(&target, !background) else {
             return;
@@ -690,14 +723,19 @@ impl TerminalApp {
                 }
                 if matches!(action, Action::Back) {
                     watch.open = false;
+                    watch.error = None;
                 }
             }
-            Action::Reset if page.policy.is_some() && !watch.active() => watch.run = None,
+            Action::Reset if page.policy.is_some() && !watch.active() => {
+                watch.run = None;
+                watch.error = None;
+            }
             Action::Select(index) => {
                 if let Some(run) = &mut watch.run
                     && index < run.rounds.len()
                 {
                     run.selected = (index + 1 != run.rounds.len()).then_some(index);
+                    watch.error = None;
                 }
             }
             Action::SaveRound => {
