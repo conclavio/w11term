@@ -19,6 +19,7 @@ pub enum Edit {
     Copy(usize, Format),
     CopyAll,
     Compose(Origin),
+    AppendPath(usize, Origin),
     Open(usize, path::Action),
     Shell(
         usize,
@@ -125,6 +126,16 @@ pub(super) fn has_filter(details: &ProcessDetails) -> bool {
         .is_some_and(|args| args.len() > PAGE)
 }
 
+impl Panel {
+    fn inspected_arguments(&mut self, owner: &Arc<()>) -> Option<(&ProcessDetails, &mut Listing)> {
+        if self.inventory.is_some() {
+            self.inventory.as_mut()?.main_process_arguments(owner)
+        } else {
+            self.process_arguments(owner)
+        }
+    }
+}
+
 impl TerminalApp {
     fn process_draft_origin(&self, owner: &Arc<()>) -> Result<Origin, &'static str> {
         let unavailable = "Compose requires the original connected SSH shell.";
@@ -133,7 +144,10 @@ impl TerminalApp {
             .paste_origin()
             .filter(|o| o.pane == source.pane && o.connection == source.generation)
             .ok_or(unavailable)?;
-        if !self.empty_draft_pane(origin)?.session.is_direct_ssh_shell() {
+        let Page::Terminal(live) = &self.tabs.active().ok_or(unavailable)?.page else {
+            return Err(unavailable);
+        };
+        if !live.session.is_direct_ssh_shell() || !live.can_draft_paths() {
             return Err(unavailable);
         }
         Ok(origin)
@@ -148,7 +162,7 @@ impl TerminalApp {
         if self.inspected_process(owner).is_none() || self.health.trace_draft.is_some() {
             return;
         }
-        if let Edit::Compose(expected) = edit
+        if let Edit::Compose(expected) | Edit::AppendPath(_, expected) = edit
             && (self.process_draft_origin(owner) != Ok(expected)
                 || !self.can_open_window_dialog()
                 || self.switcher.is_some()
@@ -156,12 +170,7 @@ impl TerminalApp {
         {
             return;
         }
-        let panel = &mut self.health;
-        let snapshot = match &mut panel.inventory {
-            Some(browser) => browser.main_process_arguments(owner),
-            None => panel.process_arguments(owner),
-        };
-        let Some((details, listing)) = snapshot else {
+        let Some((details, listing)) = self.health.inspected_arguments(owner) else {
             return;
         };
         let Some(args) = details.arguments.as_deref() else {
@@ -221,6 +230,22 @@ impl TerminalApp {
                     && self.shared_ssh_origin() == Some(origin)
                 {
                     self.open_on_ssh_connection(placement, origin, Some(target.directory), ctx);
+                }
+            }
+            Edit::AppendPath(index, origin)
+                if filter.page_for(index, args.len()) == Some(*page) =>
+            {
+                let Some(quoted) = path::draft_argument(&args[index], details.files_directory())
+                else {
+                    return;
+                };
+                *status = None;
+                if let Err(reason) =
+                    self.open_path_draft(origin.pane, origin.connection, &quoted, ctx)
+                    && let Some((_, listing)) = self.health.inspected_arguments(owner)
+                {
+                    listing.status =
+                        Some((Arc::downgrade(owner), format!("Draft unchanged · {reason}")));
                 }
             }
             Edit::Open(index, action) if filter.page_for(index, args.len()) == Some(*page) => {
@@ -287,9 +312,11 @@ pub(super) fn rows(
         format!("Command arguments · {count}")
     };
     let blocker = listing.copy_blocker(args, details.arguments_truncated);
+    let draft_origin = app.process_draft_origin(owner);
     let compose = listing
         .draft_ready(args, details.arguments_truncated)
-        .and_then(|()| app.process_draft_origin(owner));
+        .and(draft_origin)
+        .and_then(|origin| app.empty_draft_pane(origin).map(|_| origin));
     let compose_visit = owner.clone();
     let visit = owner.clone();
     let header = Grid::new()
@@ -382,6 +409,7 @@ pub(super) fn rows(
         let raw = &args[index];
         let files = path::destination(raw, details.files_directory()).map(|target| FileMenu {
             document: target.name.is_some(),
+            draft: draft_origin.ok(),
             shell,
             enabled: app
                 .health
@@ -462,6 +490,7 @@ fn argument_row(
 struct FileMenu {
     document: bool,
     enabled: bool,
+    draft: Option<Origin>,
     shell: Option<directory_split::SharedSshOrigin>,
 }
 
@@ -505,11 +534,15 @@ impl Component for ArgumentMenu {
             command_menu_item("shell", SHELL, input.enabled),
         ];
         let shell = input.files.and_then(|files| files.shell);
+        let draft = input.files.and_then(|files| files.draft);
         let (label, glyph) = if let Some(FileMenu {
             enabled, document, ..
         }) = input.files
         {
             items.push(MenuItem::separator("before-files"));
+            if draft.is_some() {
+                items.push(command_menu_item("draft-path", path::DRAFT, true));
+            }
             items.push(command_menu_item("files", path::LABEL, enabled));
             if document {
                 items.push(command_menu_item("preview", path::PREVIEW, enabled));
@@ -545,6 +578,12 @@ impl Component for ArgumentMenu {
                     let edit = match choice.as_str() {
                         PLAIN => Edit::Copy(index, Format::Plain),
                         SHELL => Edit::Copy(index, Format::Shell),
+                        path::DRAFT => {
+                            let Some(origin) = draft else {
+                                return Message::ControlIdle;
+                            };
+                            Edit::AppendPath(index, origin)
+                        }
                         path::LABEL => Edit::Open(index, path::Action::Reveal),
                         path::PREVIEW => Edit::Open(index, path::Action::Preview),
                         path::LOG => Edit::Open(index, path::Action::Log),

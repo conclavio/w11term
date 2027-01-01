@@ -66,6 +66,21 @@ function Set-ArgumentFilter([string]$Query) {
     $box.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
 }
 
+function Add-ArgumentPath([int]$Index, [string]$Expected) {
+    $action = "Argument $Index actions"
+    $pathScroll = @{scroll = $null}
+    $revealPath = { Move-NativeControlIntoView (Find-Element $action $button) $pathScroll -HalfPage }
+    $choice = Get-NativeMenuAction $action 'Add path to command draft' -VisibleItem -Reveal $revealPath
+    $null = Wait-Until 'the path can also be revealed in Files' {
+        Find-Element 'Show path in SSH Files' ([System.Windows.Automation.ControlType]::MenuItem) -Visible
+    }
+    Invoke-Button $choice
+    $editor = Wait-PickerEditor 'Command draft' "add the path from argument $Index"
+    if ($editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $Expected) {
+        throw "Argument $Index did not add just its resolved path as one shell argument"
+    }
+}
+
 function Test-ArgumentCopy([int]$Index, [string]$Action, [string]$Expected) {
     $argumentButton = "Copy argument $Index"
     $argumentScroll = @{scroll = $null}
@@ -199,11 +214,48 @@ try {
     }
     Assert-DisabledVectorActions # The newline and invalid UTF-8 are on page two.
     Test-ArgumentCopy 3 'Copy for shell' "''"
+
+    # An unsafe argv still contains individually usable paths. The absolute
+    # --log value is independent of the process's inaccessible working folder.
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $screen = (Control @('get-text','--pane',"$source")).text
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before path draft')
+    Set-ArgumentFilter '#12'
+    $null = Wait-Until 'only the named log option matches' {
+        (Find-Element 'Argument 12 actions' $button) -and !(Find-Element 'Copy argument 0' $button)
+    }
+    Assert-DisabledVectorActions
+    $logDraft = "ls -ld -- '/var/log/my worker.log'"
+    Add-ArgumentPath 12 $logDraft
+    $null = Press-FocusedKey 27
+    $null = Wait-Until 'Esc restores the filtered log argument in SSH Health' {
+        $filter = Find-Element 'Filter command arguments' $edit
+        !(Find-Element 'Command draft' $edit) -and (Find-Element 'Argument 12 actions' $button) -and
+            $filter -and $filter.GetCurrentPattern($value).Current.Value -ceq '#12'
+    }
+
     Set-ArgumentFilter 'cfg'
     $null = Wait-Until 'fuzzy match across argument pages' {
         (Find-Element 'Argument 11 actions' $button) -and !(Find-Element 'Copy argument 0' $button) -and
         !(Find-Element 'Next arguments' $button)
     }
+    Add-ArgumentPath 11 "$logDraft /usr/bin/worker"
+    Click 'Undo paths'
+    $restored = Wait-Until 'undo removes only the config path and restores the retained log draft' {
+        $field = Find-Element 'Command draft' $edit
+        if ($field -and $field.GetCurrentPattern($value).Current.Value -ceq $logDraft) { $field }
+    }
+    $restored.GetCurrentPattern($value).SetValue('')
+    $null = Press-FocusedKey 27
+    $null = Wait-Until 'return to the config option without opening Files' {
+        !(Find-Element 'Command draft' $edit) -and (Find-Element 'Argument 11 actions' $button) -and
+            !(Find-Element 'Close files' $button)
+    }
+    if ((Read-ClipboardFixture) -cne 'before path draft' -or (Control @('get-text','--pane',"$source")).text -cne $screen) {
+        throw 'Drafting argument paths changed the clipboard or SSH screen'
+    }
+
     Set-ArgumentFilter '#8'
     $null = Wait-Until 'original index selected from the second page' {
         (Find-Element 'Copy argument 8' $button) -and !(Find-Element 'Argument 11 actions' $button)
