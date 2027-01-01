@@ -51,6 +51,7 @@ impl Packages {
                 "apt-get install",
                 r#"linux-tools-common "linux-tools-$(uname -r)""#,
             ),
+            ("ubuntu-linux-perf", "apt-get") => ("Ubuntu", "apt-get install", "linux-perf"),
             ("debian", "apt-get") => ("Debian", "apt-get install", "linux-perf"),
             ("arch", "pacman") => ("Arch Linux", "pacman -S", "perf"),
             (id, "dnf" | "yum") => (
@@ -158,6 +159,14 @@ mod tests {
                 "ubuntu\tapt-get\t0",
                 r#"apt-get install linux-tools-common "linux-tools-$(uname -r)""#,
             ),
+            (
+                "ubuntu-linux-perf\tapt-get\t0",
+                "apt-get install linux-perf",
+            ),
+            (
+                "ubuntu-linux-perf\tapt-get\t1000",
+                "sudo apt-get install linux-perf",
+            ),
             ("debian\tapt-get\t1000", "sudo apt-get install linux-perf"),
             ("fedora\tdnf\t1001", "sudo dnf install perf"),
             ("rhel\tyum\t0", "yum install perf"),
@@ -175,6 +184,7 @@ mod tests {
         for tool in [Tool::Strace, Tool::Tcpdump] {
             for (fields, expected) in [
                 ("ubuntu\tapt-get\t0", "apt-get install"),
+                ("ubuntu-linux-perf\tapt-get\t1000", "sudo apt-get install"),
                 ("debian\tapt-get\t1000", "sudo apt-get install"),
                 ("rocky\tdnf\t1001", "sudo dnf install"),
                 ("rhel\tyum\t0", "yum install"),
@@ -196,6 +206,9 @@ mod tests {
         for fields in [
             "unknown\tapt-get\t0",
             "ubuntu\tdnf\t0",
+            "ubuntu-linux-perf\tdnf\t0",
+            "ubuntu-linux-perf\tunknown\t0",
+            "ubuntu-linux-perf;extra\tapt-get\t0",
             "debian\tapt-get\t0\nextra",
             "ubuntu\tapt-get; extra\t0",
             "ubuntu$(extra)\tapt-get\t0",

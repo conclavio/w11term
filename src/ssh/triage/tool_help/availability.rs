@@ -49,7 +49,7 @@ impl DiagnosticTools {
     }
 
     /// Offer one installer invocation when at least two distinct suggestions apply.
-    /// Ubuntu's two perf arguments count as one suggestion.
+    /// The two perf arguments on older Ubuntu releases count as one suggestion.
     pub fn combined_install_command(&self) -> Option<String> {
         let packages = self.packages?;
         let missing = packages.for_missing(&self.missing);
@@ -229,6 +229,29 @@ mod tests {
                 assert_eq!(inventory.install_index(name), None);
             }
         }
+    }
+
+    #[test]
+    fn ubuntu_linux_perf_uses_its_display_name_and_keeps_other_packages() {
+        let wire = response(
+            "ubuntu-linux-perf\tapt-get\t1000",
+            &["perf", "tcpdump", "strace", "mpstat", "top"],
+        );
+        let report = parse(wire.as_bytes()).unwrap();
+        assert_eq!(report.distribution, Some("Ubuntu"));
+        assert_eq!(report.install_index("perf"), Some(0));
+        assert_eq!(
+            report.install_commands[0],
+            "sudo apt-get install linux-perf"
+        );
+        assert_eq!(
+            report.combined_install_command().as_deref(),
+            Some("sudo apt-get install linux-perf tcpdump strace sysstat procps")
+        );
+        let wire = response("ubuntu-linux-perf\tapt-get\t0", &["perf"]);
+        let root = parse(wire.as_bytes()).unwrap();
+        assert_eq!(root.install_commands, ["apt-get install linux-perf"]);
+        assert!(root.combined_install_command().is_none());
     }
 
     #[test]

@@ -164,6 +164,16 @@ try {
     Set-Field 'Linux process ID' '42'
     Invoke-Action 'Review CPU profile'
     Assert-Help 'perf' 'apt-get install linux-tools-common "linux-tools-$(uname -r)"' -CheckPane
+    $modern = Join-Path $fixture 'ubuntu-linux-perf'
+    [IO.File]::WriteAllText($modern, '')
+    [IO.File]::WriteAllText($missing, 'perf')
+    $report = Control @('check-diagnostic-tools','--pane',"$remotePane")
+    if ($report.distribution -cne 'Ubuntu' -or ($report.install_commands -join ',') -cne 'apt-get install linux-perf') {
+        throw 'Unexpected perf advice for Ubuntu 26.04'
+    }
+    Invoke-Action 'Review CPU profile'
+    Assert-Help 'perf' 'apt-get install linux-perf'
+    [IO.File]::Delete($modern)
     $denied = Join-Path $fixture 'profile-denied'
     [IO.File]::WriteAllText($denied, '')
     Invoke-Action 'Review CPU profile'
