@@ -1868,25 +1868,28 @@ impl TerminalApp {
             .tabs
             .entries()
             .iter()
-            .filter_map(|tab| Some((tab.id, tab.value.at_risk_draft()?)))
+            .flat_map(|tab| tab.value.at_risk_drafts().map(move |kind| (tab.id, kind)))
             .collect();
-        // Command drafts can coexist with SFTP edits in a pane. Only the
-        // window-wide finder includes them, never a close review's subset.
-        let commands = self
-            .tabs
-            .entries()
-            .iter()
-            .filter_map(|tab| Some((tab.id, self.hidden_command_draft(tab.id)?)))
-            .collect();
-        self.find_reviewed_drafts(drafts, commands, ctx);
+        self.find_reviewed_drafts(drafts, ctx);
     }
 
     pub(super) fn find_reviewed_drafts(
         &mut self,
-        drafts: Vec<(TabId, close_review::Draft)>,
-        commands: Vec<(TabId, clipboard_paste::Origin)>,
+        mut drafts: Vec<(TabId, close_review::Draft)>,
         ctx: &ComponentContext<Self>,
     ) {
+        // Limit both kinds of editor to the reviewed panes, including panes
+        // that have an SFTP edit and a command draft at the same time.
+        let mut commands = Vec::new();
+        drafts.retain(|&(id, kind)| {
+            if let close_review::Draft::Command(_) = kind {
+                if let Some(origin) = self.hidden_command_draft(id) {
+                    commands.push((id, origin));
+                }
+                return false;
+            }
+            true
+        });
         self.close_picker(ctx);
         self.start_picker(Mode::Commands(Search::ReviewedDrafts), ctx);
         if let Some(picker) = self
@@ -3710,7 +3713,13 @@ impl TerminalApp {
             self.find(true, None, ctx);
         }
         self.sync_selection(ctx);
-        self.close_picker(ctx);
+        if self.picker.is_some() {
+            self.close_picker(ctx);
+        } else {
+            // Resume draft can come directly from a close dialog. Update
+            // the active input target before placing Compose over the pane.
+            self.activate(ctx);
+        }
     }
 
     pub(super) fn place_pane(

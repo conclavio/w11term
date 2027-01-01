@@ -156,6 +156,8 @@ try {
     $field = Wait-PickerEditor $editor 'compose with an occupied prompt'
     $field.GetCurrentPattern($value).SetValue('1 + 1')
     Wait-DraftAction $false
+    if ($field.GetCurrentPattern($value).Current.Value -cne '1 + 1') { throw 'Occupied prompt lost the new draft' }
+    $field.GetCurrentPattern($value).SetValue('')
     Press-Key 27
     $null = Wait-Until 'return to the unsubmitted line' { !(Find-Element $editor) }
     Type-Text ' + 2'

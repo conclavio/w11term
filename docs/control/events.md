@@ -108,6 +108,11 @@ discards the pane's scrollback and shuts down its local process or SSH shell
 channel. As with closing through the UI, an eligible closed layout can be reopened
 with a fresh session. Use the pane ID returned by `open` to clean up a script's tab.
 
+An unsaved command draft or SFTP edit blocks `close-pane`. The reply identifies
+the kind of draft without including its contents. Use **Find unsaved drafts…**
+in the original window to review the work before retrying. A refused close leaves
+the active pane and keyboard focus alone.
+
 ## Track SSH connections
 
 `wait-ssh-connected --pane ID [--after-generation N] [--timeout SECONDS]`

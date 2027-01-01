@@ -10,6 +10,7 @@ use w11term::{
 #[derive(Default)]
 pub(in crate::app) struct Draft {
     text: String,
+    revision: u64,
     sending: Option<Arc<()>>,
     error: Option<String>,
 }
@@ -22,6 +23,20 @@ pub enum Action {
 }
 
 impl Draft {
+    pub(in crate::app) fn insert_pending(&self) -> bool {
+        self.sending.is_some()
+    }
+
+    pub(in crate::app) fn close_revision(&self) -> Option<u64> {
+        // Keep a pending insert protected until the original shell accepts it.
+        (!self.text.is_empty()).then_some(self.revision)
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn test_edit(&mut self, text: &str) {
+        self.edit(text.to_owned());
+    }
+
     fn with_paths(&self, args: &str) -> Result<String, &'static str> {
         if self.sending.is_some() {
             return Err("Wait for the current insert to finish.");
@@ -76,6 +91,7 @@ impl Draft {
 
     fn edit(&mut self, text: String) {
         if self.sending.is_none() && self.text != text {
+            self.revision = self.revision.wrapping_add(1);
             self.text = text;
             self.error = None;
         }
@@ -94,7 +110,7 @@ impl Draft {
         if self.error.is_some() {
             return false;
         }
-        self.text.clear();
+        self.edit(String::new());
         true
     }
 }
@@ -194,7 +210,7 @@ impl TerminalApp {
         let Page::Terminal(live) = &self.tabs.get(id)?.page else {
             return None;
         };
-        if live.draft.text.is_empty() || live.draft.sending.is_some() || !live.can_edit_draft() {
+        if live.draft.close_revision().is_none() || !live.can_resume_draft() {
             return None;
         }
         let connection = live.connection_generation;
@@ -221,12 +237,21 @@ impl TerminalApp {
                     && picker.command_drafts.contains(&(id, origin))
             })
         {
-            self.focus_picker_leaf(id, ctx);
-            self.open_command_draft(Some(origin), ctx);
+            self.focus_command_draft(id, origin, ctx);
         } else {
             self.refresh_open_commands();
             self.focus_picker_input(0, ctx);
         }
+    }
+
+    pub(in crate::app) fn focus_command_draft(
+        &mut self,
+        id: TabId,
+        origin: Origin,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.focus_picker_leaf(id, ctx);
+        self.open_command_draft(Some(origin), ctx);
     }
 
     fn draft_pane(&self, origin: Origin) -> Option<&LiveTab> {
@@ -242,7 +267,7 @@ impl TerminalApp {
     pub(in crate::app) fn can_compose(&self, origin: Option<Origin>) -> bool {
         origin
             .and_then(|o| self.draft_pane(o))
-            .is_some_and(LiveTab::can_edit_draft)
+            .is_some_and(LiveTab::can_resume_draft)
     }
 
     fn draft_selection(&self, origin: Origin) -> Option<String> {
@@ -559,6 +584,12 @@ impl TerminalApp {
 }
 
 impl LiveTab {
+    // A shell can exit while a draft is hidden. Allow local recovery until
+    // the next connection clears it. Insert still requires a live prompt.
+    fn can_resume_draft(&self) -> bool {
+        self.can_edit_draft() || (self.find_available() && self.draft.close_revision().is_some())
+    }
+
     fn can_edit_draft(&self) -> bool {
         self.find_available()
             && self.session.events.shell_generation() == Some(self.connection_generation)
@@ -570,6 +601,34 @@ impl LiveTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_revision_tracks_edits_and_protects_a_pending_or_failed_insert() {
+        let mut draft = Draft::default();
+        assert_eq!(draft.close_revision(), None);
+        draft.test_edit("ls");
+        let before = draft.close_revision().unwrap();
+        draft.test_edit("ls");
+        assert_eq!(draft.close_revision(), Some(before));
+        draft.test_edit("ls -ld");
+        draft.test_edit("ls");
+        assert_ne!(draft.close_revision(), Some(before));
+        let request = Arc::new(());
+        draft.sending = Some(request.clone());
+        assert!(draft.insert_pending());
+        assert!(draft.close_revision().is_some());
+        assert!(!draft.delivered(&request, Err("prompt changed".into())));
+        assert!(!draft.insert_pending());
+        assert!(draft.close_revision().is_some());
+        draft.sending = Some(request.clone());
+        assert!(draft.delivered(&request, Ok(())));
+        assert!(!draft.insert_pending());
+        assert_eq!(draft.close_revision(), None);
+        draft.test_edit(" ");
+        assert!(draft.close_revision().is_some());
+        draft.test_edit("");
+        assert!(draft.close_revision().is_none());
+    }
 
     #[test]
     fn paths_start_as_arguments_then_append_without_reinterpreting_quoted_names() {

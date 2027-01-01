@@ -133,7 +133,7 @@ impl TerminalApp {
     fn close_ended_location(&self, pane: u64) -> Option<(TabId, TabId)> {
         let entry = self.tab_for_pane(pane)?;
         let group = self.tabs.group_id(entry)?;
-        if self.tabs.get(entry)?.at_risk_draft().is_some() {
+        if self.tabs.get(entry)?.at_risk_drafts().next().is_some() {
             return None;
         }
         (!self.tabs.group_is_pinned(group)).then_some((entry, group))

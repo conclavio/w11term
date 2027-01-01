@@ -124,7 +124,14 @@ enum Editor {
     Profile,
     QuickConnect,
     Workspace,
-    Sftp { pane: TabId, serial: u64 },
+    Sftp {
+        pane: TabId,
+        serial: u64,
+    },
+    Command {
+        pane: TabId,
+        command: close_review::Command,
+    },
 }
 
 pub struct Review {
@@ -136,26 +143,33 @@ impl Offer {
     // Profile forms can have unfinished sub-editors even if the outer fields
     // still match the saved profile. Keep only identities, never draft values.
     fn editors(&self, tabs: &Tabs<AppTab>) -> Vec<(TabId, Editor)> {
-        tabs.entries()
-            .iter()
-            .filter_map(|tab| {
-                let group = tab.group_id();
-                if !self.targets.contains(&group) {
-                    return None;
+        let mut editors = Vec::new();
+        for tab in tabs.entries() {
+            let group = tab.group_id();
+            if !self.targets.contains(&group) {
+                continue;
+            }
+            let editor = match &tab.value.page {
+                Page::NewProfile(_) | Page::LocalProfile(_) => Editor::Profile,
+                Page::QuickConnect(_) => Editor::QuickConnect,
+                Page::Workspaces(page) if page.has_tab_changes() => Editor::Workspace,
+                Page::Terminal(live) => {
+                    // The same pane can hold both editors. Recheck each identity
+                    // independently, but keep their entire split group together.
+                    let pane = tab.id;
+                    if let Some(serial) = live.files.at_risk_draft() {
+                        editors.push((group, Editor::Sftp { pane, serial }));
+                    }
+                    if let Some(command) = live.command_draft_id() {
+                        editors.push((group, Editor::Command { pane, command }));
+                    }
+                    continue;
                 }
-                let editor = match &tab.value.page {
-                    Page::NewProfile(_) | Page::LocalProfile(_) => Editor::Profile,
-                    Page::QuickConnect(_) => Editor::QuickConnect,
-                    Page::Workspaces(page) if page.has_tab_changes() => Editor::Workspace,
-                    Page::Terminal(live) => Editor::Sftp {
-                        pane: tab.id,
-                        serial: live.files.at_risk_draft()?,
-                    },
-                    _ => return None,
-                };
-                Some((group, editor))
-            })
-            .collect()
+                _ => continue,
+            };
+            editors.push((group, editor));
+        }
+        editors
     }
 }
 
@@ -185,12 +199,14 @@ impl Review {
         let mut profiles = 0;
         let mut quick = 0;
         let mut files = 0;
+        let mut commands = 0;
         let mut workspaces = 0;
         for (_, kind) in &self.editors {
             match kind {
                 Editor::Profile => profiles += 1,
                 Editor::QuickConnect => quick += 1,
                 Editor::Sftp { .. } => files += 1,
+                Editor::Command { .. } => commands += 1,
                 Editor::Workspace => workspaces += 1,
             }
         }
@@ -198,6 +214,7 @@ impl Review {
             (profiles, "profile editor"),
             (quick, "Quick Connect form"),
             (files, "SFTP draft"),
+            (commands, "command draft"),
             (workspaces, "workspace editor"),
         ]
         .into_iter()
@@ -370,6 +387,80 @@ mod tests {
         );
         assert!(review.accepted(&tabs, ContentDialogResult::None).is_none());
         tabs.set_group_pinned(local, true);
+        assert!(
+            review
+                .accepted(&tabs, ContentDialogResult::Secondary)
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn keep_editors_preserves_the_whole_split_and_rechecks_command_drafts() {
+        let mut tabs = Tabs::default();
+        let anchor = tabs.insert(tab(Page::Settings(None)));
+        let group = tabs.insert(live_tab("first".into(), Source::Demo, false));
+        let pane = tabs
+            .split(
+                group,
+                live_tab("second".into(), Source::Demo, false),
+                Axis::Columns,
+            )
+            .unwrap();
+        let other = tabs.insert(tab(Page::Settings(None)));
+        tabs.select(anchor);
+        let offer = Offer::capture(&tabs, Scope::Other).unwrap();
+        assert!(offer.editors(&tabs).is_empty());
+        let edit = |tabs: &mut Tabs<AppTab>, id, generation, text: &str| {
+            let Page::Terminal(live) = &mut tabs.get_mut(id).unwrap().page else {
+                unreachable!()
+            };
+            live.connection_generation = generation;
+            live.draft.test_edit(text);
+        };
+        edit(&mut tabs, pane, 7, "private command");
+        let mut review = Review {
+            editors: offer.editors(&tabs),
+            offer,
+        };
+        assert!(review.dialog_detail().contains("1 command draft"));
+        assert!(!review.dialog_detail().contains("private command"));
+        assert_eq!(
+            review
+                .accepted(&tabs, ContentDialogResult::Primary)
+                .unwrap()
+                .targets,
+            [other]
+        );
+        assert_eq!(
+            review
+                .accepted(&tabs, ContentDialogResult::Secondary)
+                .unwrap()
+                .targets,
+            [group, other]
+        );
+
+        // Neither button authorizes closing against different edits or a new login.
+        for (generation, text) in [(7, "changed"), (8, "changed"), (8, "")] {
+            edit(&mut tabs, pane, generation, text);
+            for action in [ContentDialogResult::Primary, ContentDialogResult::Secondary] {
+                assert!(review.accepted(&tabs, action).is_none());
+            }
+            review.editors = review.offer.editors(&tabs);
+        }
+        assert!(review.editors.is_empty());
+
+        edit(&mut tabs, group, 7, "one");
+        edit(&mut tabs, pane, 8, "two");
+        review.editors = review.offer.editors(&tabs);
+        review
+            .editors
+            .push((group, Editor::Sftp { pane, serial: 1 }));
+        assert!(
+            review
+                .dialog_detail()
+                .contains("1 SFTP draft and 2 command drafts")
+        );
+        assert!(review.dialog_detail().contains("remaining 1 tab"));
         assert!(
             review
                 .accepted(&tabs, ContentDialogResult::Secondary)

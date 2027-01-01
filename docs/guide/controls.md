@@ -205,7 +205,7 @@ Terminal URL destinations can use up to 8 KiB of UTF-8 text. An OSC 8 link with 
 
 ## Compose a command
 
-Choose **Compose command…** in the command palette to draft the next line while a command runs. You can assign `compose_command` in **Settings → Keyboard**. **Esc** keeps the draft in memory for this pane. Reopen the composer to pick up where you left off. Closing the pane or changing connections clears it.
+Choose **Compose command…** in the command palette to draft the next line while a command runs. You can assign `compose_command` in **Settings → Keyboard**. **Esc** keeps the draft in memory for this pane. Reopen the composer to pick up where you left off. Closing a pane, tab or window with a draft offers [Resume draft](tabs.md#focus-pin-and-close). To discard just the line, clear the editor and press **Esc**. If a shell exits, you can still copy the draft before reconnecting. A new connection clears it.
 
 To add remote paths to a command such as `tail -f`, press **Esc**, open [SSH Files](files.md#open-the-sftp-drawer), and click the folder path. Choose **Command draft → Append selected entry** or add all marked entries. The composer reopens with the paths quoted for the shell.
 
