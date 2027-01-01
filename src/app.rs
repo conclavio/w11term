@@ -2073,6 +2073,7 @@ pub enum Message {
     HighlightsReady(find_highlights::Ready),
     SavedCommandValues(Arc<()>, command_template::Action),
     ReviewSavedCommandValues(Arc<()>, String),
+    ComposeSavedCommandValues(Arc<()>, String),
     OpenRunningCommands,
     RunningCommandsTick(Arc<()>),
     PickerFuzzy(Arc<()>, bool),
@@ -7342,6 +7343,7 @@ impl Component for TerminalApp {
                 | Message::HighlightsReady(..)
                 | Message::SavedCommandValues(..)
                 | Message::ReviewSavedCommandValues(..)
+                | Message::ComposeSavedCommandValues(..)
                 | Message::PaletteAvailable(..)
                 | Message::RunningCommandsTick(..)
                 | Message::PickerFuzzy(..)
@@ -7690,6 +7692,9 @@ impl Component for TerminalApp {
             }
             Message::ReviewSavedCommandValues(ticket, text) => {
                 self.review_saved_values(&ticket, text, context)
+            }
+            Message::ComposeSavedCommandValues(ticket, text) => {
+                self.compose_saved_values(Some((ticket, text)), context)
             }
             Message::OpenRunningCommands => self.open_running_commands(context),
             Message::RunningCommandsTick(launch) => self.refresh_running_commands(&launch),
@@ -9257,6 +9262,10 @@ impl Component for TerminalApp {
                 Shortcut::PickerReviewSavedCommand => {
                     self.accept_picker(pane_picker::CommandAction::ReviewSavedCommand, context)
                 }
+                Shortcut::PickerComposeSavedCommand => {
+                    self.accept_picker(pane_picker::CommandAction::ComposeSavedCommand, context)
+                }
+                Shortcut::PickerComposeSavedValues => self.compose_saved_values(None, context),
                 Shortcut::PickerNameBookmark => self.begin_bookmark_name(None, context),
                 Shortcut::PickerRefreshBookmarks => self.refresh_bookmarks(context),
                 Shortcut::PickerCopyBookmark => {

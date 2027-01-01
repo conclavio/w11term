@@ -521,6 +521,8 @@ pub enum Shortcut {
     PickerHighlightSearch,
     PickerFillSavedCommand,
     PickerReviewSavedCommand,
+    PickerComposeSavedCommand,
+    PickerComposeSavedValues,
     PickerNameBookmark,
     PickerRefreshBookmarks,
     PickerCopyBookmark,
@@ -2547,6 +2549,16 @@ impl State {
                         if modifiers().is_empty() =>
                     {
                         Shortcut::PickerReviewSavedCommand
+                    }
+                    (PickerStage::Palette | PickerStage::SavedCommands, 0x74)
+                        if modifiers().is_empty() && !ime::native_composing(message.hwnd) =>
+                    {
+                        Shortcut::PickerComposeSavedCommand
+                    }
+                    (PickerStage::SavedCommandValues, 0x74)
+                        if modifiers().is_empty() && !ime::native_composing(message.hwnd) =>
+                    {
+                        Shortcut::PickerComposeSavedValues
                     }
                     (PickerStage::Bookmarks, 0x71) if modifiers().is_empty() => {
                         Shortcut::PickerNameBookmark
@@ -5234,6 +5246,37 @@ mod tests {
                 assert_eq!(*actions.borrow(), [expected]);
             }
         }
+    }
+
+    #[test]
+    fn f5_composes_once_from_the_saved_row_or_preview_and_never_repeats_into_the_shell() {
+        let _keys = unmodified_keyboard();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State::new(move |s| seen.borrow_mut().push(s));
+        let f5 = |msg, repeat| find_key(msg, 0x74, 0x3f, repeat);
+        for (stage, expected) in [
+            (PickerStage::Palette, Shortcut::PickerComposeSavedCommand),
+            (
+                PickerStage::SavedCommands,
+                Shortcut::PickerComposeSavedCommand,
+            ),
+            (
+                PickerStage::SavedCommandValues,
+                Shortcut::PickerComposeSavedValues,
+            ),
+        ] {
+            state.picker = Some(stage);
+            assert!(state.handle(&f5(WM_KEYDOWN, false)));
+            state.picker = Some(PickerStage::ComposeCommand);
+            assert!(state.handle(&f5(WM_KEYDOWN, true)));
+            state.picker = None;
+            assert!(state.handle(&f5(WM_KEYDOWN, true)));
+            assert!(state.handle(&f5(WM_KEYUP, false)));
+            assert_eq!(actions.take(), [expected]);
+        }
+        state.picker = Some(PickerStage::ComposeCommand);
+        assert!(!state.handle(&f5(WM_KEYDOWN, false)));
     }
 
     #[test]

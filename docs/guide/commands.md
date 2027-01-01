@@ -41,6 +41,10 @@ Under **Settings → Saved commands**, add a name and a one-line command you reu
 
 To make a reusable template, save a line such as `journalctl {{[-u|--unit]}} {{service}} --since "{{time}}"`. In either palette, highlight the command and press **F2**, or choose **Fill…** beside it. Pick a flag spelling and enter values for the named fields. Repeated names share one value. Check the preview carefully. Values are substituted verbatim, including shell punctuation. Add any necessary quotes yourself. **Insert into terminal** leaves the line for review. Press **Esc** in the form to return to your search without inserting anything.
 
+To start a [command draft](controls.md#compose-a-command), press **F5** on a saved command in either palette. For a template, press **F2** first, fill the fields and choose **Compose** on the preview. The draft stays in your direct SSH or integrated PowerShell pane, even while the shell is busy. It leaves any existing draft alone.
+
+For example, start with `rg -n ERROR --`, press **Esc** and add marked paths from SSH Files. Check the line in the composer before choosing **Insert**. The saved command stays unchanged.
+
 On a writable direct SSH pane, press **F3** on a saved command or click the play icon to [review it in the SSH scratchpad](../control/scratchpad.md#run-a-check-in-the-ssh-scratchpad). This opens the original line for editing. To use specific values, press **F2**, fill the fields and click the play icon beside **Insert into terminal**. Check the SSH destination and command, then choose **Run on SSH**. Opening a review leaves your shell input untouched.
 
 To review several saved checks together, search the main palette by [check set name](../control/scratchpad.md#reuse-a-set-of-checks) or type **Review SSH check set**. The result shows the number of checks. **Enter** opens an editable review on the active SSH connection.

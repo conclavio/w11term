@@ -54,6 +54,7 @@ pub enum CommandAction {
     Run,
     FillSavedCommand,
     ReviewSavedCommand,
+    ComposeSavedCommand,
     CopySftpPath,
     CopyAlert,
     ToggleAlertRead,
@@ -514,7 +515,9 @@ impl Mode {
     fn supports_action(self, action: CommandAction) -> bool {
         match action {
             CommandAction::Run => true,
-            CommandAction::FillSavedCommand | CommandAction::ReviewSavedCommand => matches!(
+            CommandAction::FillSavedCommand
+            | CommandAction::ReviewSavedCommand
+            | CommandAction::ComposeSavedCommand => matches!(
                 self,
                 Self::Commands(Search::Window | Search::SavedCommands(_))
             ),
@@ -2783,6 +2786,15 @@ impl TerminalApp {
         if let Some(row) = commands.rows.iter().find(|row| row.id == id && row.enabled) {
             if action == CommandAction::FillSavedCommand {
                 return self.start_saved_command_values(row, ctx);
+            }
+            if action == CommandAction::ComposeSavedCommand {
+                if let Some((target @ command_palette::SavedCommandTarget::Pane(Some(_)), entry)) =
+                    row.saved_command()
+                    && command_template::Form::parse(&entry.text).is_none()
+                {
+                    self.compose_palette_command(target, entry, entry.text.clone(), ctx);
+                }
+                return;
             }
             if action == CommandAction::ReviewSavedCommand {
                 if let Some((target, entry)) = row.saved_command() {

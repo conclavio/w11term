@@ -3284,14 +3284,21 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "Enter chooses the package and asks for a destination folder. Escape returns to the review.",
             ],
         ),
-        Search::SavedCommands(_) => (
+        Search::SavedCommands(target) => (
             "Saved command search syntax",
             [
                 "stschk matches Status check by letters in order. ^status matches the start of a name.",
                 r"^status\ check$ matches the full name. 'check' matches a whole word.",
                 "text: --since searches command lines and shows matching text. text: alone previews all.",
                 "!backup excludes a term. status | logs accepts either term.",
-                "Enter inserts the original. F2 fills placeholders. F3 opens a review on direct SSH.",
+                match target {
+                    SavedCommandTarget::Pane(_) => {
+                        "Enter inserts. F2 fills placeholders. F3 reviews on SSH. F5 drafts a plain or filled command."
+                    }
+                    SavedCommandTarget::Group(_) => {
+                        "Enter loads the original into the group draft. F2 fills placeholders."
+                    }
+                },
             ],
         ),
         Search::Window => {
@@ -3304,6 +3311,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                     "With the search empty, Ctrl+Up or Ctrl+Down moves a pinned action.",
                     "is:unavailable shows disabled commands when Available actions only is off.",
                     "is:remappable lists actions you can edit with F4.",
+                    "F5 drafts a saved command in the pane. For templates, use F2 first.",
                     "Try is:unassigned or is:assigned. is:customized includes cleared shortcuts.",
                     "'raw matches a literal substring. 'tab' matches a whole word.",
                     "^open matches the start of a name. F8$ matches the end of a shortcut.",
@@ -4233,7 +4241,7 @@ pub(super) fn view(
             _ => None,
         };
         let result = if let Some((target, entry)) = row.saved_command() {
-            let fill = if command_template::Form::parse(&entry.text).is_some() {
+            let edit = if command_template::Form::parse(&entry.text).is_some() {
                 let id = row.id.clone();
                 Button::new()
                     .grid_column(1)
@@ -4252,7 +4260,19 @@ pub(super) fn view(
                         "Fill placeholders and review the command · F2",
                     ))
             } else {
-                View::empty()
+                let id = row.id.clone();
+                app.saved_compose_button(
+                    target,
+                    entry,
+                    &entry.text,
+                    move || {
+                        Message::PaletteChoose(
+                            id.clone(),
+                            pane_picker::CommandAction::ComposeSavedCommand,
+                        )
+                    },
+                    ctx,
+                )
             };
             let id = row.id.clone();
             let review = app.saved_check_button(
@@ -4270,7 +4290,7 @@ pub(super) fn view(
             Grid::new()
                 .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                 .column_spacing(4.0)
-                .children((button, fill, review))
+                .children((button, edit, review))
         } else if let Some((name, panes)) = profile_target {
             let open = if let Some(count) = panes {
                 let id = row.id.clone();

@@ -78,6 +78,42 @@ impl TerminalApp {
         .then_some(origin)
     }
 
+    pub(super) fn saved_draft_problem(
+        &self,
+        target: command_palette::SavedCommandTarget,
+        text: &str,
+    ) -> Option<&'static str> {
+        let command_palette::SavedCommandTarget::Pane(Some(origin)) = target else {
+            return Some("Open saved commands in the destination pane.");
+        };
+        if !self.saved_command_target_ready(target) {
+            return Some("Reopen saved commands on the original writable shell.");
+        }
+        self.empty_draft_pane(origin)
+            .err()
+            .or_else(|| w11term::session::PendingPaste::edit_error(text))
+    }
+
+    pub(super) fn compose_palette_command(
+        &mut self,
+        target: command_palette::SavedCommandTarget,
+        entry: &Entry,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let command_palette::SavedCommandTarget::Pane(Some(origin)) = target else {
+            return;
+        };
+        if self.saved_draft_problem(target, &text).is_some() {
+            return;
+        }
+        // Recheck the original saved template. Expanded values stay in memory.
+        self.close_picker(ctx);
+        if self.confirm_saved_command(entry) {
+            self.open_seeded_draft(origin, text, ctx);
+        }
+    }
+
     pub(super) fn insert_saved_command(
         &mut self,
         origin: clipboard_paste::Origin,
