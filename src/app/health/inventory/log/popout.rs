@@ -479,6 +479,7 @@ enum Edit {
     Restore(Travel),
     Copy(copy::Choice, u64),
     MatchesReady(Arc<()>, u32, Result<String, String>),
+    MatchesSaved(Arc<()>, Result<Option<usize>, String>),
     Inspect(u64),
     OpenLine(usize),
     ReferenceLine,
@@ -953,6 +954,15 @@ impl Component for Reader {
                     count => format!("Copied all {count} matching lines"),
                 };
                 self.finish_copy(status, sequence, result);
+            }
+            Edit::MatchesSaved(ticket, result) if self.current(&ticket) => {
+                self.pending = None;
+                self.notice = Some(match result {
+                    Ok(None) => "Save canceled.".into(),
+                    Ok(Some(1)) => "Saved 1 matching line.".into(),
+                    Ok(Some(count)) => format!("Saved {count} matching lines."),
+                    Err(error) => format!("Could not save matching lines. {error}"),
+                });
             }
             Edit::Inspect(revision) if self.revision == revision && self.ready() => {
                 self.request_entry(entry::Request::Inspect, ctx);

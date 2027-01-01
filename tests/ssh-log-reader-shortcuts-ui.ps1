@@ -6,11 +6,14 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/profile-controls.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
 . (Join-Path $PSScriptRoot 'support/log-snapshot.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'local-copy.txt'
+$env:W11TERM_EXPORT_SMOKE_DIR = Join-Path $State 'exports'
+$null = [IO.Directory]::CreateDirectory($env:W11TERM_EXPORT_SMOKE_DIR)
 $log = Join-Path $State 'offline-journal.txt'
-$longEntry = 'event needle two ' + ('z' * 9000) + ' needle at end of full entry'
+$longEntry = 'event needle two ' + ('z' * 9000) + [char]0x96ea + ' needle at end of full entry'
 $jsonEntry = 'event needle one {"id":1234567890123456789012,"id":1.200e+5,"items":[true,false],"request_id":"Req.abc-123"}'
 $dot = ' ' + [char]0xb7 + ' '
 $dash = [char]0x2013
@@ -72,6 +75,32 @@ function Invoke-ReaderCopy([string]$Name) {
     Invoke-NativeMenuAction 'More log copy options' $Name
 }
 
+function Assert-ReaderSave([string]$Name, [string]$File, [string]$Expected, [string]$Notice, [switch]$Cancel) {
+    $before = Read-ClipboardFixture
+    $display = Read-DisplayedHealthLog $readerWindow
+    # Wait-OwnedDialog must find the picker on the detached window.
+    $window = $readerWindow
+    $title = 'Save SSH log matches'
+    Invoke-ReaderCopy ($Name + [char]0x2026)
+    $dialog = Wait-OwnedDialog $title
+    $suggestion = Get-ExportSuggestion $dialog 'ssh-log-matches.txt'
+    if ($Cancel) {
+        $null = Wait-Until 'cancel the reader save dialog' { [FixtureDialog]::ClickButton($dialog, 2) }
+        $null = Wait-Until 'reader confirms cancellation' { !(Find-OwnedDialog $title) -and (Find-ReaderItem 'Save canceled.') }
+        if (Test-Path -LiteralPath (Join-Path $env:W11TERM_EXPORT_SMOKE_DIR $suggestion)) { throw 'Canceled save wrote a file' }
+    } else {
+        $path = Join-Path $env:W11TERM_EXPORT_SMOKE_DIR $File
+        Save-ComparisonDialog $title $path ''
+        $null = Wait-Until 'reader confirms the matching line count' { Find-ReaderItem $Notice }
+        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) -cne
+            [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Expected))) {
+            throw "Unexpected UTF-8 bytes in '$File'"
+        }
+    }
+    if ((Read-ClipboardFixture) -cne $before) { throw 'Saving changed the clipboard' }
+    if ((Read-DisplayedHealthLog $readerWindow) -cne $display) { throw 'Saving changed the reader page' }
+}
+
 function Invoke-ReaderGap([string]$Name) {
     $window = $readerWindow
     Invoke-NativeMenuAction 'Longest gaps between matches' $Name
@@ -131,10 +160,14 @@ try {
         $null = Wait-Until 'elapsed time is retained when the reference is filtered out' {
             (Find-ReaderItem 'Match 1 of 1') -and (Read-DisplayedHealthLog $readerWindow) -like '*+1.25 s*'
         }
-        Invoke-ReaderCopy 'Copy all matches with elapsed times'
         $localStart = Get-ReaderTimestamp $startStamp
         $localEnd = Get-ReaderTimestamp $endStamp
-        Wait-ReaderCopy "Time from line 2 ($localStart)`r`n4`t+1.25 s`t$localEnd event intervening context"
+        $timedText = "Time from line 2 ($localStart)`r`n4`t+1.25 s`t$localEnd event intervening context"
+        [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before export')
+        Assert-ReaderSave 'Save all matches with elapsed times' -Cancel
+        Assert-ReaderSave 'Save all matches with elapsed times' 'reader-elapsed.txt' $timedText 'Saved 1 matching line.'
+        Invoke-ReaderCopy 'Copy all matches with elapsed times'
+        Wait-ReaderCopy $timedText
         $null = Wait-Until 'confirmed copying a single complete result' { Find-ReaderItem 'Copied the matching line' }
         Invoke-ReaderAction '4'
         $null = Wait-Until 'elapsed time on a full entry' { Find-ReaderItem '+1.25 s from line 2' }
@@ -238,8 +271,12 @@ try {
         Invoke-ReaderCopy 'Copy full entry'
         Wait-ReaderCopy $longEntry
         $null = Wait-Until 'copy completed on the selected match' { Find-ReaderItem 'Copied full entry at line 6' }
+        $plainMatches = "$jsonEntry`r`n$longEntry"
+        Assert-ReaderSave 'Save all matching lines' 'reader-plain.txt' $plainMatches 'Saved 2 matching lines.'
+        if ((Wait-ReaderPage "Match 2 of 2${dot}Line 6" '4,5,6,7') -cne $second) { throw 'Save lost the selected match' }
+        if ((Read-DisplayedHealthLog $window) -cne $original) { throw 'Saving matches changed the source log' }
         Invoke-ReaderCopy 'Copy all matching lines'
-        Wait-ReaderCopy "$jsonEntry`r`n$longEntry"
+        Wait-ReaderCopy $plainMatches
         $null = Wait-Until 'copied all unabridged matches without unrelated context' { Find-ReaderItem 'Copied all 2 matching lines' }
         Send-NavigationButton Back -Target $readerWindow
         if ((Wait-ReaderPage "Matches 1${dash}2 of 2" '3,6') -cne $results) { throw 'Back lost the result page' }

@@ -88,8 +88,23 @@ fn copies_complete_matching_entries_across_pages_without_context_or_preview_clip
             "Time from line 401 (2026-11-01T01:59:59.500-07:00)\r\n402\t—\thit without time\r\n"
         ));
         assert!(timed.ends_with(&format!("\r\n{}\t+1.25 s\t{long}", 403 + 2 * PAGE)));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("timed.txt");
+        hits.save_matches(&source.snapshot, Some(reference), &cancel, &path, false)
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), timed.as_bytes());
+        assert!(
+            hits.save_matches(&source.snapshot, None, &cancel, &path, false)
+                .is_err()
+        );
         cancel.cancel();
         assert!(hits.matching_text(&source.snapshot, None, &cancel).is_err());
+        assert!(
+            hits.save_matches(&source.snapshot, None, &cancel, &path, true)
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), timed.as_bytes());
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
     }
 }
 
@@ -112,6 +127,14 @@ fn copying_matches_refuses_an_over_limit_set_instead_of_returning_a_partial_resu
             .matching_text(&source.snapshot, None, &cancel)
             .unwrap_err();
         assert!(err.to_string().contains("1 MiB"));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("matches.txt");
+        hits.save_matches(&source.snapshot, None, &cancel, &path, false)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            vec![line.as_str(); 32].join("\r\n")
+        );
     }
 }
 
