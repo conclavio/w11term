@@ -308,7 +308,7 @@ impl Picker {
                     ctx.callback(move |_| {
                         Message::Draft(Action::Save(cancel.clone(), SaveAction::Cancel))
                     }),
-                    Some(&self.input),
+                    Some((&self.input, app.keyboard.draft_tag())),
                 ),
                 TextBlock::new()
                     .text(
@@ -385,6 +385,7 @@ impl Picker {
                     )),
                 TextBox::new()
                     .element_ref(&self.input)
+                    .automation_id(app.keyboard.draft_tag())
                     .automation_name("Command draft")
                     .placeholder_text("Type the next command")
                     .is_enabled(draft.sending.is_none())

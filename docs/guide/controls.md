@@ -209,9 +209,9 @@ Terminal URL destinations can use up to 8 KiB of UTF-8 text. An OSC 8 link with 
 
 Choose **Compose command…** in the command palette to draft the next line while a command runs. You can assign `compose_command` in **Settings → Keyboard**. **Esc** keeps the draft in memory for this pane. Reopen the composer to pick up where you left off. Closing a pane, tab or window with a draft offers [Resume draft](tabs.md#focus-pin-and-close). To discard just the line, clear the editor and press **Esc**. If a shell exits, you can still copy the draft before reconnecting. A new connection clears it.
 
-To start with a [saved command](commands.md#saved-commands), select it in the palette and press **F5**. If the command has placeholders, use **F2** to fill them before pressing **F5**. The composer requires an empty draft.
+To start with a [saved command](commands.md#saved-commands), select it in the palette and press **F5**. If the command has placeholders, use **F2** to fill them before pressing **F5**. The composer requires an empty draft. If another window changes the template while you fill it in, your values and preview stay open so you can copy them before reopening the palette.
 
-To keep a draft for later, select the save icon beside **Insert**, check the line and give it a name. **Save to commands** writes the exact line in plain text to `saved-commands.json`. Remove secrets first. If a name is taken, enter another one. **Esc** or **Cancel** returns to the editor. Saving keeps the draft and its path undo history in place. Nothing goes to the shell.
+To keep a draft for later, select the save icon beside **Insert** or use **Tab** to focus it and press **Enter**. Check the line and give it a name. **Save to commands** writes the exact line in plain text to `saved-commands.json`. Remove secrets first. If a name is taken, enter another one. **Esc** or **Cancel** returns to the editor. Saving keeps the draft and its path undo history in place. Nothing goes to the shell.
 
 To add remote paths to a command such as `tail -f`, press **Esc**, open [SSH Files](files.md#open-the-sftp-drawer), and click the folder path. Choose **Command draft → Append selected entry** or add all marked entries. The composer reopens with the paths quoted for the shell.
 

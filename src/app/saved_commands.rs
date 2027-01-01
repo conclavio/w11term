@@ -41,15 +41,15 @@ pub(super) fn name_form_with_input(
     edit: Callback<String>,
     save: Callback<()>,
     cancel: Callback<()>,
-    input: Option<&ElementRef<TextBox>>,
+    input: Option<(&ElementRef<TextBox>, String)>,
 ) -> View {
     let mut field = TextBox::new()
         .automation_name("Saved command name")
         .placeholder_text("Saved command name")
         .text(name)
         .on_text_changed(edit);
-    if let Some(input) = input {
-        field = field.element_ref(input);
+    if let Some((input, tag)) = input {
+        field = field.element_ref(input).automation_id(tag);
     }
     StackPanel::new().spacing(6.0).children((
         field,
@@ -69,10 +69,26 @@ pub(super) fn name_form_with_input(
     ))
 }
 
+fn read_commands() -> anyhow::Result<Commands> {
+    Commands::load(&Commands::path()?)
+}
+
+// Keep the open search and its catalog intact if another window changed the
+// template. Only compare the original entry, never the user's filled values.
+pub(super) fn template_error(entry: &Entry) -> Option<String> {
+    match read_commands() {
+        Ok(commands) if commands.entries().contains(entry) => None,
+        Ok(_) => Some(
+            "This saved command changed. Copy your preview before reopening the palette.".into(),
+        ),
+        Err(error) => Some(format!("Couldn't check the saved command. {error:#}")),
+    }
+}
+
 impl TerminalApp {
     pub(super) fn reload_saved_commands(&mut self) -> Option<String> {
         self.saved_commands = Commands::default();
-        match Commands::path().and_then(|path| Commands::load(&path)) {
+        match read_commands() {
             Ok(commands) => {
                 self.saved_commands = commands;
                 None
@@ -121,9 +137,7 @@ impl TerminalApp {
         if self.saved_draft_problem(target, &text).is_some() {
             return;
         }
-        // Recheck the original saved template. Expanded values stay in memory.
-        self.close_picker(ctx);
-        if self.confirm_saved_command(entry) {
+        if self.finish_saved_choice(entry, ctx) {
             self.open_seeded_draft(origin, text, ctx);
         }
     }

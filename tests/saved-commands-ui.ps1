@@ -27,6 +27,28 @@ function Set-Field([string]$Name, [string]$Value) {
     $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Value)
 }
 
+function Test-ChangedTemplate([string]$Filled, [string]$Button) {
+    # Simulate a second window editing the library while this preview is open.
+    $path = Join-Path $env:W11TERM_DATA_DIR 'saved-commands.json'
+    $original = [IO.File]::ReadAllText($path)
+    try {
+        $other = $original | ConvertFrom-Json
+        ($other | Where-Object name -eq 'Repeated value').text = 'changed {{n}}'
+        $replacement = $other | ConvertTo-Json
+        [IO.File]::WriteAllText($path, $replacement)
+        if ($Button) { Click $Button } else { Press-Key 0x74 }
+        $null = Wait-Until 'stale template keeps the inline warning, field and original preview' {
+            (Find-Element $warning) -and (Find-Element "'filled-' + ($Filled+$Filled)") -and
+                (Find-Element 'Value for n' $edits).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $Filled
+        }
+        if ((Find-Element 'Command draft' $edits) -or [IO.File]::ReadAllText($path) -cne $replacement) {
+            throw 'A stale preview created a draft or rewrote the saved commands'
+        }
+    } finally {
+        [IO.File]::WriteAllText($path, $original)
+    }
+}
+
 function Wait-SavedDraft([int]$Pane, [string]$Expected) {
     $field = Wait-PickerEditor 'Command draft' "compose in pane $Pane"
     Wait-Focus $Pane
@@ -55,7 +77,19 @@ function Test-DraftSave([int]$Pane) {
         $action -and !$action.Current.IsEnabled
     }
     Set-Field 'Command draft' $line
-    Click $saveAs
+    # Enter on the focused save icon must open naming, even when the shell is ready to accept the draft.
+    $null = Wait-Until 'Save as command has keyboard focus beside enabled Insert' {
+        try {
+            $save = Find-Element $saveAs $buttons
+            $insertDraft = Find-Element 'Insert draft into prompt' $buttons
+            if (!$save -or !$save.Current.IsEnabled -or !$insertDraft -or !$insertDraft.Current.IsEnabled) { return }
+            if (!$save.Current.HasKeyboardFocus) { $save.SetFocus(); return }
+            $true
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+    $null = Press-FocusedKey 13
     $null = Wait-PickerEditor 'Saved command name' 'name a local draft'
     $null = Wait-Until 'preview, storage warning and blank name validation' {
         $save = Find-Element 'Save to commands' $buttons
@@ -67,6 +101,9 @@ function Test-DraftSave([int]$Pane) {
     $null = Press-FocusedKey 13 # Enter must neither submit the name nor insert into the prompt.
     $null = Press-FocusedKey 27
     $null = Wait-SavedDraft $Pane $line
+    if ((Control @('get-text','--pane',"$Pane")).text -cne $screen) {
+        throw 'Enter on Save as command or in the name field reached PowerShell'
+    }
     Click $saveAs
     $name = Wait-PickerEditor 'Saved command name' 'name the draft again'
     if ($name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value) {
@@ -222,9 +259,12 @@ try {
     Press-Key 0x71
     Set-Field 'Value for n' 'discarded'
     $null = Wait-Until 'a single edit fills both occurrences' { Find-Element "'filled-' + (discarded+discarded)" }
+    $warning = 'This saved command changed. Copy your preview before reopening the palette.'
+    Test-ChangedTemplate 'discarded' '' # F5
     Press-Key 27
-    $null = Wait-Until 'Escape restores the saved search' {
-        (Find-Element 'Search commands' $edits).GetCurrentPattern($value).Current.Value -ceq 'repeated'
+    $null = Wait-Until 'Escape restores the saved search after failed Compose' {
+        !(Find-Element $warning) -and !(Find-Element 'Value for n' $edits) -and
+            (Find-Element 'Search commands' $edits).GetCurrentPattern($value).Current.Value -ceq 'repeated'
     }
     Click 'Fill placeholders for Repeated value'
     $null = Wait-Until 'values are fresh for the next insertion' { Find-Element "'filled-' + (n+n)" }
@@ -234,7 +274,10 @@ try {
     $draft = Wait-SavedDraft $local "'filled-' + (23+23)"
     $draft.SetValue("'edited-' + 46")
     if ((Control @('get-text','--pane',"$local")).text -match 'filled-|edited-') { throw 'Compose sent the preview to PowerShell' }
-    Click 'Insert draft into prompt'
+    $null = Wait-Until 'edited draft is ready for insertion' { (Find-Element 'Insert draft into prompt' $buttons).Current.IsEnabled }
+    $null = Wait-SavedDraft $local "'edited-' + 46"
+    $null = Press-FocusedKey 13
+    $null = Wait-Until 'Enter in the draft editor returns to the prompt' { !(Find-Element 'Command draft' $edits) }
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','10','edited-')
     if ((Control @('get-text','--pane',"$local")).text -match 'edited-46|filled-') { throw 'Insert ran the draft or sent the preview' }
     Press-Key 13
@@ -245,6 +288,8 @@ try {
     Click 'Fill placeholders for Repeated value'
     Set-Field 'Value for n' '24'
     $null = Wait-Until 'review the exact command' { Find-Element "'filled-' + (24+24)" }
+    Test-ChangedTemplate '24' 'Insert into terminal'
+    if ((Control @('get-text','--pane',"$local")).text -match 'filled-') { throw 'A stale preview reached PowerShell' }
     Click 'Insert into terminal'
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','10','filled-')
     if ((Control @('get-text','--pane',"$local")).text -match 'filled-48') { throw 'Filling ran the command without Enter' }
@@ -315,6 +360,7 @@ try {
     Click 'Fill placeholders for Repeated value'
     Set-Field 'Value for n' '17'
     $null = Wait-Until 'the filled template is ready for a separate SSH channel' { Find-Element "'filled-' + (17+17)" }
+    Test-ChangedTemplate '17' 'Review Repeated value in SSH scratchpad'
     Click 'Review Repeated value in SSH scratchpad'
     Wait-SavedReview "'filled-' + (17+17)"
     Click 'Cancel'
