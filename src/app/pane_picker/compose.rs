@@ -20,6 +20,8 @@ pub(in crate::app) struct Draft {
 }
 
 pub enum Action {
+    FocusEditor(Arc<()>),
+    EditorFocused(Arc<()>),
     Edit(Arc<()>, String),
     UndoPaths(Arc<()>, u64),
     UseSelection(Arc<()>, String),
@@ -41,6 +43,12 @@ pub enum SaveAction {
 pub(super) struct Save {
     form: Option<NameForm>,
     saved: Option<(u64, String)>,
+    focus: Option<EditorFocus>,
+}
+
+struct EditorFocus {
+    _timer: crate::ui_timer::RetryTimer,
+    remaining: u8,
 }
 
 struct NameForm {
@@ -262,6 +270,42 @@ impl Draft {
 }
 
 impl Picker {
+    // Replacing a focused button can move WinUI focus to the title bar while
+    // it lays out the new editor. Retry across UI ticks, never on a worker
+    // that can be busy with SSH tasks. Each form change retires its launch.
+    fn focus_replacement_editor(&mut self, ctx: &ComponentContext<TerminalApp>) {
+        const AFTER_LAYOUT_MS: u32 = 40;
+        let sender = ctx.sender();
+        let key = self.launch.clone();
+        self.draft_save.focus =
+            crate::ui_timer::RetryTimer::with_next_delay(AFTER_LAYOUT_MS, move || {
+                sender.send(Message::Draft(Action::FocusEditor(key.clone())));
+                AFTER_LAYOUT_MS
+            })
+            .ok()
+            .map(|timer| EditorFocus {
+                _timer: timer,
+                remaining: 5,
+            });
+    }
+
+    fn focus_editor_tick(&mut self, key: Arc<()>, ctx: &ComponentContext<TerminalApp>) {
+        let Some(pending) = self.draft_save.focus.as_mut() else {
+            return;
+        };
+        pending.remaining -= 1;
+        if pending.remaining == 0 {
+            self.draft_save.focus = None;
+        }
+        let _ = self.input.request_bring_into_view();
+        let sender = ctx.sender();
+        let _ = self.input.request_focus_result(move |result| {
+            if result.unwrap_or(false) {
+                sender.send(Message::Draft(Action::EditorFocused(key.clone())));
+            }
+        });
+    }
+
     pub(in crate::app) fn composing(&self) -> bool {
         matches!(self.mode, Mode::Compose(_))
     }
@@ -741,6 +785,24 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         match action {
+            Action::FocusEditor(key) => {
+                if let Some(picker) = self
+                    .picker
+                    .as_mut()
+                    .filter(|p| Arc::ptr_eq(&p.launch, &key))
+                {
+                    picker.focus_editor_tick(key, ctx);
+                }
+            }
+            Action::EditorFocused(key) => {
+                if let Some(picker) = self
+                    .picker
+                    .as_mut()
+                    .filter(|p| Arc::ptr_eq(&p.launch, &key))
+                {
+                    picker.draft_save.focus = None;
+                }
+            }
             Action::Delivered(tab, key, result) => {
                 if let Some(Page::Terminal(live)) = self.tabs.get_mut(tab).map(|t| &mut t.page)
                     && live.draft.delivered(&key, result)
@@ -804,7 +866,10 @@ impl TerminalApp {
                     picker.input = ElementRef::new();
                     self.keyboard
                         .set_draft_saving(picker.draft_save.form.is_some());
-                    self.focus_picker_input(0, ctx);
+                    picker.focus_replacement_editor(ctx);
+                    if picker.draft_save.focus.is_none() {
+                        self.focus_picker_input(0, ctx);
+                    }
                 }
             }
             Action::Insert(key, prompt) => self.insert_draft(key, prompt, ctx),
