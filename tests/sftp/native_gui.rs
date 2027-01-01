@@ -10108,6 +10108,34 @@ async fn native_sftp_file_rows_own_keyboard_focus_until_the_canvas_is_clicked() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "inserts a Files draft after Bash redraws the empty prompt on an SSH PTY resize"]
+async fn native_sftp_draft_inserts_after_bash_prompt_redraw() {
+    let (Source::Ssh(ssh), remote, opens, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    let folder = root.join("draft files");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("probe.txt"), []).unwrap();
+    fs::write(
+        root.join("copy-history.vt"),
+        b"\x1b]7;file://127.0.0.1/draft%20files\x07\x1b]133;A\x07$ \x1b]133;B\x07",
+    )
+    .unwrap();
+    fs::write(root.join("redraw-on-resize"), []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("sftp-draft-resize-ui.ps1", &ssh, state.path());
+
+    assert_eq!(
+        fs::read(root.join("keyboard-input.bin")).unwrap(),
+        b"ls -ld -- '/draft files/probe.txt'"
+    );
+    assert_eq!(opens.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "navigates literal remote paths and folder history through the native SFTP drawer"]
 async fn native_go_to_folder_recovers_and_preserves_the_listing_on_error() {
     let (Source::Ssh(ssh), remote, opens, server) = fixture_server(false).await else {

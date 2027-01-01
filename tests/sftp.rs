@@ -464,10 +464,17 @@ impl server::Handler for Peer {
             && self.root.join("keyboard-input.bin").exists()
             && !self.root.join("quiet-resize").exists()
         {
-            session.data(
-                channel,
-                format!("\r\nssh-grid-{cols}x{rows}\r\n").into_bytes(),
-            )?;
+            if self.root.join("redraw-on-resize").is_file() {
+                // Readline redraws PS1 with a lone OSC 133 B. Report the PTY
+                // width separately so the UI test can wait for this exact redraw.
+                session.data(channel, b"\r\x1b[K\r$ \x1b]133;B\x07".as_slice())?;
+                session.data(channel, format!("\x1b]2;redrawn-{cols}\x07").into_bytes())?;
+            } else {
+                session.data(
+                    channel,
+                    format!("\r\nssh-grid-{cols}x{rows}\r\n").into_bytes(),
+                )?;
+            }
         }
         Ok(())
     }

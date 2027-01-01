@@ -1074,6 +1074,38 @@ impl Events {
         }
     }
 
+    /// Readline can redraw PS1 on SIGWINCH without a new prompt cycle.
+    /// Rotate only a still-unused semantic token, so a reviewed action queued
+    /// before the redraw cannot claim it. Never infer readiness from a lone B.
+    pub(crate) fn refresh_shell_input(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.group_run.is_some() || state.command_interrupt.is_some() {
+            return false;
+        }
+        let State {
+            command_watch,
+            next_prompt,
+            ..
+        } = &mut *state;
+        let Some(watch) = command_watch else {
+            return false;
+        };
+        if !matches!(watch.prompt, ShellPrompt::Ready(_))
+            || watch.running.is_some()
+            || watch.prompt_command.is_some()
+            || watch.reviewed_input.is_some()
+        {
+            return false;
+        }
+        *next_prompt += 1;
+        watch.prompt = ShellPrompt::Ready(PromptToken {
+            connection: watch.generation,
+            serial: *next_prompt,
+        });
+        self.review_changed.store(true, Ordering::Relaxed);
+        true
+    }
+
     pub(crate) fn claim_shell_prompt(&self, token: PromptToken) -> bool {
         self.claim_prompt(token, None)
     }

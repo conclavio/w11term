@@ -107,6 +107,12 @@ pub trait AlertHandler: Send + Sync {
         _completed: Option<ShellCommandCompletion<'_>>,
     ) {
     }
+    /// A resize repeated the input marker at the same primary-screen input
+    /// boundary. Return true only if the host still owns an unused prompt.
+    /// Otherwise this marker follows the normal semantic_prompt path.
+    fn refresh_shell_input(&mut self) -> bool {
+        false
+    }
     /// The first output start marker for the current primary-screen command.
     fn shell_command_started(&mut self, _id: u64, _start_token: u64, _started_unix_ms: u64) {}
     /// A shell may report the command line after marking the start of its output.

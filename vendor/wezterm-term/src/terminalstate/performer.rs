@@ -1092,6 +1092,13 @@ impl Performer<'_> {
     }
 
     fn semantic_prompt(&mut self, marker: FinalTermSemanticPrompt, fresh_line: bool) {
+        // Compare before begin_command_input moves the boundary to the cursor.
+        let redraw = std::mem::take(&mut self.resized_at_input_start)
+            && matches!(
+                marker,
+                FinalTermSemanticPrompt::MarkEndOfPromptAndStartOfInputUntilNextMarker
+            )
+            && self.at_shell_input_start();
         let primary = !self.is_alt_screen_active();
         let previous_command_id = self.next_command_id;
         let was_running = self.command_started.is_some();
@@ -1147,7 +1154,9 @@ impl Performer<'_> {
                     FinalTermSemanticPrompt::MarkEndOfInputAndStartOfOutput { .. }
                 )
                 .then_some((state.next_command_id, state.command_label.as_deref()));
-                handler.semantic_prompt(&marker, started, completed);
+                if !(redraw && completed.is_none() && handler.refresh_shell_input()) {
+                    handler.semantic_prompt(&marker, started, completed);
+                }
                 if let (false, Some((id, _)), Some(start)) =
                     (was_running, started, state.command_started)
                 {
