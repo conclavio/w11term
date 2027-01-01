@@ -100,7 +100,8 @@ fn process_order(hit: Hit, storage: bool) -> process_list::Order {
             series: PressureSeries::MemorySome | PressureSeries::MemoryFull,
             ..
         } => Order::Memory,
-        Hit::Root { .. }
+        Hit::DeviceBusy { .. }
+        | Hit::Root { .. }
         | Hit::RootInodes { .. }
         | Hit::Mount { .. }
         | Hit::MountInodes { .. }
@@ -120,6 +121,7 @@ pub(super) struct Input {
     pub(super) sample: Weak<Snapshot>,
     pub(super) hit: Hit,
     pub(super) interface: Option<network::InterfaceId>,
+    pub(super) device: Option<Vec<u8>>,
     pub(super) capture_idle: bool,
     pub(super) can_rearm: bool,
     pub(super) sender: LocalSender<Message>,
@@ -130,6 +132,7 @@ impl PartialEq for Input {
         self.source == other.source
             && self.hit == other.hit
             && self.interface == other.interface
+            && self.device == other.device
             && self.capture_idle == other.capture_idle
             && self.can_rearm == other.can_rearm
             && self.sample.ptr_eq(&other.sample)
@@ -153,6 +156,7 @@ impl Component for Actions {
             sample,
             hit,
             interface,
+            device,
             capture_idle,
             can_rearm,
             sender,
@@ -164,10 +168,13 @@ impl Component for Actions {
         let log_sample = sample.clone();
         let snapshot = sample.upgrade();
         let scan = snapshot.as_ref().and_then(|s| s.spike_mount(hit));
-        let mut summary = if let Some(id) = &interface {
+        let mut summary = if let Some(name) = device
+            .as_deref()
+            .or_else(|| interface.as_ref().map(|id| id.name.as_ref()))
+        {
             format!(
                 "Paused · {} · {}",
-                packets::display(&id.name),
+                packets::display(name),
                 hit.description()
             )
         } else {
@@ -217,6 +224,8 @@ impl Component for Actions {
             "Resume with a fresh baseline and watch for new packet errors or drops"
         } else if matches!(hit, Hit::NetworkRx { .. } | Hit::NetworkTx { .. }) {
             "Resume with a fresh baseline and watch again after traffic falls below the limit"
+        } else if matches!(hit, Hit::DeviceBusy { .. }) {
+            "Resume with a fresh baseline and watch again after disk activity falls below the limit"
         } else if matches!(hit, Hit::MountFree { .. } | Hit::MountFreeInodes { .. }) {
             "Resume now and watch again after free capacity rises above the limit"
         } else {

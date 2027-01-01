@@ -90,17 +90,3 @@ impl Trigger {
         })
     }
 }
-
-impl Panel {
-    pub(in crate::app::health) fn show_packet_spike(
-        &mut self,
-        trigger: Trigger,
-        sample: &Snapshot,
-    ) {
-        if let Some(id) = trigger.interface(sample) {
-            self.expanded[Resource::Network as usize] = true;
-            self.network_history = Some(id);
-            self.prefer_disk_checks = false;
-        }
-    }
-}

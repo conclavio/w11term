@@ -32,7 +32,7 @@ use crate::ssh::{
             oom::{latest_increase, select_increase},
             oom_bundle,
         },
-        spike::{Rule as HealthRule, Streak},
+        spike::{Rule as HealthRule, Selectors, Streak},
         validate_record_duration,
     },
     triage::{cpu_profile::Recording, diagnostic_destination},
@@ -133,6 +133,8 @@ pub struct WaitForSshHealth {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_basis_points: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_bytes_per_second: Option<u64>,
@@ -153,7 +155,7 @@ pub struct WaitForSshHealth {
 impl WaitForSshHealth {
     fn prepare(&self) -> Result<(HealthRule, Streak)> {
         use crate::ssh::health::{
-            DiskUnit, HISTORY_INTERVAL, PressureSeries, RemotePath,
+            DiskUnit, HISTORY_INTERVAL, NamedBlockDevice, PressureSeries, RemotePath,
             spike::{Limit, Metric},
         };
         ensure!(self.pane != 0, "Provide a positive pane ID");
@@ -168,6 +170,8 @@ impl WaitForSshHealth {
         let metric = match self.metric.as_str() {
             "cpu" => Metric::Cpu,
             "core" => Metric::Core,
+            "disk-busy" if self.device.is_some() => Metric::DeviceBusy(None),
+            "disk-busy" => Metric::AnyDeviceBusy,
             "ram" => Metric::Ram,
             "swap" => Metric::Swap,
             "root" => Metric::Root,
@@ -185,6 +189,16 @@ impl WaitForSshHealth {
             "io-full" => Metric::Pressure(PressureSeries::IoFull),
             _ => anyhow::bail!("Unknown SSH Health metric"),
         };
+        if let Some(name) = self.device.as_deref() {
+            ensure!(
+                matches!(metric, Metric::DeviceBusy(_)),
+                "--device requires --metric disk-busy"
+            );
+            ensure!(
+                NamedBlockDevice::valid_name(name),
+                "Invalid --device name. Use the Linux block device name, such as vda or nvme0n1"
+            );
+        }
         if matches!(metric, Metric::Mount(..)) {
             let path = self
                 .mount
@@ -268,9 +282,13 @@ impl WaitForSshHealth {
         };
         let streak = Streak::new(self.consecutive.unwrap_or(1))?;
         if streak.required() > 1 {
-            // Rates need an initial baseline. Gauges can match immediately.
-            let intervals = u64::from(streak.required() - 1)
-                + u64::from(throughput || matches!(metric, Metric::Cpu | Metric::Core));
+            // Interval measurements need a baseline. Gauges can match immediately.
+            let needs_baseline = throughput
+                || matches!(
+                    metric,
+                    Metric::Cpu | Metric::Core | Metric::AnyDeviceBusy | Metric::DeviceBusy(_)
+                );
+            let intervals = u64::from(streak.required() - 1) + u64::from(needs_baseline);
             let minimum = intervals * HISTORY_INTERVAL.as_secs();
             ensure!(
                 self.timeout_seconds > minimum,
@@ -990,8 +1008,11 @@ impl Registry {
                 streak,
                 Duration::from_secs(request.timeout_seconds),
                 processes,
-                request.mount.as_deref(),
-                request.interface.as_deref(),
+                Selectors {
+                    mount_path: request.mount.as_deref(),
+                    interface_name: request.interface.as_deref(),
+                    device_name: request.device.as_deref(),
+                },
             )
             .await?;
         let mut result = json!({
@@ -2203,5 +2224,46 @@ impl Registry {
             .context("The pane did not respond to the performance diagnostic request")?
             .context("The selected pane is closed")?
             .map_err(anyhow::Error::msg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh::health::spike::{Limit, Metric};
+
+    #[test]
+    fn disk_busy_pipe_requests_only_choose_any_device_when_the_name_is_omitted() -> Result<()> {
+        let mut request: WaitForSshHealth = serde_json::from_value(json!({
+            "pane": 2, "metric": "disk-busy", "limit_basis_points": 7500
+        }))?;
+        let (rule, _) = request.prepare()?;
+        assert_eq!(rule.metric, Metric::AnyDeviceBusy);
+        assert_eq!(rule.limit, Limit::BasisPoints(7500));
+        for name in [
+            "vda",
+            "nvme0n1",
+            "dm-0",
+            "cciss!c0d0",
+            "any",
+            &"x".repeat(63),
+        ] {
+            request.device = Some(name.to_owned());
+            assert_eq!(request.prepare()?.0.metric, Metric::DeviceBusy(None));
+        }
+        for name in ["", "/dev/sda", "8:0", "*", "sda\0", "vda ", &"x".repeat(64)] {
+            request.device = Some(name.to_owned());
+            assert!(request.validate().is_err(), "{name:?}");
+        }
+        request.device = Some("vda".into());
+        request.limit_bytes_per_second = Some(1);
+        assert!(request.validate().is_err());
+        request.limit_bytes_per_second = None;
+        request.limit_basis_points = Some(7501);
+        assert!(request.validate().is_err());
+        request.limit_basis_points = Some(7500);
+        request.metric = "core".into();
+        assert!(request.validate().is_err());
+        Ok(())
     }
 }

@@ -10,7 +10,7 @@ const SECTOR_BYTES: u128 = 512;
 
 #[derive(Debug)]
 pub struct BlockIoSample {
-    uptime: Duration,
+    pub(super) uptime: Duration,
     devices: BTreeMap<(u32, u32), Device>,
     pub partial: bool,
 }
@@ -19,6 +19,7 @@ pub struct BlockIoSample {
 struct Device {
     name: Vec<u8>,
     sequence: u64,
+    watchable: bool,
     in_flight: u32,
     counters: Counters,
 }
@@ -92,6 +93,12 @@ impl BlockIoTiming {
 }
 
 impl BlockIoSample {
+    pub(super) fn watchable(&self, identifier: (u32, u32)) -> bool {
+        self.devices
+            .get(&identifier)
+            .is_some_and(|device| device.watchable)
+    }
+
     pub(super) fn into_activity(
         self,
         key: &std::hash::RandomState,
@@ -261,6 +268,8 @@ impl Counters {
 #[derive(Default)]
 pub(super) struct Decoder {
     devices: BTreeMap<(u32, u32), Device>,
+    names: BTreeMap<Vec<u8>, (u32, u32)>,
+    numbers: std::collections::BTreeSet<(u32, u32)>,
     end: Option<(Duration, bool)>,
     malformed: bool,
 }
@@ -274,20 +283,44 @@ impl Decoder {
         } else if kind == Some(b"block-io-end") {
             self.end = parse_end(fields);
             self.malformed |= self.end.is_none();
-        } else if self.devices.len() == MAX_DEVICES || self.device(fields).is_none() {
+        } else if self.device(fields).is_none() {
             self.malformed = true;
         }
     }
 
     fn device<'a>(&mut self, mut fields: impl Iterator<Item = &'a [u8]>) -> Option<()> {
         let identifier = (number(fields.next()?)?, number(fields.next()?)?);
+        // Reserve the number even if this row turns out to have bad counters.
+        // A later valid row with the same number cannot prove which device it is.
+        let fresh = self.numbers.len() < MAX_DEVICES && self.numbers.insert(identifier);
+        if let Some(device) = self.devices.get_mut(&identifier) {
+            device.watchable = false;
+        }
         let name = fields.next()?;
-        if !(1..=63).contains(&name.len()) || self.devices.contains_key(&identifier) {
+        if !(1..=63).contains(&name.len()) {
             return None;
         }
+        // Preserve the normal readout for a partial sample, but do not pin
+        // an ambiguous name or number even if the second row is malformed.
+        let duplicate = self.names.get(name).copied();
+        if let Some(id) = duplicate {
+            self.malformed = true;
+            if let Some(device) = self.devices.get_mut(&id) {
+                device.watchable = false;
+            }
+        } else if self.names.len() < MAX_DEVICES {
+            self.names.insert(name.to_vec(), identifier);
+        } else {
+            return None;
+        }
+        if self.devices.len() == MAX_DEVICES || self.devices.contains_key(&identifier) {
+            return None;
+        }
+        let sequence = number(fields.next()?)?;
         let mut device = Device {
             name: name.to_vec(),
-            sequence: number(fields.next()?)?,
+            sequence,
+            watchable: fresh && duplicate.is_none() && identifier.0 != 0 && sequence != 0,
             counters: Counters {
                 read_sectors: number(fields.next()?)?,
                 written_sectors: number(fields.next()?)?,

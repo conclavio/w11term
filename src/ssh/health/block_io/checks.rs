@@ -9,14 +9,19 @@ pub struct NamedBlockDevice {
 }
 
 impl NamedBlockDevice {
-    pub fn new(name: &str, number: (u32, u32), sequence: u64) -> Option<Self> {
-        if number.0 == 0
-            || name.len() > 63
-            || !name.as_bytes().first()?.is_ascii_alphanumeric()
-            || !name
+    pub fn valid_name(name: &str) -> bool {
+        name.len() <= 63
+            && name
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && name
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"._-!+".contains(&c))
-        {
+    }
+
+    pub fn new(name: &str, number: (u32, u32), sequence: u64) -> Option<Self> {
+        if number.0 == 0 || !Self::valid_name(name) {
             return None;
         }
         Some(Self {
