@@ -129,10 +129,16 @@ impl Group {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Scope {
+    Group(u64),
+    Differences,
+}
+
 #[derive(Clone)]
 pub struct FollowUp {
     revision: u64,
-    group: u64,
+    scope: Scope,
     panes: BTreeSet<u64>,
 }
 
@@ -405,6 +411,22 @@ impl Comparison {
             .find(|group| group.members[0].pane == pane)
     }
 
+    /// Use the displayed groups, including their exit codes and timestamp
+    /// policy. With one outlying group its own action already covers the set.
+    fn differences(&self) -> Option<BTreeSet<u64>> {
+        let reference = self.reference?;
+        if self.groups.len() < 3 {
+            return None;
+        }
+        Some(
+            self.groups
+                .iter()
+                .filter(|group| group.members[0].pane != reference)
+                .flat_map(|group| group.members.iter().map(|member| member.pane))
+                .collect(),
+        )
+    }
+
     fn caption(&self) -> String {
         let count = self.groups.len();
         let result = if count == 1 { "result" } else { "results" };
@@ -427,14 +449,15 @@ impl HostGroup {
         submission: u64,
         offer: FollowUp,
         roster: &[Target],
+        generations: &BTreeMap<u64, u64>,
     ) {
         if self.comparison.revision != offer.revision || offer.panes.is_empty() {
             return;
         }
-        let Some(command) = self
-            .viewed_submission(submission)
-            .and_then(|item| item.content.command())
-        else {
+        let Some(run) = self.viewed_submission(submission) else {
+            return;
+        };
+        let Some(command) = run.content.command() else {
             return;
         };
         let Some(open) =
@@ -447,16 +470,20 @@ impl HostGroup {
         let Some(Ok(comparison)) = open.comparison.as_ref() else {
             return;
         };
-        let Some(group) = comparison
-            .groups
-            .iter()
-            .find(|group| group.members[0].pane == offer.group)
-        else {
-            return;
+        let expected = match offer.scope {
+            Scope::Group(pane) => comparison
+                .group(pane)
+                .map(|group| group.visible_members(&self.visible_addresses(roster))),
+            Scope::Differences => comparison.differences(),
         };
-        if group.visible_members(&self.visible_addresses(roster)) != offer.panes {
+        if self.recorded_send.pending()
+            || expected.as_ref() != Some(&offer.panes)
+            || !self.follow_up_matches(run, &offer.panes, roster, generations, false)
+        {
             if let Some(open) = &mut self.comparison.open {
-                open.feedback = Some("The available hosts changed. Review the result group again.");
+                open.feedback = Some(
+                    "The available hosts changed or a send is pending. Review the roster and original logins before preparing a follow-up.",
+                );
             }
             return;
         }
@@ -506,9 +533,12 @@ impl TerminalApp {
                 }
             }
             Action::PrepareFollowUp(offer) => {
+                let Some(generations) = self.follow_up_logins(id, &offer.panes) else {
+                    return;
+                };
                 let roster = self.host_group_targets();
                 if let Some(page) = self.host_group_mut(id) {
-                    page.prepare_comparison_follow_up(submission_id, offer, &roster);
+                    page.prepare_comparison_follow_up(submission_id, offer, &roster, &generations);
                 }
             }
             Action::OpenDiff { revision, pane } => {
@@ -786,6 +816,45 @@ impl TerminalApp {
                         }))
                         .content("Use largest group");
                 }
+                if submission.content.command().is_some()
+                    && let Some(panes) = comparison.differences()
+                {
+                    let count = panes.len();
+                    let available = self.follow_up_logins(id, &panes).is_some_and(|logins| {
+                        page.follow_up_matches(submission, &panes, &targets, &logins, false)
+                    });
+                    let offer = FollowUp {
+                        revision,
+                        scope: Scope::Differences,
+                        panes,
+                    };
+                    let help = if page.recorded_send.pending() {
+                        "Finish the pending send first."
+                    } else if !available {
+                        "Every differing host must be visible in the roster on its original SSH login."
+                    } else {
+                        "Edit the command for hosts outside the reference group. Pending and unavailable results are excluded."
+                    };
+                    rows.push(KeyedView::new(
+                        "all-differences",
+                        StackPanel::new().spacing(4.0).children((
+                            Button::new()
+                                .automation_name("Prepare follow-up for all differences")
+                                .is_enabled(
+                                    available && !open.updating && !page.recorded_send.pending(),
+                                )
+                                .on_click(ctx.callback(move |_| {
+                                    action(Action::PrepareFollowUp(offer.clone()))
+                                }))
+                                .content(format!(
+                                    "Prepare follow-up for all differences ({count} hosts)"
+                                )),
+                            TextBlock::new()
+                                .text(help)
+                                .text_wrapping(TextWrapping::Wrap),
+                        )),
+                    ));
+                }
                 for group in &comparison.groups {
                     let pane = group.members[0].pane;
                     let difference = if comparison
@@ -824,7 +893,7 @@ impl TerminalApp {
                             .filter(|_| !open.updating)
                             .map(|_| FollowUp {
                                 revision,
-                                group: pane,
+                                scope: Scope::Group(pane),
                                 panes: group.visible_members(&visible),
                             });
                     rows.push(KeyedView::new(
@@ -1080,11 +1149,12 @@ mod tests {
         };
         let offer = FollowUp {
             revision: 2,
-            group: 2,
+            scope: Scope::Group(2),
             panes: BTreeSet::from([2]),
         };
+        let generations = BTreeMap::from([(2, 3)]);
         page.comparison.open.as_mut().unwrap().updating = true;
-        page.prepare_comparison_follow_up(1, offer.clone(), &roster);
+        page.prepare_comparison_follow_up(1, offer.clone(), &roster, &generations);
         assert_eq!(page.draft, "working draft");
         page.comparison.open.as_mut().unwrap().updating = false;
         page.prepare_comparison_follow_up(
@@ -1094,19 +1164,20 @@ mod tests {
                 ..offer.clone()
             },
             &roster,
+            &generations,
         );
         assert!(page.comparison.is_open());
         assert_eq!(page.draft, "working draft");
 
         let old_names = roster[1].names.clone();
         roster[1].names = filter::Names::new("Host 2", "example.test", "someone", 22);
-        page.prepare_comparison_follow_up(1, offer.clone(), &roster);
+        page.prepare_comparison_follow_up(1, offer.clone(), &roster, &generations);
         assert!(page.comparison.open.as_ref().unwrap().feedback.is_some());
         assert_eq!(page.selected, BTreeSet::from([1, 3]));
         assert!(page.previous_draft.is_none());
 
         roster[1].names = old_names;
-        page.prepare_comparison_follow_up(1, offer, &roster);
+        page.prepare_comparison_follow_up(1, offer, &roster, &generations);
         assert!(!page.comparison.is_open());
         assert_eq!(page.selected, BTreeSet::from([2]));
         assert_eq!(page.draft, "original  command");
@@ -1116,6 +1187,95 @@ mod tests {
         assert_eq!(page.filter.query(), "Host");
         assert_eq!(page.selected, BTreeSet::from([1, 3]));
         assert_eq!(page.draft, "working draft");
+    }
+
+    #[test]
+    fn prepare_all_differences_checks_the_entire_selection_before_changing_the_draft() {
+        let deliveries = vec![
+            completed(1, Some(0), capture("normal", false)),
+            completed(2, Some(0), capture("normal", false)),
+            completed(3, Some(0), capture("other", false)),
+            completed(4, Some(1), capture("normal", false)),
+            completed(5, Some(0), capture("other", false)),
+            completed(6, None, capture("uncertain", false)),
+        ];
+        let mut roster: Vec<_> = deliveries.iter().map(|item| item.target.clone()).collect();
+        let samples = deliveries
+            .iter()
+            .filter_map(|item| sample(item, |_| None).ok())
+            .collect();
+        let mut comparison = Comparison::build(samples, Vec::new(), None, false);
+        let panes = comparison.differences().unwrap();
+        assert_eq!(panes, BTreeSet::from([3, 4, 5]));
+        comparison.set_reference(Some(5));
+        assert_eq!(comparison.differences(), Some(BTreeSet::from([1, 2, 4])));
+        comparison.set_reference(None);
+
+        let mut page = HostGroup {
+            draft: "unfinished".into(),
+            selected: BTreeSet::from([1, 2]),
+            ..Default::default()
+        };
+        page.submit(
+            SubmissionContent::Command("check version".into()),
+            deliveries,
+            GroupTranscript::default(),
+        );
+        page.comparison = State {
+            revision: 7,
+            open: Some(Box::new(Open {
+                submission: 1,
+                comparison: Some(Ok(comparison)),
+                feedback: None,
+                diff: None,
+                updating: false,
+            })),
+            ..Default::default()
+        };
+        let offer = FollowUp {
+            revision: 7,
+            scope: Scope::Differences,
+            panes: panes.clone(),
+        };
+        let mut logins = BTreeMap::from([(3, 3), (4, 3), (5, 4)]);
+        page.prepare_comparison_follow_up(1, offer.clone(), &roster, &logins);
+        assert!(page.comparison.open.as_ref().unwrap().feedback.is_some());
+        logins.insert(5, 3);
+        roster[2].connected = false;
+        page.prepare_comparison_follow_up(1, offer.clone(), &roster, &logins);
+        roster[2].connected = true;
+        page.filter.set_query("Host 3".into());
+        page.prepare_comparison_follow_up(1, offer.clone(), &roster, &logins);
+        page.filter.clear();
+        page.prepare_comparison_follow_up(
+            1,
+            FollowUp {
+                panes: BTreeSet::from([3, 5]),
+                ..offer.clone()
+            },
+            &roster,
+            &logins,
+        );
+        page.prepare_comparison_follow_up(
+            1,
+            FollowUp {
+                revision: 6,
+                ..offer.clone()
+            },
+            &roster,
+            &logins,
+        );
+        assert_eq!(page.draft, "unfinished");
+        assert!(page.previous_draft.is_none());
+        assert_eq!(page.selected, BTreeSet::from([1, 2]));
+        page.prepare_comparison_follow_up(1, offer, &roster, &logins);
+        assert!(!page.comparison.is_open());
+        assert_eq!(page.selected, panes);
+        assert_eq!(page.draft, "check version");
+        assert_eq!(page.submissions.len(), 1);
+        assert!(page.restore_draft());
+        assert_eq!(page.draft, "unfinished");
+        assert_eq!(page.selected, BTreeSet::from([1, 2]));
     }
 
     #[test]
@@ -1174,11 +1334,13 @@ mod tests {
         .collect();
         let mut comparison = Comparison::build(samples, Vec::new(), Some(2), false);
         assert_eq!(comparison.groups.len(), 4);
+        assert_eq!(comparison.differences(), Some(BTreeSet::from([1, 3, 4])));
         assert!(comparison.timestamps_available);
         assert_eq!(comparison.reference, Some(2));
         comparison.regroup(true);
         assert_eq!(comparison.groups.len(), 3);
         assert_eq!(comparison.reference, Some(1));
+        assert_eq!(comparison.differences(), Some(BTreeSet::from([3, 4])));
         assert_eq!(comparison.preferred, Some(2));
         let merged = comparison.group(1).unwrap();
         assert_eq!(merged.members.len(), 2);

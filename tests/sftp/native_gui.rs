@@ -5418,13 +5418,13 @@ async fn run_palette_fixture(script: &str, expected_input: &[u8], history: Optio
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "compares timestamped outputs from two SSH hosts and checks the exit-only change"]
+#[ignore = "compares timestamped SSH output, follows up across groups and checks an exit-only change"]
 async fn native_ssh_group_compares_timestamped_runs() {
     use in_band_resize::Wire;
     let state = tempfile::tempdir().unwrap();
     let mut profiles = serde_json::Map::new();
     let mut peers = Vec::new();
-    for (name, hour) in [("East", 10), ("West", 11)] {
+    for (name, hour) in [("East", 10), ("West", 11), ("North", 12)] {
         let (wire, mut received) = tokio::sync::mpsc::unbounded_channel();
         let (Source::Ssh(ssh), root, opens, server) =
             fixture_with_wire(false, 1, Arc::default(), Some(wire)).await
