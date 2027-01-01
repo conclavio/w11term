@@ -695,6 +695,19 @@ impl FileDrawer {
             .source_position = position;
     }
 
+    pub(super) fn start_comparison_editor(&mut self, serial: u64, id: u64, peer: BookmarkPeer) {
+        let Some(source) = self.comparison_draft(serial, id) else {
+            return;
+        };
+        let (parent, name) = source.target.clone().into_location();
+        let original = source.original.to_owned();
+        let draft = TextDraft::new(source.text);
+        let status = source.status();
+        self.cancel_preview();
+        self.open_editor_with_draft(parent, name, Some(original), draft, Some(peer));
+        self.editor.as_mut().expect("opened the SSH editor").status = status;
+    }
+
     pub(super) fn can_start_new_editor(&self, revision: u64) -> bool {
         self.open
             && self.generation != 0

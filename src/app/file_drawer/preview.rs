@@ -305,6 +305,26 @@ impl ComparisonFiles {
     }
 }
 
+pub(super) struct ComparisonDraft<'a> {
+    label: &'static str,
+    source: &'a str,
+    destination: &'a str,
+    pub(super) target: &'a FileTarget,
+    pub(super) original: &'a str,
+    pub(super) text: &'a str,
+}
+
+impl ComparisonDraft<'_> {
+    pub(super) fn status(&self) -> String {
+        let display = w11term::diagnostic_text::approval_text;
+        format!(
+            "Unsaved draft · Entire file\nFrom  {}\nTo  {}",
+            display(self.source),
+            display(self.destination)
+        )
+    }
+}
+
 struct Comparison {
     id: u64,
     files: ComparisonFiles,
@@ -1316,6 +1336,49 @@ impl FileDrawer {
             .filter(|preview| preview.serial == serial)?;
         let path = self.checked_target_path(&preview.target).ok()?;
         Some((path, preview.dotfile_text()?.to_owned()))
+    }
+
+    pub(super) fn comparison_draft(&self, serial: u64, id: u64) -> Option<ComparisonDraft<'_>> {
+        let (preview, original) = self.ready_preview(serial)?;
+        let comparison = preview.comparison.as_ref()?;
+        if self.editor.is_some()
+            || self.pending.is_some()
+            || self.picking.is_some()
+            || self.analysis_return.is_some()
+            || !preview.kind.is_text()
+            || !preview.target.is_regular_file()
+            || preview.saving_snapshot
+            || preview.view.question.is_some()
+            || comparison.id != id
+            || comparison.saving
+            || comparison.refresh.is_some()
+        {
+            return None;
+        }
+        // Use the complete snapshots even when only a filtered excerpt is displayed.
+        // Local comparisons are the only ones with the remote target on the left.
+        let pair = comparison.compared_text()?;
+        let before = pair.before.as_ref();
+        let after = pair.after.as_str();
+        let (label, source, destination, text, target_text) = match &comparison.files {
+            ComparisonFiles::Local { name, remote } => {
+                ("Use local file as draft", name, remote, after, before)
+            }
+            ComparisonFiles::Remote { reference, current } => {
+                ("Use reference as draft", reference, current, before, after)
+            }
+            ComparisonFiles::Recheck { path, .. } => {
+                ("Use baseline as draft", path, path, before, after)
+            }
+        };
+        (target_text == original && text != original).then_some(ComparisonDraft {
+            label,
+            source,
+            destination,
+            target: &preview.target,
+            original,
+            text,
+        })
     }
 
     pub(super) fn take_preview_for_edit(
@@ -3706,6 +3769,56 @@ mod tests {
     }
 
     #[test]
+    fn local_draft_uses_the_right_side_and_keeps_the_left_for_conflict_checks() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (serial, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
+            .unwrap();
+        let local = "\u{feff}new\r\n雪\nend\r";
+        let remote = "remote\r\n";
+        files.finish_preview(serial, Ok(json!({"text": remote})));
+        let pending = || {
+            Some(Comparison::new(
+                21,
+                ComparisonFiles::Local {
+                    name: "good.cfg".into(),
+                    remote: "/target.cfg".into(),
+                },
+            ))
+        };
+        for (before, after) in [(remote, remote), ("stale", local)] {
+            files.preview.as_mut().unwrap().comparison = pending();
+            assert!(files.comparison_draft(serial, 21).is_none());
+            files.finish_comparison(
+                serial,
+                21,
+                Ok(ComparisonOutput::Text(ComparedText::new(
+                    Arc::from(before),
+                    after.into(),
+                ))),
+            );
+            assert!(files.comparison_draft(serial, 21).is_none());
+        }
+        files.preview.as_mut().unwrap().comparison = pending();
+        files.finish_comparison(
+            serial,
+            21,
+            Ok(ComparisonOutput::Text(ComparedText::new(
+                Arc::from(remote),
+                local.into(),
+            ))),
+        );
+        assert!(files.comparison_draft(serial + 1, 21).is_none());
+        assert!(files.comparison_draft(serial, 20).is_none());
+        let draft = files.comparison_draft(serial, 21).unwrap();
+        assert_eq!((draft.text, draft.original), (local, remote));
+        assert_eq!(draft.label, "Use local file as draft");
+        assert!(draft.status().contains("From  good.cfg\nTo  /target.cfg"));
+        files.open = false;
+        assert!(files.comparison_draft(serial, 21).is_none());
+    }
+
+    #[test]
     fn compare_since_last_read_advances_only_on_success_and_rejects_late_results() {
         let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
         let (serial, _) = files
@@ -3748,9 +3861,13 @@ mod tests {
                 .clone()
         };
         finish(&mut files, first, "second");
+        let draft = files.comparison_draft(serial, first).unwrap();
+        assert_eq!((draft.text, draft.original), ("first", "second"));
+        assert_eq!(draft.label, "Use baseline as draft");
         let (missing, _) = files
             .begin_comparison_refresh(serial, ComparisonRead::SinceLastRead(first))
             .unwrap();
+        assert!(files.comparison_draft(serial, missing).is_none());
         files.finish_comparison(serial, missing, Err("file missing".into()));
         assert_eq!(baseline(&files).as_ref(), "first");
         assert_eq!(files.ready_preview(serial).unwrap().1, "second");
@@ -3765,6 +3882,9 @@ mod tests {
         finish(&mut files, missing, "late");
         assert_eq!(baseline(&files).as_ref(), "first");
         finish(&mut files, retry, "third");
+        assert!(files.comparison_draft(serial, missing).is_none());
+        let draft = files.comparison_draft(serial, retry).unwrap();
+        assert_eq!((draft.text, draft.original), ("second", "third"));
         assert_eq!(baseline(&files).as_ref(), "second");
         let (again, _) = files
             .begin_comparison_refresh(serial, ComparisonRead::Again(retry))

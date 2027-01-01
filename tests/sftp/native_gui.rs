@@ -8723,6 +8723,7 @@ async fn native_sftp_window_reference_compares_two_ssh_panes() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, contents).unwrap();
     }
+    fs::write(after_root.path().join("posix-rename-version"), "1").unwrap();
     let before_wire = before_root.path().join("transfer-trace");
     let after_wire = after_root.path().join("transfer-trace");
     let keyboard = after_root.path().join("keyboard-input.bin");
@@ -8752,7 +8753,8 @@ async fn native_sftp_window_reference_compares_two_ssh_panes() {
         "comparison input reached the remote shell"
     );
     assert_eq!(fs::read(after_file).unwrap(), current.as_bytes());
-    for (path, reads, alternate_reads) in [(before_wire, 1, 0), (after_wire, 4, 3)] {
+    // The save checks the target once for concurrent changes before staging any writes.
+    for (path, reads, alternate_reads) in [(before_wire, 1, 0), (after_wire, 5, 3)] {
         let trace = fs::read_to_string(path).unwrap();
         assert_eq!(
             trace

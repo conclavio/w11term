@@ -4,13 +4,14 @@ impl Comparison {
     pub(super) fn actions(
         &self,
         pane: u64,
-        generation: u64,
+        files: &FileDrawer,
         serial: u64,
-        picking: bool,
         review: View,
         context: &ViewContext<TerminalApp>,
     ) -> View {
         let id = self.id;
+        let generation = files.generation;
+        let picking = files.picking.is_some();
         let enabled = !picking && !self.saving && self.refresh.is_none();
         let button = |label: &'static str, available, event: FileAction| {
             Button::new()
@@ -56,6 +57,21 @@ impl Comparison {
                 review,
             ));
         let export = if self.compared_text().is_some() {
+            let draft = if let Some(source) = files.comparison_draft(serial, id) {
+                // Reactor does not support tooltips inside a ContentDialog.
+                Button::new()
+                    .padding(8.0)
+                    .automation_name(source.label)
+                    .automation_help_text(
+                        "Open the entire file in an unsaved draft for this remote path",
+                    )
+                    .on_click(context.callback(move |_| {
+                        Message::Files(FileAction::DraftComparison(pane, generation, serial, id))
+                    }))
+                    .content("Edit copy")
+            } else {
+                View::empty()
+            };
             let save = |label, kind| {
                 button(
                     label,
@@ -80,6 +96,7 @@ impl Comparison {
                         "Save reopenable comparison…",
                         comparison_export::Format::Archive,
                     ),
+                    draft,
                 ))
         } else {
             View::empty()
@@ -152,14 +169,7 @@ impl EntryPreview {
             } else {
                 View::empty()
             };
-            return comparison.actions(
-                pane,
-                generation,
-                serial,
-                files.picking.is_some(),
-                review,
-                context,
-            );
+            return comparison.actions(pane, files, serial, review, context);
         }
         let revision = self.view.revision.clone();
         let back = if self.source_visit.is_some() {
