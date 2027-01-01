@@ -112,6 +112,10 @@ Choose **Shell in containing folder** to open a right split on the same authenti
 
 Choose **Copy path** beside a search result for its absolute remote path, or **Copy all paths** for one path per line from every retained results page. Paths are plain text and keep their spaces, Unicode, and literal names. Copy paths containing line breaks individually.
 
+On a direct SSH connection, use the pencil beside **Copy path** to add one result to the [command draft](controls.md#compose-a-command). The pencil beside **Copy all paths** or **Copy filtered paths** adds every matching path across pages. In selection mode the pencil beside **Download marked** uses all marks, including those outside the current filter. Check the count before adding them.
+
+The editor quotes each path separately in the current sort order. An empty draft starts with `ls -ld --`. Press **Esc** to return to the same results, filter and marks. If a path is unsafe or the complete line exceeds 4,096 UTF-8 bytes, the original draft stays intact. No clipboard or shell input is involved.
+
 Use **Filter cached results** to search by fuzzy filename or narrow by a relative path such as `^logs/`. It searches every returned page without accessing the server. **Copy filtered paths** and **Mark filtered results** apply to the visible matches across pages. Previously marked results stay selected, and the view counts marks outside the filter. **Clear result filter** restores the full results.
 
 Choose **Select results…** to mark files and folders from any results page. **Mark all results** adds every file or folder returned by the current search. **Clear marks** clears the selection without closing the results. **Download marked** asks for a new local folder name and keeps the paths relative to the search root. A marked folder includes its subtree, including any separately marked descendants. The new folder appears after the download completes. Cancellation or a transfer error discards the staged download.
