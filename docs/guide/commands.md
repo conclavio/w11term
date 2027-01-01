@@ -43,7 +43,7 @@ To make a reusable template, save a line such as `journalctl {{[-u|--unit]}} {{s
 
 To start a [command draft](controls.md#compose-a-command), press **F5** on a saved command in either palette. For a template, press **F2** first, fill the fields and choose **Compose** on the preview. The draft stays in your direct SSH or integrated PowerShell pane, even while the shell is busy. It leaves any existing draft alone.
 
-For example, start with `rg -n ERROR --`, press **Esc** and add marked paths from SSH Files. Check the line in the composer before choosing **Insert**. The saved command stays unchanged.
+For example, start with `rg -n ERROR --`, press **Esc** and add marked paths from SSH Files. Check the line in the composer before choosing **Insert**. To keep this version too, choose **Save as command…** and give it a new name. The original stays unchanged. Review the line for secrets first, especially if it includes values you filled in.
 
 On a writable direct SSH pane, press **F3** on a saved command or click the play icon to [review it in the SSH scratchpad](../control/scratchpad.md#run-a-check-in-the-ssh-scratchpad). This opens the original line for editing. To use specific values, press **F2**, fill the fields and click the play icon beside **Insert into terminal**. Check the SSH destination and command, then choose **Run on SSH**. Opening a review leaves your shell input untouched.
 
