@@ -1853,6 +1853,7 @@ enum ActiveDrawer {
 struct CachedHeader {
     bar: View,
     back_enabled: bool,
+    has_selection: bool,
     drawer: Option<ActiveDrawer>,
     sidebar: Option<View>,
     connections: Rc<BTreeMap<TabId, String>>,
@@ -5590,6 +5591,7 @@ impl TerminalApp {
             return CachedHeader {
                 bar,
                 back_enabled: self.toolbar_back().is_some(),
+                has_selection: self.active_selection(),
                 drawer: self.active_drawer(),
                 sidebar: None,
                 connections,
@@ -5822,6 +5824,7 @@ impl TerminalApp {
             bar,
             sidebar,
             back_enabled: self.toolbar_back().is_some(),
+            has_selection: self.active_selection(),
             drawer: self.active_drawer(),
             connections,
             search_tabs,
@@ -10719,13 +10722,16 @@ impl Component for TerminalApp {
                 || matches!(self.tabs.active().map(|tab| &tab.page),
                     Some(Page::Terminal(tab)) if !self.health.open && tab.files.filter_editing()),
         );
-        // Health samples and file navigation usually reuse the title bar.
-        // Refresh when the visible tool or its Back destination changes.
+        // A frame can finish queued copy-mode motions after a scroll. Refresh
+        // selection actions even when the frame otherwise reuses the title bar.
         let cached_header = self.header.borrow().clone().filter(|header| {
-            header.drawer == drawer && header.back_enabled == self.toolbar_back().is_some()
+            header.drawer == drawer
+                && header.back_enabled == self.toolbar_back().is_some()
+                && header.has_selection == self.active_selection()
         });
         let CachedHeader {
             back_enabled,
+            has_selection: _,
             drawer: _,
             bar: header,
             sidebar,

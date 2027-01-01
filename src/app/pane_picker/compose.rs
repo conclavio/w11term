@@ -215,9 +215,66 @@ impl TerminalApp {
         if frame.connection_generation != origin.connection || !live.can_edit_draft() {
             return None;
         }
-        self.terminal_selection(live, &frame)?
-            .visible_logical_line(&frame, 4096)
+        Self::selected_command(&self.terminal_selection(live, &frame)?, &frame)
+    }
+
+    fn selected_command(
+        selection: &Selection,
+        frame: &w11term::terminal::Snapshot,
+    ) -> Option<String> {
+        selection
+            .visible_logical_line(frame, 4096)
             .filter(|line| PendingPaste::edit_error(line).is_none())
+    }
+
+    pub(in crate::app) fn copy_draft_line(
+        &self,
+        pane: TabId,
+        mut selection: Selection,
+        frame: &w11term::terminal::Snapshot,
+    ) -> Result<(Origin, String), &'static str> {
+        let origin = self
+            .paste_origin()
+            .filter(|origin| {
+                self.tabs.active_id() == Some(pane)
+                    && origin.connection == frame.connection_generation
+            })
+            .ok_or("The connection changed")?;
+        let live = self
+            .draft_pane(origin)
+            .filter(|live| live.can_edit_draft())
+            .ok_or("Compose requires a connected SSH shell or integrated PowerShell")?;
+        if self.picker.is_some() || self.switcher.is_some() || !self.can_open_window_dialog() {
+            return Err("Close the current dialog before composing");
+        }
+        if !live.draft.text.is_empty() || live.draft.sending.is_some() {
+            return Err("Draft already has text · Esc to exit, then reopen Compose command");
+        }
+        let line = Self::selected_command(&selection, frame)
+            .ok_or("Select one fully visible command of up to 4,096 bytes")?;
+        selection.observe(frame);
+        let latest = live.session.frames.load();
+        if latest.connection_generation != origin.connection {
+            return Err("The connection changed");
+        }
+        if Self::selected_command(&selection, &latest).as_ref() != Some(&line) {
+            return Err("The selection changed. Select the command again");
+        }
+        Ok((origin, line))
+    }
+
+    pub(in crate::app) fn open_copy_draft(
+        &mut self,
+        origin: Origin,
+        line: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.open_command_draft(Some(origin), ctx);
+        if let Some(picker) = &self.picker
+            && matches!(picker.mode, Mode::Compose(target) if target == origin)
+        {
+            self.edit_command_draft(Action::Edit(picker.launch.clone(), line), ctx);
+        }
     }
 
     fn insert_prompt(&self, origin: Origin) -> Result<PromptToken, &'static str> {

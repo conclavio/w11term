@@ -150,6 +150,8 @@ Press **m** to toggle a bookmark on the row under the copy cursor. **Bookmarked*
 
 Press **c** in copy mode to select a completed command’s output. For example, press **[**, **c**, then **y** to copy the previous output. From a [Find match](search.md#find-text-in-one-pane) inside an error message, **c** expands the selection to the command’s output. Press **x** to adjust the start. The selection uses the shell’s OSC 133 markers, so it leaves out the prompt even when it shares a row with the output. Empty or erased output stays unavailable.
 
+With a single visible command selected, press **F2** or your **Compose command** shortcut to edit it in the [command composer](#compose-a-command). You can do this while the shell is busy. An existing draft, a selection spanning multiple logical lines or hidden text leaves you in copy mode with the selection intact. Nothing is inserted until you choose **Insert**.
+
 With a selection active, press **a** to start an editable [analysis](analysis.md) or **f** to attach it to an existing follow-up for this pane and connection. Your draft question stays in place. If a follow-up is unavailable, the selection stays active. Review the text for secrets before sending. Neither shortcut writes to the clipboard or submits a request.
 
 ## Keyboard hints and links

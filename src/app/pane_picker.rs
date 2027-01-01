@@ -3081,11 +3081,14 @@ impl TerminalApp {
         initial_query: &str,
         ctx: &ComponentContext<Self>,
     ) {
-        self.close_copy_mode();
-        self.close_hints();
         if self.picker.is_some() {
             return;
         }
+        // Claim keyboard focus before dismissing copy mode. Otherwise an
+        // SSH app tracking focus sees a brief return to the terminal.
+        self.set_picker_stage(mode);
+        self.close_copy_mode();
+        self.close_hints();
         if self.switcher.is_some() {
             self.finish_switcher(false, ctx);
         }
@@ -3206,7 +3209,6 @@ impl TerminalApp {
             self.search_window_history(Some(previous.selection), ctx);
         }
         self.sync_picker_preview(ctx);
-        self.set_picker_stage(mode);
         self.focus_picker_input(0, ctx);
     }
 

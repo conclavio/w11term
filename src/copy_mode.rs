@@ -88,6 +88,7 @@ pub enum CopyKey {
     Block,
     SwapEnds,
     SelectOutput,
+    Compose,
     ToggleBookmark,
     Analyze,
     FollowUp,
@@ -183,6 +184,7 @@ impl CopyKey {
             0x4f if !shift => CopyOneLine,
             0x0d | 0x59 => Copy,
             0x70 if !shift => Help,
+            0x71 if !shift => Compose,
             0xbf if shift => Help,
             0x1b => Cancel,
             _ => return None,
@@ -197,6 +199,7 @@ impl CopyKey {
                 | Self::Block
                 | Self::SwapEnds
                 | Self::SelectOutput
+                | Self::Compose
                 | Self::SelectWord { .. }
                 | Self::Occurrence { .. }
                 | Self::History { .. }
@@ -595,6 +598,7 @@ impl CopyMode {
             | Occurrence { .. }
             | History { .. }
             | SelectOutput
+            | Compose
             | ToggleBookmark
             | Analyze
             | FollowUp
@@ -1885,6 +1889,7 @@ mod tests {
         }
         for (key, action) in [
             (0x70, Help),
+            (0x71, Compose),
             (0x41, Analyze),
             (0x46, FollowUp),
             (0x58, SwapEnds),
