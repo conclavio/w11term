@@ -18,6 +18,7 @@ pub enum Metric {
     Cpu,
     Core,
     Ram,
+    RamAvailable,
     Swap,
     Root,
     RootInodes,
@@ -397,21 +398,26 @@ impl Rule {
             });
         }
         if let Limit::AtMost(limit) = self.limit {
-            let (unit, mount_id, available) = self.free(current)?;
+            let available = self.free(current)?;
             if available > limit {
                 return None;
             }
-            return Some(match unit {
-                DiskUnit::Space => Hit::MountFree {
-                    mount_id,
+            return Some(match self.metric {
+                Metric::RamAvailable => Hit::RamAvailable {
                     available_bytes: available,
                     limit_bytes: limit,
                 },
-                DiskUnit::Inodes => Hit::MountFreeInodes {
-                    mount_id,
+                Metric::Mount(DiskUnit::Space, Some(key)) => Hit::MountFree {
+                    mount_id: key.id,
+                    available_bytes: available,
+                    limit_bytes: limit,
+                },
+                Metric::Mount(DiskUnit::Inodes, Some(key)) => Hit::MountFreeInodes {
+                    mount_id: key.id,
                     free_inodes: available,
                     limit_inodes: limit,
                 },
+                _ => return None,
             });
         }
         let percentage = match self.metric {
@@ -433,11 +439,12 @@ impl Rule {
         self.percentage(percentage, None)
     }
 
-    fn free(self, current: &Snapshot) -> Option<(DiskUnit, u32, u64)> {
-        let Metric::Mount(unit, Some(key)) = self.metric else {
-            return None;
-        };
-        Some((unit, key.id, key.resolve(current)?.watch_free(unit)?))
+    fn free(self, current: &Snapshot) -> Option<u64> {
+        match self.metric {
+            Metric::RamAvailable => Some(current.memory.available),
+            Metric::Mount(unit, Some(key)) => key.resolve(current)?.watch_free(unit),
+            _ => None,
+        }
     }
 
     fn gauge(self, current: &Snapshot, total: Option<u8>) -> Option<u8> {
@@ -472,7 +479,7 @@ impl Rule {
                     .interface_rate(current, previous)
                     .is_some_and(|rate| rate < limit);
             }
-            Limit::AtMost(limit) => return self.free(current).is_some_and(|(_, _, n)| n > limit),
+            Limit::AtMost(limit) => return self.free(current).is_some_and(|n| n > limit),
             Limit::BasisPoints(bp) => bp,
         };
         let below = |value: u8| u16::from(value) * 100 < limit_bp;
@@ -538,6 +545,7 @@ impl Rule {
                 limit,
             },
             Metric::Oom
+            | Metric::RamAvailable
             | Metric::AnyDeviceBusy
             | Metric::DeviceBusy(_)
             | Metric::DeviceReadWait(_)
@@ -1647,6 +1655,46 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn available_ram_uses_the_dashboard_reserve_and_an_inclusive_byte_limit() {
+        let sample = super::super::parse(b"w11term-health-v1\nuptime\t1\nload\t0\t0\t0\ncpu\tcpu\t1\t0\t0\t5\nmemory\tMemTotal\t8192\nmemory\tMemAvailable\t2048\nmemory\tMemFree\t128\nend\n").unwrap();
+        let limit = 2 << 20;
+        let rule = Rule {
+            metric: Metric::RamAvailable,
+            limit: Limit::AtMost(limit),
+        };
+        let hit = rule.check(&sample, None, None, &[]).unwrap();
+        assert_eq!(
+            hit,
+            Hit::RamAvailable {
+                available_bytes: limit,
+                limit_bytes: limit
+            }
+        );
+        assert!(!rule.recovered(&sample, None, None, &[]));
+        assert!(sample.spike_mount(hit).is_none());
+        let lower = Rule {
+            limit: Limit::AtMost(limit - 1),
+            ..rule
+        };
+        assert!(lower.check(&sample, None, None, &[]).is_none());
+        assert!(lower.recovered(&sample, None, None, &[]));
+        let invalid = Rule {
+            limit: Limit::BasisPoints(100),
+            ..rule
+        };
+        assert!(invalid.check(&sample, None, None, &[]).is_none());
+        let mut fallback = sample_at(5);
+        assert_eq!(rule.free(&fallback), Some(4 << 20));
+        fallback.memory.available = 0;
+        let zero = Rule {
+            limit: Limit::AtMost(0),
+            ..rule
+        };
+        assert!(zero.check(&fallback, None, None, &[]).is_some());
+        assert!(!zero.recovered(&fallback, None, None, &[]));
     }
 
     #[test]

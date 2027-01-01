@@ -83,6 +83,7 @@ if ($reply.ok) { $reply.result.hit }
 | `disk-busy` | Percentage of the interval a block device spent handling I/O, 1–100 whole percent. Use `--device NAME` for one device or omit it for the busiest device each interval. |
 | `disk-read-wait`, `disk-write-wait` | Average wait per completed read or write on `--device NAME`. Use `--at-least` in positive milliseconds with up to three decimal places. |
 | `ram`, `swap`, `root` | Used RAM, swap or root filesystem, 1–100 whole percent |
+| `ram-available` | Available RAM at or below `--at-most SIZE`. Use a whole byte count or a binary unit such as `1GiB`. |
 | `root-inodes` | Inodes in use on `/`, 1–100 whole percent, rounded down. 100 means no free inodes. |
 | `mount`, `mount-inodes` | Space or inodes in use at `--mount PATH`, 1–100 whole percent. Space rounds up like `df`. Inodes round down. |
 | `mount-free` | Available bytes at `--mount PATH`, at or below `--at-most SIZE`. Use a whole byte count or a binary unit such as `5GiB`. |
@@ -93,6 +94,14 @@ if ($reply.ok) { $reply.result.hit }
 | `packet-problems` | Use `--interface NAME` to wait for a new kernel receive or transmit error or drop. Omit thresholds and `--consecutive`. |
 
 The command uses the [Health watch rules](../guide/health.md#pause-on-a-spike) on its own SSH tool channel. It samples immediately and then about every five seconds without opening Health, changing focus, pausing graphs or creating inbox alerts. A matching first reading counts for gauges. CPU, disk I/O, OOM and all three network metrics require two comparable readings. Missing data never matches. A short spike can fall between samples.
+
+Wait until available RAM is 1 GiB or less. Omit `--mount`, `--device` and `--interface`.
+
+```powershell
+w11term-cli wait-for-ssh-health --pane 4 --metric ram-available --at-most 1GiB --timeout 120
+```
+
+Use whole bytes, including zero, or whole multiples of KiB through EiB. The CLI and the dashboard use Linux `MemAvailable`. If Linux omits it, both estimate available RAM by adding free memory, buffers and cache. They cap the result at total RAM. The hit reports `available_bytes` and `limit_bytes`.
 
 This example waits until `vda` is busy at least 75% of the time for three consecutive intervals.
 
@@ -163,7 +172,7 @@ The pipe accepts the optional integer `consecutive`. When greater than one, the 
 
 The timeout defaults to 30 seconds and accepts 1–3600. The wait fails on timeout, probe error or a changed SSH connection. Supply `--connection-generation` from `wait-ssh-connected` to reject a reconnect that occurred before the wait started.
 
-The pipe verb is `wait-for-ssh-health`. Send `pane` and `metric`. Percentage metrics use `limit_basis_points` in hundredths of a percent. For example, 75% RAM is `7500` and 0.50% I/O pressure is `50`. For `disk-read-wait` and `disk-write-wait`, send `device` and a positive integer `limit_micros` in microseconds. For `network-rx` and `network-tx`, send `limit_bytes_per_second` as a positive integer. For `mount-free` and `mount-free-inodes`, send `at_most` as a nonnegative integer in bytes or inodes. Omit all limits for `oom` and `packet-problems`. Optional fields are `connection_generation`, `timeout_seconds` and an absolute `output_file`.
+The pipe verb is `wait-for-ssh-health`. Send `pane` and `metric`. Percentage metrics use `limit_basis_points` in hundredths of a percent. For example, 75% RAM is `7500` and 0.50% I/O pressure is `50`. For `disk-read-wait` and `disk-write-wait`, send `device` and a positive integer `limit_micros` in microseconds. For `network-rx` and `network-tx`, send `limit_bytes_per_second` as a positive integer. Send `at_most` as a nonnegative integer in bytes for `ram-available` and `mount-free`, or as an inode count for `mount-free-inodes`. Omit all limits for `oom` and `packet-problems`. Optional fields are `connection_generation`, `timeout_seconds` and an absolute `output_file`.
 
 The result includes `pane`, `connection_generation`, `sampled_at`, `samples` and a `hit` with the [health spike fields](events.md) for the metric. A successful file save adds `snapshot_path`. The new file holds the exact SSH Health snapshot without process details by default. On a first-sample hit, interval measurements are unavailable. A timeout creates no file and existing files are never replaced.
 

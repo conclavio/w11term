@@ -15,10 +15,11 @@ use w11term::ssh::health::{
 
 const COUNTS: [u16; 5] = [1, 2, 3, 6, 12];
 
-const METRICS: [Metric; 20] = [
+const METRICS: [Metric; 21] = [
     Metric::Cpu,
     Metric::Core,
     Metric::Ram,
+    Metric::RamAvailable,
     Metric::Swap,
     Metric::Root,
     Metric::RootInodes,
@@ -72,6 +73,7 @@ fn label(metric: Metric) -> String {
         Metric::Cpu => "Total CPU",
         Metric::Core => "Any CPU core",
         Metric::Ram => "RAM used",
+        Metric::RamAvailable => "RAM available",
         Metric::Swap => "Swap used",
         Metric::Root => "Root disk used",
         Metric::RootInodes => "Root inodes used",
@@ -114,6 +116,7 @@ fn free_label(unit: DiskUnit) -> &'static str {
 
 fn free_setting(rule: Rule) -> Option<(DiskUnit, u64)> {
     match (rule.metric, rule.limit) {
+        (Metric::RamAvailable, Limit::AtMost(amount)) => Some((DiskUnit::Space, amount)),
         (Metric::Mount(unit, _), Limit::AtMost(amount)) => Some((unit, amount)),
         _ => None,
     }
@@ -224,10 +227,11 @@ fn description(rule: Rule, comparison: &str) -> String {
         }
         Limit::BasisPoints(value) => value,
         Limit::AtMost(value) => {
-            let Metric::Mount(unit, _) = rule.metric else {
-                return label(rule.metric);
+            let (name, unit) = match rule.metric {
+                Metric::Mount(unit, _) => (free_label(unit).to_owned(), unit),
+                Metric::RamAvailable => (label(rule.metric), DiskUnit::Space),
+                _ => return label(rule.metric),
             };
-            let name = free_label(unit);
             let sign = if comparison == "<" { ">" } else { "≤" };
             return format!("{name} {sign} {}", format_free_limit(unit, value));
         }
@@ -315,7 +319,7 @@ pub enum Edit {
     Open,
     Choose(Metric),
     Free(DiskUnit),
-    Amount(DiskUnit, String),
+    Amount(Metric, String),
     Minimum(Metric, String),
     Mount(DiskUnit, MountKey),
     Interface(Metric, InterfaceKey),
@@ -392,7 +396,9 @@ impl Watch {
             (Self::Editing(_, options, _), Edit::AcrossTabs(value)) => options.across_tabs = value,
             (Self::Editing(_, options, _), Edit::Processes(value)) => options.processes = value,
             (Self::Editing(rule, _, draft), Edit::Free(unit)) => {
-                if free_setting(*rule).is_some_and(|(current, _)| current == unit) {
+                if matches!(rule.metric, Metric::Mount(current, _) if current == unit)
+                    && matches!(rule.limit, Limit::AtMost(_))
+                {
                     return;
                 }
                 let key = match rule.metric {
@@ -407,8 +413,8 @@ impl Watch {
                 rule.limit = Limit::AtMost(amount);
                 draft.amount = format_free_limit(unit, amount);
             }
-            (Self::Editing(rule, _, draft), Edit::Amount(unit, text))
-                if free_setting(*rule).is_some_and(|(current, _)| current == unit) =>
+            (Self::Editing(rule, _, draft), Edit::Amount(metric, text))
+                if free_setting(*rule).is_some() && metric_choice(rule.metric) == metric =>
             {
                 draft.amount = text;
             }
@@ -419,6 +425,15 @@ impl Watch {
                 draft.amount = text;
             }
             (Self::Editing(rule, options, draft), Edit::Choose(metric)) => {
+                if metric == Metric::RamAvailable {
+                    if rule.metric != metric {
+                        let reserve = 1 << 30;
+                        rule.metric = metric;
+                        rule.limit = Limit::AtMost(reserve);
+                        draft.amount = format_free_limit(DiskUnit::Space, reserve);
+                    }
+                    return;
+                }
                 if devices::is_wait(metric) {
                     if !devices::is_wait(rule.metric) {
                         draft.amount = "10".into();
@@ -589,7 +604,10 @@ impl Watch {
 
 impl Panel {
     pub(super) fn show_spike_history(&mut self, trigger: Trigger, reading: &Reading) {
-        if let Some(id) = trigger.interface(&reading.snapshot) {
+        if matches!(trigger.hit, Hit::RamAvailable { .. }) {
+            self.expanded[Resource::Memory as usize] = true;
+            self.prefer_disk_checks = false;
+        } else if let Some(id) = trigger.interface(&reading.snapshot) {
             self.expanded[Resource::Network as usize] = true;
             self.network_history = Some(id);
             self.prefer_disk_checks = false;
@@ -768,7 +786,7 @@ impl Panel {
                     free.and_then(|(unit, _)| parse_free_limit(unit, draft).err())
                 };
                 let ready = available && error.is_none();
-                let selected = if let Some((unit, _)) = free {
+                let selected = if let (Metric::Mount(unit, _), Some(_)) = (rule.metric, free) {
                     FREE_CHOICES
                         .iter()
                         .position(|&u| u == unit)
@@ -840,7 +858,11 @@ impl Panel {
                             "Use bytes per second or a binary unit such as KiB/s or MiB/s.",
                         ),
                         Some((DiskUnit::Space, _)) => (
-                            "5 GiB",
+                            if rule.metric == Metric::RamAvailable {
+                                "1 GiB"
+                            } else {
+                                "5 GiB"
+                            },
                             "Use whole bytes or a binary unit such as MiB or GiB.",
                         ),
                         Some((DiskUnit::Inodes, _)) => (
@@ -877,7 +899,9 @@ impl Panel {
                                     .text(draft)
                                     .on_text_changed(ctx.callback(move |text| {
                                         message(match free {
-                                            Some((unit, _)) => Edit::Amount(unit, text),
+                                            Some(_) => {
+                                                Edit::Amount(metric_choice(rule.metric), text)
+                                            }
                                             None => Edit::Minimum(metric_choice(rule.metric), text),
                                         })
                                     })),
@@ -986,6 +1010,18 @@ impl Panel {
                             KeyedView::new(format!("mount:{}", version.finish()), picker),
                             KeyedView::new("mount-hint", caption(hint)),
                         ])
+                    }
+                    Metric::RamAvailable => {
+                        let hint = snapshot.map_or_else(
+                            || "Waiting for a memory reading".to_owned(),
+                            |s| {
+                                format!(
+                                    "{} available now",
+                                    format_free_limit(DiskUnit::Space, s.memory.available)
+                                )
+                            },
+                        );
+                        caption(&hint).into()
                     }
                     Metric::RootInodes => {
                         caption("Inodes on / · 100% means no free inodes remain").into()
@@ -1491,13 +1527,70 @@ mod tests {
     }
 
     #[test]
-    fn free_limit_edits_validate_the_latest_draft_and_ignore_stale_controls() {
+    fn available_ram_watch_uses_bytes_and_never_inherits_a_mount_edit() {
         let mut watch = Watch::Off;
+        let ram = Metric::RamAvailable;
+        let mount = Metric::Mount(DiskUnit::Space, None);
         for edit in [
             Edit::Open,
             Edit::Free(DiskUnit::Space),
-            Edit::Amount(DiskUnit::Space, "1025".into()),
-            Edit::Amount(DiskUnit::Space, "1.5 GiB".into()),
+            Edit::Choose(ram),
+            Edit::Amount(mount, "8 GiB".into()),
+            Edit::Limit(ram, 9000),
+        ] {
+            watch.edit(edit);
+        }
+        assert!(
+            matches!(&watch, Watch::Editing(rule, _, draft) if draft.amount == "1 GiB"
+            && description(*rule, "≥") == "RAM available ≤ 1 GiB")
+        );
+        watch.edit(Edit::Amount(ram, "1.5 GiB".into()));
+        watch.edit(Edit::Choose(ram));
+        watch.edit(Edit::Arm);
+        assert!(matches!(&watch, Watch::Editing(_, _, draft) if draft.amount == "1.5 GiB"));
+        watch.edit(Edit::Amount(ram, "1536MiB".into()));
+        watch.edit(Edit::Consecutive(ram, 3));
+        watch.edit(Edit::AcrossTabs(true));
+        watch.edit(Edit::Arm);
+        assert_eq!(
+            watch.background_label(None).as_deref(),
+            Some("Watching · RAM available ≤ 1536 MiB · 0/3 in a row")
+        );
+        let Watch::Waiting(rule, options) = watch else {
+            panic!()
+        };
+        let held = Trigger {
+            hit: Hit::RamAvailable {
+                available_bytes: 0,
+                limit_bytes: 1536 << 20,
+            },
+            rule,
+            options,
+        };
+        let mut watch = held.rearm();
+        assert_eq!(
+            watch.background_label(None).as_deref(),
+            Some("Waiting for recovery · RAM available > 1536 MiB")
+        );
+        watch.edit(Edit::Open);
+        assert!(matches!(&watch, Watch::Editing(_, _, draft) if draft.amount == "1536 MiB"));
+        watch.edit(Edit::Free(DiskUnit::Space));
+        watch.edit(Edit::Amount(ram, "2 GiB".into()));
+        assert!(
+            matches!(&watch, Watch::Editing(rule, _, draft) if rule.metric == mount && draft.amount == "5 GiB")
+        );
+    }
+
+    #[test]
+    fn free_limit_edits_validate_the_latest_draft_and_ignore_stale_controls() {
+        let mut watch = Watch::Off;
+        let space = Metric::Mount(DiskUnit::Space, None);
+        let inodes = Metric::Mount(DiskUnit::Inodes, None);
+        for edit in [
+            Edit::Open,
+            Edit::Free(DiskUnit::Space),
+            Edit::Amount(space, "1025".into()),
+            Edit::Amount(space, "1.5 GiB".into()),
             Edit::Free(DiskUnit::Space),
             Edit::Arm,
         ] {
@@ -1505,8 +1598,8 @@ mod tests {
         }
         assert!(matches!(&watch, Watch::Editing(_, _, draft) if draft.amount == "1.5 GiB"));
         for edit in [
-            Edit::Amount(DiskUnit::Space, "1025".into()),
-            Edit::Amount(DiskUnit::Inodes, "10".into()),
+            Edit::Amount(space, "1025".into()),
+            Edit::Amount(inodes, "10".into()),
             Edit::Limit(Metric::Mount(DiskUnit::Space, None), 5000),
             Edit::Arm,
         ] {
@@ -1518,7 +1611,7 @@ mod tests {
         watch.edit(Edit::Open);
         assert!(matches!(&watch, Watch::Editing(_, _, draft) if draft.amount == "1025 B"));
         watch.edit(Edit::Choose(Metric::Mount(DiskUnit::Space, None)));
-        watch.edit(Edit::Amount(DiskUnit::Space, "0".into()));
+        watch.edit(Edit::Amount(space, "0".into()));
         assert!(matches!(
             watch,
             Watch::Editing(

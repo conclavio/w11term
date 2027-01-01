@@ -13,6 +13,7 @@ pub(super) const HELP: &str = concat!(
     "  --consecutive N requires N matching samples in a row, about 5 s apart (default 1). Timeout defaults to 30 seconds.\n",
     "  With a file, --processes samples processes on every probe. --process-io also collects storage counters.\n",
     "  cpu, core, ram, swap, root, root-inodes, mount, mount-inodes require whole percentages (1-100).\n",
+    "  ram-available waits for available RAM at or below --at-most AMOUNT (whole bytes or binary units, e.g. 1GiB).\n",
     "  disk-busy checks the busiest block device each interval (1-100 whole percent). Use --device NAME to follow one Linux device, e.g. vda.\n",
     "  disk-read-wait and disk-write-wait check the average wait per completed request. Use --device NAME and --at-least in milliseconds, e.g. 2.125ms.\n",
     "  root checks disk space on /. root-inodes checks inode usage on / (100 means none free).\n",
@@ -116,9 +117,11 @@ pub(super) fn parse(
     }
     let at_most = if let Some(text) = at_most {
         let unit = match metric.as_str() {
-            "mount-free" => DiskUnit::Space,
+            "ram-available" | "mount-free" => DiskUnit::Space,
             "mount-free-inodes" => DiskUnit::Inodes,
-            _ => bail!("--at-most requires --metric mount-free or mount-free-inodes"),
+            _ => {
+                bail!("--at-most requires --metric ram-available, mount-free or mount-free-inodes")
+            }
         };
         Some(parse_free_limit(unit, &text).context("Invalid --at-most")?)
     } else {
@@ -529,6 +532,42 @@ mod tests {
                     "limit_basis_points": 9500, "consecutive": 2, "timeout_seconds": 30
                 })
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn available_ram_waits_send_exact_bytes_without_a_target() -> Result<()> {
+        let wait = |args: &str| parse(args.split_whitespace().map(String::from), Some(4));
+        for (input, bytes) in [
+            ("0", 0),
+            ("1025", 1025),
+            ("1GiB", 1u64 << 30),
+            ("18446744073709551615", u64::MAX),
+        ] {
+            let request = wait(&format!("--at-most {input} --metric ram-available"))?;
+            assert_eq!(
+                serde_json::to_value(request)?,
+                json!({
+                    "verb": VERB, "pane": 4, "metric": "ram-available",
+                    "at_most": bytes, "timeout_seconds": 30
+                })
+            );
+        }
+        for invalid in [
+            "--metric ram-available",
+            "--metric ram-available --at-least 50",
+            "--metric ram-available --at-most 1GiB --at-least 50",
+            "--metric ram-available --at-most 0 --at-most 1",
+            "--metric ram-available --at-most -1",
+            "--metric ram-available --at-most 1.5GiB",
+            "--metric ram-available --at-most 16EiB",
+            "--metric ram-available --at-most 10%",
+            "--metric ram-available --at-most 1GiB --mount /",
+            "--metric ram-available --at-most 1GiB --device vda",
+            "--metric ram-available --at-most 1GiB --interface eth0",
+        ] {
+            assert!(wait(invalid).is_err(), "{invalid}");
         }
         Ok(())
     }

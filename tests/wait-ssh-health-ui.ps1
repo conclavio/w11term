@@ -5,16 +5,16 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 
 function Set-Reading([int]$Tick, [int]$Kills, [string]$Pressure = '0.50', [int]$ReceiveDrops = 9,
-        [long]$TxBytes = 4000) {
+        [long]$TxBytes = 4000, [int]$TotalKiB = 8192, [int]$AvailableKiB = 6144, [int]$FreeKiB = 6144) {
     $data = @(
         'w11term-health-v1',
         "boot-id`t9bad41f7-3825-4cc5-b7e9-28eba53a1615",
         "uptime`t$Tick",
         "load`t0`t0`t0",
         "cpu`tcpu`t$Tick`t0`t0`t800",
-        "memory`tMemTotal`t8192",
-        "memory`tMemAvailable`t6144",
-        "memory`tMemFree`t6144",
+        "memory`tMemTotal`t$TotalKiB",
+        "memory`tMemAvailable`t$AvailableKiB",
+        "memory`tMemFree`t$FreeKiB",
         "oom-kill`t$Kills",
         "mount`t1`t/`text4`t8:1",
         "mount`t21`t/data\040archive`text4`t8:2",
@@ -127,6 +127,23 @@ try {
     Expect-WaitFailure ($db + @('--at-most','1048575','--timeout','1')) 'timed out'
     Expect-WaitFailure ($free + @('--at-most','399','--timeout','1')) 'timed out'
     Expect-WaitFailure ($base + @('--metric','oom','--connection-generation',"$($generation+1)")) 'connection|generation'
+
+    # MemFree is only half of MemAvailable. The watch must use the latter.
+    Set-Reading 100 4 -TotalKiB 4194304 -AvailableKiB 1048576 -FreeKiB 524288
+    $ram = $wait + @('--metric','ram-available','--at-most')
+    $ramPath = Join-Path $State 'available RAM.json'
+    $low = Control ($ram + @('1GiB','--timeout','8','--output-file',$ramPath))
+    $ramReport = [IO.File]::ReadAllText($ramPath) | ConvertFrom-Json
+    if ($low.samples -ne 1 -or $low.hit.metric -cne 'ram-available' -or
+        $low.hit.available_bytes -ne 1GB -or $low.hit.limit_bytes -ne 1GB -or
+        (($low.hit.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'available_bytes,limit_bytes,metric' -or
+        $ramReport.sampled_at -ne $low.sampled_at -or $ramReport.memory.available_bytes -ne $low.hit.available_bytes -or
+        $ramReport.memory.free_bytes -ne 512MB) {
+        throw 'Expected an inclusive RAM limit and the exact available and free byte counts in the saved sample'
+    }
+    Expect-WaitFailure ($ram + @('1073741823','--timeout','1')) 'timed out'
+    Set-Reading 100 4
+
     $missing = Join-Path $State 'missing.json'
     Expect-WaitFailure ($wait + @('--metric','ram','--at-least','26','--timeout','1','--output-file',$missing)) 'timed out'
     if (Test-Path $missing) { throw 'A timeout left a report behind' }

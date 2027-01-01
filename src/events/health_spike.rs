@@ -40,6 +40,11 @@ pub enum HealthSpike {
         percent: u8,
         limit: u8,
     },
+    #[serde(rename = "ram-available")]
+    RamAvailable {
+        available_bytes: u64,
+        limit_bytes: u64,
+    },
     Swap {
         percent: u8,
         limit: u8,
@@ -147,6 +152,16 @@ impl HealthSpike {
                 );
             }
             Self::Ram { percent, limit } => ("RAM used".into(), percent, limit),
+            Self::RamAvailable {
+                available_bytes,
+                limit_bytes,
+            } => {
+                return format!(
+                    "RAM available · {} · Limit {}",
+                    crate::byte_count::exact(available_bytes),
+                    crate::byte_count::exact(limit_bytes)
+                );
+            }
             Self::Swap { percent, limit } => ("Swap used".into(), percent, limit),
             Self::Root { percent, limit } => ("Root disk used".into(), percent, limit),
             Self::RootInodes { percent, limit } => ("Root inodes used".into(), percent, limit),
@@ -244,6 +259,19 @@ mod tests {
     use super::*;
     use crate::events::{Inbox, NoticeCategory, SshConnectionPhase};
     use serde_json::json;
+
+    #[test]
+    fn available_ram_is_reported_in_bytes_without_host_or_process_details() {
+        let hit = HealthSpike::RamAvailable {
+            available_bytes: 1025,
+            limit_bytes: 1 << 30,
+        };
+        assert_eq!(hit.description(), "RAM available · 1025 B · Limit 1 GiB");
+        let json =
+            json!({"metric":"ram-available","available_bytes":1025,"limit_bytes":1073741824});
+        assert_eq!(json!(hit), json);
+        assert_eq!(serde_json::from_value::<HealthSpike>(json).unwrap(), hit);
+    }
 
     #[test]
     fn an_alert_belongs_only_to_the_connection_that_produced_it() {
