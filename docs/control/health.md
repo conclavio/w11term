@@ -84,6 +84,7 @@ if ($reply.ok) { $reply.result.hit }
 | `disk-read-wait`, `disk-write-wait` | Average wait per completed read or write on `--device NAME`. Use `--at-least` in positive milliseconds with up to three decimal places. |
 | `ram`, `swap`, `root` | Used RAM, swap or root filesystem, 1–100 whole percent |
 | `ram-available` | Available RAM at or below `--at-most SIZE`. Use a whole byte count or a binary unit such as `1GiB`. |
+| `swap-in`, `swap-out`, `major-page-faults` | Swap pages or major faults per second at or above `--at-least RATE`. Use a positive decimal such as `0.2`. |
 | `root-inodes` | Inodes in use on `/`, 1–100 whole percent, rounded down. 100 means no free inodes. |
 | `mount`, `mount-inodes` | Space or inodes in use at `--mount PATH`, 1–100 whole percent. Space rounds up like `df`. Inodes round down. |
 | `mount-free` | Available bytes at `--mount PATH`, at or below `--at-most SIZE`. Use a whole byte count or a binary unit such as `5GiB`. |
@@ -93,7 +94,7 @@ if ($reply.ok) { $reply.result.hit }
 | `network-rx`, `network-tx` | Received or transmitted bytes per second on `--interface NAME` at or above `--at-least RATE`. Use a positive whole byte count or a binary unit such as `10MiB`. |
 | `packet-problems` | Use `--interface NAME` to wait for a new kernel receive or transmit error or drop. Omit thresholds and `--consecutive`. |
 
-The command uses the [Health watch rules](../guide/health.md#pause-on-a-spike) on its own SSH tool channel. It samples immediately and then about every five seconds without opening Health, changing focus, pausing graphs or creating inbox alerts. A matching first reading counts for gauges. CPU, disk I/O, OOM and all three network metrics require two comparable readings. Missing data never matches. A short spike can fall between samples.
+The command uses the [Health watch rules](../guide/health.md#pause-on-a-spike) on its own SSH tool channel. It samples immediately and then about every five seconds without opening Health, changing focus, pausing graphs or creating inbox alerts. A matching first reading counts for gauges. CPU, disk I/O, memory activity, OOM and all three network metrics require two comparable readings. Missing data never matches. A short spike can fall between samples.
 
 Wait until available RAM is 1 GiB or less. Omit `--mount`, `--device` and `--interface`.
 
@@ -102,6 +103,16 @@ w11term-cli wait-for-ssh-health --pane 4 --metric ram-available --at-most 1GiB -
 ```
 
 Use whole bytes, including zero, or whole multiples of KiB through EiB. The CLI and the dashboard use Linux `MemAvailable`. If Linux omits it, both estimate available RAM by adding free memory, buffers and cache. They cap the result at total RAM. The hit reports `available_bytes` and `limit_bytes`.
+
+Wait for the host to swap out at least 0.2 pages per second for two consecutive intervals. One page over exactly five seconds meets this threshold.
+
+```powershell
+w11term-cli wait-for-ssh-health --pane 4 --metric swap-out --at-least 0.2 --consecutive 2 --timeout 120
+```
+
+Use `swap-in` for pages read from swap or `major-page-faults` for major faults per second. All three require a positive number with up to three decimal places and no unit suffix. A missing or reset counter breaks the streak for that metric. Each rate needs two readings from the same known Linux boot.
+
+On the pipe, send a positive integer `limit_thousandths` for these rates. For example, `200` means 0.2 pages or faults per second. The hit reports the final interval’s `rate_thousandths` and `limit_thousandths`.
 
 This example waits until `vda` is busy at least 75% of the time for three consecutive intervals.
 
@@ -166,9 +177,9 @@ To ignore isolated spikes, use `--consecutive` with a positive whole number of r
 w11term-cli wait-for-ssh-health --pane 4 --metric ram --at-least 90 --consecutive 3 --timeout 120 --processes --output-file high-ram.json
 ```
 
-The default is one. For longer runs, a missing or nonmatching reading, changed boot ID, repeated or decreasing uptime, or a gap of at least ten seconds in server uptime breaks the run. CPU, disk I/O and network metrics need a fresh baseline after a gap. For `core`, any core may meet the threshold on each reading. Omit `--consecutive` for `oom` and `packet-problems`, which match on the first increase. Usage between samples can vary.
+The default is one. For longer runs, a missing or nonmatching reading, changed boot ID, repeated or decreasing uptime, or a gap of at least ten seconds in server uptime breaks the run. CPU, disk I/O, memory activity and network metrics need a fresh baseline after a gap. For `core`, any core may meet the threshold on each reading. Omit `--consecutive` for `oom` and `packet-problems`, which match on the first increase. Usage between samples can vary.
 
-The pipe accepts the optional integer `consecutive`. When greater than one, the result includes `consecutive` for the matching run and `samples` for all probes including baseline and misses. Allow more than five seconds per interval. For example, three RAM readings need a timeout above ten seconds. Three CPU, disk I/O or network throughput readings need more than fifteen seconds because the first probe establishes a baseline.
+The pipe accepts the optional integer `consecutive`. When greater than one, the result includes `consecutive` for the matching run and `samples` for all probes including baseline and misses. Allow more than five seconds per interval. For example, three RAM readings need a timeout above ten seconds. Three CPU, disk I/O, memory activity or network throughput readings need more than fifteen seconds because the first probe establishes a baseline.
 
 The timeout defaults to 30 seconds and accepts 1–3600. The wait fails on timeout, probe error or a changed SSH connection. Supply `--connection-generation` from `wait-ssh-connected` to reject a reconnect that occurred before the wait started.
 

@@ -95,6 +95,9 @@ fn process_order(hit: Hit, storage: bool) -> process_list::Order {
     match hit {
         Hit::Ram { .. }
         | Hit::RamAvailable { .. }
+        | Hit::SwapIn { .. }
+        | Hit::SwapOut { .. }
+        | Hit::MajorPageFaults { .. }
         | Hit::Swap { .. }
         | Hit::Oom { .. }
         | Hit::Pressure {

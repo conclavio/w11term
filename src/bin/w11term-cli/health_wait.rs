@@ -3,7 +3,7 @@ use std::{collections::HashSet, path};
 use w11term::control::{Request, WaitForSshHealth};
 use w11term::ssh::health::{
     DiskUnit,
-    spike::{parse_free_limit, parse_rate_limit, parse_wait_limit},
+    spike::{parse_activity_limit, parse_free_limit, parse_rate_limit, parse_wait_limit},
 };
 
 pub(super) const VERB: &str = "wait-for-ssh-health";
@@ -14,6 +14,7 @@ pub(super) const HELP: &str = concat!(
     "  With a file, --processes samples processes on every probe. --process-io also collects storage counters.\n",
     "  cpu, core, ram, swap, root, root-inodes, mount, mount-inodes require whole percentages (1-100).\n",
     "  ram-available waits for available RAM at or below --at-most AMOUNT (whole bytes or binary units, e.g. 1GiB).\n",
+    "  swap-in, swap-out (pages/s) and major-page-faults (faults/s) require --at-least RATE (positive, up to three decimal places, e.g. 0.2).\n",
     "  disk-busy checks the busiest block device each interval (1-100 whole percent). Use --device NAME to follow one Linux device, e.g. vda.\n",
     "  disk-read-wait and disk-write-wait check the average wait per completed request. Use --device NAME and --at-least in milliseconds, e.g. 2.125ms.\n",
     "  root checks disk space on /. root-inodes checks inode usage on / (100 means none free).\n",
@@ -102,8 +103,13 @@ pub(super) fn parse(
     let mut limit_basis_points = None;
     let mut limit_bytes_per_second = None;
     let mut limit_micros = None;
+    let mut limit_thousandths = None;
     if let Some(text) = at_least.as_deref() {
         match metric.as_str() {
+            "swap-in" | "swap-out" | "major-page-faults" => {
+                limit_thousandths =
+                    Some(parse_activity_limit(text).context("Invalid --at-least activity rate")?);
+            }
             "network-rx" | "network-tx" => {
                 limit_bytes_per_second =
                     Some(parse_rate_limit(text).context("Invalid --at-least rate")?);
@@ -137,6 +143,7 @@ pub(super) fn parse(
         limit_basis_points,
         limit_bytes_per_second,
         limit_micros,
+        limit_thousandths,
         at_most,
         consecutive,
         processes,
@@ -532,6 +539,43 @@ mod tests {
                     "limit_basis_points": 9500, "consecutive": 2, "timeout_seconds": 30
                 })
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn memory_activity_waits_send_exact_thousandths_without_a_target() -> Result<()> {
+        let wait = |args: &str| parse(args.split_whitespace().map(String::from), Some(4));
+        for (metric, input, limit) in [
+            ("swap-in", "0.2", 200),
+            ("swap-out", "0.001", 1),
+            ("major-page-faults", "123.045", 123045),
+        ] {
+            let request = wait(&format!(
+                "--at-least {input} --metric {metric} --consecutive 3 --timeout 16"
+            ))?;
+            assert_eq!(
+                serde_json::to_value(request)?,
+                json!({
+                    "verb": VERB, "pane": 4, "metric": metric, "limit_thousandths": limit,
+                    "consecutive": 3, "timeout_seconds": 16
+                })
+            );
+        }
+        for invalid in [
+            "--metric swap-in",
+            "--metric swap-out --at-least 0",
+            "--metric major-page-faults --at-least -1",
+            "--metric swap-in --at-least 0.0001",
+            "--metric swap-out --at-least 1%",
+            "--metric major-page-faults --at-least 1KiB",
+            "--metric swap-in --at-least 1 --at-most 0",
+            "--metric swap-in --at-least 1 --interface eth0",
+            "--metric swap-out --at-least 1 --mount /",
+            "--metric major-page-faults --at-least 1 --device vda",
+            "--metric swap-in --at-least 0.2 --consecutive 3 --timeout 15",
+        ] {
+            assert!(wait(invalid).is_err(), "{invalid}");
         }
         Ok(())
     }

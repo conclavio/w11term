@@ -7,20 +7,24 @@ pub(super) use w11term::events::HealthSpike as Hit;
 pub use w11term::ssh::health::spike::Metric;
 use w11term::ssh::health::{
     BlockIoTiming, DiskUnit, Mount, PressureSeries,
+    memory_activity::Metric as Activity,
     spike::{
         InterfaceKey, Limit, MountKey, Rule, Streak, format_free_limit, format_rate_limit,
-        parse_free_limit, parse_rate_limit, parse_wait_limit,
+        parse_activity_limit, parse_free_limit, parse_rate_limit, parse_wait_limit,
     },
 };
 
 const COUNTS: [u16; 5] = [1, 2, 3, 6, 12];
 
-const METRICS: [Metric; 21] = [
+const METRICS: [Metric; 24] = [
     Metric::Cpu,
     Metric::Core,
     Metric::Ram,
     Metric::RamAvailable,
     Metric::Swap,
+    Metric::MemoryActivity(Activity::SwapIn),
+    Metric::MemoryActivity(Activity::SwapOut),
+    Metric::MemoryActivity(Activity::MajorFaults),
     Metric::Root,
     Metric::RootInodes,
     Metric::Mount(DiskUnit::Space, None),
@@ -51,6 +55,10 @@ fn is_rate(metric: Metric) -> bool {
     matches!(metric, Metric::NetworkRx(_) | Metric::NetworkTx(_))
 }
 
+fn minimum_editor(metric: Metric) -> bool {
+    is_rate(metric) || devices::is_wait(metric) || matches!(metric, Metric::MemoryActivity(_))
+}
+
 fn supports_streak(metric: Metric) -> bool {
     !matches!(metric, Metric::Oom | Metric::PacketProblems(_))
 }
@@ -58,6 +66,7 @@ fn supports_streak(metric: Metric) -> bool {
 fn limits(metric: Metric) -> &'static [u16] {
     match metric {
         Metric::Oom
+        | Metric::MemoryActivity(_)
         | Metric::PacketProblems(_)
         | Metric::NetworkRx(_)
         | Metric::NetworkTx(_)
@@ -75,6 +84,7 @@ fn label(metric: Metric) -> String {
         Metric::Ram => "RAM used",
         Metric::RamAvailable => "RAM available",
         Metric::Swap => "Swap used",
+        Metric::MemoryActivity(metric) => metric.label(),
         Metric::Root => "Root disk used",
         Metric::RootInodes => "Root inodes used",
         Metric::Mount(DiskUnit::Space, _) => "Mount disk used",
@@ -126,7 +136,7 @@ fn measured(mount: &Mount, unit: DiskUnit, limit: Limit) -> bool {
     match limit {
         Limit::BasisPoints(_) => mount.watch_percent(unit).is_some(),
         Limit::AtMost(_) => mount.watch_free(unit).is_some(),
-        Limit::BytesPerSecond(_) | Limit::Micros(_) => false,
+        Limit::BytesPerSecond(_) | Limit::Micros(_) | Limit::Activity(_) => false,
     }
 }
 
@@ -200,6 +210,12 @@ fn waiting_label(rule: Rule, options: WatchOptions, reading: Option<&Reading>) -
             label.push_str(&format!(" · Interface {} unavailable", key.index()));
         }
     } else if reading.is_some_and(|sample| match rule.metric {
+        Metric::MemoryActivity(_) => {
+            !matches!(options.phase, Phase::Baseline | Phase::RecoveryBaseline)
+                && rule
+                    .activity_rate(&sample.snapshot, sample.previous_snapshot.as_deref())
+                    .is_none()
+        }
         Metric::Pressure(series) => series.readings(&sample.snapshot.pressure).is_none(),
         Metric::RootInodes => sample.snapshot.root_inodes().is_none(),
         _ => false,
@@ -211,6 +227,12 @@ fn waiting_label(rule: Rule, options: WatchOptions, reading: Option<&Reading>) -
 
 fn description(rule: Rule, comparison: &str) -> String {
     let limit_bp = match rule.limit {
+        Limit::Activity(value) => {
+            if let Metric::MemoryActivity(metric) = rule.metric {
+                return format!("{} {comparison} {}", metric.label(), metric.format(value));
+            }
+            return label(rule.metric);
+        }
         Limit::Micros(value) => {
             return format!(
                 "{} {comparison} {}",
@@ -285,6 +307,7 @@ impl Trigger {
             Metric::Oom | Metric::PacketProblems(_) => Phase::Baseline,
             Metric::Cpu
             | Metric::Core
+            | Metric::MemoryActivity(_)
             | Metric::NetworkRx(_)
             | Metric::NetworkTx(_)
             | Metric::AnyDeviceBusy
@@ -379,6 +402,8 @@ impl Watch {
                     format_rate_limit(rate)
                 } else if let Limit::Micros(wait) = rule.limit {
                     BlockIoTiming::format_wait(wait)
+                } else if let Limit::Activity(rate) = rule.limit {
+                    format!("{}.{:03}", rate / 1000, rate % 1000)
                 } else {
                     free_setting(*rule).map_or_else(String::new, |(unit, amount)| {
                         format_free_limit(unit, amount)
@@ -419,12 +444,21 @@ impl Watch {
                 draft.amount = text;
             }
             (Self::Editing(rule, _, draft), Edit::Minimum(metric, text))
-                if (is_rate(metric) || devices::is_wait(metric))
-                    && metric_choice(rule.metric) == metric =>
+                if minimum_editor(metric) && metric_choice(rule.metric) == metric =>
             {
                 draft.amount = text;
             }
             (Self::Editing(rule, options, draft), Edit::Choose(metric)) => {
+                if let Metric::MemoryActivity(new) = metric {
+                    let swap = |m| matches!(m, Activity::SwapIn | Activity::SwapOut);
+                    if !matches!(rule.metric, Metric::MemoryActivity(old) if swap(old) == swap(new))
+                    {
+                        draft.amount = "1".into();
+                        rule.limit = Limit::Activity(1000);
+                    }
+                    rule.metric = metric;
+                    return;
+                }
                 if metric == Metric::RamAvailable {
                     if rule.metric != metric {
                         let reserve = 1 << 30;
@@ -513,7 +547,12 @@ impl Watch {
                 options.streak = Streak::new(n).expect("positive reading count");
             }
             (Self::Editing(rule, options, draft), Edit::Arm) => {
-                if is_rate(rule.metric) {
+                if matches!(rule.metric, Metric::MemoryActivity(_)) {
+                    let Ok(rate) = parse_activity_limit(&draft.amount) else {
+                        return;
+                    };
+                    rule.limit = Limit::Activity(rate);
+                } else if is_rate(rule.metric) {
                     let Ok(rate) = parse_rate_limit(&draft.amount) else {
                         return;
                     };
@@ -524,8 +563,7 @@ impl Watch {
                     };
                     rule.limit = Limit::Micros(wait);
                 }
-                if is_rate(rule.metric)
-                    || devices::is_wait(rule.metric)
+                if minimum_editor(rule.metric)
                     || matches!(
                         rule.metric,
                         Metric::PacketProblems(_) | Metric::AnyDeviceBusy | Metric::DeviceBusy(_)
@@ -604,7 +642,13 @@ impl Watch {
 
 impl Panel {
     pub(super) fn show_spike_history(&mut self, trigger: Trigger, reading: &Reading) {
-        if matches!(trigger.hit, Hit::RamAvailable { .. }) {
+        if matches!(
+            trigger.hit,
+            Hit::RamAvailable { .. }
+                | Hit::SwapIn { .. }
+                | Hit::SwapOut { .. }
+                | Hit::MajorPageFaults { .. }
+        ) {
             self.expanded[Resource::Memory as usize] = true;
             self.prefer_disk_checks = false;
         } else if let Some(id) = trigger.interface(&reading.snapshot) {
@@ -653,7 +697,7 @@ impl Panel {
 
     pub(super) fn has_limit_editor(&self) -> bool {
         self.spike_source().is_some()
-            && matches!(self.spike, Watch::Editing(rule, _, _) if is_rate(rule.metric) || devices::is_wait(rule.metric) || free_setting(rule).is_some())
+            && matches!(self.spike, Watch::Editing(rule, _, _) if minimum_editor(rule.metric) || free_setting(rule).is_some())
     }
 
     pub(super) fn edit_spike(&mut self, edit: Edit) {
@@ -778,7 +822,10 @@ impl Panel {
                 let free = free_setting(rule);
                 let rate = is_rate(rule.metric);
                 let wait = devices::is_wait(rule.metric);
-                let error = if rate {
+                let activity = matches!(rule.metric, Metric::MemoryActivity(_));
+                let error = if activity {
+                    parse_activity_limit(draft).err()
+                } else if rate {
                     parse_rate_limit(draft).err()
                 } else if wait {
                     parse_wait_limit(draft).err()
@@ -847,8 +894,17 @@ impl Panel {
                         }))
                         .into()
                 };
-                let amount_editor: View = if rate || wait || free.is_some() {
+                let amount_editor: View = if minimum_editor(rule.metric) || free.is_some() {
                     let (placeholder, guidance) = match free {
+                        None if activity => (
+                            "1",
+                            if matches!(rule.metric, Metric::MemoryActivity(Activity::MajorFaults))
+                            {
+                                "Major faults per second. Enter a positive rate such as 0.2."
+                            } else {
+                                "Swap pages per second. Enter a positive rate such as 0.2."
+                            },
+                        ),
                         None if wait => (
                             "10",
                             "Enter milliseconds, for example 2.5 for a 2,500 µs average.",
@@ -879,7 +935,7 @@ impl Panel {
                                 TextBlock::new()
                                     .text(if wait {
                                         "At least (ms)"
-                                    } else if rate {
+                                    } else if rate || activity {
                                         "At least"
                                     } else {
                                         "At most"
@@ -890,6 +946,8 @@ impl Panel {
                                     .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
                                     .automation_name(if wait {
                                         "Health watch wait in milliseconds"
+                                    } else if activity {
+                                        "Health watch activity limit"
                                     } else if rate {
                                         "Health watch rate limit"
                                     } else {
@@ -1524,6 +1582,60 @@ mod tests {
                 ..
             )
         ));
+    }
+
+    #[test]
+    fn activity_watch_preserves_swap_limits_and_rearms_from_a_new_baseline() {
+        let mut watch = Watch::Off;
+        let input = Metric::MemoryActivity(Activity::SwapIn);
+        let output = Metric::MemoryActivity(Activity::SwapOut);
+        for edit in [
+            Edit::Open,
+            Edit::Choose(input),
+            Edit::Minimum(input, "0".into()),
+            Edit::Arm,
+        ] {
+            watch.edit(edit);
+        }
+        assert!(matches!(&watch, Watch::Editing(_, _, draft) if draft.amount == "0"));
+        for edit in [
+            Edit::Minimum(input, "0.2".into()),
+            Edit::Choose(output),
+            Edit::Minimum(input, "10".into()),
+            Edit::Consecutive(output, 2),
+            Edit::AcrossTabs(true),
+            Edit::Arm,
+        ] {
+            watch.edit(edit);
+        }
+        assert_eq!(
+            watch.background_label(None).as_deref(),
+            Some("Taking a fresh baseline · Swap out ≥ 0.200 pages/s")
+        );
+        let Watch::Waiting(rule, options) = watch else {
+            panic!()
+        };
+        assert_eq!(options.streak.required(), 2);
+        let mut next = Trigger {
+            hit: Hit::SwapOut {
+                rate_thousandths: 300,
+                limit_thousandths: 200,
+            },
+            rule,
+            options,
+        }
+        .rearm();
+        assert!(
+            matches!(&next, Watch::Waiting(_, opts) if matches!(opts.phase, Phase::RecoveryBaseline))
+        );
+        next.edit(Edit::Open);
+        assert!(matches!(&next, Watch::Editing(_, _, draft) if draft.amount == "0.200"));
+        next.edit(Edit::Choose(Metric::MemoryActivity(Activity::MajorFaults)));
+        next.edit(Edit::Arm);
+        assert_eq!(
+            next.background_label(None).as_deref(),
+            Some("Taking a fresh baseline · Major page faults ≥ 1.000 faults/s")
+        );
     }
 
     #[test]

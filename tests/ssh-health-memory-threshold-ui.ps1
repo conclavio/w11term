@@ -10,7 +10,7 @@ $atMost = [char]0x2264
 $again = 'Watch for next health spike'
 . (Join-Path $PSScriptRoot 'support/health-watch.ps1')
 
-function Write-MemoryReading([int]$Tick, [int]$Free) {
+function Write-MemoryReading([int]$Tick, [int]$Free, [int]$SwapIn = 100) {
     $records = @(
         'w11term-health-v1',
         'boot-id 9bad41f7-3825-4cc5-b7e9-28eba53a1615',
@@ -20,6 +20,9 @@ function Write-MemoryReading([int]$Tick, [int]$Free) {
         'memory MemTotal 8192',
         "memory MemAvailable $Free",
         "memory MemFree $Free",
+        "memory-activity pswpin $SwapIn",
+        "memory-activity pswpout $Tick",
+        "memory-activity pgmajfault $($Tick * 2)",
         'end'
     ) | ForEach-Object { $_.Replace(' ', [string][char]9) }
     $sample = Join-Path $fixture ('health-samples/{0:D8}.ready' -f $Tick)
@@ -69,13 +72,38 @@ try {
     Write-MemoryReading 235 1025
     $null = Wait-Until 'one KiB above the threshold rearms the RAM watch' { Find-Element $ramWatch } 20
 
+    Click-Spike 'Cancel health watch'
+    $null = Wait-Until 'RAM watch canceled' { !(Find-Element 'Cancel health watch' $button) }
+    Set-NativeExpansion 'Memory' $false
+    Invoke-NativeMenuAction 'SSH Health options' $watch
+    Select-NativeComboItem 'Health watch metric' 'Swap in' -Close
+    Wait-WatchLimit '0' $false -Activity -Set
+    Wait-WatchLimit '0.0001' $false -Activity -Set
+    Wait-WatchLimit '0.2' $true -Activity -Set
+    Click-Spike 'Start health watch'
+    $swapWatch = "Watching${dot}Swap in $atLeast 0.200 pages/s"
+    Write-MemoryReading 240 4096 -SwapIn 100
+    $null = Wait-Until 'lifetime swaps and unrelated activity do not trigger a swap-in alert' {
+        $recent = (Control @('ssh-health-history','--pane',"$remote")).history
+        $recent.buckets[-1].peaks.memory.ram_used_percent -eq 50 -and ((Get-NativeTextLabels) -like "$swapWatch*")
+    } 20
+    Write-MemoryReading 245 4096 -SwapIn 101
+    $null = Wait-Until 'one page in five seconds pauses at the exact limit and opens Memory' {
+        (Find-Element "Paused${dot}Swap in${dot}0.200 pages/s${dot}Limit 0.200 pages/s") -and
+            (Find-Element "Swap in history${dot}Peak 0.200 pages/s") -and
+            (Find-Element 'Resume SSH Health sampling' $button)
+    } 20
+
     $alerts = Control @('events','--pane',"$remote",'--kind','ssh-health-spike','--timeout','0')
     $hits = @($alerts.journal.events)
-    if ($hits.Count -ne 1 -or
+    if ($hits.Count -ne 2 -or
+        $hits[1].data.metric -cne 'swap-in' -or $hits[1].data.connection -ne $login.connection_generation -or
+        $hits[1].data.rate_thousandths -ne 200 -or $hits[1].data.limit_thousandths -ne 200 -or
+        (($hits[1].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,limit_thousandths,metric,rate_thousandths' -or
         $hits[0].data.metric -cne 'ram-available' -or $hits[0].data.connection -ne $login.connection_generation -or
         $hits[0].data.available_bytes -ne 1MB -or $hits[0].data.limit_bytes -ne 1MB -or
         (($hits[0].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'available_bytes,connection,limit_bytes,metric') {
-        throw 'Expected a single available RAM alert on this login'
+        throw 'Expected one RAM alert and one swap-in alert on this login'
     }
 } catch {
     $labels = (Get-NativeTextLabels | Select-Object -First 24) -join ' / '

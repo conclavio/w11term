@@ -141,6 +141,8 @@ pub struct WaitForSshHealth {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_micros: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_thousandths: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at_most: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consecutive: Option<u16>,
@@ -158,6 +160,7 @@ impl WaitForSshHealth {
     fn prepare(&self) -> Result<(HealthRule, Streak)> {
         use crate::ssh::health::{
             DiskUnit, HISTORY_INTERVAL, NamedBlockDevice, PressureSeries, RemotePath,
+            memory_activity::Metric as MemoryMetric,
             spike::{Limit, Metric},
         };
         ensure!(self.pane != 0, "Provide a positive pane ID");
@@ -179,6 +182,9 @@ impl WaitForSshHealth {
             "ram" => Metric::Ram,
             "ram-available" => Metric::RamAvailable,
             "swap" => Metric::Swap,
+            "swap-in" => Metric::MemoryActivity(MemoryMetric::SwapIn),
+            "swap-out" => Metric::MemoryActivity(MemoryMetric::SwapOut),
+            "major-page-faults" => Metric::MemoryActivity(MemoryMetric::MajorFaults),
             "root" => Metric::Root,
             "root-inodes" => Metric::RootInodes,
             "mount" | "mount-free" => Metric::Mount(DiskUnit::Space, None),
@@ -250,7 +256,22 @@ impl WaitForSshHealth {
             disk_wait || self.limit_micros.is_none(),
             "limit_micros requires --metric disk-read-wait or disk-write-wait"
         );
-        let limit = if disk_wait {
+        let activity = matches!(metric, Metric::MemoryActivity(_));
+        ensure!(
+            activity || self.limit_thousandths.is_none(),
+            "limit_thousandths requires --metric swap-in, swap-out or major-page-faults"
+        );
+        let limit = if activity {
+            ensure!(
+                self.limit_basis_points.is_none() && self.at_most.is_none(),
+                "Use only --at-least in pages or faults per second for memory activity"
+            );
+            Limit::Activity(
+                self.limit_thousandths
+                    .filter(|rate| *rate > 0)
+                    .context("Provide --at-least as a positive memory activity rate")?,
+            )
+        } else if disk_wait {
             ensure!(
                 self.limit_basis_points.is_none() && self.at_most.is_none(),
                 "Use only --at-least in milliseconds for disk wait"
@@ -315,6 +336,7 @@ impl WaitForSshHealth {
         if streak.required() > 1 {
             // Interval measurements need a baseline. Gauges can match immediately.
             let needs_baseline = throughput
+                || activity
                 || disk_wait
                 || matches!(
                     metric,
@@ -2268,6 +2290,48 @@ impl Registry {
 mod tests {
     use super::*;
     use crate::ssh::health::spike::{Limit, Metric};
+
+    #[test]
+    fn memory_activity_pipe_requests_require_one_positive_rate_and_a_baseline() -> Result<()> {
+        use crate::ssh::health::memory_activity::Metric as MemoryMetric;
+
+        for (name, expected) in [
+            ("swap-in", MemoryMetric::SwapIn),
+            ("swap-out", MemoryMetric::SwapOut),
+            ("major-page-faults", MemoryMetric::MajorFaults),
+        ] {
+            let mut wait: WaitForSshHealth = serde_json::from_value(json!({
+                "pane": 4, "metric": name, "limit_thousandths": 200,
+                "consecutive": 2, "timeout_seconds": 11
+            }))?;
+            let (rule, _) = wait.prepare()?;
+            assert_eq!(rule.metric, Metric::MemoryActivity(expected));
+            assert_eq!(rule.limit, Limit::Activity(200));
+            wait.timeout_seconds = 10;
+            assert!(wait.validate().is_err(), "{name}");
+        }
+        for (field, value) in [
+            ("limit_thousandths", json!(null)),
+            ("limit_thousandths", json!(0)),
+            ("limit_basis_points", json!(100)),
+            ("limit_bytes_per_second", json!(1)),
+            ("limit_micros", json!(1)),
+            ("at_most", json!(0)),
+            ("device", json!("vda")),
+            ("mount", json!("/")),
+            ("interface", json!("eth0")),
+        ] {
+            let mut invalid = json!({"pane": 4, "metric": "swap-in", "limit_thousandths": 1});
+            invalid[field] = value;
+            let wait: WaitForSshHealth = serde_json::from_value(invalid)?;
+            assert!(wait.validate().is_err(), "{field}");
+        }
+        let percent: WaitForSshHealth = serde_json::from_value(json!({
+            "pane": 4, "metric": "swap", "limit_basis_points": 5000, "limit_thousandths": 1
+        }))?;
+        assert!(percent.validate().is_err());
+        Ok(())
+    }
 
     #[test]
     fn available_ram_pipe_requests_require_only_an_absolute_byte_limit() -> Result<()> {
