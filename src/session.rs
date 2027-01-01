@@ -289,6 +289,7 @@ pub enum Command {
         tokio::sync::oneshot::Sender<Option<String>>,
     ),
     SearchClose,
+    SearchReturn,
     SearchCommand {
         target: crate::search::LineTarget,
         link: crate::events::CommandLink,
@@ -1242,6 +1243,7 @@ async fn run(
     let mut presentation = Presentation::new(frames.clone(), live_frames.clone());
     let mut copy_mark_reply: Option<tokio::sync::oneshot::Sender<bool>> = None;
     let mut search = crate::search::Search::default();
+    let mut before_find = None;
     let mut search_origin = Arc::new(());
     let mut search_dirty = false;
     let mut search_refresh = tokio::time::Instant::now();
@@ -1576,7 +1578,7 @@ async fn run(
                 }
                 let mut changes_screen = matches!(&command,Some(Command::Resize(_) | Command::Key {..} | Command::DetailedKey {..} | Command::Paste(_) | Command::Text(_) | Command::Composed(_) | Command::ReloadDemo));
                 let old_offset=scroll_offset;
-                presentation.dirty|=matches!(&command,Some(Command::Scroll(_) | Command::ScrollEdge(_) | Command::Wheel(..) | Command::Prompt(_) | Command::Search{..} | Command::SearchNavigate(_) | Command::SearchEdge { .. } | Command::SearchClose | Command::ReloadDemo)) || (is_demo && changes_screen);
+                presentation.dirty|=matches!(&command,Some(Command::Scroll(_) | Command::ScrollEdge(_) | Command::Wheel(..) | Command::Prompt(_) | Command::Search{..} | Command::SearchNavigate(_) | Command::SearchEdge { .. } | Command::SearchClose | Command::SearchReturn | Command::ReloadDemo)) || (is_demo && changes_screen);
                 let result = match command {
                     Some(Command::MirroredKeyboard(_)) => unreachable!("mirrored input was unwrapped above"),
                     Some(Command::SetGroupPrompt { expected, replacement, reply }) => {
@@ -2252,6 +2254,9 @@ async fn run(
                     Some(Command::ScrollEdge(oldest)) => { if !terminal.is_alt_screen_active() {scroll_offset = if oldest {crate::search::max_offset(&terminal)}else{0};} Ok(()) }
                     Some(Command::Prompt(direction)) => {scroll_offset = crate::search::prompt_offset(&mut terminal,scroll_offset,direction);Ok(())}
                     Some(Command::Search { query, sensitive, regex, whole_word }) => {
+                        if !search.open {
+                            before_find = crate::terminal::ScrollbackTarget::before_find(&terminal, connection_generation, scroll_offset);
+                        }
                         let options = crate::search::SearchOptions { sensitive, regex, whole_word };
                         scroll_offset = search.configure_with_options(query, options, &terminal, scroll_offset);
                         search_dirty = false;
@@ -2265,7 +2270,16 @@ async fn run(
                         if search_dirty {search.refresh(&terminal,scroll_offset);search_dirty=false;}
                         scroll_offset=search.jump_to_edge(newest,&terminal,scroll_offset);Ok(())
                     }
-                    Some(Command::SearchClose) => {search.open=false;Ok(())}
+                    Some(close @ (Command::SearchClose | Command::SearchReturn)) => {
+                        if let Some(target) = before_find.take()
+                            && search.open && matches!(close, Command::SearchReturn)
+                            && let Some(offset) = target.offset(&terminal, connection_generation)
+                        {
+                            scroll_offset = offset;
+                        }
+                        search.open = false;
+                        Ok(())
+                    }
                     Some(Command::SearchCommand { target, link, reply }) => {
                         if !reply.is_closed() {
                             let range = if connection_generation == link.generation {
@@ -2321,6 +2335,9 @@ async fn run(
                         let prepared = anchor.prepare_reveal(&terminal, &search_origin, query, scroll_offset, || reply.is_closed());
                         if let Some((next, offset)) = prepared {
                             if reply.send(true).is_ok() {
+                                if !search.open {
+                                    before_find = crate::terminal::ScrollbackTarget::before_find(&terminal, connection_generation, scroll_offset);
+                                }
                                 search = next;
                                 search_dirty = false;
                                 scroll_offset = offset;

@@ -475,6 +475,7 @@ pub enum Shortcut {
     FindEdge { newest: bool },
     FindHistory { older: bool },
     FindClose,
+    FindReturn,
     CommandPalette,
     PanePicker,
     FindPaneActivity,
@@ -1365,9 +1366,27 @@ impl KeyboardBridge {
     }
 
     #[cfg(feature = "ui-smoke")]
+    pub fn smoke_find_return(&self) {
+        let _native = self.scope.enter();
+        let _keys = shifted_keyboard(false);
+        with_input(|input| {
+            let mut input = input.borrow_mut();
+            let state = input.as_mut().unwrap();
+            for message in [WM_KEYDOWN, WM_KEYUP] {
+                assert!(state.handle(&MSG {
+                    message,
+                    wParam: WPARAM(VK_ESCAPE.0 as usize),
+                    lParam: LPARAM(1 << 16),
+                    ..Default::default()
+                }));
+            }
+        });
+    }
+
+    #[cfg(feature = "ui-smoke")]
     pub fn smoke_scroll_visible(&self, gesture: &str) {
         let _native = self.scope.enter();
-        let _keys = linked_keyboard();
+        let _keys = shifted_keyboard(true);
         match gesture {
             "linked-wheel-up" => assert!(self.smoke_wheel(120)),
             "linked-wheel-down" => assert!(self.smoke_wheel(-120)),
@@ -3037,6 +3056,7 @@ impl State {
                     (0x0d, KeyModifiers::SHIFT) => Some(Shortcut::FindPrevious),
                     (0x0d, KeyModifiers::CTRL) => Some(Shortcut::FindList { preview: false }),
                     (0x1b, KeyModifiers::NONE) => Some(Shortcut::FindClose),
+                    (0x1b, KeyModifiers::SHIFT) => Some(Shortcut::FindReturn),
                     (0x43, mods)
                         if mods == (KeyModifiers::CTRL | KeyModifiers::SHIFT) && !right_alt =>
                     {
@@ -3122,6 +3142,7 @@ impl State {
                         | Shortcut::FindEdge { .. }
                         | Shortcut::FindHistory { .. }
                         | Shortcut::FindClose
+                        | Shortcut::FindReturn
                 ) {
                     if find_editor && ime::native_composing(message.hwnd) {
                         self.native_keys.insert(slot);
@@ -3129,7 +3150,7 @@ impl State {
                     }
                     if message.lParam.0 & (1 << 30) == 0 {
                         // Gate subsequent input immediately, while the UI mounts the Find box.
-                        if shortcut != Shortcut::FindClose {
+                        if !matches!(shortcut, Shortcut::FindClose | Shortcut::FindReturn) {
                             self.set_search(true);
                         }
                         let press =
@@ -3956,10 +3977,12 @@ fn preserve_keyboard_state() -> RestoreKeys {
 }
 
 #[cfg(any(test, feature = "ui-smoke"))]
-fn linked_keyboard() -> RestoreKeys {
+fn shifted_keyboard(alt: bool) -> RestoreKeys {
     let restore = preserve_keyboard_state();
     let mut keys = [0; 256];
-    keys[VK_MENU.0 as usize] = 0x80;
+    if alt {
+        keys[VK_MENU.0 as usize] = 0x80;
+    }
     keys[VK_SHIFT.0 as usize] = 0x80;
     unsafe { SetKeyboardState(&keys).unwrap() };
     restore
@@ -4248,6 +4271,35 @@ mod tests {
             assert!(modifiers().is_empty());
         }
         assert_eq!(modifiers(), KeyModifiers::CTRL | KeyModifiers::SHIFT);
+    }
+
+    #[test]
+    fn shift_escape_returns_once_and_swallows_the_release_after_find_closes() {
+        let _scope = WindowScope::default().enter();
+        let _keys = shifted_keyboard(false);
+        let pane = Session::start(Source::Demo);
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State {
+            target: Some(Target {
+                sender,
+                frames: pane.frames.clone(),
+            }),
+            search: true,
+            find_field_focused: true,
+            ..State::new(move |s| seen.borrow_mut().push(s))
+        };
+        let esc = |msg, repeat| find_key(msg, 0x1b, 1, repeat);
+        assert!(state.handle(&esc(WM_KEYDOWN, false)));
+        state.set_search(false);
+        assert!(state.handle(&esc(WM_KEYDOWN, true)));
+        assert!(state.handle(&esc(WM_KEYUP, false)));
+        assert!(state.handle(&esc(WM_CHAR, false)));
+        assert_eq!(*actions.borrow(), [Shortcut::FindReturn]);
+        assert!(
+            std::iter::from_fn(|| input.try_recv().ok()).all(|m| matches!(m, Command::Focus(_)))
+        );
     }
 
     #[test]
@@ -5703,7 +5755,7 @@ mod tests {
 
     #[test]
     fn linked_page_keys_use_one_delta_and_never_deliver_keys_to_a_shell() {
-        let _keys = linked_keyboard();
+        let _keys = shifted_keyboard(true);
         let lab = Session::start(Source::Demo);
         let (left, mut a) = mpsc::unbounded_channel();
         let (right, mut b) = mpsc::unbounded_channel();

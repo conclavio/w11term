@@ -5417,6 +5417,21 @@ async fn run_palette_fixture(script: &str, expected_input: &[u8], history: Optio
     if script == "find-scrollbar-marks-ui.ps1" {
         // Toggling broadcast resizes the grid. Keep the OSC 133 prompt at the cursor.
         fs::write(remote.path().join("quiet-resize"), []).unwrap();
+        // Append real output during each Find without injecting terminal input.
+        for suffix in ["", "-start"] {
+            let gate = remote.path().join(format!("hold-shell-output{suffix}"));
+            fs::write(&gate, []).unwrap();
+            fs::write(
+                remote.path().join(format!("deferred-output{suffix}.vt")),
+                format!("\r\nfind-append{suffix}-ready"),
+            )
+            .unwrap();
+            fs::write(
+                state.path().join(format!("find-gate{suffix}")),
+                gate.to_str().unwrap(),
+            )
+            .unwrap();
+        }
     }
     if script == "save-pane-text-ui.ps1" {
         let gate = remote.path().join("hold-shell-output");

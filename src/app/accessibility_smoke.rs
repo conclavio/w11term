@@ -78,6 +78,9 @@ impl TerminalApp {
             };
             if let Some(message) = boundary {
                 self.update(message, context);
+            } else if gesture == "shift-escape" {
+                assert_eq!(self.tabs.active_id(), Some(id));
+                self.keyboard.smoke_find_return();
             } else if gesture.starts_with("linked-") {
                 self.keyboard.smoke_scroll_visible(gesture);
             } else {
