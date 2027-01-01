@@ -1346,6 +1346,16 @@ pub(super) async fn key_exchange(
         },
     ))
 }
+
+// Windows also reports DPI changes. SSH carries only these four dimensions,
+// and even an unchanged window-change can make Readline repaint the prompt.
+fn pty_changed(before: TerminalSize, after: TerminalSize) -> bool {
+    before.cols != after.cols
+        || before.rows != after.rows
+        || before.pixel_width != after.pixel_width
+        || before.pixel_height != after.pixel_height
+}
+
 fn offline(input: TransportInput, size: &mut TerminalSize, options: &mut SshOptions) {
     match input {
         TransportInput::Resize(new) => *size = new,
@@ -2056,11 +2066,7 @@ async fn run_channel(
         })
         .await
         .context(SETUP_TIMEOUT)??;
-    } else if size.cols != original_size.cols
-        || size.rows != original_size.rows
-        || size.pixel_width != original_size.pixel_width
-        || size.pixel_height != original_size.pixel_height
-    {
+    } else if pty_changed(original_size, *size) {
         channel
             .window_change(
                 size.cols as u32,
@@ -2212,9 +2218,11 @@ async fn run_channel(
                         result?;
                     }
                     Some(TransportInput::Resize(new)) => {
-                        *size = new;
-                        channel.window_change(size.cols as u32, size.rows as u32,
-                            size.pixel_width as u32, size.pixel_height as u32).await?;
+                        let before = std::mem::replace(size, new);
+                        if pty_changed(before, new) {
+                            channel.window_change(new.cols as u32, new.rows as u32,
+                                new.pixel_width as u32, new.pixel_height as u32).await?;
+                        }
                     }
                     None => return Ok(()),
                 }

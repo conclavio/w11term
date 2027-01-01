@@ -174,7 +174,16 @@ async fn negotiated_resize_reports_follow_each_ssh_window_change_on_the_correct_
         .unwrap();
     wire.input(channel, b"\x1b[?2048;1$y").await;
 
-    // Queue both changes before observing either. The second keeps all the cells.
+    // Windows can report the DPI after the first prompt without changing any
+    // PTY dimension. A redundant window-change would prompt a spurious redraw.
+    first
+        .input
+        .send(Command::Resize(TerminalSize {
+            dpi: 120,
+            ..size(79, 21, 711, 357)
+        }))
+        .unwrap();
+    // Queue both real changes before observing either. The second keeps all the cells.
     first
         .input
         .send(Command::Resize(size(101, 37, 1001, 613)))

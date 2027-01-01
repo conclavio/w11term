@@ -1093,7 +1093,9 @@ impl Performer<'_> {
 
     fn semantic_prompt(&mut self, marker: FinalTermSemanticPrompt, fresh_line: bool) {
         // Compare before begin_command_input moves the boundary to the cursor.
-        let redraw = std::mem::take(&mut self.resized_at_input_start)
+        // Discard the whole batch on any unrelated marker or rejected refresh.
+        let pending = std::mem::take(&mut self.pending_input_redraws);
+        let redraw = pending > 0
             && matches!(
                 marker,
                 FinalTermSemanticPrompt::MarkEndOfPromptAndStartOfInputUntilNextMarker
@@ -1154,7 +1156,9 @@ impl Performer<'_> {
                     FinalTermSemanticPrompt::MarkEndOfInputAndStartOfOutput { .. }
                 )
                 .then_some((state.next_command_id, state.command_label.as_deref()));
-                if !(redraw && completed.is_none() && handler.refresh_shell_input()) {
+                if redraw && completed.is_none() && handler.refresh_shell_input() {
+                    state.pending_input_redraws = pending - 1;
+                } else {
                     handler.semantic_prompt(&marker, started, completed);
                 }
                 if let (false, Some((id, _)), Some(start)) =
