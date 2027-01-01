@@ -211,6 +211,8 @@ Choose **Compose command…** in the command palette to draft the next line whil
 
 To add remote paths to a command such as `tail -f`, press **Esc**, open [SSH Files](files.md#open-the-sftp-drawer), and click the folder path. Choose **Command draft → Append selected entry** or add all marked entries. The composer reopens with the paths quoted for the shell.
 
+Choose **Undo paths** to remove the last batch added from Files, search results or keyboard hints. You can undo several batches in reverse order, even after **Esc** and reopening the editor. If you started with an empty draft, undoing the first batch also removes the suggested command. Editing the line yourself or inserting it successfully clears this undo history.
+
 To edit a command printed in the terminal, select the command, open **Compose command…** and choose **Use selection**. This appears for an empty draft and one visible line, including text wrapped by the terminal. Hard line breaks and hidden formatting are excluded. Loading the selection leaves the shell and clipboard alone. Mouse selection still follows **Copy on select**.
 
 From another pane, use **Find unsaved drafts…** and search for the profile or pane number. Choose **Resume command draft** to focus the original pane and reopen its editor. The finder omits command text, and file edits have separate entries even in the same pane.

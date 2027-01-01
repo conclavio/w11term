@@ -10,6 +10,9 @@ use w11term::{
 #[derive(Default)]
 pub(in crate::app) struct Draft {
     text: String,
+    // Each path action extends a literal prefix. Keep its byte boundary
+    // only, so undo never retains copies of old commands or filenames.
+    path_starts: Vec<usize>,
     revision: u64,
     sending: Option<Arc<()>>,
     error: Option<String>,
@@ -17,6 +20,7 @@ pub(in crate::app) struct Draft {
 
 pub enum Action {
     Edit(Arc<()>, String),
+    UndoPaths(Arc<()>, u64),
     UseSelection(Arc<()>, String),
     Insert(Arc<()>, PromptToken),
     Delivered(TabId, Arc<()>, Result<(), String>),
@@ -104,10 +108,38 @@ impl Draft {
 
     fn edit(&mut self, text: String) {
         if self.sending.is_none() && self.text != text {
-            self.revision = self.revision.wrapping_add(1);
+            self.path_starts.clear();
             self.text = text;
-            self.error = None;
+            self.changed();
         }
+    }
+
+    fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.error = None;
+    }
+
+    fn add_path_line(&mut self, line: String) -> bool {
+        if self.sending.is_some() || line.len() <= self.text.len() || !line.starts_with(&self.text)
+        {
+            return false;
+        }
+        self.path_starts.push(self.text.len());
+        self.text = line;
+        self.changed();
+        true
+    }
+
+    fn undo_paths(&mut self, revision: u64) -> bool {
+        if self.sending.is_some() || revision != self.revision {
+            return false;
+        }
+        let Some(start) = self.path_starts.pop() else {
+            return false;
+        };
+        self.text.truncate(start);
+        self.changed();
+        true
     }
 
     fn delivered(&mut self, id: &Arc<()>, result: Result<(), String>) -> bool {
@@ -151,7 +183,18 @@ impl Picker {
             Ok(_) => "Enter inserts without running. Press Enter again in the terminal to run.",
         };
         let ready = prompt.ok();
-        let selection = if draft.can_seed()
+        let accessory = if !draft.path_starts.is_empty() {
+            let key = self.launch.clone();
+            let revision = draft.revision;
+            Button::new()
+                .grid_column(1)
+                .automation_name("Undo paths")
+                .is_enabled(draft.sending.is_none())
+                .on_click(
+                    ctx.callback(move |_| Message::Draft(Action::UndoPaths(key.clone(), revision))),
+                )
+                .content("Undo paths")
+        } else if draft.can_seed()
             && let Some(line) = app.draft_selection(origin)
         {
             let key = self.launch.clone();
@@ -199,7 +242,7 @@ impl Picker {
                             .text(draft.error.as_deref().unwrap_or(notice))
                             .text_wrapping(TextWrapping::Wrap)
                             .vertical_alignment(VerticalAlignment::Center),
-                        selection,
+                        accessory,
                         Button::new()
                             .grid_column(2)
                             .automation_name("Insert draft into prompt")
@@ -357,7 +400,9 @@ impl TerminalApp {
         {
             return;
         }
-        self.show_draft_line(origin, line, ctx);
+        if let Some(draft) = self.open_draft_editor(origin, ctx) {
+            draft.edit(line);
+        }
     }
 
     pub(in crate::app) fn open_path_draft(
@@ -379,26 +424,35 @@ impl TerminalApp {
         if self.picker.is_some() || !self.can_open_window_dialog() {
             return Err("Close the other dialog first.");
         }
-        self.show_draft_line(origin, line, ctx)
+        self.show_path_draft_line(origin, line, ctx)
             .then_some(())
             .ok_or("The SSH connection changed. Reopen Files.")
     }
 
-    pub(in crate::app) fn show_draft_line(
+    pub(in crate::app) fn show_path_draft_line(
         &mut self,
         origin: Origin,
         line: String,
         ctx: &ComponentContext<Self>,
     ) -> bool {
+        self.open_draft_editor(origin, ctx)
+            .is_some_and(|draft| draft.add_path_line(line))
+    }
+
+    fn open_draft_editor(
+        &mut self,
+        origin: Origin,
+        ctx: &ComponentContext<Self>,
+    ) -> Option<&mut Draft> {
         self.open_command_draft(Some(origin), ctx);
-        if let Some(picker) = &self.picker
-            && matches!(picker.mode, Mode::Compose(target) if target == origin)
-            && self.draft_target(&picker.launch).is_some()
-        {
-            self.edit_command_draft(Action::Edit(picker.launch.clone(), line), ctx);
-            return true;
+        let (tab, target) = self.draft_target(&self.picker.as_ref()?.launch)?;
+        if target != origin {
+            return None;
         }
-        false
+        let Page::Terminal(live) = &mut self.tabs.get_mut(tab)?.page else {
+            return None;
+        };
+        Some(&mut live.draft)
     }
 
     fn insert_prompt(&self, origin: Origin) -> Result<PromptToken, &'static str> {
@@ -515,6 +569,14 @@ impl TerminalApp {
                     && let Some(Page::Terminal(live)) = self.tabs.get_mut(tab).map(|t| &mut t.page)
                 {
                     live.draft.edit(text);
+                }
+            }
+            Action::UndoPaths(key, revision) => {
+                if let Some((tab, _)) = self.draft_target(&key)
+                    && let Some(Page::Terminal(live)) = self.tabs.get_mut(tab).map(|t| &mut t.page)
+                    && live.draft.undo_paths(revision)
+                {
+                    self.focus_picker_input(0, ctx);
                 }
             }
             Action::UseSelection(key, offered) => {
@@ -696,6 +758,76 @@ mod tests {
         assert!(next.starts_with(&draft.text));
         draft.edit("stat".into());
         assert_eq!(draft.with_paths("/tmp").unwrap(), "stat /tmp");
+    }
+
+    #[test]
+    fn undo_paths_removes_one_batch_without_reparsing_or_losing_trailing_spaces() {
+        let mut draft = Draft::default();
+        let original = "grep '雪'  ";
+        draft.edit(original.into());
+        let first = draft.with_paths("'/a b' /second").unwrap();
+        assert!(draft.add_path_line(first.clone()));
+        let earlier = draft.revision;
+        // A native TextChanged echo of the current value is not an edit.
+        draft.edit(first.clone());
+        let second = draft.with_paths("/last").unwrap();
+        assert!(draft.add_path_line(second.clone()));
+        let latest = draft.revision;
+        assert!(!draft.undo_paths(earlier));
+        assert_eq!(draft.text, second);
+        assert!(draft.undo_paths(latest));
+        assert_eq!(draft.text, first);
+        assert_ne!(draft.close_revision(), Some(earlier));
+        assert!(!draft.undo_paths(latest));
+        assert!(draft.undo_paths(draft.revision));
+        assert_eq!(draft.text, original);
+        assert!(draft.close_revision().is_some());
+        assert!(!draft.undo_paths(draft.revision));
+    }
+
+    #[test]
+    fn undo_paths_can_remove_the_default_command_but_never_a_manual_edit() {
+        for line in [
+            Draft::default().with_paths("/one /two").unwrap(),
+            Draft::default()
+                .with_powershell_paths(r"'C:\a', 'C:\b'")
+                .unwrap(),
+        ] {
+            let mut draft = Draft::default();
+            assert!(draft.add_path_line(line.clone()));
+            assert!(draft.undo_paths(draft.revision));
+            assert_eq!(draft.close_revision(), None);
+            assert!(draft.can_seed());
+            assert!(draft.add_path_line(line.clone()));
+            let revision = draft.revision;
+            draft.edit("changed".into());
+            draft.edit(line.clone());
+            assert!(!draft.undo_paths(revision));
+            assert!(!draft.undo_paths(draft.revision));
+            assert_eq!(draft.text, line);
+        }
+    }
+
+    #[test]
+    fn undo_paths_respects_delivery_and_never_replaces_an_unrelated_command() {
+        let mut draft = Draft::default();
+        draft.edit("cat".into());
+        assert!(!draft.add_path_line("ls -l /a".into()));
+        assert_eq!(draft.text, "cat");
+        let line = draft.with_paths("/a").unwrap();
+        assert!(draft.add_path_line(line));
+        let key = Arc::new(());
+        draft.sending = Some(key.clone());
+        assert!(!draft.undo_paths(draft.revision));
+        assert!(!draft.delivered(&key, Err("shell closed".into())));
+        assert!(draft.undo_paths(draft.revision));
+        assert_eq!(draft.text, "cat");
+        assert!(draft.error.is_none());
+        assert!(draft.add_path_line("cat /b".into()));
+        draft.sending = Some(key.clone());
+        assert!(draft.delivered(&key, Ok(())));
+        assert!(draft.can_seed());
+        assert!(!draft.undo_paths(draft.revision));
     }
 
     #[test]

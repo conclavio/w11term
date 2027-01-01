@@ -39,6 +39,20 @@ function Select-MarkedFileArguments {
     }
 }
 
+function Undo-HintedPaths([string]$Expected) {
+    Invoke-Button (Wait-Until 'undo the most recent path batch' {
+        $undo = Find-Element 'Undo paths' $button
+        if ($undo -and $undo.Current.IsEnabled) { $undo }
+    })
+    Wait-Until 'undo restores the exact draft and leaves no older paths to undo' {
+        $field = Find-Element 'Command draft' ([System.Windows.Automation.ControlType]::Edit)
+        $undo = Find-Element 'Undo paths' $button
+        if ($field -and (!$undo -or !$undo.Current.IsEnabled)) {
+            if ($field.GetCurrentPattern($value).Current.Value -ceq $Expected) { $field }
+        }
+    }
+}
+
 function Invoke-PathClick([string]$Needle) {
     $request = Join-Path $State 'ctrl-click'
     $pending = "$request.tmp"
@@ -193,7 +207,20 @@ try {
         $draft = $editor.GetCurrentPattern($value)
         $imageArg = "'/shell directory/src/chart.PNG'"
         if ($draft.Current.Value -cne "ls -ld -- $imageArg") { throw 'Wrong command for a single hinted file' }
-        $draft.SetValue("stat -- $imageArg")
+        $null = Undo-HintedPaths ''
+        $null = Press-FocusedKey 27
+        $null = Wait-Until 'Esc closes the restored empty draft' { !(Find-Element 'Command draft') }
+
+        Select-FileHint 0x42 'Enter copy*F2 draft*src/chart.PNG'
+        Press-Key 0x71
+        $editor = Wait-PickerEditor 'Command draft' 'draft the image path again'
+        $null = Wait-Until 'appending a path offers undo again' { Find-Element 'Undo paths' $button }
+        $edited = "stat -- $imageArg  " # Preserve both trailing spaces across append and undo.
+        $editor.GetCurrentPattern($value).SetValue($edited)
+        $null = Wait-Until 'a manual edit clears path undo' {
+            $undo = Find-Element 'Undo paths' $button
+            !$undo -or !$undo.Current.IsEnabled
+        }
         $null = Press-FocusedKey 27
         $null = Wait-Until 'Esc hides the edited draft' { !(Find-Element 'Command draft') }
 
@@ -201,10 +228,15 @@ try {
         Press-Key 0x71
         $editor = Wait-PickerEditor 'Command draft' 'append the same marked paths as Q'
         $draft = $editor.GetCurrentPattern($value)
-        if ($draft.Current.Value -cne "stat -- $imageArg $arguments") {
+        if ($draft.Current.Value -cne "$edited$arguments") {
             throw 'F2 lost the edited prefix, changed path order or appended the unmarked image again'
         }
-        $draft.SetValue('')
+        $null = Press-FocusedKey 27
+        $null = Wait-Until 'Esc hides the appended paths' { !(Find-Element 'Command draft') }
+        Run-Palette ('Compose command' + [char]0x2026)
+        $null = Wait-PickerEditor 'Command draft' 'reopen the three marked arguments'
+        $editor = Undo-HintedPaths $edited
+        $editor.GetCurrentPattern($value).SetValue('')
         $null = Press-FocusedKey 27
         $null = Wait-Until 'Esc closes the cleared draft' { !(Find-Element 'Command draft') }
         if ((Read-ClipboardFixture) -cne 'before insert') { throw 'Drafting hinted paths changed the clipboard' }

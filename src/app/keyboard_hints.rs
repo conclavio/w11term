@@ -768,7 +768,7 @@ impl TerminalApp {
                 Ok((origin, line)) => {
                     drop(state);
                     self.close_hints();
-                    self.show_draft_line(origin, line, context);
+                    self.show_path_draft_line(origin, line, context);
                 }
                 Err(error) => h.message = Some(format!("Draft unchanged · {error} · Esc close")),
             }
