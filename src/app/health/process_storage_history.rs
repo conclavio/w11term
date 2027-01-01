@@ -691,6 +691,31 @@ pub(super) fn charts(
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn reviewed_storage_reading(
+        &self,
+        expected: &Arc<()>,
+        after: bool,
+        number: usize,
+    ) -> Option<(usize, &Observation)> {
+        let saved::ViewState::ProcessStorageHistory(state) = self.health.saved.as_ref()? else {
+            return None;
+        };
+        let reports = state.reports()?;
+        if !self.health.open || !Arc::ptr_eq(reports.visit, expected) {
+            return None;
+        }
+        let report = if after {
+            reports.after?
+        } else {
+            reports.before
+        };
+        w11term::ssh::health::process_io::history::analysis::reading(
+            report,
+            reports.watch_slots,
+            number,
+        )
+    }
+
     pub(super) fn process_storage_history_action(
         &mut self,
         action: HistoryAction,
@@ -703,7 +728,7 @@ impl TerminalApp {
                     && let Some(saved::ViewState::ProcessStorageHistory(state)) = &self.health.saved
                     && let Some((task, text)) = state.analysis(&visit)
                 {
-                    self.review_detached_text(task, text, ctx);
+                    self.review_storage_history(task, &visit, text, ctx);
                 }
             }
             HistoryAction::Choose(visit) => self.choose_process_storage_baseline(&visit, ctx),

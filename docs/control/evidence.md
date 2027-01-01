@@ -120,6 +120,8 @@ For two reports, **Review storage comparison with OpenRouter…** keeps the disp
 
 The preview omits filenames, SSH identities, process IDs, wall-clock times and journal contents. It opens without a linked SSH pane. Edit the evidence or add a question before reviewing the request. Only **Send reviewed request** submits it.
 
+Expand **Cited evidence** under the latest reply to check a storage sample against the open report. Select a sample to see its Windows local timestamp, age, elapsed time and measured rates without leaving your follow-up. For comparisons, **Before** and **After** each count samples from their own first displayed interval. Only exact references to unchanged, approved readings link back. Gaps, edited rows and comparison tags with no side stay plain text. Closing the source history retires its links.
+
 ## Process memory and Health samples
 
 In **SSH Health → Processes**, inspect a process and choose **Inspect process memory**. The review icon beside the sample time opens a separate analysis of the displayed counters. A saved process memory report has the same icon in its header. **Review process memory with OpenRouter…** uses the existing reading without polling the host. Check the preview, add a question and approve the request separately.

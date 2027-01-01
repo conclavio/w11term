@@ -1424,7 +1424,24 @@ fn native_saved_process_storage_histories_compare_on_one_scale() {
         .write(fs::File::create(path.join(name)).unwrap())
         .unwrap();
     }
-    drive_gui("ssh-process-storage-comparison-ui.ps1", path);
+    openrouter_ui::with_approved_reviews(
+        path,
+        [concat!(
+            "Ambiguous [sample:22]. Gap Before [sample:23]. ",
+            "Compare Before [sample:24] and After [sample:23]."
+        )],
+        32 * 1024,
+        |_, request| {
+            let messages = request["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 3);
+            let body = messages[1]["content"].as_str().unwrap();
+            assert!(body.contains("Before [sample:24] 0 s | 5 | 0 | 3072"));
+            assert!(body.contains("After [sample:23] 5 s | 5 | ? | 0"));
+            assert!(!body.contains(".example") && !body.contains(".json"));
+            assert!(!body.contains("2026-11"));
+        },
+        || drive_gui("ssh-process-storage-comparison-ui.ps1", path),
+    );
 }
 
 #[test]
@@ -2186,7 +2203,21 @@ async fn native_ssh_process_storage_history_pauses_resumes_and_stops_on_reuse() 
     prepare_storage_inspector_fixture(root);
     let state = tempfile::tempdir().unwrap();
     fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
-    drive_mixed_gui("ssh-process-storage-watch-ui.ps1", &ssh, state.path());
+    openrouter_ui::with_approved_reviews(
+        state.path(),
+        ["Gap [sample:23]. Write peak [sample:24]. Repeated [sample:24]."],
+        32 * 1024,
+        |_, request| {
+            let messages = request["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 3);
+            let body = messages[1]["content"].as_str().unwrap();
+            assert!(body.contains("[sample:23] 5 s | No measured interval"));
+            assert!(body.contains("[sample:24] 0 s | 5 | 0 | 3072"));
+            assert!(!body.contains("127.0.0.1") && !body.contains(".json"));
+            assert!(!body.contains("PID 42"));
+        },
+        || drive_mixed_gui("ssh-process-storage-watch-ui.ps1", &ssh, state.path()),
+    );
 
     let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
     assert_eq!(pty.lines().count(), 1);

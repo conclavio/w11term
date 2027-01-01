@@ -48,17 +48,44 @@ pub fn review(before: &Report, after: Option<&Report>, watch_slots: Option<usize
     text
 }
 
+fn first_slot(report: &Report, watch_slots: Option<usize>) -> usize {
+    let slots = if let Some(seconds) = report.recording_seconds {
+        // The initial counter reading is a baseline, not a rate.
+        if let Some(end) = report.termination {
+            end.sample_index as usize
+        } else {
+            (seconds / HISTORY_INTERVAL.as_secs()) as usize
+        }
+    } else {
+        watch_slots.unwrap_or(HISTORY_SLOTS)
+    };
+    // Never trim a measured slot, even with inconsistent duration metadata.
+    let padding = report
+        .buckets
+        .iter()
+        .take_while(|slot| slot.is_none())
+        .count();
+    padding.min(HISTORY_SLOTS.saturating_sub(slots))
+}
+
+/// Match a one-based review tag to its original chart slot, including gaps.
+/// Only measured slots can be inspected. Comparisons use each report's own padding.
+pub fn reading(
+    report: &Report,
+    watch_slots: Option<usize>,
+    number: usize,
+) -> Option<(usize, &super::Observation)> {
+    let index = first_slot(report, watch_slots).checked_add(number.checked_sub(1)?)?;
+    Some((index, report.buckets.get(index)?.as_ref()?))
+}
+
 fn append(text: &mut String, side: &str, report: &Report, watch_slots: Option<usize>) {
     let step = HISTORY_INTERVAL.as_secs();
     write!(text, "\n{side}").unwrap();
-    let slots = if let Some(seconds) = report.recording_seconds {
+    if let Some(seconds) = report.recording_seconds {
         writeln!(text, "Timed recording · {seconds} s requested").unwrap();
-        // The initial counter reading is a baseline, not a rate.
         if let Some(end) = report.termination {
             writeln!(text, "{}", end.label()).unwrap();
-            end.sample_index as usize
-        } else {
-            (seconds / step) as usize
         }
     } else {
         let status = match report.status {
@@ -70,15 +97,8 @@ fn append(text: &mut String, side: &str, report: &Report, watch_slots: Option<us
         if watch_slots.is_none() {
             text.push_str("Empty leading slots may be chart padding.\n");
         }
-        watch_slots.unwrap_or(HISTORY_SLOTS)
-    };
-    // Never trim a measured slot, even with inconsistent duration metadata.
-    let padding = report
-        .buckets
-        .iter()
-        .take_while(|slot| slot.is_none())
-        .count();
-    let samples = &report.buckets[padding.min(HISTORY_SLOTS.saturating_sub(slots))..];
+    }
+    let samples = &report.buckets[first_slot(report, watch_slots)..];
     for (name, direction) in DIRECTIONS {
         let coverage = report.coverage(direction);
         writeln!(
@@ -158,6 +178,30 @@ mod tests {
             Status::Paused,
             buckets,
         )
+    }
+
+    #[test]
+    fn tags_use_the_reviewed_span_and_preserve_gaps_and_measured_zero() {
+        let mut saved = report();
+        assert_eq!(reading(&saved, Some(3), 1).unwrap().0, HISTORY_SLOTS - 3);
+        assert!(reading(&saved, Some(3), 2).is_none());
+        assert_eq!(
+            reading(&saved, Some(3), 3)
+                .unwrap()
+                .1
+                .write_bytes_per_second,
+            Some(0)
+        );
+        assert_eq!(
+            reading(&saved, None, HISTORY_SLOTS).unwrap().0,
+            HISTORY_SLOTS - 1
+        );
+        assert!(reading(&saved, None, 1).is_none());
+        saved.recording_seconds = Some(15);
+        assert_eq!(reading(&saved, None, 1).unwrap().0, HISTORY_SLOTS - 3);
+        for number in [0, 2, 4, usize::MAX] {
+            assert!(reading(&saved, None, number).is_none());
+        }
     }
 
     #[test]

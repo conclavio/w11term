@@ -49,6 +49,7 @@ mod reply_export;
 mod scratchpad;
 mod source;
 mod startup;
+mod storage;
 mod streaming;
 mod suggestion;
 mod terminal_output;
@@ -134,6 +135,7 @@ pub enum Action {
     RestoreInterval(health_interval::Target),
     InspectInterval(health_interval::Citation),
     InspectMemory(memory::Citation),
+    InspectStorage(storage::Citation),
     AttachMemory(memory::Citation),
     InspectProcess(health_interval::ProcessCitation),
     AttachLog(logs::Target),
@@ -360,6 +362,7 @@ enum Evidence {
     Interval(std::sync::Weak<()>, health::IntervalReview, String),
     HealthSection(std::sync::Weak<()>, String),
     Memory(std::sync::Weak<()>, usize, String),
+    Storage(std::sync::Weak<()>, String),
     CpuProfile(Arc<w11term::cpu_profile::Profile>, usize),
     LogEntry {
         view: u64,
@@ -450,6 +453,7 @@ impl Evidence {
             | Self::Interval(_, _, text)
             | Self::HealthSection(_, text)
             | Self::Memory(_, _, text)
+            | Self::Storage(_, text)
             | Self::Command { text, .. }
             | Self::Comparison { text, .. }
             | Self::SyscallSummary { text, .. }
@@ -662,6 +666,8 @@ pub(super) struct PageState {
     health_history: std::sync::Weak<()>,
     interval_source: Option<health_interval::Source>,
     memory_source: Option<memory::Source>,
+    storage_source: Option<storage::Source>,
+    storage_focus: Option<storage::Citation>,
     process_key: Option<Arc<health::ReviewedProcesses>>,
     syscall_source: Option<syscalls::Source>,
     timing_source: Option<timings::Source>,
@@ -1583,6 +1589,10 @@ impl TerminalApp {
                 page.log_source = Some(*view);
                 None
             }
+            Evidence::Storage(visit, text) => {
+                page.storage_source = Some(storage::Source::new(std::mem::take(visit), text));
+                None
+            }
             Evidence::Memory(visit, selected, text) => {
                 page.memory_source =
                     Some(memory::Source::new(std::mem::take(visit), *selected, text));
@@ -1905,6 +1915,10 @@ impl TerminalApp {
             }
             Action::InspectMemory(citation) => {
                 self.inspect_memory_citation(*citation);
+                return;
+            }
+            Action::InspectStorage(citation) => {
+                self.inspect_storage_citation(*citation);
                 return;
             }
             Action::InspectInterval(citation) => {
