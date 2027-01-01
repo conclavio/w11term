@@ -117,6 +117,8 @@ pub use drop_source::{DropSource, classify_drop};
 
 pub const CHUNK: usize = 32 * 1024;
 pub const TEXT_PREVIEW_MAX_BYTES: usize = 256 * 1024;
+/// Upper bound on one in-memory file relayed between two reviewed SFTP folders.
+pub const MISSING_FILE_MAX_BYTES: u64 = FILE_VERIFICATION_LIMIT;
 pub const DEFAULT_TIMEOUT: u64 = 600;
 pub(crate) const DEPLOYMENT_TARGET_LIMIT: usize = 16;
 /// Ceiling for interactive transfers, which the user can stop at any time.
@@ -576,6 +578,20 @@ pub enum Operation {
         root: String,
         relative: String,
         mode: ComparedRemoteContent,
+    },
+    /// Two steps of the native Files drawer's reviewed, create-only copy.
+    #[serde(skip)]
+    ReadMissingSource {
+        root: String,
+        relative: String,
+        size: u64,
+        mtime: Option<u32>,
+    },
+    #[serde(skip)]
+    CreateMissingFile {
+        root: String,
+        relative: String,
+        bytes: Vec<u8>,
     },
     /// List folder choices for the drawer's move dialog on its existing connection.
     #[serde(skip)]
@@ -1055,7 +1071,9 @@ pub(crate) async fn run(
                 Operation::MoveEntry { .. } => {
                     Some("Missing SSH connection approval; move was not started")
                 }
-                Operation::CopyEntry { .. } => {
+                Operation::CopyEntry { .. }
+                | Operation::ReadMissingSource { .. }
+                | Operation::CreateMissingFile { .. } => {
                     Some("Missing SSH connection approval; copy was not started")
                 }
                 Operation::BrowseMoveFolders { .. } => {
@@ -1133,6 +1151,9 @@ pub(crate) async fn run(
                 Operation::EntryProperties { .. } => Some("File properties cancelled"),
                 Operation::OpenLinkTarget { .. } => Some("Opening the link target was cancelled"),
                 Operation::Sha256 { .. } => Some("SHA-256 calculation cancelled"),
+                Operation::ReadMissingSource { .. } | Operation::CreateMissingFile { .. } => {
+                    Some("Copy cancelled")
+                }
                 _ => None,
             }
         {
@@ -1324,7 +1345,12 @@ pub(crate) async fn run(
                     JobStage::Checking("Rename was not started")
                 }
                 Operation::MoveEntry { .. } => JobStage::Checking("Move was not started"),
-                Operation::CopyEntry { .. } => JobStage::Checking("Copy was not started"),
+                Operation::ReadMissingSource { .. } => {
+                    JobStage::Checking("Copy source was not read")
+                }
+                Operation::CopyEntry { .. } | Operation::CreateMissingFile { .. } => {
+                    JobStage::Checking("Copy was not started")
+                }
                 Operation::BrowseMoveFolders { .. } => {
                     JobStage::Checking("Destination folders did not load")
                 }
@@ -2286,6 +2312,25 @@ impl Engine {
                 self.read_compared_remote_content(&root, &relative, mode, cancel)
                     .await?,
             ),
+            ReadMissingSource {
+                root,
+                relative,
+                size,
+                mtime,
+            } => {
+                let bytes = self
+                    .read_missing_source(&root, &relative, size, mtime, cancel)
+                    .await?;
+                Value::String(STANDARD.encode(bytes))
+            }
+            CreateMissingFile {
+                root,
+                relative,
+                bytes,
+            } => {
+                self.create_missing_file(&root, &relative, &bytes, cancel, stage)
+                    .await?
+            }
             EntryProperties { path } => {
                 let attrs = Attributes::from(self.raw.lstat(&path).await?.attrs);
                 let mut result = json!({ "attrs": attrs });

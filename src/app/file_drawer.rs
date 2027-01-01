@@ -962,6 +962,7 @@ enum Step {
     RefreshComparison(u64, u64),
     OpenLinkTarget(u64),
     FolderReport(u64),
+    CopyMissing(u64),
     RevealCompared(u64, u64),
     VerifyCompared(u64),
     ReadComparedText(u64),
@@ -3788,6 +3789,20 @@ impl FileDrawer {
                 self.compare_refreshed_text(id, serial, attempt, reply, context);
             }
             (Step::FolderReport(serial), reply) => self.finish_folder_report(serial, reply),
+            (Step::CopyMissing(_), reply) if self.folder_report.is_none() => {
+                if let Some(path) = self.closed_copy_result(reply) {
+                    self.job(
+                        id,
+                        session,
+                        Operation::Ls { path: path.clone() },
+                        Step::Listing(path, None),
+                        context,
+                    )?;
+                }
+            }
+            (Step::CopyMissing(serial), reply) => {
+                self.finish_missing_copy(id, session, serial, reply, context);
+            }
             (Step::RevealCompared(serial, revision), reply) => {
                 self.parse_compared_listing(id, serial, revision, reply, context);
             }
@@ -5227,6 +5242,14 @@ impl TerminalApp {
                         files.finish_folder_report(serial, Err(format!("{error:#}")));
                     }
                 }
+                FolderReport(_, _, serial, folder_report::Action::Missing(action)) => {
+                    if may_open_dialog {
+                        files.missing_file_action(pane, session, serial, action, context);
+                    }
+                }
+                FolderReport(_, _, _, ref action)
+                    if files.reviewing_missing_file()
+                        && !matches!(action, folder_report::Action::Close) => {}
                 FolderReport(_, _, serial, folder_report::Action::Refresh) => {
                     if may_open_dialog
                         && let Some(operation) = files.refresh_folder_report(serial)
@@ -5245,7 +5268,19 @@ impl TerminalApp {
                     files.stop_folder_report(serial);
                 }
                 FolderReport(_, _, serial, folder_report::Action::Close) => {
+                    let reload = files.copied_folder_listing(serial);
                     files.close_folder_report(serial);
+                    if let Some(path) = reload
+                        && !files.busy()
+                    {
+                        files.job(
+                            pane,
+                            session,
+                            Operation::Ls { path: path.clone() },
+                            Step::Listing(path, None),
+                            context,
+                        )?;
+                    }
                 }
                 FolderReport(_, _, serial, folder_report::Action::Browse(action)) => {
                     files.browse_folder_comparison(serial, action);

@@ -1,6 +1,8 @@
 use super::*;
 use russh_sftp::protocol::Packet;
 
+mod missing;
+
 const COPY_DATA: &str = "copy-data";
 
 impl Engine {
@@ -143,18 +145,12 @@ impl Engine {
         }
     }
 
-    async fn stage_remote_copy(
-        &self,
-        source: &str,
-        temporary: &str,
-        size: Option<u64>,
-        stage: &mut JobStage,
-    ) -> Result<u64> {
+    async fn open_copy_stage(&self, temporary: &str, stage: &mut JobStage) -> Result<String> {
         *stage = JobStage::StagedCopy {
             temporary: temporary.into(),
             publishing: false,
         };
-        let output = match self
+        match self
             .raw
             .open(
                 temporary,
@@ -166,15 +162,25 @@ impl Engine {
             )
             .await
         {
-            Ok(reply) => reply.handle,
+            Ok(reply) => Ok(reply.handle),
             Err(error) => {
                 // A failed exclusive OPEN must not give us ownership of an existing file.
                 if !transport_error(&error) {
                     *stage = JobStage::Checking("Copy was not started");
                 }
-                return Err(error.into());
+                Err(error.into())
             }
-        };
+        }
+    }
+
+    async fn stage_remote_copy(
+        &self,
+        source: &str,
+        temporary: &str,
+        size: Option<u64>,
+        stage: &mut JobStage,
+    ) -> Result<u64> {
+        let output = self.open_copy_stage(temporary, stage).await?;
         let copied = async {
             let fast_size = match size {
                 Some(length) if length > 0 && self.extension(COPY_DATA, "1").is_ok() => self
