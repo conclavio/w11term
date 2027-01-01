@@ -18,6 +18,8 @@ pub enum Action {
     FocusDown,
     FocusPreviousPane,
     FocusLastUsedSplit,
+    PaneHistoryBack,
+    PaneHistoryForward,
     FocusNextSplit,
     FocusPreviousSplit,
     ChooseSplit,
@@ -205,6 +207,20 @@ pub const BINDINGS: &[Binding] = &[
         FocusLastUsedSplit,
         "focus_last_used_split",
         "Focus last-used split",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        PaneHistoryBack,
+        "pane_history_back",
+        "Go back to previous pane",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        PaneHistoryForward,
+        "pane_history_forward",
+        "Go forward to next pane",
         0,
         Mods::NONE,
     ),
@@ -1000,6 +1016,8 @@ impl Action {
                 | FocusNextSplit
                 | FocusPreviousSplit
                 | FocusLastUsedSplit
+                | PaneHistoryBack
+                | PaneHistoryForward
                 | ChooseSplit
                 | SwapWithSplit
                 | SwapWithLargestSplit
@@ -1756,6 +1774,8 @@ mod tests {
             FocusNextSplit,
             FocusPreviousSplit,
             FocusLastUsedSplit,
+            PaneHistoryBack,
+            PaneHistoryForward,
             ChooseSplit,
             SwapWithSplit,
             SwapWithLargestSplit,

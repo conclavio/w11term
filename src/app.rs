@@ -33,8 +33,8 @@ use w11term::{
     session::{Command, PanePreferences, Session},
     shortcuts::Action as KeyAction,
     tabs::{
-        BalancedPanes, LayoutDirection, PaneBalance, PaneRestore, PaneRotation, PaneSwap, TabId,
-        Tabs,
+        BalancedPanes, LayoutDirection, PaneBalance, PaneHistoryTarget, PaneRestore, PaneRotation,
+        PaneSwap, TabId, Tabs,
     },
 };
 use wezterm_term::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind, TerminalSize};
@@ -2137,6 +2137,7 @@ pub enum Message {
     ExplorerOpened(Result<(), String>),
     PaneNeighbor(Direction),
     FocusPreviousPane(previous_pane::Target),
+    FollowPaneHistory(PaneHistoryTarget),
     SwapPanes(PaneSwap),
     RotateSplit(PaneRotation),
     BalancePanes(PaneBalance, Option<Arrangement>),
@@ -7277,6 +7278,9 @@ impl Component for TerminalApp {
             Message::Shortcut(Shortcut::NavigateForward) => {
                 self.toolbar_forward().unwrap_or(Message::ControlIdle)
             }
+            Message::Shortcut(Shortcut::PaneHistory { forward }) => self
+                .pane_history_message(forward)
+                .unwrap_or(Message::ControlIdle),
             message => message,
         };
         let health_was_open = self.health.open;
@@ -8889,6 +8893,19 @@ impl Component for TerminalApp {
                     self.focus_previous_pane(target, context);
                 }
             }
+            Message::FollowPaneHistory(target) => {
+                let changing_tab = self.tabs.active_group_id() != self.tabs.group_id(target.id());
+                if self.can_open_window_dialog()
+                    && self
+                        .tabs
+                        .follow_pane_history(target, AppTab::visited_terminal)
+                {
+                    if changing_tab {
+                        self.sync_selection(context);
+                    }
+                    self.activate(context);
+                }
+            }
             Message::BroadcastTyping(action) => self.apply_broadcast(action),
             Message::SetPaneReadOnly(enabled) => {
                 if enabled && self.broadcast_typing.is_some() {
@@ -9519,6 +9536,7 @@ impl Component for TerminalApp {
                 }
                 Shortcut::DrawerFocusChanged
                 | Shortcut::NavigateBack
+                | Shortcut::PaneHistory { .. }
                 | Shortcut::NavigateForward => {}
                 Shortcut::RememberWindow => {
                     if let Err(error) = self.windows.borrow().refresh_drop_down() {

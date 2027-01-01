@@ -181,6 +181,60 @@ try {
     if ($current.tab_id -ne $origin.tab_id -or $current.connection_generation -ne $origin.connection_generation) {
         throw 'Returning to SSH replaced the original tab or connection'
     }
+
+    # Record left SSH, right SSH, then the surviving PowerShell tab.
+    $back = 'Go back to previous pane'
+    $forward = 'Go forward to next pane'
+    Run-Palette 'Split right with palette-ssh'
+    $right = Wait-Until 'second SSH shell on the original tab' {
+        $p = (Control @('list')).sessions | Where-Object {
+            $_.active -and $_.label -eq 'palette-ssh' -and $_.id -ne $ssh -and $_.tab_id -eq $origin.tab_id
+        }
+        if ($p) { $p.id }
+    }
+    $null = Control @('wait-for-text','--pane',"$right",'--timeout','15','ready')
+    $null = Control @('zoom-pane','--pane',"$right",'--on')
+    Wait-ZoomedSplit $right
+    $null = Control @('focus-pane','--pane',"$tab")
+    Wait-Focus $tab
+    Run-Palette $back
+    Wait-ZoomedSplit $right
+    Send-NavigationButton Back
+    Wait-ZoomedSplit $ssh
+    Run-Palette $forward
+    Wait-ZoomedSplit $right
+    Send-NavigationButton Forward
+    Wait-Focus $tab
+
+    # Back to the right shell, then choose the left one instead of going forward.
+    Send-NavigationButton Back
+    Wait-ZoomedSplit $right
+    $null = Control @('zoom-pane','--pane',"$right",'--off')
+    $null = Control @('focus-pane','--pane',"$ssh")
+    Wait-Focus $ssh
+    $field = Open-Palette $forward
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($forward)
+    $null = Wait-Until 'a fresh visit discards the old forward path' {
+        $row = Find-Element $forward $button
+        $row -and !$row.Current.IsEnabled
+    }
+    Press-Key 27
+    $null = Wait-Until 'command palette closed' { !(Find-Element 'Search commands') }
+
+    # Close the middle visit in the background. Both directions must skip it.
+    foreach ($target in @($right,$tab)) {
+        $null = Control @('focus-pane','--pane',"$target")
+        Wait-Focus $target
+    }
+    $null = Control @('close-pane','--pane',"$right")
+    $null = Wait-Until 'right SSH pane removed' {
+        !((Control @('list')).sessions | Where-Object id -eq $right)
+    }
+    Wait-Focus $tab
+    Send-NavigationButton Back
+    Wait-Focus $ssh
+    Send-NavigationButton Forward
+    if ((Shell-Witness $tab 'tab' 'retraced') -ne $tabProcess) { throw 'Forward replaced the PowerShell process' }
 } finally {
     Close-FixtureApp $app
 }

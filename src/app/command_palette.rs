@@ -369,6 +369,7 @@ pub enum CommandId {
     FindSelectedInHealth(clipboard_paste::Origin, health::Lookup),
     FocusPreviousPane(Option<previous_pane::Target>),
     FocusLastUsedSplit(Option<previous_pane::Target>),
+    PaneHistory(bool, Option<PaneHistoryTarget>),
     FocusUnread(bool, Option<attention::FocusTarget>),
     FocusWaiting(bool, Option<attention::FocusTarget>),
     MarkSourceRead(Option<attention::ReadTarget>),
@@ -2103,6 +2104,11 @@ impl TerminalApp {
                     row.enabled = previous.split.is_some();
                     row.id = CommandId::FocusLastUsedSplit(previous.split);
                 }
+                Shortcut::PaneHistory { forward } => {
+                    let target = self.tabs.pane_history(forward, AppTab::visited_terminal);
+                    row.enabled = target.is_some();
+                    row.id = CommandId::PaneHistory(forward, target);
+                }
                 Shortcut::FocusUnread { previous } => {
                     let target = unread.get(previous);
                     row.enabled = target.is_some();
@@ -2550,6 +2556,9 @@ impl TerminalApp {
             CommandId::ReopenClosedPane(id) => Message::ReopenClosedPane(id),
             CommandId::FocusPreviousPane(target) | CommandId::FocusLastUsedSplit(target) => {
                 previous_pane::message(target)
+            }
+            CommandId::PaneHistory(_, target) => {
+                target.map_or(Message::ControlIdle, Message::FollowPaneHistory)
             }
             CommandId::FocusAlert(arrival, target) => {
                 return self.focus_alert(arrival, target, ctx);

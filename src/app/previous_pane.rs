@@ -63,6 +63,12 @@ fn offer(tabs: &Tabs<AppTab>, to: TabId, split_group: Option<TabId>) -> Option<T
 }
 
 impl TerminalApp {
+    pub(super) fn pane_history_message(&self, forward: bool) -> Option<Message> {
+        self.tabs
+            .pane_history(forward, AppTab::visited_terminal)
+            .map(Message::FollowPaneHistory)
+    }
+
     pub(super) fn focus_previous_pane(&mut self, target: Target, ctx: &ComponentContext<Self>) {
         let changing_tab = self.tabs.active_group_id() != self.tabs.group_id(target.to);
         if self.tabs.select(target.to) {

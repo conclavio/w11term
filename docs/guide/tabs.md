@@ -18,6 +18,7 @@ The native WinUI tab strip sits in the title bar. Click **+** to open a profile 
 
 The **Back** arrow in the full and compact title bars follows the visible tool. The mouse Back button follows the same path, including with a minimal toolbar, except in [log readers](logs.md) where it retraces jumps within the document. The arrow is disabled when there is nowhere to go back to.
 
+- At a terminal, use **Back** to retrace visits across tabs and splits in the current window. Mouse Forward retraces them in the other direction. [Pane history](#pane-history) skips closed shells.
 - In **SSH Health**, use the mouse Back and Forward buttons to retrace [parent and child process inspections](processes.md#find-linux-processes). Back from the first inspection returns to the list or dashboard. Back from **Largest files** restores the directory results. In **Files**, use the mouse Back and Forward buttons to navigate [folder history](files.md).
 - Opening a CPU profile or packet capture from Health pauses sampling. If you switch panes while reviewing a [socket or listener](processes.md#descriptors-and-sockets), interface or CPU profile, choose **Return to source pane** first. Use Back to leave the review, then Back again to restore your Health inspection. Reconnecting ends this route.
 - In CPU and syscall capture, Back dismisses process search or a review first, keeping the PID and duration for editing. A standalone CPU form returns to the flame graph, then Diagnostics, then the terminal.
@@ -135,6 +136,12 @@ You can also type a split number and correct it with Backspace. Enter focuses th
 Use **Focus next split** and **Focus previous split** in the command palette to visit every pane in the current tab in sidebar order. Both wrap at the ends. Zoom stays on as you move, so you can inspect each shell at full size. Neither command has a default shortcut. Assign keys in **Settings → Keyboard** or use `focus_next_split` and `focus_previous_split` in your shortcut settings.
 
 Use **Panes → Focus and resize → Focus last-used split** to toggle between the last two shells you used in this tab. For example, you can check a different tab, return to your editor, then jump straight back to its log pane. Zoom stays on. Find the command in the palette or assign `focus_last_used_split` under **Settings → Keyboard**.
+
+### Pane history
+
+Choose **Go back to previous pane** or **Go forward to next pane** in the command palette. If you went from your editor to a server log and then to PowerShell, Back twice returns to the editor. Forward takes you to the log again. Selecting another pane after going back replaces the forward path. Each window keeps up to 128 visits in memory and skips closed or replaced shells. Zoom stays on as you move between splits.
+
+The title bar Back arrow and mouse Back and Forward buttons follow this history at the terminal. Open tools such as Files and SSH Health keep their own navigation. To assign keys, use `pane_history_back` and `pane_history_forward` in **Settings → Keyboard**. Both start unbound.
 
 **Panes → Focus previous pane** returns to the last terminal pane you used in this window, including a pane in another tab. Invoke it again to switch back. For example, you can alternate between an SSH editor and a PowerShell build. From Settings, the action returns to the terminal you just left. Find it in the command palette or assign a shortcut under **Settings → Keyboard**. In split tabs it lives under **Panes → Focus and resize**.
 
