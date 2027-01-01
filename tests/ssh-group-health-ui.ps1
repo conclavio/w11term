@@ -1193,9 +1193,57 @@ try {
             (Find-Element "Policy result $dot Exceeded" $text) -and
             (Find-Element 'Attention inbox, 0 unread' $button)
     }
+
+    # Record any shell DATA from this point, after the earlier intentional West input.
+    # The watch filter shows South, while West and East remain checked in the source group.
+    $wireDirs = foreach ($session in $sessions) {
+        $peer = [IO.File]::ReadAllText((Join-Path $State $session.label))
+        [IO.Directory]::CreateDirectory((Join-Path $peer 'split-inputs')).FullName
+    }
+    $beforeGroup = (Control (@('get-ssh-group-roster') + $scope)).roster
+    $breachTab = "SSH group $dot Over limits"
+    Click 'Group hosts over limits' -Scroll
+    $null = Wait-Until 'the temporary group is active' {
+        $tab = Find-Element $breachTab ([System.Windows.Automation.ControlType]::TabItem)
+        $tab -and $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
+    }
+    $null = Wait-CheckBox "Fleet South $dot $southEndpoint $dot Pane $($southSession.id)" On
+    $breachWindow = (Control @('list-ssh-groups')).windows | Where-Object window_id -eq $windowGroups.window_id
+    $breachGroup = @($breachWindow.groups | Where-Object label -ceq $breachTab)
+    if ($breachGroup.Count -ne 1 -or $breachWindow.groups.Count -ne 2 -or $breachGroup[0].runs.Count -ne 0) {
+        throw 'Expected a single temporary group with no submitted commands beside the original group'
+    }
+    $affected = (Control @('get-ssh-group-roster', '--window', "$($windowGroups.window_id)",
+        '--tab', "$($breachGroup[0].tab_id)")).roster
+    if ($affected.scope -cne 'group' -or $affected.counts.hosts -ne 1 -or
+        $affected.counts.checked_shown -ne 1 -or $affected.hosts[0].pane_id -ne $southSession.id -or
+        !$affected.hosts[0].connected) {
+        throw 'Expected only the original South shell in the over-limit group'
+    }
+    Run-Palette 'Close tab    Ctrl+Shift+W'
+    $null = Wait-Until 'only the source group remains' {
+        $owner = (Control @('list-ssh-groups')).windows | Where-Object window_id -eq $windowGroups.window_id
+        $owner.groups.Count -eq 1 -and $owner.groups[0].tab_id -eq $tabId
+    }
+    Run-Palette 'SSH host group'
+    $null = Wait-Until 'return to the original watch with the breach still selected' {
+        (Find-Element "Watch finished $dot 2 of 4 rounds $dot Exceeded" $text) -and
+            (Find-Element "Policy result $dot Exceeded" $text) -and (Find-Element 'Group hosts over limits' $button)
+    }
+    $afterGroup = (Control (@('get-ssh-group-roster') + $scope)).roster
+    if ($afterGroup.filter.query -cne $beforeGroup.filter.query -or
+        (($afterGroup.hosts | Where-Object checked).pane_id -join ',') -cne
+        (($beforeGroup.hosts | Where-Object checked).pane_id -join ',') -or
+        @((Control @('list')).sessions).Count -ne $sessions.Count) {
+        throw 'The temporary group changed the source roster or session count'
+    }
+    foreach ($directory in $wireDirs) {
+        if ([IO.Directory]::GetFiles($directory).Length) { throw "Grouping sent shell input to $directory" }
+    }
+
     Select-NativeComboItem 'Health watch round' "Round 1 $dot Passed" -Close
     $null = Wait-Until 'the earlier passing verdict is still inspectable' {
-        Find-Element "Policy result $dot Passed" $text
+        (Find-Element "Policy result $dot Passed" $text) -and !(Find-Element 'Group hosts over limits' $button)
     }
     $nativeVerdict = Join-Path $State 'native-watch-round-1.json'
     Click "Save round report$ellipsis"
@@ -1293,7 +1341,7 @@ try {
             $selected = @($roundPicker.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
             ($selected.Count -eq 1) -and ($selected[0].Current.Name -ceq "Round 1 $dot Inconclusive") -and
                 (Find-Element "Policy result $dot Inconclusive" $text) -and
-                (Find-Element 'Attention inbox, 0 unread' $button)
+                (Find-Element 'Attention inbox, 0 unread' $button) -and !(Find-Element 'Group hosts over limits' $button)
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
         }
@@ -1311,7 +1359,7 @@ try {
         ($labels -contains 'Saved SSH group Health watch') -and
             ($labels -contains "Finished $dot 2 of 4 rounds $dot Exceeded") -and
             ($labels -contains "Policy $dot health-policy.json") -and
-            ($labels -contains "Policy result $dot Exceeded")
+            ($labels -contains "Policy result $dot Exceeded") -and !(Find-Element 'Group hosts over limits' $button)
     }
     Select-NativeComboItem 'Saved Health watch round' "Round 1 $dot Passed" -Close
     $null = Wait-Until 'the saved watch can inspect an earlier passing round' {

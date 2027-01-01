@@ -65,6 +65,8 @@ In a live group's comparison, apply a policy and choose **Watch Health…** to r
 
 When a Windows watch exceeds a limit or ends inconclusively, it adds one entry to the **Attention inbox** and leaves your active tab in place. Open the entry to inspect the affected round while it is still retained by the watch.
 
+On a live round with a breach, choose **Group hosts over limits** to investigate those hosts together. The new **Over limits** tab has just the affected SSH panes checked and a blank command box. The original group keeps its selection, draft and watch. Passing and inconclusive hosts stay out. If an affected pane closed, reconnected or left the checked selection, run a fresh watch before grouping. Saved rounds cannot open live sessions.
+
 Choose **Save watch…** to keep the policy, watch state, and every completed round in one JSON file. Open it in Diagnostics to review the rounds after the live watch closes. A file saved during collection shows the rounds completed when you chose Save.
 
 Scripts can write the same file with `watch-live-ssh-group-health --evidence-file PATH`, summarize it offline, and extract an individual round as a check report. [CLI evidence options](../control/group-health.md#watch-a-live-ssh-group-after-a-rollout)

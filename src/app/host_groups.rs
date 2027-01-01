@@ -936,8 +936,16 @@ impl TerminalApp {
         })
     }
 
-    pub(super) fn open_search_group(&mut self, panes: BTreeSet<u64>, ctx: &ComponentContext<Self>) {
-        let id = self.new_host_group_tab(Some("Search results"));
+    pub(super) fn open_temporary_group(
+        &mut self,
+        name: &str,
+        panes: BTreeSet<u64>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if panes.is_empty() {
+            return;
+        }
+        let id = self.new_host_group_tab(Some(name));
         self.start_host_group_panes(id, panes, [], PaneLaunch::Select, None, ctx);
     }
 

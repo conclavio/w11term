@@ -191,7 +191,7 @@ impl TerminalApp {
             Login::capture(self.tabs.group_id(id)?, live)
         });
         if let Some(panes) = members {
-            self.open_search_group(panes, ctx);
+            self.open_temporary_group("Search results", panes, ctx);
         } else {
             let text = &mut self.picker.as_mut().unwrap().text;
             text.group = Plan::default();

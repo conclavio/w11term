@@ -137,6 +137,14 @@ impl<'a> CheckReport<'a> {
             .map(|host| (host.outcome, host.checks.caption()))
     }
 
+    /// Current report addresses with a measured breach. Ambiguous addresses are inconclusive.
+    pub fn exceeded_endpoints(&self) -> impl Iterator<Item = &str> {
+        self.hosts
+            .iter()
+            .filter(|review| review.outcome == Outcome::Exceeded)
+            .map(|review| review.host.endpoint.as_str())
+    }
+
     pub(in crate::ssh::health::group) fn host_verdict(
         &self,
         index: usize,
