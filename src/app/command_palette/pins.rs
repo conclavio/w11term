@@ -121,6 +121,10 @@ impl Row {
             CommandId::CommandInView(operation, _) => operation.action().binding().id,
             CommandId::CommandReferenceInView(action) => action.identity(),
             CommandId::CompareRunInView(target) => target.identity(),
+            CommandId::ScrollVisiblePage(_, true) => KeyAction::ScrollVisiblePanesUp.binding().id,
+            CommandId::ScrollVisiblePage(_, false) => {
+                KeyAction::ScrollVisiblePanesDown.binding().id
+            }
             CommandId::ScrollMark(_, MarkAction::Line(true)) => {
                 KeyAction::ScrollUpLine.binding().id
             }

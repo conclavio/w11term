@@ -392,6 +392,7 @@ pub enum CommandId {
     Recording(Option<recordings::Choice>),
     ClearScrollback(Option<u64>),
     ScrollMark(Option<clipboard_paste::Origin>, MarkAction),
+    ScrollVisiblePage(Option<clipboard_paste::Origin>, bool),
     CompareRunInView(command_history::RunComparison),
     CommandReferenceInView(command_history::ReferenceAction),
     CommandInView(
@@ -1967,6 +1968,8 @@ impl TerminalApp {
             }
             let id = if let Shortcut::ScrollMark(action) = shortcut {
                 CommandId::ScrollMark(origin, action)
+            } else if let Shortcut::ScrollVisiblePage(older) = shortcut {
+                CommandId::ScrollVisiblePage(origin, older)
             } else if shortcut == Shortcut::FindWindowBookmarks {
                 CommandId::FindScrollbackBookmark(BookmarkScope::Window)
             } else if shortcut == Shortcut::FindBookmark {
@@ -1989,6 +1992,7 @@ impl TerminalApp {
                 None => {
                     // Pane commands absent from the native menu require a different layout or source.
                     let enabled = match shortcut {
+                        Shortcut::ScrollVisiblePage(_) => origin.is_some(),
                         Shortcut::ScrollMark(action) => frame
                             .as_ref()
                             .and_then(|frame| action.command(frame))
@@ -2737,6 +2741,9 @@ impl TerminalApp {
                 pane.map_or(Message::ControlIdle, Message::ClearScrollback)
             }
             CommandId::ScrollMark(origin, action) => Message::ScrollMark(origin, action),
+            CommandId::ScrollVisiblePage(origin, older) => {
+                Message::ScrollVisiblePage(origin, older)
+            }
             CommandId::CompareRunInView(target) => return self.compare_run_in_view(target, ctx),
             CommandId::CommandReferenceInView(action) => {
                 return self.apply_command_reference(action, ctx);
