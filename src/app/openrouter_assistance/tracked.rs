@@ -97,7 +97,7 @@ impl PageState {
         id: TabId,
         app: &'a TerminalApp,
     ) -> Option<(Selection, &'a Session)> {
-        if self.tracked.is_some() || self.reviewed_prompt.is_some() || self.review.is_some() {
+        if self.tracked.is_some() || self.reviewed_prompt.is_some() {
             return None;
         }
         let (pane, generation) = self.terminal()?;
@@ -152,7 +152,7 @@ impl PageState {
                 let conversation = self.conversation_target(id, ticket.conversation.origin)?;
                 let label = "Attach tracked result";
                 Button::new()
-                    .is_enabled(idle && self.review.is_none())
+                    .is_enabled(idle)
                     .automation_name(label)
                     .on_click(ctx.callback(move |_| {
                         event(id, Action::Attach(selected.clone(), conversation))
@@ -251,7 +251,6 @@ impl TerminalApp {
             }
             Action::Attach(ticket, conversation)
                 if page.owns_tracking(&ticket)
-                    && page.review.is_none()
                     && page.conversation_target(id, ticket.conversation.origin)
                         == Some(conversation)
                     && page

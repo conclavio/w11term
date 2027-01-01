@@ -41,13 +41,16 @@ try {
         (Find-Element 'Track running command' $button) -and !(Find-Element $preview $edit) -and
             (Read-AnalysisField $followUp) -ceq $question
     }
+    Click 'Review follow-up'
+    $null = Wait-Until 'question-only review before tracking again' { Find-Element $send $button }
     Click 'Track running command'
     $null = Wait-Until 'tracking the active capture again' { Find-Element 'Stop tracking command' $button }
     [IO.File]::Delete((Join-Path $peer 'hold-shell-output'))
     Wait-Text $pane 'newer success'
     $null = Wait-Until 'completion in the hidden SSH tab offers an explicit attachment' {
-        (Find-Element 'Attach tracked result' $button) -and !(Find-Element $preview $edit) -and
-            !(Find-Element $send $button)
+        $attach = Find-Element 'Attach tracked result' $button
+        $attach -and $attach.Current.IsEnabled -and !(Find-Element $preview $edit) -and
+            (Find-Element $send $button)
     }
     Click 'Attach tracked result'
     $null = Wait-Until 'only the tracked command is staged alongside the original question' {
