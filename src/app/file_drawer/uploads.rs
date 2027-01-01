@@ -1,6 +1,9 @@
 use super::*;
 use w11term::sftp::{DropSource, classify_drop};
 
+mod copied;
+pub(super) use copied::Copied;
+
 #[derive(Clone)]
 pub struct DropTarget {
     pub(super) pane: u64,

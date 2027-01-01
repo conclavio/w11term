@@ -18,6 +18,8 @@ async fn native_sftp_mixed_drops_keep_order_stop_at_collisions_and_preserve_both
     for (name, bytes) in [
         ("z-lead.bin", &[0u8, 255, 1][..]),
         ("a-tail.bin", &[31, 0, 254]),
+        ("copied 雪.bin", &[255, 0, 42]),
+        ("readme.txt", b"never replace"),
         ("replace.bin", b"new"),
         ("before-cancel", b"first"),
         ("after-collision", b"not reached"),
@@ -27,6 +29,8 @@ async fn native_sftp_mixed_drops_keep_order_stop_at_collisions_and_preserve_both
     ] {
         fs::write(source.join(name), bytes).unwrap();
     }
+    fs::create_dir_all(source.join("copied folder/nested")).unwrap();
+    fs::write(source.join("copied folder/nested/note"), b"reviewed").unwrap();
     let payload: Vec<u8> = (0..4 * CHUNK).map(|n| (n % 251) as u8).collect();
     fs::create_dir_all(source.join("interrupted/nested")).unwrap();
     fs::write(source.join("interrupted/nested/payload.bin"), &payload).unwrap();
@@ -51,6 +55,11 @@ async fn native_sftp_mixed_drops_keep_order_stop_at_collisions_and_preserve_both
     assert_uploaded_tree(&dest.join("release 雪"));
     assert_eq!(fs::read(dest.join("z-lead.bin")).unwrap(), [0, 255, 1]);
     assert_eq!(fs::read(dest.join("a-tail.bin")).unwrap(), [31, 0, 254]);
+    assert_eq!(fs::read(dest.join("copied 雪.bin")).unwrap(), [255, 0, 42]);
+    assert_eq!(
+        fs::read(dest.join("copied folder/nested/note")).unwrap(),
+        b"reviewed"
+    );
     assert_eq!(fs::read(dest.join("replace.bin")).unwrap(), b"new");
     assert_eq!(fs::read(dest.join("readme.txt")).unwrap(), b"keep");
     assert_eq!(fs::read(dest.join("before-cancel")).unwrap(), b"first");
