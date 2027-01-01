@@ -358,9 +358,12 @@ impl Browser {
                         })
                     }));
                 }
-                Details::Threads(threads) => {
-                    views.extend(self.thread_rows(threads, reading.sampled_at, ctx))
-                }
+                Details::Threads(threads) => views.extend(self.thread_rows(
+                    threads,
+                    reading.sampled_at,
+                    app.flame_graph.pending.is_none(),
+                    ctx,
+                )),
                 Details::Io(snapshot) => {
                     views.push(sample_time(reading.sampled_at));
                     views.extend(io::rows(snapshot));

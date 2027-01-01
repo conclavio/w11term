@@ -3,6 +3,7 @@
 [CLI reference](../../CONTROL.md) · [Guides](../README.md) · [w11term](../../README.md)
 
 - [Capture a Linux CPU profile](#capture-a-linux-cpu-profile)
+- [Profile a single Linux thread](#profile-a-single-linux-thread)
 - [Capture commands from the CLI](#capture-commands-from-the-cli)
 - [View and share the flame graph](#view-and-share-the-flame-graph)
 - [Export and compare profiles](#export-and-compare-profiles)
@@ -70,6 +71,33 @@ $plan
 Add `--report-file PATH` to save the same capture report from the CLI. The reply returns `result.report_path` on success or `result.report_error` if the profile was saved and the report could not be written.
 
 To make a PID capture stoppable, pass `--job-id HEX` to `capture-cpu-profile`. Use a fresh 32-character lowercase hex ID such as `[guid]::NewGuid().ToString('N')`. From a second invocation, use `stop-cpu-profile --pane ID --connection-generation N --job-id HEX` with the same control process, pane, connection generation, and job ID. The target process keeps running. The capture saves the samples and any requested artifacts collected so far when available, and its reply sets `result.summary.stopped_by_user`.
+
+## Profile a single Linux thread
+
+To isolate one worker, pass `--target-pid` and `--tid` together to `preview-cpu-profile`. The PID identifies the Linux process. The TID selects a thread within it. Omit `--tid` to profile the entire process.
+
+This example uses `$scan` from [Find busy Linux threads](diagnostics.md#find-busy-linux-threads). Choose a TID from that scan. Check the connection and both start times before recording so that a replacement process or thread cannot silently become the target.
+
+```powershell
+$worker = $scan.threads | Where-Object tid -eq 4251
+if (!$worker) { throw 'Choose a TID from the current sample' }
+$target = @('--pane', $pane, '--target-pid', $scan.process_pid, '--tid', $worker.tid, '--seconds', 10)
+$plan = (& $ctl --pid $instance preview-cpu-profile @target | ConvertFrom-Json).result.plan
+if (!$plan -or $plan.connection_generation -ne $scan.connection_generation -or
+    $plan.process_start_ticks -ne $scan.process_start_ticks -or
+    $plan.options.thread_start_ticks -ne $worker.thread_start_ticks) {
+    throw 'Refresh the thread list and review the target again'
+}
+$plan
+$review = @('--connection-generation', $plan.connection_generation,
+            '--process-start-ticks', $plan.process_start_ticks,
+            '--thread-start-ticks', $plan.options.thread_start_ticks)
+& $ctl --pid $instance capture-cpu-profile @target @review --output-file '.\worker.folded' --report-file '.\worker.folded.json'
+```
+
+Thread capture checks membership and both start times before and after recording. It samples only the selected thread. If the thread exits or its identity changes, refresh the scan and preview again. Saved sampling settings omit the PID and TID.
+
+For a direct pipe request, include `options.target_tid` in the preview and capture alongside `options.target_pid`. Copy `plan.options.thread_start_ticks` into `options.thread_start_ticks` for capture. The process start time and connection generation remain top-level fields. The capture report keeps both thread fields under `reviewed.target.options`.
 
 ## Capture commands from the CLI
 

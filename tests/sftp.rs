@@ -43,15 +43,21 @@ fn capture_probe_response(root: &Path, tool: &str, normal: impl Into<Vec<u8>>) -
     normal.into()
 }
 
-fn syscall_thread_identity(root: &Path) -> String {
+fn process_thread_ticks(root: &Path) -> (u64, u64) {
     let ticks = |name, default| {
         fs::read_to_string(root.join(name))
             .ok()
             .and_then(|value| value.trim().parse::<u64>().ok())
             .unwrap_or(default)
     };
-    let process = ticks("profile-start-ticks", 7);
-    let thread = ticks("thread-start-ticks", 8);
+    (
+        ticks("profile-start-ticks", 7),
+        ticks("thread-start-ticks", 8),
+    )
+}
+
+fn syscall_thread_identity(root: &Path) -> String {
+    let (process, thread) = process_thread_ticks(root);
     format!("{process}:thread:43:{thread}:fixture-identity")
 }
 
@@ -3896,6 +3902,63 @@ impl server::Handler for Peer {
             let args: Vec<_> = args.split_ascii_whitespace().collect();
             s.channel_success(c)?;
             match args.as_slice() {
+                [
+                    "12",
+                    "inspect",
+                    "42",
+                    "0",
+                    "2",
+                    "99",
+                    "fp",
+                    "32768",
+                    "4096",
+                    "43",
+                    "-",
+                ] => {
+                    let (process, thread) = process_thread_ticks(&self.root);
+                    s.data(
+                        c,
+                        format!("w11term-cpu-thread-v1\t{process}\td29ya2Vy\t43\t{thread}\n")
+                            .into_bytes(),
+                    )?;
+                    s.exit_status_request(c, 0)?;
+                }
+                [
+                    "14",
+                    "capture",
+                    "42",
+                    "7",
+                    "2",
+                    "99",
+                    "fp",
+                    "32768",
+                    "4096",
+                    "43",
+                    "8",
+                ] => {
+                    if process_thread_ticks(&self.root) != (7, 8) {
+                        s.extended_data(c, 1, b"The target thread changed.\n".to_vec())?;
+                        s.exit_status_request(c, 2)?;
+                    } else {
+                        fs::write(self.root.join("thread-profile-captured"), [])?;
+                        let response = self.root.join("thread-profile-response");
+                        s.data(
+                            c,
+                            if response.is_file() {
+                                fs::read(response)?
+                            } else {
+                                concat!(
+                                    "w11term-cpu-thread-v1\t7\td29ya2Vy\t43\t8\n",
+                                    " 43 22.01: cpu-clock:u: ab thread_hot (worker)\n\n",
+                                    "w11term-cpu-profile-end\n",
+                                )
+                                .as_bytes()
+                                .to_vec()
+                            },
+                        )?;
+                        s.exit_status_request(c, 0)?;
+                    }
+                }
                 ["12", "inspect", "42", "0", "2", "99", "fp", "32768", "4096"]
                     if self.root.join("profile-denied").exists() =>
                 {
@@ -7038,6 +7101,8 @@ async fn cpu_profile_raw_export_keeps_valid_recording_when_folding_fails() {
     let registry = registry(&pane);
     let options = control::CpuProfileOptions {
         target_pid: 42.try_into().unwrap(),
+        target_tid: None,
+        thread_start_ticks: None,
         seconds: 2,
         frequency: 99,
         call_graph: control::CpuCallGraph::Fp,
@@ -7189,6 +7254,96 @@ async fn cpu_profile_raw_export_keeps_valid_recording_when_folding_fails() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cpu_profile_thread_requires_the_reviewed_identity_and_rejects_sibling_stacks() {
+    let (pane, _, remote, opens, server) = fixture(false).await;
+    let local = tempfile::tempdir().unwrap();
+    let folded = local.path().join("worker.folded");
+    let report = local.path().join("worker.json");
+    let registry = registry(&pane);
+    let capture: control::CapturePng = Arc::new(|_, _, _| unreachable!("no screen capture"));
+    let options = control::CpuProfileOptions {
+        target_pid: 42.try_into().unwrap(),
+        target_tid: Some(43.try_into().unwrap()),
+        thread_start_ticks: None,
+        seconds: 2,
+        frequency: 99,
+        call_graph: control::CpuCallGraph::Fp,
+    };
+    let preview = registry
+        .execute(
+            Request::PreviewCpuProfile { pane: 1, options },
+            capture.clone(),
+        )
+        .await
+        .unwrap();
+    let plan = &preview["plan"];
+    assert_eq!(plan["process_start_ticks"], 7);
+    assert_eq!(plan["options"]["target_tid"], 43);
+    assert_eq!(plan["options"]["thread_start_ticks"], 8);
+    let request = |options| Request::CaptureCpuProfile {
+        pane: 1,
+        options,
+        connection_generation: plan["connection_generation"]
+            .as_u64()
+            .unwrap()
+            .try_into()
+            .unwrap(),
+        process_start_ticks: 7,
+        job_id: None,
+        output_file: folded.clone(),
+        perf_data_file: None,
+        report_file: Some(report.clone()),
+    };
+    let prior = opens.load(Ordering::SeqCst);
+    let error = registry
+        .execute(request(options), capture.clone())
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("start ticks"));
+    assert_eq!(opens.load(Ordering::SeqCst), prior);
+    let reviewed: control::CpuProfileOptions =
+        serde_json::from_value(plan["options"].clone()).unwrap();
+    let ticks = remote.path().join("thread-start-ticks");
+    fs::write(&ticks, "9").unwrap();
+    let error = registry
+        .execute(request(reviewed), capture.clone())
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("target thread changed"));
+    assert!(!remote.path().join("thread-profile-captured").exists());
+    fs::write(&ticks, "8").unwrap();
+
+    // A peer can return the right PID but a different TID in either header.
+    // Even without a blank line between samples, 44 is not a frame address.
+    let response = remote.path().join("thread-profile-response");
+    for (tid, started, extra) in [
+        (44, 8, ""),
+        (43, 9, ""),
+        (43, 8, " 44 22.02: cpu-clock:u: cd sibling (worker)\n"),
+    ] {
+        fs::write(&response, format!(
+            "w11term-cpu-thread-v1\t7\td29ya2Vy\t{tid}\t{started}\n 43 22.01: cpu-clock:u:\n\tab thread_hot (worker)\n{extra}\nw11term-cpu-profile-end\n"
+        )).unwrap();
+        assert!(
+            registry
+                .execute(request(reviewed), capture.clone())
+                .await
+                .is_err()
+        );
+        assert!(!folded.exists() && !report.exists());
+    }
+    fs::remove_file(response).unwrap();
+    registry.execute(request(reviewed), capture).await.unwrap();
+    assert_eq!(
+        fs::read_to_string(&folded).unwrap(),
+        "worker [TID 43];thread_hot 1\n"
+    );
+    let saved: Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert_eq!(saved["reviewed"]["target"]["options"], plan["options"]);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cpu_profile_reuses_the_verified_ssh_transport_and_saves_only_complete_stacks() {
     let (pane, _, remote, opens, server) = fixture(false).await;
     let local = tempfile::tempdir().unwrap();
@@ -7198,6 +7353,8 @@ async fn cpu_profile_reuses_the_verified_ssh_transport_and_saves_only_complete_s
     let registry = registry(&pane);
     let options = control::CpuProfileOptions {
         target_pid: 42.try_into().unwrap(),
+        target_tid: None,
+        thread_start_ticks: None,
         seconds: 2,
         frequency: 99,
         call_graph: control::CpuCallGraph::Fp,

@@ -2142,6 +2142,24 @@ async fn native_ssh_health_watches_process_memory() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "profiles a single current Linux thread and verifies its CPU capture report"]
+async fn native_ssh_health_profiles_one_thread() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    prepare_storage_inspector_fixture(root);
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    fs::write(state.path().join("profile-thread"), []).unwrap();
+    drive_mixed_gui("ssh-health-thread-trace-ui.ps1", &ssh, state.path());
+    assert!(root.join("thread-profile-captured").is_file());
+    assert!(!root.join("syscall-started").exists());
+    assert!(!root.join("profile-captured").exists());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "traces a single current Linux thread and returns to its paused CPU history"]
 async fn native_ssh_health_traces_one_thread() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {

@@ -164,7 +164,8 @@ pub struct CaptureRequest {
 #[derive(Clone, Copy)]
 enum CaptureTarget {
     ProfileProcess,
-    TraceThread {
+    Thread {
+        tool: process_tools::Tool,
         page: usize,
         thread: (NonZeroU32, u64),
     },
@@ -177,8 +178,13 @@ impl TerminalApp {
             return;
         };
         if !view.accepts_capture(&request)
-            || (matches!(request.target, CaptureTarget::ProfileProcess)
-                && self.flame_graph.pending.is_some())
+            || (!matches!(
+                request.target,
+                CaptureTarget::Thread {
+                    tool: process_tools::Tool::Trace,
+                    ..
+                }
+            ) && self.flame_graph.pending.is_some())
         {
             return;
         }
@@ -190,7 +196,18 @@ impl TerminalApp {
             CaptureTarget::ProfileProcess => {
                 self.capture_health_process(source, pid, started, process_tools::Tool::Profile);
             }
-            CaptureTarget::TraceThread { thread, .. } => {
+            CaptureTarget::Thread {
+                tool: process_tools::Tool::Profile,
+                thread,
+                ..
+            } => {
+                self.show_health_thread_profile(source, pid, started, thread);
+            }
+            CaptureTarget::Thread {
+                tool: process_tools::Tool::Trace,
+                thread,
+                ..
+            } => {
                 self.health.pending = None;
                 self.health.trace_draft = Some(syscall_view::ProcessDraft::thread(
                     source,
@@ -248,7 +265,7 @@ impl Browser {
             && request.snapshot.ptr_eq(&Arc::downgrade(snapshot))
             && match request.target {
                 CaptureTarget::ProfileProcess => true,
-                CaptureTarget::TraceThread { page, thread } => {
+                CaptureTarget::Thread { page, thread, .. } => {
                     page == self.page
                         && snapshot
                             .threads
@@ -333,6 +350,7 @@ impl Browser {
         &self,
         latest: &Arc<ThreadSnapshot>,
         sampled_at: DateTime<FixedOffset>,
+        profile_available: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
         let visit = self.visit.clone();
@@ -462,23 +480,37 @@ impl Browser {
                 .skip(page * PAGE)
                 .take(PAGE)
                 .map(|thread| {
-                    let trace = self.can_capture_threads().then(|| {
-                        let request = CaptureRequest {
-                            visit: self.visit.clone(),
-                            snapshot: Arc::downgrade(latest),
-                            target: CaptureTarget::TraceThread {
-                                page: self.page,
-                                thread: (thread.tid, thread.started),
-                            },
+                    let actions = self.can_capture_threads().then(|| {
+                        let action = |tool| {
+                            let request = CaptureRequest {
+                                visit: self.visit.clone(),
+                                snapshot: Arc::downgrade(latest),
+                                target: CaptureTarget::Thread {
+                                    tool,
+                                    page: self.page,
+                                    thread: (thread.tid, thread.started),
+                                },
+                            };
+                            ctx.callback(move |_| dispatch(Action::ThreadCapture(request.clone())))
                         };
-                        saved::comparison_button(
-                            &format!("Trace only TID {}", thread.tid),
-                            "\u{e9d9}",
-                            true,
-                            ctx.callback(move |_| dispatch(Action::ThreadCapture(request.clone()))),
-                        )
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .children((
+                                saved::comparison_button(
+                                    &format!("Profile only TID {}", thread.tid),
+                                    "\u{e9d2}",
+                                    profile_available,
+                                    action(process_tools::Tool::Profile),
+                                ),
+                                saved::comparison_button(
+                                    &format!("Trace only TID {}", thread.tid),
+                                    "\u{e9d9}",
+                                    true,
+                                    action(process_tools::Tool::Trace),
+                                ),
+                            ))
                     });
-                    thread_row(thread, history, self.thread_order, trace)
+                    thread_row(thread, history, self.thread_order, actions)
                 }),
         );
         rows
@@ -489,7 +521,7 @@ fn thread_row(
     thread: &ThreadReading,
     history: Option<&History>,
     order: Order,
-    trace: Option<View>,
+    actions: Option<View>,
 ) -> KeyedView {
     let state = match thread.state {
         'R' => "Running",
@@ -544,19 +576,25 @@ fn thread_row(
                 summary,
                 Border::new()
                     .grid_column(1)
-                    .content(trace.unwrap_or_else(View::empty)),
+                    .content(actions.unwrap_or_else(View::empty)),
             ));
-        Grid::new()
+        // Keep both actions outside the fixed-width chart so the value and
+        // both buttons still fit at the narrowest Health width.
+        let header = Grid::new()
             .columns([GridLength::STAR, GridLength::Pixel(106.0)])
             .column_spacing(6.0)
             .children((
                 details,
-                StackPanel::new().grid_column(1).children((plot, footer)),
-            ))
-    } else if let Some(trace) = trace {
+                Border::new()
+                    .grid_column(1)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .content(plot),
+            ));
+        StackPanel::new().children((header, footer))
+    } else if let Some(actions) = actions {
         Grid::new()
             .columns([GridLength::STAR, GridLength::Auto])
-            .children((details, Border::new().grid_column(1).content(trace)))
+            .children((details, Border::new().grid_column(1).content(actions)))
     } else {
         details
     };
@@ -648,7 +686,8 @@ mod tests {
     fn thread_trace_clicks_belong_to_the_current_visit_and_reading() {
         let snapshot = Arc::new(reading(8, Some(25)));
         let mut view = inspector(&snapshot);
-        let trace = |started| CaptureTarget::TraceThread {
+        let trace = |started| CaptureTarget::Thread {
+            tool: process_tools::Tool::Trace,
             page: 0,
             thread: (snapshot.threads[0].tid, started),
         };
@@ -660,7 +699,12 @@ mod tests {
         assert!(view.accepts_capture(&click));
         click.target = trace(9);
         assert!(!view.accepts_capture(&click));
-        click.target = trace(8);
+        click.target = CaptureTarget::Thread {
+            tool: process_tools::Tool::Profile,
+            page: 0,
+            thread: (snapshot.threads[0].tid, 8),
+        };
+        assert!(view.accepts_capture(&click));
         view.thread_selection = Some(1);
         assert!(!view.accepts_capture(&click));
         view.thread_selection = None;

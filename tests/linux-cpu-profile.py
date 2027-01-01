@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from perf_data_fixture import LIVE_STARTUP_TIMEOUT, run_perf_review, split_perf_data, stop_recording
@@ -59,12 +60,13 @@ if "W11TERM_TEST_INSPECT" in os.environ:
     if scenario == "unsupported":
         sys.exit("DWARF unwind support is disabled.")
     sys.exit(0)
+tid = os.environ.get("W11TERM_TEST_TID")
+pid = os.environ["W11TERM_TEST_PID"]
 if args[0] == "record":
-    expected_pid = os.environ["W11TERM_TEST_PID"]
     assert args[:args.index("-o")] == [
         "record", "--no-buildid-cache", "--no-inherit", "--all-user", "--user-callchains",
         "-e", "cpu-clock:u",
-        "-F", "73", "--call-graph", "dwarf,8192", "-p", expected_pid,
+        "-F", "73", "--call-graph", "dwarf,8192", "-t" if tid else "-p", tid or pid,
     ]
     destination = Path(args[args.index("-o") + 1])
     window = args[args.index("--") + 1:]
@@ -74,6 +76,12 @@ if args[0] == "record":
     if scenario == "ignore-term":
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     Path(os.environ["W11TERM_TEST_REMOTE_DIR"]).write_text(str(destination.parent))
+    if scenario == "exit-thread":
+        Path(os.environ["W11TERM_TEST_EXIT"]).touch()
+        deadline = time.monotonic() + 3
+        while Path(f"/proc/{pid}/task/{tid}").exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
     if scenario in ("hang", "ignore-term"):
         time.sleep(30)
     if scenario == "stop":
@@ -87,14 +95,14 @@ if args[0] == "record":
         destination.write_bytes(b"perf-data")
 else:
     assert args == [
-        "script", "-i", args[2], "--pid", os.environ["W11TERM_TEST_PID"],
-        "-F", "pid,time,event,ip,sym,dso",
+        "script", "-i", args[2], "--tid" if tid else "--pid", tid or pid,
+        "-F", ("tid" if tid else "pid") + ",time,event,ip,sym,dso",
     ]
     assert Path(args[2]).read_bytes() == b"perf-data"
     if scenario == "large-stacks":
         os.write(1, b"x" * (1024 * 1024))
     else:
-        print(f"  {os.environ['W11TERM_TEST_PID']} 22.01: cpu-clock:u:")
+        print(f"  {tid or pid} 22.01: cpu-clock:u:")
         print("\\t   deadbeef hot_loop (/tmp/worker)")
         print("\\t   12ab34cd main (/tmp/worker)")
         print("Processed 3 events and lost 1 chunks!", file=sys.stderr)
@@ -141,11 +149,11 @@ def fixture_tests():
             "PATH=/usr/sbin:", f"PATH={shlex.quote(str(root))}:/usr/sbin:", 1
         )
 
-        def inspect(scenario="ok", **kwargs):
+        def inspect(scenario="ok", thread=(), **kwargs):
             probe = root / "inspection"
             probe.unlink(missing_ok=True)
             result = run_perf_review(
-                script, worker(), target_pid, "0", "2", "73", "dwarf,8192", "64", "16",
+                script, worker(), target_pid, "0", "2", "73", "dwarf,8192", "64", "16", *thread,
                 cwd=root, env={**env, "W11TERM_TEST_PERF": scenario, "W11TERM_TEST_INSPECT": str(probe)},
                 **kwargs,
             )
@@ -153,11 +161,12 @@ def fixture_tests():
             assert not recorded_directory.exists() and not list(root.glob("perf.data*"))
             return result
 
-        def run(scenario="ok", mode="capture", start="0", deadline="6"):
+        def run(scenario="ok", mode="capture", start="0", deadline="6", thread=(), pid=target_pid):
+            extra = {"W11TERM_TEST_TID": thread[0], "W11TERM_TEST_EXIT": str(root / "exit")} if thread else {}
             return subprocess.run(
                 ["/bin/sh", "-c", script, "w11term-cpu-profile", worker(), deadline,
-                 mode, target_pid, start, "2", "73", "dwarf,8192", "64", "16"],
-                cwd=root, env={**env, "W11TERM_TEST_PERF": scenario},
+                 mode, pid, start, "2", "73", "dwarf,8192", "64", "16", *thread],
+                cwd=root, env={**env, **extra, "W11TERM_TEST_PERF": scenario},
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=12,
@@ -191,6 +200,46 @@ def fixture_tests():
         reused = run(start=str(int(start) + 1))
         assert b"target PID was reused" in reused.stderr and reused.returncode != 0
         assert not recorded_directory.exists(), "perf must not start for a reused PID"
+
+        # Use a live non-leader TID. A group member can expose /proc/TID/task
+        # too, so the reversed pair must fail even with the correct start ticks.
+        exit_marker = root / "exit"
+        def wait_for_exit():
+            while not exit_marker.exists():
+                time.sleep(0.01)
+
+        thread = threading.Thread(target=wait_for_exit)
+        thread.start()
+        try:
+            tid = str(thread.native_id)
+            stat = Path(f"/proc/self/task/{tid}/stat").read_text()
+            ticks = stat.rsplit(") ", 1)[1].split()[19]
+            review = inspect(thread=(tid, "-"))
+            header = f"w11term-cpu-thread-v1\t{start}\t{name.decode()}\t{tid}\t{ticks}\n".encode()
+            assert review.stdout == header, review
+            for invalid in [
+                run(start=start, thread=(tid, str(int(ticks) + 1))),
+                run(start=str(int(start) + 1), thread=(tid, ticks)),
+                run(pid=tid, start=ticks, thread=(target_pid, start)),
+                run(start=start, thread=(tid, "-")),
+            ]:
+                assert invalid.returncode and not invalid.stdout, invalid
+                assert not recorded_directory.exists(), "perf started with stale or missing identity"
+
+            capture = run(mode="capture-raw", start=start, thread=(tid, ticks))
+            assert capture.returncode == 0, capture.stderr
+            raw, text = split_perf_data(capture.stdout)
+            assert raw == b"perf-data"
+            assert text.startswith(header + f"  {tid} 22.01:".encode()), text
+            assert not Path(recorded_directory.read_text()).exists()
+
+            # Exit during perf record. Even raw mode must discard all bytes.
+            gone = run("exit-thread", mode="capture-raw", start=start, thread=(tid, ticks))
+            assert gone.returncode and b"no longer visible" in gone.stderr and not gone.stdout, gone
+            assert not Path(recorded_directory.read_text()).exists()
+        finally:
+            exit_marker.touch()
+            thread.join()
 
         capture = run(start=start)
         assert capture.returncode == 0, capture.stderr
@@ -258,12 +307,18 @@ def live_perf_smoke():
     with tempfile.TemporaryDirectory(prefix="w11term-perf-live.") as root:
         executable = Path(root) / "hotspot"
         subprocess.run(
-            ["cc", "-x", "c", "-", "-g", "-O1", "-fno-omit-frame-pointer",
+            ["cc", "-x", "c", "-", "-pthread", "-g", "-O1", "-fno-omit-frame-pointer",
              "-fno-optimize-sibling-calls", "-o", executable],
             input=b"""
-volatile unsigned long counter;
+#include <pthread.h>
+volatile unsigned long counter, other_counter;
 __attribute__((noinline)) void hot_loop(void) { for (;;) ++counter; }
-int main(void) { hot_loop(); return 0; }
+void *thread_loop(void *unused) { for (;;) ++other_counter; }
+int main(void) {
+    pthread_t worker;
+    if (pthread_create(&worker, NULL, thread_loop, NULL)) return 1;
+    hot_loop();
+}
 """,
             check=True,
             timeout=10,
@@ -299,6 +354,37 @@ int main(void) { hot_loop(); return 0; }
                 )
                 assert b"hot_loop" in reopened.stdout, reopened.stdout[:2000]
                 print("Live perf report reopened the raw recording and resolved the hotspot.")
+
+                # Both loops are still running. Check the raw recording without
+                # any replay filter too, so a whole-process recording cannot pass.
+                task, = (p for p in Path(f"/proc/{pid}/task").iterdir() if p.name != pid)
+                tid = task.name
+                thread_ticks = (task / "stat").read_text().rsplit(") ", 1)[1].split()[19]
+                probe = run_perf_review(SUPERVISOR, worker(runner), pid, "0", "20", "99",
+                                        "fp", "32768", "4096", tid, "-")
+                prefix = f"w11term-cpu-thread-v1\t{ticks}\t".encode()
+                assert probe.stdout.startswith(prefix) and probe.stdout.endswith(
+                    f"\t{tid}\t{thread_ticks}\n".encode()
+                ), probe.stdout
+                selected = stop_recording(
+                    ["/bin/sh", "-c", SUPERVISOR, "w11term-cpu-profile", worker(runner), "29",
+                     "capture-raw", pid, ticks, "20", "99", "fp", "32768", "4096", tid, thread_ticks],
+                    ready, sample_time=0.75, startup_timeout=LIVE_STARTUP_TIMEOUT,
+                )
+                assert selected.returncode == 0, selected.stderr
+                assert hot.poll() is None and task.exists()
+                recording, stacks = split_perf_data(selected.stdout)
+                assert stacks.startswith(probe.stdout + b"w11term-cpu-profile-stopped-v1\n")
+                raw_file.write_bytes(recording)
+                unfiltered = subprocess.run(
+                    ["perf", "script", "-i", raw_file, "-F", "tid,time,event,ip,sym,dso"],
+                    capture_output=True, check=True, timeout=10,
+                )
+                for output in (stacks, unfiltered.stdout):
+                    ids = re.findall(rb"(?m)^\s*(\d+)\s+\d+\.\d+: +cpu-clock(?::u)?:", output)
+                    assert set(ids) == {tid.encode()}, output[:2000]
+                    assert b" thread_loop " in output and b" hot_loop " not in output, output[:2000]
+                print("Live perf recorded only the selected thread and excluded the busy leader.")
             finally:
                 hot.terminate()
 

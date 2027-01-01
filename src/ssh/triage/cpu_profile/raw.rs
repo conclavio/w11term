@@ -225,6 +225,8 @@ mod tests {
         let (text, staged) = receiver.finish().await.unwrap();
         let options = CpuProfileOptions {
             target_pid: 42.try_into().unwrap(),
+            target_tid: None,
+            thread_start_ticks: None,
             seconds: 1,
             frequency: 99,
             call_graph: CpuCallGraph::Fp,

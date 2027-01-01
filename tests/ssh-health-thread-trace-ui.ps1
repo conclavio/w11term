@@ -25,6 +25,8 @@ $peak = "TID 43 CPU history$($dot)Peak 60.0%"
 $scope = "PID 42$($dot)TID 43 only"
 $trace = 'Trace only TID 43'
 $profileProcess = 'Profile this process'
+$profileThread = 'Profile only TID 43'
+$profiling = [IO.File]::Exists((Join-Path $State 'profile-thread'))
 $saveTrace = 'Trace and save' + [char]0x2026
 
 function Get-ThreadProbeCount {
@@ -37,7 +39,8 @@ function Wait-PausedThread {
         $field -and $field.GetCurrentPattern($value).Current.Value -ceq '43' -and
             (Find-Element '1 of 3 threads') -and (Find-Element "hot worker$($dot)TID 43") -and
             (Find-Element $peak) -and (Find-Element 'Resume thread CPU history' $button) -and
-            (Find-Element $trace $button).Current.IsEnabled
+            (Find-Element $trace $button).Current.IsEnabled -and
+            (Find-Element $profileThread $button).Current.IsEnabled
     }
 }
 
@@ -66,19 +69,7 @@ function Review-ThreadTrace {
     return $dialog
 }
 
-[IO.File]::WriteAllText((Join-Path $fixture 'process-threads-mode'), 'sample')
-$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
-try {
-    $window = Wait-InputWindow
-    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
-    $remote = (Control @('list')).sessions[0].id
-    $generation = (Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')).connection_generation
-    $scan = Control @('ssh-process-threads','--pane',"$remote",'--connection-generation',"$generation",
-        '--process-pid','42','--process-start-ticks','7')
-    $worker = $scan.threads[0]
-    if (!$scan.partial -or $worker.tid -ne 43 -or $worker.cpu_tenths_percent -ne 600) {
-        throw 'The CLI did not identify the busy worker in a partial sample'
-    }
+function Get-ThreadTracePlan {
     $preview = @('preview-syscall-capture','--pane',"$remote",'--attach-pid',"$($scan.process_pid)",
         '--attach-tid',"$($worker.tid)",'--seconds','10',
         '--connection-generation',"$($scan.connection_generation)",'--process-start-ticks',"$($scan.process_start_ticks)",
@@ -97,6 +88,96 @@ try {
         $plan.connection_generation -ne $scan.connection_generation -or [IO.File]::Exists($started)) {
         throw 'Thread discovery and trace review disagreed or started tracing'
     }
+    return $plan
+}
+
+function Open-ThreadProfile {
+    Click $profileThread
+    $null = Wait-Until 'the CPU draft pins the sampled process and thread' {
+        (Find-Element 'Linux process ID: 42') -and (Find-Element 'Only thread ID 43') -and
+            (Find-Element 'Review CPU profile' $button) -and !(Find-Element 'Linux process ID' $edit) -and
+            !(Find-Element 'Find Linux process' $button) -and !(Find-Element 'Record CPU profile' $button)
+    }
+    Set-Field 'Duration in seconds' '2'
+    Wait-Focus $remote
+}
+
+function Test-ThreadProfile {
+    $marker = Join-Path $fixture 'thread-profile-captured'
+    $output = Join-Path $State 'Health thread.folded'
+    $json = "$output.json"
+    $plan = (Control @('preview-cpu-profile','--pane',"$remote",'--target-pid','42','--tid','43','--seconds','2')).plan
+    if ($plan.connection_generation -ne $generation -or $plan.process_start_ticks -ne $scan.process_start_ticks -or
+        $plan.options.target_tid -ne $worker.tid -or $plan.options.thread_start_ticks -ne $worker.thread_start_ticks) {
+        throw 'Thread discovery and CPU profile preview disagreed'
+    }
+    Open-ThreadProfile
+    [IO.File]::WriteAllText($ticks, '9')
+    Click 'Review CPU profile'
+    $null = Wait-Until 'the same PID now contains a different worker' {
+        (Find-Element 'This TID now belongs to a different thread. Select a current thread in SSH Health.') -and
+            !(Find-Element 'Record CPU profile' $button)
+    }
+    [IO.File]::WriteAllText($ticks, '8')
+    Click 'Go back in active view'
+    Wait-Focus $remote
+    Wait-PausedThread
+    if ((Get-ThreadProbeCount) -ne $paused) { throw 'CPU profile review restarted the paused thread watch' }
+
+    Open-ThreadProfile
+    Click 'Review CPU profile'
+    $null = Wait-Until 'the reviewed CPU target is limited to one worker' {
+        $labels = Get-NativeTextLabels
+        ($labels -like '*PID 42*') -and ($labels -like '*TID 43 only*') -and
+            (Find-Element 'Record CPU profile' $button).Current.IsEnabled
+    }
+    (Wait-CheckBox $saveReport Off).Toggle()
+    $null = Wait-CheckBox $saveReport On
+    Click 'Record CPU profile'
+    $dialog = Wait-OwnedDialog 'Save CPU profile'
+    $null = Wait-Until 'enter the worker stack destination' {
+        [FixtureDialog]::SetTimestampedFilename($dialog, $output, 'cpu-profile.folded')
+    }
+    if ([IO.File]::Exists($marker)) { throw 'The worker was profiled before approving a destination' }
+    $null = Wait-Until 'approve the profile destination' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the worker graph and report are available' {
+        [IO.File]::Exists($marker) -and [IO.File]::Exists($json) -and
+            (Find-Element 'Captured CPU profile') -and (Find-Element '1 sample')
+    }
+    if ([IO.File]::ReadAllText($output) -cne ('worker [TID 43];thread_hot 1' + [char]10)) {
+        throw 'The saved stack lost the worker identity or includes sibling frames'
+    }
+    $proof = & $Cli verify-cpu-profile-report $output $json | ConvertFrom-Json
+    $saved = $proof.result.report
+    $target = $saved.reviewed.target
+    if ($LASTEXITCODE -ne 0 -or !$proof.ok -or $saved.samples -ne 1 -or $target.mode -cne 'process' -or
+        $saved.reviewed.host_key_fingerprint -cne $plan.host_key_fingerprint -or $target.options.target_pid -ne 42 -or
+        $target.process_start_ticks -ne 7 -or $target.options.target_tid -ne 43 -or $target.options.thread_start_ticks -ne 8) {
+        throw 'The companion report does not verify the reviewed process and worker'
+    }
+    Set-NativeExpansion 'CPU profile capture report' $true
+    $null = Wait-Until 'the graph and verified report require a new thread selection to repeat' {
+        $labels = Get-NativeTextLabels
+        ($labels -like '*PID 42*') -and ($labels -like '*TID 43 only*') -and
+            !(Find-Element ('Repeat CPU profile' + [char]0x2026) $button).Current.IsEnabled -and
+            !(Find-Element ('Repeat from report' + [char]0x2026) $button).Current.IsEnabled
+    }
+}
+
+[IO.File]::WriteAllText((Join-Path $fixture 'process-threads-mode'), 'sample')
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $remote = (Control @('list')).sessions[0].id
+    $generation = (Control @('wait-ssh-connected','--pane',"$remote",'--timeout','15')).connection_generation
+    $scan = Control @('ssh-process-threads','--pane',"$remote",'--connection-generation',"$generation",
+        '--process-pid','42','--process-start-ticks','7')
+    $worker = $scan.threads[0]
+    if (!$scan.partial -or $worker.tid -ne 43 -or $worker.cpu_tenths_percent -ne 600) {
+        throw 'The CLI did not identify the busy worker in a partial sample'
+    }
+    if (!$profiling) { $plan = Get-ThreadTracePlan }
     Wait-Focus $remote
     Invoke-NativeMenuAction 'Tab menu' 'SSH Health'
     Click 'Processes'
@@ -120,10 +201,15 @@ try {
     Click 'Inspect peak thread CPU'
     $null = Wait-Until 'a historical sample cannot start a capture' {
         (Find-Element 'Return to latest threads' $button) -and (Find-Element "hot worker$($dot)TID 43") -and
-            !(Find-Element $trace $button) -and !(Find-Element $profileProcess $button)
+            !(Find-Element $trace $button) -and !(Find-Element $profileProcess $button) -and
+            !(Find-Element $profileThread $button)
     }
     Click 'Return to latest threads'
     Wait-PausedThread
+    if ($profiling) {
+        Test-ThreadProfile
+        return
+    }
 
     Click $profileProcess
     Set-Field 'Duration in seconds' '2'
