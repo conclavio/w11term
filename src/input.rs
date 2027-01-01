@@ -868,6 +868,27 @@ impl Drop for ThreadHooks {
 }
 
 impl KeyboardBridge {
+    pub fn can_follow_mouse(&self, sender: &mpsc::UnboundedSender<Command>) -> bool {
+        if !self.terminal_focused(sender) {
+            return false;
+        }
+        let _native = self.scope.enter();
+        if ime::active()
+            || !with_input(|input| {
+                input
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|state| state.can_leave_by_mouse())
+            })
+        {
+            return false;
+        }
+        // Includes modifiers, mouse side buttons, and keys held before this
+        // window acquired focus. Ignore the toggle bit on keys like Caps Lock.
+        let mut keys = [0; 256];
+        unsafe { GetKeyboardState(&mut keys) }.is_ok() && keys.iter().all(|state| state & 0x80 == 0)
+    }
+
     pub fn terminal_focused(&self, sender: &mpsc::UnboundedSender<Command>) -> bool {
         let _native = self.scope.enter();
         with_input(|input| {
@@ -1635,12 +1656,21 @@ fn is_terminal(hwnd: HWND) -> bool {
     window().is_some_and(|root| unsafe { GetAncestor(hwnd, GA_ROOT) } == root)
 }
 
+pub(crate) fn cursor_screen() -> Option<(i32, i32)> {
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point) }.ok()?;
+    Some((point.x, point.y))
+}
+
 /// Current physical client pixel, provided that this window is actually under the cursor.
 pub(crate) fn cursor_client() -> Option<(i32, i32)> {
+    terminal_pixel(cursor_screen()?)
+}
+
+pub(crate) fn terminal_pixel((x, y): (i32, i32)) -> Option<(i32, i32)> {
     let hwnd = window()?;
-    let mut point = POINT::default();
+    let mut point = POINT { x, y };
     unsafe {
-        GetCursorPos(&mut point).ok()?;
         if !is_terminal(WindowFromPoint(point))
             || !windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut point).as_bool()
         {
@@ -2184,6 +2214,15 @@ impl State {
 
     fn search_field_owns_keys(&self) -> bool {
         matches!(self.search_field, Some(SearchField::Sessions(..))) || self.focused_field.is_some()
+    }
+
+    // Retargeting sends key releases and cancels IME. Only an explicit
+    // focus change may interrupt an in-progress input sequence.
+    fn can_leave_by_mouse(&self) -> bool {
+        self.pressed.is_empty()
+            && self.surrogate.is_none()
+            && self.held_resize.is_none()
+            && self.broadcast.is_empty()
     }
 
     fn terminal_focused(&self) -> bool {
@@ -5250,6 +5289,27 @@ mod tests {
             assert!(state.handle(&key(WM_KEYUP, false)));
             assert_eq!(actions.take(), [expected]);
         }
+    }
+
+    #[test]
+    fn mouse_focus_waits_for_complete_keyboard_input() {
+        let mut state = State::new(|_| {});
+        assert!(state.can_leave_by_mouse());
+        state.surrogate = Some(0xd800);
+        assert!(!state.can_leave_by_mouse());
+        state.surrogate = None;
+        state.pressed.insert(
+            KeySlot::Virtual(0x58),
+            HeldKey {
+                vk: 0x58,
+                key: KeyCode::Char('x'),
+                mirrored: false,
+                details: None,
+            },
+        );
+        assert!(!state.can_leave_by_mouse());
+        state.pressed.clear();
+        assert!(state.can_leave_by_mouse());
     }
 
     #[test]

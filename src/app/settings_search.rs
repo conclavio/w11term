@@ -507,6 +507,12 @@ fn interaction<'a>(
             options.scroll_to_zoom,
         ),
         (
+            ctx.callback(|value| Message::Interaction(InteractionField::FocusFollowsMouse, value)),
+            "Focus follows mouse",
+            "hover pointer split panes keyboard focusFollowsMouse",
+            options.focus_follows_mouse,
+        ),
+        (
             ctx.callback(|value| Message::Interaction(InteractionField::DetectUrls, value)),
             "Detect URLs and file paths (Ctrl+click to open)",
             "hyperlink clickable web link OSC 8 SSH SFTP file diagnostic source line PowerShell WSL File Explorer",

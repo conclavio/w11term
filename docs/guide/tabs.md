@@ -129,6 +129,10 @@ Choose **More → Panes → Input → Broadcast typing to panes** or search for 
 
 Click a pane to focus it, drag a divider to resize, or zoom one pane and restore the layout when finished. `Alt+Shift+Arrow` moves the nearest divider on that axis by five percent of its span. Hold the chord to keep moving it. The same resize actions appear under **Panes → Focus and resize**, and saving a workspace keeps its divider positions. The control CLI keeps targeting the same pane as focus and layout change.
 
+To switch keyboard focus without clicking, turn on **Settings → Interaction → Focus follows mouse** (`interaction.focusFollowsMouse`). Move the pointer into another visible split in the active window to type there. This setting is off by default because moving the mouse can change which host receives your keystrokes.
+
+Scrolling, rearranging splits under a stationary pointer, or moving the mouse with a key or button held keeps the current keyboard target. Move again after releasing the key or button to switch panes. Find, side panels, dialogs and broadcast typing suspend automatic focus changes.
+
 Use **Choose split visually** from the command palette to see a numbered map of the current tab, including panes hidden by zoom. Click a tile or use the arrow keys to preview a neighboring split. If two panes touch that edge, the longer shared edge wins. Arrows stop at the outside edge of the map. Tab and Shift+Tab cycle through all splits in number order. Home and End jump to the first and last split.
 
 You can also type a split number and correct it with Backspace. Enter focuses the selection and keeps zoom on if you were zoomed. Esc returns to your shell without changing focus. To give the map a shortcut, assign `choose_split` in **Settings → Keyboard**.

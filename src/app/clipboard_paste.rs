@@ -98,6 +98,10 @@ impl State {
         self.dialog = None;
     }
 
+    pub(super) fn pending(&self) -> bool {
+        self.ticket.is_some()
+    }
+
     pub(super) fn is_open(&self) -> bool {
         self.dialog.is_some()
     }
