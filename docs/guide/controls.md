@@ -21,7 +21,7 @@
 | Drag / double-click / triple-click | Select text / a word / a line; selection is copied automatically |
 | Alt+drag | Rectangular selection |
 | Right-click | Paste; with auto-copy disabled, copy an existing selection first |
-| Ctrl+V (by default) / Ctrl+Shift+V / Shift+Insert | Normal paste, using negotiated bracketed-paste mode |
+| Ctrl+V (by default) / Ctrl+Shift+V / Shift+Insert | Normal paste, using negotiated bracketed-paste mode. In interactive PowerShell or named WSL panes, paste files copied in Explorer as quoted paths. |
 | Ctrl+Alt+V / Clipboard → Paste raw | UTF-8 clipboard bytes, without bracket markers, trimming, newline conversion, or key encoding |
 | Ctrl+Shift+A | Select all retained text in the focused pane |
 | Ctrl+Shift+C / Ctrl+Insert | Copy the selection as plain Unicode text |

@@ -211,9 +211,16 @@ fn format_paths(
     format: impl Fn(&str) -> anyhow::Result<String>,
 ) -> anyhow::Result<String> {
     let mut result = Vec::with_capacity(paths.len());
+    let mut bytes = 0;
     for path in paths {
         validate_windows_path(&path)?;
-        result.push(format(&path)?);
+        let argument = format(&path)?;
+        bytes += argument.len() + usize::from(!result.is_empty());
+        ensure!(
+            bytes <= w11term::clipboard::MAX_TEXT,
+            "Quoted file paths exceed 1 MiB"
+        );
+        result.push(argument);
     }
     Ok(result.join(" "))
 }
@@ -229,7 +236,7 @@ fn validate_windows_path(path: &str) -> anyhow::Result<()> {
                         Prefix::Disk(_) | Prefix::VerbatimDisk(_) | Prefix::UNC(_, _) | Prefix::VerbatimUNC(_, _))
             )
             && wsl_path::safe_text(path),
-        "Drop absolute file or folder paths without control characters"
+        "Choose absolute file or folder paths without control characters"
     );
     Ok(())
 }
@@ -303,7 +310,7 @@ fn wsl_path(
             ensure!(
                 (host.eq_ignore_ascii_case("wsl$") || host.eq_ignore_ascii_case("wsl.localhost"))
                     && share.eq_ignore_ascii_case(distribution),
-                "Drop files from a Windows drive or the current WSL distribution"
+                "Choose files from a Windows drive or the current WSL distribution"
             );
             let mut linux = String::new();
             for component in components {

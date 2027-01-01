@@ -8,7 +8,7 @@ use windows::{
         System::{
             DataExchange::*,
             Memory::*,
-            Ole::{CF_DIBV5, CF_UNICODETEXT},
+            Ole::{CF_DIBV5, CF_HDROP, CF_UNICODETEXT},
         },
         UI::WindowsAndMessaging::*,
     },
@@ -17,6 +17,15 @@ use windows::{
 
 /// Largest UTF-8 text payload accepted by the clipboard service.
 pub const MAX_TEXT: usize = 1024 * 1024;
+
+mod paths;
+
+/// File selections are available only to callers that opt into shell arguments.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PasteContent {
+    Text(String),
+    Files(Vec<String>),
+}
 
 /// Unwrap copied text without interpreting quotes, backslashes or shell syntax.
 /// Keep any leading spaces on the first line (shell history may depend on them).
@@ -42,7 +51,7 @@ pub fn join_lines(text: &str) -> String {
 }
 
 enum Request {
-    Read(mpsc::SyncSender<Result<String>>),
+    Read(bool, mpsc::SyncSender<Result<PasteContent>>),
     Write(String, Option<u32>, mpsc::SyncSender<Result<bool>>),
     WriteImage(Vec<u8>, u32, mpsc::SyncSender<Result<bool>>),
     RemoteWrite(String, Permission),
@@ -89,8 +98,8 @@ fn service() -> Result<&'static mpsc::SyncSender<Request>> {
                             }
                         }
                         match rx.recv_timeout(Duration::from_millis(10)) {
-                            Ok(Request::Read(reply)) => {
-                                let _ = reply.send(read_native(hwnd));
+                            Ok(Request::Read(allow_files, reply)) => {
+                                let _ = reply.send(read_native(hwnd, allow_files));
                             }
                             Ok(Request::Write(text, expected, reply)) => {
                                 let _ = reply.send(write_native(
@@ -130,9 +139,17 @@ fn service() -> Result<&'static mpsc::SyncSender<Request>> {
         .map_err(|e| anyhow::anyhow!("Clipboard service: {e}"))
 }
 pub fn read() -> Result<String> {
+    match read_for_paste(false)? {
+        PasteContent::Text(text) => Ok(text),
+        PasteContent::Files(_) => anyhow::bail!("Expected clipboard text"),
+    }
+}
+
+/// Prefer text, including empty text, over files from the same clipboard update.
+pub fn read_for_paste(allow_files: bool) -> Result<PasteContent> {
     let (tx, rx) = mpsc::sync_channel(1);
     service()?
-        .try_send(Request::Read(tx))
+        .try_send(Request::Read(allow_files, tx))
         .context("Clipboard service is busy")?;
     rx.recv_timeout(Duration::from_secs(2))
         .context("Clipboard read timed out")?
@@ -375,23 +392,43 @@ fn open(hwnd: HWND) -> Result<Open> {
     unsafe { OpenClipboard(Some(hwnd)) }?;
     Ok(Open)
 }
-fn read_native(hwnd: HWND) -> Result<String> {
+fn read_native(hwnd: HWND, allow_files: bool) -> Result<PasteContent> {
     let _open = open(hwnd)?;
+    let Some(format) = paste_format(allow_files, |format| unsafe {
+        IsClipboardFormatAvailable(u32::from(format)).is_ok()
+    }) else {
+        return Ok(PasteContent::Text(String::new()));
+    };
     unsafe {
-        if !IsClipboardFormatAvailable(13).is_ok() {
-            return Ok(String::new());
-        }
-        let memory = HGLOBAL(GetClipboardData(13)?.0);
+        let memory = HGLOBAL(GetClipboardData(u32::from(format))?.0);
         let length = GlobalSize(memory) / 2;
-        ensure!(length <= MAX_TEXT * 2, "Clipboard text exceeds limit");
+        ensure!(length <= MAX_TEXT * 2, "Clipboard data exceeds limit");
         let ptr = GlobalLock(memory).cast::<u16>();
         ensure!(!ptr.is_null(), "Could not lock clipboard memory");
         let units = std::slice::from_raw_parts(ptr, length);
-        let end = units.iter().position(|u| *u == 0).unwrap_or(length);
-        let text = String::from_utf16_lossy(&units[..end]);
+        let result = if format == CF_HDROP.0 {
+            paths::decode(units).map(PasteContent::Files)
+        } else {
+            let end = units.iter().position(|u| *u == 0).unwrap_or(length);
+            let text = String::from_utf16_lossy(&units[..end]);
+            if text.len() > MAX_TEXT {
+                Err(anyhow::anyhow!("Clipboard text exceeds 1 MiB"))
+            } else {
+                Ok(PasteContent::Text(text))
+            }
+        };
         let _ = GlobalUnlock(memory);
-        ensure!(text.len() <= MAX_TEXT, "Clipboard text exceeds 1 MiB");
-        Ok(text)
+        result
+    }
+}
+
+fn paste_format(allow_files: bool, available: impl Fn(u16) -> bool) -> Option<u16> {
+    if available(CF_UNICODETEXT.0) {
+        Some(CF_UNICODETEXT.0)
+    } else if allow_files && available(CF_HDROP.0) {
+        Some(CF_HDROP.0)
+    } else {
+        None
     }
 }
 fn write_remote(hwnd: HWND, text: &str, permission: &Permission) -> Result<()> {
