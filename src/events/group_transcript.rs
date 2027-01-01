@@ -83,6 +83,18 @@ pub struct GroupOutputExpectation {
     pub hosts: BTreeMap<u64, GroupOutputExpectationHost>,
 }
 
+impl GroupOutputExpectation {
+    /// A complete capture with no match is distinct from an unverified result.
+    pub fn missing_panes(&self) -> BTreeSet<u64> {
+        self.hosts
+            .iter()
+            .filter_map(|(&pane, host)| {
+                (host.state == GroupOutputExpectationState::Missing).then_some(pane)
+            })
+            .collect()
+    }
+}
+
 #[derive(Debug)]
 pub struct GroupOutputExpectationHost {
     pub name: String,
@@ -1229,6 +1241,14 @@ mod tests {
                     .map(|(&pane, host)| (pane, host.name.as_str(), host.state))
                     .collect::<Vec<_>>(),
                 [(1, "East", Matched), (2, "West", west), (3, "North", north)]
+            );
+            assert_eq!(
+                report.missing_panes(),
+                if all_matched {
+                    BTreeSet::new()
+                } else {
+                    BTreeSet::from([2])
+                }
             );
             if all_matched {
                 assert!(inbox.rows().is_empty());

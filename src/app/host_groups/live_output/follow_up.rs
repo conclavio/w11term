@@ -63,6 +63,35 @@ impl TerminalApp {
 }
 
 impl HostGroup {
+    pub(in crate::app::host_groups) fn prepare_missing_draft(
+        &mut self,
+        run: u64,
+        panes: BTreeSet<u64>,
+        roster: &[Target],
+        generations: &BTreeMap<u64, u64>,
+    ) -> bool {
+        let Some(submission) = self.viewed_submission(run) else {
+            return false;
+        };
+        let Some(check) = submission.transcript.output_expectation() else {
+            return false;
+        };
+        if check.missing_panes() != panes || panes.is_empty() {
+            return false;
+        }
+        if self.recorded_send.pending() {
+            self.copy_feedback = "Finish the pending send before preparing a follow-up.".into();
+            return false;
+        }
+        if !self.follow_up_matches(submission, &panes, roster, generations, false) {
+            self.copy_feedback = "A host missing expected output is hidden or its original SSH login is unavailable. Check the roster before trying again.".into();
+            return false;
+        }
+        self.copy_feedback.clear();
+        self.load_scoped_draft(String::new(), panes);
+        true
+    }
+
     fn prepare_matching_draft(
         &mut self,
         run: u64,
@@ -225,6 +254,26 @@ mod tests {
         assert!(page.restore_draft());
         assert_eq!(page.draft, "keep me");
         assert_eq!(page.selected, BTreeSet::from([2]));
+    }
+
+    #[test]
+    fn missing_confirmation_requires_a_finished_command_and_visible_original_login() {
+        let (mut page, roster, generations) = setup();
+        page.live_output = None;
+        let missing = BTreeSet::from([2]);
+        let eligible = |page: &HostGroup, panes: &BTreeSet<u64>, logins: &BTreeMap<u64, u64>| {
+            page.follow_up_matches(&page.submissions[0], panes, &roster, logins, false)
+        };
+        assert!(eligible(&page, &missing, &generations));
+        assert!(!eligible(&page, &BTreeSet::from([1, 2]), &generations));
+        assert!(!eligible(&page, &missing, &BTreeMap::from([(2, 9)])));
+        page.filter.set_query("East".into());
+        assert!(!eligible(&page, &missing, &generations));
+        page.filter.clear();
+        // No expectation was armed. Even a valid pane from an old button must be ignored.
+        assert!(!page.prepare_missing_draft(1, missing, &roster, &generations));
+        assert_eq!(page.draft, "keep me");
+        assert!(page.previous_draft.is_none());
     }
 
     #[test]

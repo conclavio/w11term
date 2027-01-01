@@ -65,6 +65,23 @@ function Wait-CommandDraft([string]$Text) {
         ) -and $provider.Current.Value -ceq $Text
     }
 }
+function Test-MissingOutputDraft([string]$Missing, [string]$Matched, [string]$Original, [uint64]$Run) {
+    Click 'Follow up on missing output'
+    Wait-CommandDraft ''
+    $null = Wait-CheckBox $Missing On
+    $null = Wait-CheckBox $Matched Off
+    $null = Set-DispatchDraft 'check missing marker' 'Send to 1 host'
+    Click 'Restore draft'
+    Wait-CommandDraft $Original
+    $null = Wait-CheckBox $Missing On
+    $null = Wait-CheckBox $Matched On
+    # The Rust fixture also checks both SSH byte streams exactly.
+    $owner = (Control @('list-ssh-groups')).windows | Where-Object window_id -eq $groupWindow
+    $runs = ($owner.groups | Where-Object tab_id -eq $groupTab).runs
+    if ($Run -notin $runs.run_id -or ($runs.run_id -gt $Run)) {
+        throw 'Editing the missing-output follow-up changed the submitted runs'
+    }
+}
 function Wait-EscapedCommand([string]$Stage, [string]$Text) {
     $type = [System.Windows.Automation.ControlType]::Text
     $null = Wait-Until "the $Stage shows the escaped command" {
@@ -2115,6 +2132,8 @@ try {
             !(Find-Element "Expected output missing${dot}$eastName") -and
             (Find-Element 'Attention inbox, 0 unread' $button)
     }
+    $null = Set-DispatchDraft 'unsent before follow-up' 'Send to 2 hosts'
+    Test-MissingOutputDraft $westName $eastName 'unsent before follow-up' $everyHostRun
     Invoke-RunAction 'Copy results'
     $null = Wait-Until 'the text report includes the expected output check and both outcomes' {
         $text = Read-ClipboardFixture
@@ -2292,8 +2311,12 @@ try {
     $null = Wait-Until 'the CLI check links back to its own results in the group' {
         (Find-Element "Submitted${dot}cli-expect") -and (Find-Element "Expected output missing${dot}$eastName")
     }
+    # East exited 0 but missed the marker. West matched it despite exiting 17.
+    Test-MissingOutputDraft $eastName $westName 'untouched command draft' $checked.run_id
     Click 'Previous submission'
-    $null = Wait-Until 'return to the command submitted without a check' { Find-Element "Submitted${dot}cli-only  west" }
+    $null = Wait-Until 'return to the command submitted without a check' {
+        (Find-Element "Submitted${dot}cli-only  west") -and !(Find-Element 'Follow up on missing output' $button)
+    }
     Click 'Previous submission'
     $null = Wait-Until 'return to the previous UI output check' { Find-Element "Submitted${dot}check-each-host" }
     Click 'Previous submission'
