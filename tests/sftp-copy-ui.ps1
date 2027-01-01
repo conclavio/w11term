@@ -105,6 +105,7 @@ try {
     if ($editor.GetCurrentPattern($value).Current.Value -cne "ls -ld -- $arguments") {
         throw 'The draft did not preserve all three marked paths as separate arguments in listing order'
     }
+    $editor.GetCurrentPattern($value).SetValue('')
     $null = Press-FocusedKey 27
     $null = Wait-Until 'Esc returns to the marked listing' { !(Find-Element 'Command draft' $edit) }
     if ((Read-ClipboardFixture) -cne 'before draft') { throw 'Drafting marked paths changed the clipboard' }

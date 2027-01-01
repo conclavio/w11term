@@ -4483,10 +4483,21 @@ impl TerminalApp {
                 "Use the window controls to close its last tab"
             );
         }
-        anyhow::ensure!(
-            self.tabs.get(id).and_then(AppTab::at_risk_draft).is_none(),
-            "This pane has an unsaved SFTP draft. Resume it in Files and save or discard it before closing."
-        );
+        if let Some(tab) = self.tabs.get(id) {
+            let mut risks = tab.at_risk_drafts();
+            match (risks.next(), risks.next()) {
+                (Some(_), Some(_)) => anyhow::bail!(
+                    "This pane has an unsaved SFTP draft and an unsaved command draft. Use Find unsaved drafts before closing."
+                ),
+                (Some(close_review::Draft::Command(_)), _) => anyhow::bail!(
+                    "This pane has an unsaved command draft. Resume it in Compose command and insert or clear it before closing."
+                ),
+                (Some(_), _) => anyhow::bail!(
+                    "This pane has an unsaved SFTP draft. Resume it in Files and save or discard it before closing."
+                ),
+                _ => {}
+            }
+        }
         self.close_pane_entry(id, context);
         Ok(serde_json::json!({"pane":pane,"tab_closed":tab_closed}))
     }

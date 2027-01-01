@@ -17,10 +17,28 @@ enum Target {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Draft {
     Sftp(u64),
+    Command(Command),
     QuickConnect,
     SshProfile,
     LocalProfile,
     Workspace,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Command {
+    pane: u64,
+    connection: u64,
+    revision: u64,
+}
+
+impl LiveTab {
+    pub(super) fn command_draft_id(&self) -> Option<Command> {
+        Some(Command {
+            pane: self.session.pane_id,
+            connection: self.connection_generation,
+            revision: self.draft.close_revision()?,
+        })
+    }
 }
 
 // Snapshot the exact loss boundary. Closing a pane never needs permission
@@ -35,24 +53,29 @@ pub struct Single<D = Draft> {
 }
 
 impl AppTab {
-    pub(super) fn at_risk_draft(&self) -> Option<Draft> {
-        match &self.page {
+    pub(super) fn at_risk_drafts(&self) -> impl Iterator<Item = Draft> + use<> {
+        let editor = match &self.page {
             Page::Terminal(live) => live.files.at_risk_draft().map(Draft::Sftp),
             Page::QuickConnect(draft) if draft.has_input() => Some(Draft::QuickConnect),
             Page::NewProfile(draft) if draft.has_changes() => Some(Draft::SshProfile),
             Page::LocalProfile(draft) if draft.has_changes() => Some(Draft::LocalProfile),
             Page::Workspaces(page) if page.has_tab_changes() => Some(Draft::Workspace),
             _ => None,
-        }
+        };
+        let command = match &self.page {
+            Page::Terminal(live) => live.command_draft_id().map(Draft::Command),
+            _ => None,
+        };
+        editor.into_iter().chain(command)
     }
 }
 
 impl<D: PartialEq> Single<D> {
-    fn capture<T>(
+    fn capture<T, I: IntoIterator<Item = D>>(
         tabs: &Tabs<T>,
         entry: TabId,
         target: Target,
-        draft: fn(&T) -> Option<D>,
+        draft: fn(&T) -> I,
     ) -> Option<Self> {
         let group = tabs.group_id(entry)?;
         let layout = tabs.group_layout(group)?;
@@ -67,10 +90,10 @@ impl<D: PartialEq> Single<D> {
             Target::Tab => layout.leaves(),
             Target::Window => tabs.entries().iter().map(|tab| tab.id).collect(),
         };
-        let drafts = panes
-            .iter()
-            .filter_map(|&id| Some((id, draft(tabs.get(id)?)?)))
-            .collect();
+        let mut drafts = Vec::new();
+        for &id in &panes {
+            drafts.extend(draft(tabs.get(id)?).into_iter().map(|kind| (id, kind)));
+        }
         Some(Self {
             target,
             entry,
@@ -80,7 +103,11 @@ impl<D: PartialEq> Single<D> {
         })
     }
 
-    fn still_matches<T>(&self, tabs: &Tabs<T>, draft: fn(&T) -> Option<D>) -> bool {
+    fn still_matches<T, I: IntoIterator<Item = D>>(
+        &self,
+        tabs: &Tabs<T>,
+        draft: fn(&T) -> I,
+    ) -> bool {
         Self::capture(tabs, self.entry, self.target, draft).as_ref() == Some(self)
     }
 
@@ -114,17 +141,20 @@ impl Review {
                 let mut quick = 0;
                 let mut profiles = 0;
                 let mut files = 0;
+                let mut commands = 0;
                 let mut workspaces = 0;
                 for (_, draft) in &single.drafts {
                     match draft {
                         Draft::QuickConnect => quick += 1,
                         Draft::SshProfile | Draft::LocalProfile => profiles += 1,
                         Draft::Sftp(_) => files += 1,
+                        Draft::Command(_) => commands += 1,
                         Draft::Workspace => workspaces += 1,
                     }
                 }
                 let drafts = [
                     (files, "unsaved SFTP draft"),
+                    (commands, "unsaved command draft"),
                     (profiles, "unsaved profile"),
                     (quick, "Quick Connect form"),
                     (workspaces, "unsaved workspace layout"),
@@ -185,13 +215,26 @@ impl TerminalApp {
         draft: Draft,
         context: &ComponentContext<Self>,
     ) {
+        // The palette also resumes unchanged SFTP buffers. Its own serial
+        // check applies even when there is no unsaved file to discard.
+        if !matches!(draft, Draft::Sftp(_))
+            && (!self.can_open_window_dialog()
+                || !self
+                    .tabs
+                    .get(id)
+                    .is_some_and(|tab| tab.at_risk_drafts().any(|current| current == draft)))
+        {
+            return;
+        }
         match draft {
             Draft::Sftp(serial) => self.resume_sftp_draft(id, serial, context),
+            Draft::Command(_) => {
+                if let Some(origin) = self.hidden_command_draft(id) {
+                    self.focus_command_draft(id, origin, context);
+                }
+            }
             Draft::QuickConnect | Draft::SshProfile | Draft::LocalProfile | Draft::Workspace => {
-                if self.can_open_window_dialog()
-                    && self.tabs.get(id).and_then(AppTab::at_risk_draft) == Some(draft)
-                    && let Some(group) = self.tabs.group_id(id)
-                {
+                if let Some(group) = self.tabs.group_id(id) {
                     self.select_switched_group(group, context);
                     // Resuming the already selected tab skips the group-change
                     // focus path, and the dismissing dialog still owns input.
@@ -247,7 +290,7 @@ impl TerminalApp {
         if self.close_review.is_some() {
             return;
         }
-        let Some(single) = Single::capture(&self.tabs, id, target, AppTab::at_risk_draft) else {
+        let Some(single) = Single::capture(&self.tabs, id, target, AppTab::at_risk_drafts) else {
             return;
         };
         if single.drafts.is_empty() {
@@ -288,13 +331,13 @@ impl TerminalApp {
                     self.close_offered_tabs(offer, context);
                 }
             }
-            Review::Single(single) if single.still_matches(&self.tabs, AppTab::at_risk_draft) => {
+            Review::Single(single) if single.still_matches(&self.tabs, AppTab::at_risk_drafts) => {
                 match (result, single.drafts.as_slice()) {
                     (ContentDialogResult::Primary, &[(id, draft)]) => {
                         self.resume_draft(id, draft, context);
                     }
                     (ContentDialogResult::Primary, drafts) => {
-                        self.find_reviewed_drafts(drafts.to_vec(), Vec::new(), context);
+                        self.find_reviewed_drafts(drafts.to_vec(), context);
                     }
                     (ContentDialogResult::Secondary, _) => single.close(self, context),
                     _ => {}
@@ -322,18 +365,59 @@ mod tests {
             page: Page::Settings(None),
         });
         for target in [Target::Tab, Target::Pane] {
-            let close = Single::capture(&tabs, editor, target, AppTab::at_risk_draft).unwrap();
+            let close = Single::capture(&tabs, editor, target, AppTab::at_risk_drafts).unwrap();
             assert_eq!(close.drafts, [(editor, Draft::Workspace)]);
-            let unrelated = Single::capture(&tabs, other, target, AppTab::at_risk_draft).unwrap();
+            let unrelated = Single::capture(&tabs, other, target, AppTab::at_risk_drafts).unwrap();
             assert!(unrelated.drafts.is_empty());
         }
         tabs.set_group_pinned(editor, true);
-        let close = Single::capture(&tabs, other, Target::Window, AppTab::at_risk_draft).unwrap();
+        let close = Single::capture(&tabs, other, Target::Window, AppTab::at_risk_drafts).unwrap();
         assert_eq!(close.drafts, [(editor, Draft::Workspace)]);
         tabs.get_mut(editor).unwrap().page = Page::Workspaces(Default::default());
-        assert!(!close.still_matches(&tabs, AppTab::at_risk_draft));
-        let clean = Single::capture(&tabs, other, Target::Window, AppTab::at_risk_draft).unwrap();
+        assert!(!close.still_matches(&tabs, AppTab::at_risk_drafts));
+        let clean = Single::capture(&tabs, other, Target::Window, AppTab::at_risk_drafts).unwrap();
         assert!(clean.drafts.is_empty());
+    }
+
+    #[test]
+    fn one_pane_can_have_two_drafts_and_both_must_match_before_discard() {
+        let mut tabs = Tabs::default();
+        let command = Command {
+            pane: 21,
+            connection: 3,
+            revision: 5,
+        };
+        let id = tabs.insert([Draft::Sftp(9), Draft::Command(command)]);
+        let capture = |drafts: &[Draft; 2]| *drafts;
+        for target in [Target::Pane, Target::Tab, Target::Window] {
+            let close = Single::capture(&tabs, id, target, capture).unwrap();
+            assert_eq!(
+                close.drafts,
+                [(id, Draft::Sftp(9)), (id, Draft::Command(command))]
+            );
+            for changed in [
+                Command {
+                    pane: 22,
+                    ..command
+                },
+                Command {
+                    connection: 4,
+                    ..command
+                },
+                Command {
+                    revision: 6,
+                    ..command
+                },
+            ] {
+                tabs.get_mut(id).unwrap()[1] = Draft::Command(changed);
+                assert!(!close.still_matches(&tabs, capture));
+            }
+            tabs.get_mut(id).unwrap()[1] = Draft::Command(command);
+            tabs.get_mut(id).unwrap()[0] = Draft::Sftp(10);
+            assert!(!close.still_matches(&tabs, capture));
+            tabs.get_mut(id).unwrap()[0] = Draft::Sftp(9);
+            assert!(close.still_matches(&tabs, capture));
+        }
     }
 
     #[test]

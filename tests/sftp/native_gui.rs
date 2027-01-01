@@ -11442,6 +11442,24 @@ async fn check_ssh_directory_action(destination: &str, iterm2: bool) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "protects hidden command and SFTP drafts in a split without sending them to the shell"]
+async fn native_command_draft_survives_pane_tab_and_window_close_review() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let folder = remote.path().join("shell directory");
+    fs::create_dir(&folder).unwrap();
+    let keys = remote.path().join("keyboard-input.bin");
+    fs::write(&keys, []).unwrap();
+    fs::write(remote.path().join("quiet-resize"), []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("command-draft-close-ui.ps1", &ssh, state.path());
+    assert!(fs::read(keys).unwrap().is_empty());
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "checks window close and draft search across pinned and background SSH tabs"]
 async fn native_sftp_draft_survives_window_close_until_explicit_discard() {
     let (Source::Ssh(ssh), remote, channels, server) = fixture_connections(false, 2).await else {

@@ -104,6 +104,7 @@ try {
     if ($editor.GetCurrentPattern($value).Current.Value -cne "stat -- $fileArg $quoted'") {
         throw 'Appending the folder replaced the edited draft or changed the quoted paths'
     }
+    $editor.GetCurrentPattern($value).SetValue('')
     $null = Press-FocusedKey 27
     $null = Wait-Until 'Esc returns to the listing' { !(Find-Element 'Command draft' $edit) }
     if ((Read-ClipboardFixture) -cne "$parent/$child/witness.txt") { throw 'Composing remote paths changed the clipboard' }

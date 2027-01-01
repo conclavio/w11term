@@ -1435,6 +1435,9 @@ impl TerminalApp {
                 Some("Answer or cancel the SSH prompt before moving the session.")
             } else if tab.files.awaiting_native_result() {
                 Some("Finish choosing or preparing files before moving the session.")
+            } else if tab.draft.insert_pending() {
+                // The acknowledgement belongs to this window's event loop.
+                Some("Wait for the draft insert to finish before moving the session.")
             } else if tab.device_busy {
                 Some("Wait for the SSH key operation to finish before moving the session.")
             } else {
