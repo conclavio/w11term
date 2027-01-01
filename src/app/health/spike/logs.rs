@@ -101,6 +101,8 @@ fn process_order(hit: Hit, storage: bool) -> process_list::Order {
             ..
         } => Order::Memory,
         Hit::DeviceBusy { .. }
+        | Hit::DeviceReadWait { .. }
+        | Hit::DeviceWriteWait { .. }
         | Hit::Root { .. }
         | Hit::RootInodes { .. }
         | Hit::Mount { .. }
@@ -224,6 +226,11 @@ impl Component for Actions {
             "Resume with a fresh baseline and watch for new packet errors or drops"
         } else if matches!(hit, Hit::NetworkRx { .. } | Hit::NetworkTx { .. }) {
             "Resume with a fresh baseline and watch again after traffic falls below the limit"
+        } else if matches!(
+            hit,
+            Hit::DeviceReadWait { .. } | Hit::DeviceWriteWait { .. }
+        ) {
+            "Resume with a fresh baseline and watch again after a measured wait below the limit"
         } else if matches!(hit, Hit::DeviceBusy { .. }) {
             "Resume with a fresh baseline and watch again after disk activity falls below the limit"
         } else if matches!(hit, Hit::MountFree { .. } | Hit::MountFreeInodes { .. }) {

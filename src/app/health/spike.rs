@@ -6,16 +6,16 @@ pub use logs::Request;
 pub(super) use w11term::events::HealthSpike as Hit;
 pub use w11term::ssh::health::spike::Metric;
 use w11term::ssh::health::{
-    DiskUnit, Mount, PressureSeries,
+    BlockIoTiming, DiskUnit, Mount, PressureSeries,
     spike::{
         InterfaceKey, Limit, MountKey, Rule, Streak, format_free_limit, format_rate_limit,
-        parse_free_limit, parse_rate_limit,
+        parse_free_limit, parse_rate_limit, parse_wait_limit,
     },
 };
 
 const COUNTS: [u16; 5] = [1, 2, 3, 6, 12];
 
-const METRICS: [Metric; 18] = [
+const METRICS: [Metric; 20] = [
     Metric::Cpu,
     Metric::Core,
     Metric::Ram,
@@ -25,6 +25,8 @@ const METRICS: [Metric; 18] = [
     Metric::Mount(DiskUnit::Space, None),
     Metric::Mount(DiskUnit::Inodes, None),
     Metric::AnyDeviceBusy,
+    Metric::DeviceReadWait(None),
+    Metric::DeviceWriteWait(None),
     Metric::Oom,
     Metric::PacketProblems(None),
     Metric::NetworkRx(None),
@@ -54,9 +56,12 @@ fn supports_streak(metric: Metric) -> bool {
 
 fn limits(metric: Metric) -> &'static [u16] {
     match metric {
-        Metric::Oom | Metric::PacketProblems(_) | Metric::NetworkRx(_) | Metric::NetworkTx(_) => {
-            &[]
-        }
+        Metric::Oom
+        | Metric::PacketProblems(_)
+        | Metric::NetworkRx(_)
+        | Metric::NetworkTx(_)
+        | Metric::DeviceReadWait(_)
+        | Metric::DeviceWriteWait(_) => &[],
         Metric::Pressure(_) => PRESSURE_LIMITS,
         _ => LIMITS,
     }
@@ -77,6 +82,8 @@ fn label(metric: Metric) -> String {
         Metric::NetworkRx(_) => "Network receive rate",
         Metric::NetworkTx(_) => "Network transmit rate",
         Metric::AnyDeviceBusy | Metric::DeviceBusy(_) => "Disk I/O busy",
+        Metric::DeviceReadWait(_) => "Disk read wait",
+        Metric::DeviceWriteWait(_) => "Disk write wait",
         Metric::Pressure(series) => return format!("PSI · {}", series.label()),
     }
     .into()
@@ -92,8 +99,7 @@ fn metric_choice(metric: Metric) -> Metric {
         Metric::PacketProblems(_) => Metric::PacketProblems(None),
         Metric::NetworkRx(_) => Metric::NetworkRx(None),
         Metric::NetworkTx(_) => Metric::NetworkTx(None),
-        Metric::DeviceBusy(_) => Metric::AnyDeviceBusy,
-        metric => metric,
+        metric => devices::with_device(metric, None),
     }
 }
 
@@ -117,7 +123,7 @@ fn measured(mount: &Mount, unit: DiskUnit, limit: Limit) -> bool {
     match limit {
         Limit::BasisPoints(_) => mount.watch_percent(unit).is_some(),
         Limit::AtMost(_) => mount.watch_free(unit).is_some(),
-        Limit::BytesPerSecond(_) => false,
+        Limit::BytesPerSecond(_) | Limit::Micros(_) => false,
     }
 }
 
@@ -128,9 +134,11 @@ fn can_arm(rule: Rule, sample: Option<&Snapshot>) -> bool {
             .is_some_and(|mount| measured(mount, unit, rule.limit)),
         Metric::PacketProblems(Some(key)) => sample.is_some_and(|s| packets::measured(s, key)),
         Metric::AnyDeviceBusy => sample.is_some_and(|s| s.watch_devices().next().is_some()),
-        Metric::DeviceBusy(key) => key
-            .zip(sample)
-            .is_some_and(|(key, sample)| key.resolve(sample).is_some()),
+        Metric::DeviceBusy(key) | Metric::DeviceReadWait(key) | Metric::DeviceWriteWait(key) => {
+            key.zip(sample).is_some_and(|(key, sample)| {
+                key.resolve(sample).is_some() && devices::available(sample, rule.metric, key)
+            })
+        }
         Metric::NetworkRx(key) | Metric::NetworkTx(key) => key
             .zip(sample)
             .is_some_and(|(key, sample)| key.resolve(sample).is_some()),
@@ -164,7 +172,7 @@ fn waiting_label(rule: Rule, options: WatchOptions, reading: Option<&Reading>) -
         } else {
             label.push_str(&format!(" · Mount {} unavailable", key.id()));
         }
-    } else if metric_choice(rule.metric) == Metric::AnyDeviceBusy {
+    } else if metric_choice(rule.metric) == Metric::AnyDeviceBusy || devices::is_wait(rule.metric) {
         devices::status(&mut label, rule, options.phase, reading);
     } else if let Metric::PacketProblems(Some(key))
     | Metric::NetworkRx(Some(key))
@@ -200,6 +208,13 @@ fn waiting_label(rule: Rule, options: WatchOptions, reading: Option<&Reading>) -
 
 fn description(rule: Rule, comparison: &str) -> String {
     let limit_bp = match rule.limit {
+        Limit::Micros(value) => {
+            return format!(
+                "{} {comparison} {}",
+                label(rule.metric),
+                BlockIoTiming::format_wait(value)
+            );
+        }
         Limit::BytesPerSecond(value) => {
             return format!(
                 "{} {comparison} {}",
@@ -269,6 +284,8 @@ impl Trigger {
             | Metric::NetworkRx(_)
             | Metric::NetworkTx(_)
             | Metric::AnyDeviceBusy
+            | Metric::DeviceReadWait(_)
+            | Metric::DeviceWriteWait(_)
             | Metric::DeviceBusy(_) => Phase::RecoveryBaseline,
             _ => Phase::Recovery,
         };
@@ -299,7 +316,7 @@ pub enum Edit {
     Choose(Metric),
     Free(DiskUnit),
     Amount(DiskUnit, String),
-    Rate(Metric, String),
+    Minimum(Metric, String),
     Mount(DiskUnit, MountKey),
     Interface(Metric, InterfaceKey),
     Device(Metric, Metric),
@@ -356,6 +373,8 @@ impl Watch {
                 options.phase = Phase::Watching;
                 let text = if let Limit::BytesPerSecond(rate) = rule.limit {
                     format_rate_limit(rate)
+                } else if let Limit::Micros(wait) = rule.limit {
+                    BlockIoTiming::format_wait(wait)
                 } else {
                     free_setting(*rule).map_or_else(String::new, |(unit, amount)| {
                         format_free_limit(unit, amount)
@@ -393,12 +412,21 @@ impl Watch {
             {
                 draft.amount = text;
             }
-            (Self::Editing(rule, _, draft), Edit::Rate(metric, text))
-                if is_rate(metric) && metric_choice(rule.metric) == metric =>
+            (Self::Editing(rule, _, draft), Edit::Minimum(metric, text))
+                if (is_rate(metric) || devices::is_wait(metric))
+                    && metric_choice(rule.metric) == metric =>
             {
                 draft.amount = text;
             }
             (Self::Editing(rule, options, draft), Edit::Choose(metric)) => {
+                if devices::is_wait(metric) {
+                    if !devices::is_wait(rule.metric) {
+                        draft.amount = "10".into();
+                        rule.limit = Limit::Micros(10_000);
+                    }
+                    rule.metric = devices::with_device(metric, devices::key(rule.metric));
+                    return;
+                }
                 let link = match rule.metric {
                     Metric::PacketProblems(key)
                     | Metric::NetworkRx(key)
@@ -432,6 +460,7 @@ impl Watch {
                 rule.metric = match (rule.metric, metric) {
                     (Metric::Mount(_, key), Metric::Mount(unit, None)) => Metric::Mount(unit, key),
                     (_, Metric::PacketProblems(None)) => Metric::PacketProblems(link),
+                    (old, Metric::AnyDeviceBusy) => devices::with_device(metric, devices::key(old)),
                     _ => metric,
                 };
             }
@@ -441,8 +470,8 @@ impl Watch {
             }
             (Self::Editing(rule, _, _), Edit::Device(from, to))
                 if rule.metric == from
-                    && metric_choice(from) == Metric::AnyDeviceBusy
-                    && matches!(to, Metric::AnyDeviceBusy | Metric::DeviceBusy(Some(_))) =>
+                    && metric_choice(from) == metric_choice(to)
+                    && (to == Metric::AnyDeviceBusy || devices::key(to).is_some()) =>
             {
                 rule.metric = to;
             }
@@ -474,8 +503,14 @@ impl Watch {
                         return;
                     };
                     rule.limit = Limit::BytesPerSecond(rate);
+                } else if devices::is_wait(rule.metric) {
+                    let Ok(wait) = parse_wait_limit(&draft.amount) else {
+                        return;
+                    };
+                    rule.limit = Limit::Micros(wait);
                 }
                 if is_rate(rule.metric)
+                    || devices::is_wait(rule.metric)
                     || matches!(
                         rule.metric,
                         Metric::PacketProblems(_) | Metric::AnyDeviceBusy | Metric::DeviceBusy(_)
@@ -600,15 +635,18 @@ impl Panel {
 
     pub(super) fn has_limit_editor(&self) -> bool {
         self.spike_source().is_some()
-            && matches!(self.spike, Watch::Editing(rule, _, _) if is_rate(rule.metric) || free_setting(rule).is_some())
+            && matches!(self.spike, Watch::Editing(rule, _, _) if is_rate(rule.metric) || devices::is_wait(rule.metric) || free_setting(rule).is_some())
     }
 
     pub(super) fn edit_spike(&mut self, edit: Edit) {
         let snapshot = self.reading.as_ref().map(|r| r.snapshot.as_ref());
         // Recheck identity after inventory changes while the picker was open.
         match edit {
-            Edit::Device(_, Metric::DeviceBusy(Some(key)))
-                if !snapshot.is_some_and(|s| key.resolve(s).is_some()) =>
+            Edit::Device(_, to)
+                if devices::key(to).is_some_and(|key| {
+                    !snapshot
+                        .is_some_and(|s| key.resolve(s).is_some() && devices::available(s, to, key))
+                }) =>
             {
                 return;
             }
@@ -721,8 +759,11 @@ impl Panel {
                 let available = can_arm(rule, snapshot);
                 let free = free_setting(rule);
                 let rate = is_rate(rule.metric);
+                let wait = devices::is_wait(rule.metric);
                 let error = if rate {
                     parse_rate_limit(draft).err()
+                } else if wait {
+                    parse_wait_limit(draft).err()
                 } else {
                     free.and_then(|(unit, _)| parse_free_limit(unit, draft).err())
                 };
@@ -788,8 +829,12 @@ impl Panel {
                         }))
                         .into()
                 };
-                let amount_editor: View = if rate || free.is_some() {
+                let amount_editor: View = if rate || wait || free.is_some() {
                     let (placeholder, guidance) = match free {
+                        None if wait => (
+                            "10",
+                            "Enter milliseconds, for example 2.5 for a 2,500 µs average.",
+                        ),
                         None => (
                             "10 MiB/s",
                             "Use bytes per second or a binary unit such as KiB/s or MiB/s.",
@@ -810,12 +855,20 @@ impl Panel {
                             .column_spacing(6.)
                             .children((
                                 TextBlock::new()
-                                    .text(if rate { "At least" } else { "At most" })
+                                    .text(if wait {
+                                        "At least (ms)"
+                                    } else if rate {
+                                        "At least"
+                                    } else {
+                                        "At most"
+                                    })
                                     .vertical_alignment(VerticalAlignment::Center),
                                 TextBox::new()
                                     .grid_column(1)
                                     .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
-                                    .automation_name(if rate {
+                                    .automation_name(if wait {
+                                        "Health watch wait in milliseconds"
+                                    } else if rate {
                                         "Health watch rate limit"
                                     } else {
                                         "Health watch free limit"
@@ -825,7 +878,7 @@ impl Panel {
                                     .on_text_changed(ctx.callback(move |text| {
                                         message(match free {
                                             Some((unit, _)) => Edit::Amount(unit, text),
-                                            None => Edit::Rate(metric_choice(rule.metric), text),
+                                            None => Edit::Minimum(metric_choice(rule.metric), text),
                                         })
                                     })),
                             )),
@@ -864,7 +917,10 @@ impl Panel {
                         .into()
                 };
                 let hint: View = match rule.metric {
-                    Metric::AnyDeviceBusy | Metric::DeviceBusy(_) => {
+                    Metric::AnyDeviceBusy
+                    | Metric::DeviceBusy(_)
+                    | Metric::DeviceReadWait(_)
+                    | Metric::DeviceWriteWait(_) => {
                         devices::picker(snapshot, rule.metric, source, ctx)
                     }
                     Metric::PacketProblems(key)
@@ -996,6 +1052,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disk_wait_keeps_draft_between_directions_and_requires_a_specific_device() {
+        let mut panel = Panel::default();
+        let read = Metric::DeviceReadWait(None);
+        let write = Metric::DeviceWriteWait(None);
+        for edit in [
+            Edit::Open,
+            Edit::Choose(read),
+            Edit::Minimum(read, "12.345".into()),
+            Edit::Consecutive(read, 2),
+            Edit::Choose(write),
+            Edit::Minimum(read, "4".into()),
+            Edit::Device(write, Metric::AnyDeviceBusy),
+            Edit::Arm,
+        ] {
+            panel.edit_spike(edit);
+        }
+        let Watch::Editing(rule, options, ref draft) = panel.spike else {
+            panic!("A wait watch needs a device with timing counters");
+        };
+        assert_eq!(rule.metric, write);
+        assert_eq!(draft.amount, "12.345");
+        assert_eq!(options.streak.required(), 2);
+        let watch = &mut panel.spike;
+        // Exercise parsing separately from the panel's inventory guard.
+        watch.edit(Edit::Minimum(write, "3%".into()));
+        watch.edit(Edit::Arm);
+        assert!(matches!(watch, Watch::Editing(..)));
+        watch.edit(Edit::Minimum(write, "12.345".into()));
+        watch.edit(Edit::Arm);
+        let Watch::Waiting(rule, options) = watch else {
+            panic!()
+        };
+        assert_eq!(rule.limit, Limit::Micros(12_345));
+        assert_eq!(description(*rule, "≥"), "Disk write wait ≥ 12.345 ms");
+        assert!(matches!(options.phase, Phase::Baseline));
+        watch.edit(Edit::Open);
+        assert!(matches!(watch, Watch::Editing(_, _, draft) if draft.amount == "12.345 ms"));
+        watch.edit(Edit::Choose(Metric::AnyDeviceBusy));
+        watch.edit(Edit::Minimum(write, "4".into()));
+        assert!(
+            matches!(watch, Watch::Editing(Rule {metric: Metric::AnyDeviceBusy,limit:Limit::BasisPoints(9000)}, _, draft) if draft.amount.is_empty())
+        );
+    }
+
+    #[test]
     fn disk_watch_needs_inventory_and_ignores_stale_choices() {
         let mut panel = Panel::default();
         let metric = Metric::AnyDeviceBusy;
@@ -1044,10 +1145,10 @@ mod tests {
         for edit in [
             Edit::Open,
             Edit::Choose(rx),
-            Edit::Rate(rx, "1025 B/s".into()),
+            Edit::Minimum(rx, "1025 B/s".into()),
             Edit::Consecutive(rx, 3),
             Edit::Choose(tx),
-            Edit::Rate(rx, "5 MiB".into()),
+            Edit::Minimum(rx, "5 MiB".into()),
             Edit::Consecutive(rx, 6),
             Edit::Arm,
         ] {
@@ -1061,10 +1162,10 @@ mod tests {
         assert_eq!(rule.metric, tx);
         let watch = &mut panel.spike;
         // Exercise parsing separately from the panel's link check.
-        watch.edit(Edit::Rate(tx, "0".into()));
+        watch.edit(Edit::Minimum(tx, "0".into()));
         watch.edit(Edit::Arm);
         assert!(matches!(watch, Watch::Editing(..)));
-        watch.edit(Edit::Rate(tx, "1025".into()));
+        watch.edit(Edit::Minimum(tx, "1025".into()));
         watch.edit(Edit::Arm);
         let Watch::Waiting(rule, options) = *watch else {
             panic!("valid threshold")
@@ -1074,7 +1175,7 @@ mod tests {
         watch.edit(Edit::Open);
         assert!(matches!(watch, Watch::Editing(_, _, draft) if draft.amount == "1025 B/s"));
         watch.edit(Edit::Choose(Metric::Ram));
-        watch.edit(Edit::Rate(tx, "99".into()));
+        watch.edit(Edit::Minimum(tx, "99".into()));
         assert!(
             matches!(watch, Watch::Editing(Rule { metric: Metric::Ram, limit: Limit::BasisPoints(9000) },_, draft) if draft.amount.is_empty())
         );
@@ -1195,6 +1296,24 @@ mod tests {
     fn rearm_interval_metrics_discard_the_paused_interval() {
         for (metric, hit) in [
             (
+                Metric::DeviceReadWait(None),
+                Hit::DeviceReadWait {
+                    major: 8,
+                    minor: 0,
+                    wait_micros: 12_345,
+                    limit_micros: 10_000,
+                },
+            ),
+            (
+                Metric::DeviceWriteWait(None),
+                Hit::DeviceWriteWait {
+                    major: 8,
+                    minor: 0,
+                    wait_micros: 11_000,
+                    limit_micros: 10_000,
+                },
+            ),
+            (
                 Metric::AnyDeviceBusy,
                 Hit::DeviceBusy {
                     major: 8,
@@ -1244,6 +1363,8 @@ mod tests {
                     metric,
                     limit: if is_rate(metric) {
                         Limit::BytesPerSecond(1024)
+                    } else if devices::is_wait(metric) {
+                        Limit::Micros(10_000)
                     } else {
                         Limit::BasisPoints(if metric == Metric::Oom { 0 } else { 8000 })
                     },

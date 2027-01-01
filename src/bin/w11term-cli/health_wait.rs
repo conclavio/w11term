@@ -3,17 +3,18 @@ use std::{collections::HashSet, path};
 use w11term::control::{Request, WaitForSshHealth};
 use w11term::ssh::health::{
     DiskUnit,
-    spike::{parse_free_limit, parse_rate_limit},
+    spike::{parse_free_limit, parse_rate_limit, parse_wait_limit},
 };
 
 pub(super) const VERB: &str = "wait-for-ssh-health";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] wait-for-ssh-health --pane ID [--connection-generation N] ",
-    "--metric METRIC [--mount PATH | --interface NAME | --device NAME] [--at-least PERCENT_OR_RATE | --at-most AMOUNT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]\n",
+    "--metric METRIC [--mount PATH | --interface NAME | --device NAME] [--at-least THRESHOLD | --at-most AMOUNT] [--consecutive N] [--timeout SECONDS] [--output-file PATH [--processes] [--process-io]]\n",
     "  --consecutive N requires N matching samples in a row, about 5 s apart (default 1). Timeout defaults to 30 seconds.\n",
     "  With a file, --processes samples processes on every probe. --process-io also collects storage counters.\n",
     "  cpu, core, ram, swap, root, root-inodes, mount, mount-inodes require whole percentages (1-100).\n",
     "  disk-busy checks the busiest block device each interval (1-100 whole percent). Use --device NAME to follow one Linux device, e.g. vda.\n",
+    "  disk-read-wait and disk-write-wait check the average wait per completed request. Use --device NAME and --at-least in milliseconds, e.g. 2.125ms.\n",
     "  root checks disk space on /. root-inodes checks inode usage on / (100 means none free).\n",
     "  All mount metrics require --mount with the exact Linux mount path. Use --at-least for mount and mount-inodes usage.\n",
     "  mount-free waits for available bytes at or below --at-most AMOUNT (whole bytes or binary units KiB through EiB, e.g. 5GiB).\n",
@@ -97,14 +98,22 @@ pub(super) fn parse(
     }
     let metric = metric.context("Provide --metric")?;
     // The metric determines which units are legal, regardless of flag order.
-    let (limit_basis_points, limit_bytes_per_second) = match at_least.as_deref() {
-        Some(text) if matches!(metric.as_str(), "network-rx" | "network-tx") => (
-            None,
-            Some(parse_rate_limit(text).context("Invalid --at-least rate")?),
-        ),
-        Some(text) => (Some(basis_points(text)?), None),
-        None => (None, None),
-    };
+    let mut limit_basis_points = None;
+    let mut limit_bytes_per_second = None;
+    let mut limit_micros = None;
+    if let Some(text) = at_least.as_deref() {
+        match metric.as_str() {
+            "network-rx" | "network-tx" => {
+                limit_bytes_per_second =
+                    Some(parse_rate_limit(text).context("Invalid --at-least rate")?);
+            }
+            "disk-read-wait" | "disk-write-wait" => {
+                limit_micros =
+                    Some(parse_wait_limit(text).context("Invalid --at-least wait time")?);
+            }
+            _ => limit_basis_points = Some(basis_points(text)?),
+        }
+    }
     let at_most = if let Some(text) = at_most {
         let unit = match metric.as_str() {
             "mount-free" => DiskUnit::Space,
@@ -124,6 +133,7 @@ pub(super) fn parse(
         device,
         limit_basis_points,
         limit_bytes_per_second,
+        limit_micros,
         at_most,
         consecutive,
         processes,
@@ -238,6 +248,39 @@ mod tests {
             "--metric disk-busy --at-least 50 --consecutive 3 --timeout 15",
             "--metric disk-busy --at-least 50 --device vda --consecutive 3 --timeout 15",
             "--metric root --at-least 50 --device vda",
+        ] {
+            assert!(wait(invalid).is_err(), "{invalid}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn disk_waits_convert_milliseconds_and_require_time_for_a_baseline() -> Result<()> {
+        let wait = |args: &str| parse(args.split_whitespace().map(String::from), Some(4));
+        for (metric, threshold, micros) in [
+            ("disk-read-wait", "2.125ms", 2125),
+            ("disk-write-wait", "10", 10000),
+        ] {
+            let args =
+                format!("--at-least {threshold} --device vda --metric {metric} --consecutive 3");
+            let request = wait(&format!("{args} --timeout 16"))?;
+            assert_eq!(
+                serde_json::to_value(request)?,
+                json!({
+                    "verb": VERB, "pane": 4, "metric": metric, "device": "vda",
+                    "limit_micros": micros, "consecutive": 3, "timeout_seconds": 16
+                })
+            );
+            assert!(wait(&format!("{args} --timeout 15")).is_err());
+        }
+        for invalid in [
+            "--metric disk-read-wait --at-least 10",
+            "--metric disk-write-wait --device vda",
+            "--metric disk-read-wait --device vda --at-least 0",
+            "--metric disk-read-wait --device vda --at-least 10%",
+            "--metric disk-write-wait --device vda --at-least 10MiB",
+            "--metric disk-write-wait --device vda --at-least 0.0001ms",
+            "--metric disk-read-wait --device vda --at-least 1 --at-most 2",
         ] {
             assert!(wait(invalid).is_err(), "{invalid}");
         }

@@ -1,7 +1,7 @@
 //! A threshold alert carries only the triggering value and the limit.
 //! Keep the host, process list, device names and history out of the event.
 use super::Events;
-use crate::ssh::health::{PressureSeries, spike::format_rate_limit};
+use crate::ssh::health::{BlockIoTiming, PressureSeries, spike::format_rate_limit};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "metric", rename_all = "snake_case")]
@@ -21,6 +21,20 @@ pub enum HealthSpike {
         minor: u32,
         percent: u8,
         limit: u8,
+    },
+    #[serde(rename = "disk-read-wait")]
+    DeviceReadWait {
+        major: u32,
+        minor: u32,
+        wait_micros: u64,
+        limit_micros: u64,
+    },
+    #[serde(rename = "disk-write-wait")]
+    DeviceWriteWait {
+        major: u32,
+        minor: u32,
+        wait_micros: u64,
+        limit_micros: u64,
     },
     Ram {
         percent: u8,
@@ -108,6 +122,29 @@ impl HealthSpike {
                 limit,
             } => {
                 return format!("Device {major}:{minor} · {percent}% busy · Limit {limit}%");
+            }
+            Self::DeviceReadWait {
+                major,
+                minor,
+                wait_micros,
+                limit_micros,
+            }
+            | Self::DeviceWriteWait {
+                major,
+                minor,
+                wait_micros,
+                limit_micros,
+            } => {
+                let direction = if matches!(self, Self::DeviceReadWait { .. }) {
+                    "Read"
+                } else {
+                    "Write"
+                };
+                return format!(
+                    "Device {major}:{minor} · {direction} wait {} · Limit {}",
+                    BlockIoTiming::format_wait(wait_micros),
+                    BlockIoTiming::format_wait(limit_micros)
+                );
             }
             Self::Ram { percent, limit } => ("RAM used".into(), percent, limit),
             Self::Swap { percent, limit } => ("Swap used".into(), percent, limit),
@@ -260,6 +297,42 @@ mod tests {
         assert_eq!(json!(hit), data);
         assert_eq!(serde_json::from_value::<HealthSpike>(data).unwrap(), hit);
         assert_eq!(hit.description(), "Device 8:0 · 91% busy · Limit 75%");
+    }
+
+    #[test]
+    fn disk_wait_alerts_show_milliseconds_and_keep_exact_microseconds_on_the_pipe() {
+        for (metric, direction, hit) in [
+            (
+                "disk-read-wait",
+                "Read",
+                HealthSpike::DeviceReadWait {
+                    major: 8,
+                    minor: 0,
+                    wait_micros: 12345,
+                    limit_micros: 10000,
+                },
+            ),
+            (
+                "disk-write-wait",
+                "Write",
+                HealthSpike::DeviceWriteWait {
+                    major: 8,
+                    minor: 0,
+                    wait_micros: 12345,
+                    limit_micros: 10000,
+                },
+            ),
+        ] {
+            let data = json!({
+                "metric": metric, "major": 8, "minor": 0, "wait_micros": 12345, "limit_micros": 10000
+            });
+            assert_eq!(json!(hit), data);
+            assert_eq!(serde_json::from_value::<HealthSpike>(data).unwrap(), hit);
+            assert_eq!(
+                hit.description(),
+                format!("Device 8:0 · {direction} wait 12.345 ms · Limit 10.000 ms")
+            );
+        }
     }
 
     #[test]
