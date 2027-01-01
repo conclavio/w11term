@@ -1,5 +1,6 @@
 use super::*;
 use w11term::{
+    clipboard::PasteContent,
     interaction::PasteWarning,
     session::{ClipboardPaste, PendingPaste},
 };
@@ -110,12 +111,24 @@ impl State {
     }
 }
 
-fn read_clipboard() -> anyhow::Result<String> {
+fn read_clipboard(allow_files: bool) -> anyhow::Result<PasteContent> {
     #[cfg(feature = "ui-smoke")]
     if let Some(path) = std::env::var_os("W11TERM_TEST_PASTE_FILE") {
-        return std::fs::read_to_string(path).context("Reading the clipboard test fixture");
+        return std::fs::read_to_string(path)
+            .map(PasteContent::Text)
+            .context("Reading the clipboard test fixture");
     }
-    w11term::clipboard::read()
+    #[cfg(feature = "ui-smoke")]
+    if let Some(path) = std::env::var_os("W11TERM_TEST_PASTE_FILE_LIST") {
+        return if allow_files {
+            Ok(PasteContent::Files(serde_json::from_slice(
+                &std::fs::read(path)?,
+            )?))
+        } else {
+            Ok(PasteContent::Text(String::new()))
+        };
+    }
+    w11term::clipboard::read_for_paste(allow_files)
 }
 
 fn send(
@@ -373,8 +386,27 @@ impl TerminalApp {
             return;
         };
         let preserve_text = saved_text.is_some();
-        let text = match saved_text.map_or_else(read_clipboard, Ok) {
-            Ok(text) => text,
+        self.pane_drop.cancel();
+        let files = if mode == Mode::Normal && !preserve_text {
+            self.tabs
+                .active_id()
+                .and_then(|id| self.pane_drop_target(id, self.pane_paste_target(id, origin)?))
+        } else {
+            None
+        };
+        let content = saved_text.map_or_else(
+            || read_clipboard(files.is_some()),
+            |text| Ok(PasteContent::Text(text)),
+        );
+        let text = match content {
+            Ok(PasteContent::Text(text)) => text,
+            Ok(PasteContent::Files(paths)) => {
+                self.clipboard.clear();
+                if let Some(target) = files {
+                    self.pane_drop_action(pane_drop::Action::Drop(target, paths), ctx);
+                }
+                return;
+            }
             Err(error) => {
                 self.clipboard.clear();
                 self.window_error = Some(format!("Couldn’t read the clipboard. {error:#}"));
