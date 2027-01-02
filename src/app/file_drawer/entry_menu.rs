@@ -141,7 +141,7 @@ impl FileDrawer {
                 "pin-file",
                 "Pin file for copy",
                 true,
-                PinnedCopy(pane, generation, pinned_copy::Action::Pin(entry.clone())),
+                PinnedCopy(pane, generation, pinned_copy::Action::Pin(target())),
             ));
         }
         items.extend([

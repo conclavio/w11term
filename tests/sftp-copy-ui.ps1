@@ -83,6 +83,31 @@ try {
     $query = Wait-SftpSearchFocus 'recursive filename query'
     $query.GetCurrentPattern($value).SetValue('copy-nested.bin')
     Click 'Search'
+    $sourcePath = "$parent/sub/copy-nested.bin"
+    $indicator = 'Pinned for copy ' + [char]0xb7 + " $sourcePath"
+    $resultFilter = Wait-Until 'filter nested results' { Find-Element 'Filter search results' $edit }
+    $resultFilter.GetCurrentPattern($value).SetValue('^sub/')
+    $null = Wait-Until 'nested match remains in the filter' {
+        (Find-Element 'Clear result filter' $button) -and (Find-Element "Reveal $sourcePath" $button)
+    }
+    Click "Pin file for copy $sourcePath"
+    $null = Wait-Until 'pinning keeps the original search and its result' {
+        (Find-Element $indicator) -and (Find-Element "Clear pinned file $sourcePath" $button) -and
+            (Find-Element "Reveal $sourcePath" $button) -and
+            (Find-Element 'Filter search results' $edit).GetCurrentPattern($value).Current.Value -ceq '^sub/' -and
+            (Find-Element 'Filename contains' $edit).GetCurrentPattern($value).Current.Value -ceq 'copy-nested.bin'
+    }
+    Click "Clear pinned file $sourcePath"
+    $null = Wait-Until 'clearing a search pin leaves its result available' {
+        !(Find-Element $indicator) -and (Find-Element "Pin file for copy $sourcePath" $button) -and
+            (Find-Element 'Filter search results' $edit).GetCurrentPattern($value).Current.Value -ceq '^sub/'
+    }
+    Click "Pin file for copy $sourcePath"
+    $null = Wait-Until 'pinned again before copy' { Find-Element $indicator }
+    Click 'Clear result filter'
+    $null = Wait-Until 'the pin survives clearing the filter' {
+        !(Find-Element 'Clear result filter' $button) -and (Find-Element "Clear pinned file $sourcePath" $button)
+    }
     Click "Copy to folder $parent/sub/copy-nested.bin"
     $destination = Wait-Until 'copy from search shows the destination editor' {
         $field = Find-Element 'Destination folder' $edit
@@ -92,11 +117,22 @@ try {
     Click 'Copy'
     $null = Wait-Until 'the search refresh finds the original and its copy' {
         (Find-Element "Copied copy-nested.bin to $parent. 2 matches in 3 folders") -and
+            (Find-Element "Clear pinned file $sourcePath" $button) -and
+            (Find-Element "Pin file for copy $parent/copy-nested.bin" $button) -and
             (Find-Element "Reveal $parent/sub/copy-nested.bin" $button) -and
             (Find-Element "Reveal $parent/copy-nested.bin" $button)
     }
     Click 'Back to files'
     $null = Wait-Until 'the cached listing contains the copy' { Find-Element 'copy-nested.bin' $button }
+    Invoke-SftpFolderAction ('Copy pinned file here' + [char]0x2026)
+    $null = Wait-Until 'review identifies the nested source and the current folder' {
+        $labels = Get-NativeTextLabels
+        ($labels -like "From  * $sourcePath") -and ($labels -like "To  * $parent/copy-nested.bin")
+    }
+    Click 'Cancel'
+    $null = Wait-Until 'cancel returns to the listing' { !(Find-Element 'Copy file' $button) -and (Find-Element $indicator) }
+    Invoke-SftpFolderAction 'Clear pinned file'
+    $null = Wait-Until 'clear the pin made in search' { Find-Element 'File pin cleared' }
 
     Click ('Select entries' + [char]0x2026)
     (Wait-CheckBox 'Mark archive/' $off).Toggle()
