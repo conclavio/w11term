@@ -370,8 +370,9 @@ pub enum FilenameFilterEdit {
     ToggleHelp,
 }
 
-enum CommandVisit {
+pub(super) enum CommandVisit {
     History(Arc<()>),
+    Search(Arc<pane_picker::DirectoryVisit>),
     Running(Arc<pane_picker::RunningVisit>),
 }
 
@@ -1970,9 +1971,16 @@ impl FileDrawer {
         }
     }
 
-    pub(super) fn begin_running_visit(&mut self, visit: Arc<pane_picker::RunningVisit>) {
+    pub(super) fn history_search_visit(&self) -> Option<&Arc<pane_picker::DirectoryVisit>> {
+        match &self.command_visit {
+            Some(CommandVisit::Search(visit)) => Some(visit),
+            _ => None,
+        }
+    }
+
+    pub(super) fn begin_directory_visit(&mut self, visit: CommandVisit) {
         self.begin_parent_visit();
-        self.command_visit = Some(CommandVisit::Running(visit));
+        self.command_visit = Some(visit);
     }
 
     pub(super) fn running_visit(&self) -> Option<&Arc<pane_picker::RunningVisit>> {

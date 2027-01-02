@@ -144,6 +144,8 @@ The arrow beside the copy icon opens **Command output options**. Choose **Copy c
 
 Choose **Command output options → Open output in reader** to search the full output of a single result in a separate window. The same action is on the **Output** toolbar in **Command history**. The reader keeps the captured output, including lines outside the original search, even if the source pane closes. The title identifies the pane, command number and exit status without exposing command arguments.
 
+Choose the folder icon (**F4**) to browse the command’s original folder. PowerShell and WSL use Explorer. SSH opens **Files** in the source pane. Use the toolbar’s **Back** arrow to retrace folders, then return to the search with your filters, selected command and output match intact. This return requires the same window, SSH login and retained command. **Close files** leaves you in the terminal.
+
 To start a shell in the selected command’s original folder, choose **Open shell in command directory** beside Copy. Choose **New tab** (**Shift+F4**), **Split right of source pane** or **Split below source pane**. A split opens beside the pane that ran the command, even when you searched from another tab. The original shell stays where it is and the command never runs again automatically.
 
 This works for commands with a usable folder report from a live SSH, PowerShell or named WSL shell in this window. SSH reuses the original login. A command needs no captured output. For a result in another window, open the result and choose **Return to pane** to work in that window.
