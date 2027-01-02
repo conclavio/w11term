@@ -252,7 +252,10 @@ try {
     $null = Wait-Status '^10000 / 10000\+$'
     Assert-PagedMatch 'Q10000'
     Press-Key 13
-    $page = Wait-Status '^(?!.*Match copied)\d+ / \d+'
+    # Navigation clears the copy notice immediately. The old 10000 / 10000+
+    # count can still be on screen until the worker publishes the next page.
+    $middleStatus = '^1 / 10000\+ .*More on both sides$'
+    $page = Wait-Status $middleStatus
     # The count opens the same pane-only list as Ctrl+Enter.
     Invoke-Button (Wait-Until 'open the interior match list' { Find-Element $page $button })
     $null = Wait-PickerEditor 'Find in all panes' 'list the interior match'
@@ -261,10 +264,10 @@ try {
     }
     Press-Key 13
     $null = Wait-PickerEditor 'Find in scrollback' 'return to the interior page'
-    $null = Wait-Status '^\d+ / \d+'
+    $null = Wait-Status $middleStatus
     Assert-PagedMatch 'Q10001'
     Press-Key 0x70 # Rebound Find previous crosses the same boundary in reverse.
-    $null = Wait-Status '^(?!.*Match copied)\d+ / \d+'
+    $null = Wait-Status '^10000 / 10000\+$'
     Assert-PagedMatch 'Q10000'
 
     Invoke-NativeMenuAction 'Find copy options' 'Select match in copy mode'
@@ -313,7 +316,7 @@ try {
     $null = Wait-Status '^1 / 10000\+$'
     Assert-PagedMatch 'Q1'
     Press-Key 0x70
-    $null = Wait-Status '^\d+ / \d+\+ .*Newest matches$'
+    $null = Wait-Status '^10000 / 10000\+ .*Newest matches$'
     Assert-PagedMatch 'Q20003'
     Press-Key 0x71 # Rebound Find next wraps back to the first of all 20,003 matches.
     $null = Wait-Status '^1 / 10000\+$'
