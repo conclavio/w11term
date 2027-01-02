@@ -372,6 +372,7 @@ enum Evidence {
     CpuComparison(cpu_comparison::Source, String),
     TriageComparison(triage_changes::Source, String),
     Watch(watch::Source, String),
+    GroupDifference(TabId, host_groups::GroupDifference, String),
     Packets(packets::Source, String),
     LogComparison(log_comparison::Source, String),
     LogTimeline(log_timeline::Source, String),
@@ -447,6 +448,7 @@ impl Evidence {
             | Self::CpuComparison(_, text)
             | Self::TriageComparison(_, text)
             | Self::Watch(_, text)
+            | Self::GroupDifference(_, _, text)
             | Self::Packets(_, text)
             | Self::LogComparison(_, text)
             | Self::LogTimeline(_, text)
@@ -684,6 +686,7 @@ pub(super) struct PageState {
     alternates: Vec<source::Draft>,
     scrollback: Option<source::Scrollback>,
     comparison: Option<Arc<output::Comparison>>,
+    group_difference: Option<host_groups::GroupDifference>,
     last_result: u32,
     staged_output: Option<CapturedOutput>,
     output_focus: Option<output::Target>,
@@ -1048,6 +1051,25 @@ impl TerminalApp {
                 text: excerpt.text,
                 command,
             },
+            ctx,
+        );
+    }
+
+    pub(super) fn review_group_difference(
+        &mut self,
+        source: TabId,
+        pair: host_groups::GroupDifference,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.tabs.active_id() != Some(source) || !self.can_start_analysis() {
+            return;
+        }
+        let Some(text) = pair.excerpt(self, source, openrouter::InputLimit::default()) else {
+            return;
+        };
+        self.show_openrouter(
+            Task::SshGroupComparison,
+            Evidence::GroupDifference(source, pair, text),
             ctx,
         );
     }
@@ -1635,6 +1657,10 @@ impl TerminalApp {
                 page.comparison = Some(capture.clone());
                 Some(*source)
             }
+            Evidence::GroupDifference(source, pair, _) => {
+                page.group_difference = Some(*pair);
+                Some(*source)
+            }
             Evidence::Syscalls {
                 source, capture, ..
             } => {
@@ -2190,9 +2216,16 @@ impl TerminalApp {
             }
             Action::BackToSource(id) => {
                 if self.tabs.active_id() == Some(*id)
-                    && let Some(source) = self.openrouter_page(*id).and_then(|page| page.source_tab)
+                    && let Some((source, pair)) = self
+                        .openrouter_page(*id)
+                        .and_then(|page| Some((page.source_tab?, page.group_difference)))
                 {
-                    if self.tabs.get(source).is_some() {
+                    if pair.is_some_and(|pair| !pair.current(self, source)) {
+                        if let Some(page) = self.openrouter_page(*id) {
+                            page.status =
+                                Some("The original SSH group comparison is no longer open.".into());
+                        }
+                    } else if self.tabs.get(source).is_some() {
                         self.tabs.select(source);
                         self.sync_selection(ctx);
                         self.activate(ctx);
@@ -3585,6 +3618,7 @@ impl PageState {
             Task::ProcessStorageComparison => "Compare process storage I/O",
             Task::CommandOutput => "Explain completed command output",
             Task::CommandComparison => "Review command output differences",
+            Task::SshGroupComparison => "Review SSH group output differences",
             Task::Draft => "Describe the Bash task",
             Task::Triage => "Review Linux performance evidence",
             Task::TriageHosts => "Compare host metrics",
@@ -4597,6 +4631,7 @@ impl PageState {
             let label = match self.task {
                 Some(Task::SyscallComparison | Task::SyscallSummary) => "Back to syscall viewer",
                 Some(Task::CommandComparison) => "Back to command differences",
+                Some(Task::SshGroupComparison) => "Back to SSH group differences",
                 Some(Task::Scratchpad)
                     if matches!(
                         app.tabs.get(source).map(|tab| &tab.page),

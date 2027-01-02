@@ -244,12 +244,36 @@ pub(in crate::app) fn comparison(
     diff: &Difference,
     [before, after]: [&str; 2],
     durations: [Option<u64>; 2],
-    [left, right]: [&str; 2],
+    outputs: [&str; 2],
     limit: w11term::openrouter::InputLimit,
 ) -> String {
     let timing = super::comparison_timing(durations);
-    let mut text =
+    let text =
         format!("Command output comparison\nReference · {before}\nSelected · {after}\n{timing}\n");
+    changed_rows(text, diff, outputs, limit)
+}
+
+pub(in crate::app) fn group_comparison_excerpt(
+    diff: &Difference,
+    [reference, selected]: [i32; 2],
+    outputs: [&str; 2],
+    limit: w11term::openrouter::InputLimit,
+) -> String {
+    let mut text = format!(
+        "SSH group · Same submission on two hosts\nReference · Exit {reference}\nSelected · Exit {selected}\n"
+    );
+    if !diff.ignore_timestamps {
+        text.push_str("Timestamps included in comparison.\n");
+    }
+    changed_rows(text, diff, outputs, limit)
+}
+
+fn changed_rows(
+    mut text: String,
+    diff: &Difference,
+    [left, right]: [&str; 2],
+    limit: w11term::openrouter::InputLimit,
+) -> String {
     if diff.ignore_timestamps {
         text.push_str("Leading timestamps ignored for comparison. Changed lines retain their original timestamps.\n");
     }
@@ -319,6 +343,48 @@ pub(in crate::app) fn comparison(
 mod tests {
     use super::*;
     use w11term::openrouter::InputLimit;
+
+    #[test]
+    fn group_comparison_keeps_verified_exits_even_when_only_clocks_differ() {
+        let outputs = [
+            "[2026-11-01T10:02:00Z] ready\n",
+            "[2026-11-01T11:02:00Z] ready\n",
+        ];
+        let mut diff = crate::app::text_diff::OutputComparison::new(outputs[0], outputs[1]);
+        let review = |shown: &Difference| {
+            group_comparison_excerpt(shown, [0, 17], outputs, InputLimit::default())
+        };
+        let exact = review(&diff.shown);
+        assert!(exact.contains("Reference line 1 · [2026-11-01T10:02:00Z] ready"));
+        assert!(exact.contains("Selected line 1 · [2026-11-01T11:02:00Z] ready"));
+        assert!(diff.set_ignore_timestamps(true));
+        let ignored = review(&diff.shown);
+        assert!(ignored.contains("Reference · Exit 0\nSelected · Exit 17"));
+        assert!(ignored.contains("Leading timestamps ignored"));
+        assert!(ignored.ends_with("No output changes."));
+        assert!(!ignored.contains("ready") && !ignored.contains("2026-"));
+    }
+
+    #[test]
+    fn group_comparison_budgets_both_hosts_and_omits_common_lines() {
+        let side = |value: char| {
+            format!(
+                "shared secret\n{}",
+                format!("{}\n", value.to_string().repeat(1500)).repeat(40)
+            )
+        };
+        let (left, right) = (side('a'), side('b'));
+        let diff = Difference::build(&left, &right);
+        for limit in InputLimit::CHOICES {
+            let body = group_comparison_excerpt(&diff, [1, 0], [&left, &right], limit);
+            assert!(body.len() <= limit.bytes());
+            assert!(
+                body.contains("Reference line 2 · aaa") && body.contains("Selected line 2 · bbb")
+            );
+            assert!(!body.contains("secret"));
+            assert_eq!(body.contains("omitted"), limit.bytes() < 120_000);
+        }
+    }
 
     #[test]
     fn one_sided_comparison_can_use_the_other_sides_room() {

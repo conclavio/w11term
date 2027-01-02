@@ -6,7 +6,7 @@ impl TerminalApp {
         let Some(page) = self.openrouter_page(id) else {
             return;
         };
-        if page.comparison.is_some() && page.turns.is_empty() {
+        if (page.comparison.is_some() || page.group_difference.is_some()) && page.turns.is_empty() {
             self.resize_comparison_preview(id);
             return;
         }

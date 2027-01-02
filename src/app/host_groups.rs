@@ -19,6 +19,7 @@ mod command_order;
 mod command_queue;
 mod command_toolbar;
 mod compare;
+pub(super) use compare::GroupDifference;
 mod completion;
 mod connection_notice;
 mod control_api;
