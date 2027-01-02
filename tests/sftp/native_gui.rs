@@ -6527,6 +6527,73 @@ async fn native_ssh_group_checks_failed_services() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "checks Docker on visible group hosts and inspects a restarting container by full ID"]
+async fn native_ssh_group_checks_unhealthy_containers() {
+    let state = tempfile::tempdir().unwrap();
+    let mut profiles = serde_json::Map::new();
+    let mut peers = Vec::new();
+    for (name, mode) in [
+        ("Fleet West", "ok"),
+        ("Fleet East", "list-missing"),
+        ("Fleet South", "list-empty"),
+        ("Witness", "ok"),
+    ] {
+        let (Source::Ssh(ssh), root, opens, server) = fixture_server(false).await else {
+            unreachable!()
+        };
+        // Only web needs attention. Its cleanly exited sibling shares the first 63 ID digits.
+        let (id, _) = write_docker_inventory(root.path());
+        if name == "Fleet West" {
+            capture_process_fixture(root.path());
+            fs::write(root.path().join("docker-inspect-mode"), "ok").unwrap();
+            fs::write(
+                root.path().join("docker-inspect"),
+                json!({
+                    "id": id, "name": "/web", "status": "restarting", "restarts": 7,
+                    "mounts": [], "networks": [],
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        fs::write(root.path().join("docker-mode"), mode).unwrap();
+        for trace in [
+            "docker-trace",
+            "session-channel-trace",
+            "keyboard-input.bin",
+        ] {
+            fs::write(root.path().join(trace), []).unwrap();
+        }
+        fs::write(state.path().join(name), root.path().to_str().unwrap()).unwrap();
+        profiles.insert(name.into(), serde_json::to_value(ssh).unwrap());
+        peers.push((name, root, opens, server, id));
+    }
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles": profiles})).unwrap(),
+    )
+    .unwrap();
+    drive_gui("ssh-group-containers-ui.ps1", state.path());
+
+    for (name, root, opens, server, id) in peers {
+        let trace = fs::read_to_string(root.path().join("docker-trace")).unwrap();
+        let checks = if name == "Witness" { 0 } else { 3 };
+        let lists = trace.matches("docker container ls ").count();
+        assert_eq!(lists, checks, "{name}");
+        if name == "Fleet West" {
+            let inspect = trace.lines().nth(checks).unwrap();
+            assert!(inspect.contains("docker container inspect --format "));
+            assert!(inspect.ends_with(&format!(" -- {id}")));
+        } else {
+            assert_eq!(opens.load(Ordering::Relaxed), 1 + checks, "{name}");
+        }
+        let input = fs::read(root.path().join("keyboard-input.bin")).unwrap();
+        assert!(input.is_empty(), "unexpected shell input on {name}");
+        server.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "checks the selected SSH roster over separate tool channels while a shell stays interactive"]
 async fn native_ssh_group_health_reports_mixed_results_and_cancels_pending_reads() {
     let state = tempfile::tempdir().unwrap();

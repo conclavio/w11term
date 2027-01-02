@@ -36,6 +36,14 @@ When only some of the checked hosts have confirmed failures, **Select affected**
 
 **Check again** repeats the read for the same selection. If the selection changed, go back to the roster and review it first. **Cancel check** or **Back to host group** stops outstanding reads. This check uses up to four SSH tool channels at once and leaves the interactive shells alone.
 
+## Find unhealthy containers
+
+Choose **Roster actions → Check unhealthy containers…** to read Docker inventories on checked, visible hosts. A container needs attention if Docker reports it as unhealthy, restarting or dead. An exited container alone does not trigger a warning. **No containers need attention** includes an empty inventory. A missing Docker CLI, access error, malformed result or more than 256 affected containers on a host produces **Unavailable**.
+
+Choose a container to inspect it in SSH Health using its full ID on the original connection. Return to the group tab for the other results. If a host reconnects, use **Check again** before inspecting it. **Select affected** narrows a mixed roster to hosts with confirmed problems, keeping the command draft unsent. **Restore draft** restores the prior selection and filter.
+
+This check runs on demand using up to four SSH tool channels. **Cancel check** and **Back to host group** stop outstanding reads. The check does not restart containers or request elevated privileges.
+
 ## Check a rollout baseline
 
 Before a rollout, choose **Rollout baseline → Capture current readings** from the finished Health check. After the rollout, choose **Check against rollout baseline…** from the roster or Health report. This takes fresh readings and opens the comparison and its watch controls. The baseline stays available while the group tab is open. Use the same checked, shown SSH panes and endpoints for the follow-up check.

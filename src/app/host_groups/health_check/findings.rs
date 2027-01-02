@@ -1,6 +1,109 @@
 use super::*;
-use health::{ServiceUnit, group::failed_services};
 use w11term::diagnostic_text::approval_text_preview;
+
+use crate::app::health::InventoryTarget;
+use health::{
+    ServiceUnit,
+    group::{failed_services, unhealthy_containers},
+};
+
+/// Both checks share the roster and login guards, but only the selected
+/// inventory is queried. Neither is part of a routine Health snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckKind {
+    Services,
+    Containers,
+}
+
+impl CheckKind {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Services => "Failed services",
+            Self::Containers => "Unhealthy containers",
+        }
+    }
+
+    fn count(self, n: usize) -> String {
+        match (self, n) {
+            (Self::Services, 0) => "No failed services".into(),
+            (Self::Services, 1) => "1 failed service".into(),
+            (Self::Services, _) => format!("{n} failed services"),
+            (Self::Containers, 0) => "No containers need attention".into(),
+            (Self::Containers, 1) => "1 container needs attention".into(),
+            (Self::Containers, _) => format!("{n} containers need attention"),
+        }
+    }
+
+    fn collect(
+        self,
+        sources: Vec<(u64, health::Target)>,
+        stopped: oneshot::Receiver<()>,
+    ) -> Result<Readings> {
+        match self {
+            Self::Services => failed_services::check_blocking(sources, stopped).map(findings),
+            Self::Containers => {
+                unhealthy_containers::check_blocking(sources, stopped).map(findings)
+            }
+        }
+    }
+}
+
+pub type Readings = group::Results<Vec<Finding>>;
+
+fn findings<T: Into<Finding>>(results: group::Results<Vec<T>>) -> Readings {
+    results
+        .into_iter()
+        .map(|(pane, result)| {
+            (
+                pane,
+                result.map(|items| items.into_iter().map(Into::into).collect()),
+            )
+        })
+        .collect()
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Finding {
+    target: InventoryTarget,
+    name: String,
+    status: Option<String>,
+}
+
+impl From<ServiceUnit> for Finding {
+    fn from(unit: ServiceUnit) -> Self {
+        Self {
+            name: unit.name().to_owned(),
+            target: InventoryTarget::Service(unit),
+            status: None,
+        }
+    }
+}
+
+impl From<unhealthy_containers::Problem> for Finding {
+    fn from(problem: unhealthy_containers::Problem) -> Self {
+        Self {
+            target: InventoryTarget::Container(problem.id),
+            name: approval_text_preview(&problem.name, 100),
+            status: Some(approval_text_preview(&problem.status, 140)),
+        }
+    }
+}
+
+impl Finding {
+    fn key(&self) -> &str {
+        match &self.target {
+            InventoryTarget::Service(unit) => unit.name(),
+            InventoryTarget::Container(id) => id.full(),
+        }
+    }
+
+    fn label(&self) -> String {
+        match &self.status {
+            None => self.name.clone(),
+            Some(state) => format!("{} · {state}", self.name),
+        }
+    }
+}
 
 const PREVIEW: usize = 8;
 
@@ -10,22 +113,22 @@ struct Host {
     address: String,
     generation: Option<u64>,
     expanded: bool,
-    result: Option<Result<Vec<ServiceUnit>, String>>,
+    result: Option<Result<Vec<Finding>, String>>,
 }
 
 impl Host {
     fn rank(&self) -> u8 {
         match &self.result {
-            Some(Ok(units)) if units.is_empty() => 2,
+            Some(Ok(items)) if items.is_empty() => 2,
             Some(Err(_)) => 1,
             _ => 0,
         }
     }
 
-    fn listed_units(&self) -> &[ServiceUnit] {
+    fn listed_findings(&self) -> &[Finding] {
         match &self.result {
-            Some(Ok(units)) if self.expanded => units,
-            Some(Ok(units)) => &units[..units.len().min(PREVIEW)],
+            Some(Ok(items)) if self.expanded => items,
+            Some(Ok(items)) => &items[..items.len().min(PREVIEW)],
             _ => &[],
         }
     }
@@ -39,23 +142,20 @@ impl Host {
     ) -> View {
         let pane = self.pane;
         let links = self
-            .listed_units()
+            .listed_findings()
             .iter()
-            .map(|unit| {
-                let choice = unit.clone();
+            .map(|item| {
+                let choice = item.clone();
                 KeyedView::new(
-                    unit.name().to_owned(),
+                    item.key().to_owned(),
                     HyperlinkButton::new()
-                        .automation_name(format!("Inspect {} on {}", unit.name(), self.name))
+                        .automation_name(format!("Inspect {} on {}", item.name, self.name))
                         .on_click(ctx.callback(move |_| {
-                            message(
-                                id,
-                                Action::InspectFailedService(revision, pane, choice.clone()),
-                            )
+                            message(id, Action::InspectFinding(revision, pane, choice.clone()))
                         }))
                         .content(
                             TextBlock::new()
-                                .text(unit.name().to_owned())
+                                .text(item.label())
                                 .text_wrapping(TextWrapping::Wrap),
                         ),
                 )
@@ -69,7 +169,7 @@ impl Host {
             };
             Button::new()
                 .on_click(
-                    ctx.callback(move |_| message(id, Action::ToggleServiceList(revision, pane))),
+                    ctx.callback(move |_| message(id, Action::ToggleFindings(revision, pane))),
                 )
                 .content(label)
         } else {
@@ -78,22 +178,24 @@ impl Host {
         StackPanel::new().children((StackPanel::new().keyed_children(links), more))
     }
 
-    fn view(&self, id: TabId, revision: u64, ctx: &ViewContext<TerminalApp>) -> KeyedView {
+    fn view(
+        &self,
+        kind: CheckKind,
+        id: TabId,
+        revision: u64,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> KeyedView {
         let (caption, names) = match &self.result {
             None => ("Waiting…".into(), View::empty()),
             Some(Err(error)) => (
                 format!("Unavailable · {}", approval_text_preview(error, 300)),
                 View::empty(),
             ),
-            Some(Ok(units)) if units.is_empty() => ("No failed services".into(), View::empty()),
-            Some(Ok(units)) => {
-                let label = if units.len() == 1 {
-                    "1 failed service".into()
-                } else {
-                    format!("{} failed services", units.len())
-                };
-                (label, self.links(units.len(), id, revision, ctx))
-            }
+            Some(Ok(items)) if items.is_empty() => (kind.count(0), View::empty()),
+            Some(Ok(items)) => (
+                kind.count(items.len()),
+                self.links(items.len(), id, revision, ctx),
+            ),
         };
         KeyedView::new(
             self.pane,
@@ -112,6 +214,7 @@ impl Host {
 }
 
 pub(super) struct Page {
+    pub(super) kind: CheckKind,
     hosts: Vec<Host>,
     feedback: Option<String>,
     running: Option<oneshot::Sender<()>>,
@@ -127,7 +230,7 @@ impl Page {
             .hosts
             .iter()
             .filter_map(|host| {
-                matches!(&host.result, Some(Ok(units)) if !units.is_empty()).then_some(host.pane)
+                matches!(&host.result, Some(Ok(items)) if !items.is_empty()).then_some(host.pane)
             })
             .collect();
         (!panes.is_empty() && panes.len() < self.hosts.len()).then_some(panes)
@@ -153,16 +256,16 @@ impl Page {
                 })
     }
 
-    pub(super) fn toggle_units(&mut self, pane: u64) {
+    pub(super) fn toggle_findings(&mut self, pane: u64) {
         if let Some(host) = self.hosts.iter_mut().find(|host| host.pane == pane) {
             host.expanded = !host.expanded;
         }
     }
 
-    fn source(&self, pane: u64, unit: &ServiceUnit) -> Option<u64> {
+    fn source(&self, pane: u64, item: &Finding) -> Option<u64> {
         self.hosts
             .iter()
-            .find(|host| host.pane == pane && host.listed_units().contains(unit))?
+            .find(|host| host.pane == pane && host.listed_findings().contains(item))?
             .generation
     }
 
@@ -174,7 +277,7 @@ impl Page {
         self.running.is_none()
     }
 
-    pub(super) fn finish(&mut self, result: Result<failed_services::Results, String>) {
+    pub(super) fn finish(&mut self, result: Result<Readings, String>) {
         // Dropping the sender interrupts the collector. Ignore any late completion.
         if self.running.take().is_none() {
             return;
@@ -203,9 +306,13 @@ impl Page {
         let failed = self.hosts.iter().filter(|host| host.rank() == 0).count();
         let unavailable = self.hosts.iter().filter(|host| host.rank() == 1).count();
         let count = self.hosts.len();
+        let issue = match self.kind {
+            CheckKind::Services => "with failures",
+            CheckKind::Containers => "needing attention",
+        };
         let noun = if count == 1 { "host" } else { "hosts" };
         self.summary = format!(
-            "Checked at {} · {count} {noun} · {failed} with failures · {unavailable} unavailable",
+            "Checked at {} · {count} {noun} · {failed} {issue} · {unavailable} unavailable",
             Local::now().format("%H:%M:%S%.3f")
         );
     }
@@ -215,16 +322,19 @@ impl Page {
         let select = self.affected().map_or_else(View::empty, |panes| {
             let label = format!("Select affected ({})", panes.len());
             Button::new()
-                .automation_name("Select hosts with failures")
+                .automation_name(match self.kind {
+                    CheckKind::Services => "Select hosts with failures",
+                    CheckKind::Containers => "Select hosts with unhealthy containers",
+                })
                 .on_click(ctx.callback(move |_| {
-                    message(id, Action::SelectFailedHosts(revision, panes.clone()))
+                    message(id, Action::SelectAffectedHosts(revision, panes.clone()))
                 }))
                 .content(label)
         });
         let rows = self
             .hosts
             .iter()
-            .map(|host| host.view(id, revision, ctx))
+            .map(|host| host.view(self.kind, id, revision, ctx))
             .collect::<Vec<_>>();
         Grid::new()
             .margin(16.0)
@@ -232,7 +342,7 @@ impl Page {
             .rows([GridLength::Auto, GridLength::STAR])
             .children((
                 StackPanel::new().spacing(8.0).children((
-                    TextBlock::new().text("Failed services").font_size(24.0),
+                    TextBlock::new().text(self.kind.title()).font_size(24.0),
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
                         .spacing(8.0)
@@ -240,7 +350,7 @@ impl Page {
                             Button::new()
                                 .on_click(
                                     ctx.callback(move |_| {
-                                        message(id, Action::ServicesBack(revision))
+                                        message(id, Action::FindingsBack(revision))
                                     }),
                                 )
                                 .content("Back to host group"),
@@ -250,9 +360,9 @@ impl Page {
                                     message(
                                         id,
                                         if running {
-                                            Action::ServicesCancel(revision)
+                                            Action::FindingsCancel(revision)
                                         } else {
-                                            Action::ServicesRefresh(revision)
+                                            Action::FindingsRefresh(revision)
                                         },
                                     )
                                 }))
@@ -282,7 +392,7 @@ impl Page {
 }
 
 impl TerminalApp {
-    pub(super) fn select_group_failures(
+    pub(super) fn select_group_findings(
         &mut self,
         id: TabId,
         revision: u64,
@@ -300,7 +410,7 @@ impl TerminalApp {
         };
         let checked = group.selected_shown(&roster);
         let visible = group.visible_addresses(&roster);
-        let Some(page) = &mut group.health_check.failed_services else {
+        let Some(page) = &mut group.health_check.findings else {
             return;
         };
         if !page.matches_selection(&offered, &checked, &visible, &logins) {
@@ -308,22 +418,22 @@ impl TerminalApp {
             return;
         }
         group.load_scoped_draft(group.draft.clone(), offered);
-        group.health_check.failed_services = None;
+        group.health_check.findings = None;
     }
 
-    pub(super) fn open_group_failure(
+    pub(super) fn open_group_finding(
         &mut self,
         id: TabId,
         revision: u64,
         pane: u64,
-        unit: ServiceUnit,
+        item: Finding,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(generation) = self
             .host_group_mut(id)
             .filter(|group| group.health_check.revision == revision)
-            .and_then(|group| group.health_check.failed_services.as_ref())
-            .and_then(|page| page.source(pane, &unit))
+            .and_then(|group| group.health_check.findings.as_ref())
+            .and_then(|page| page.source(pane, &item))
         else {
             return;
         };
@@ -332,7 +442,7 @@ impl TerminalApp {
             .is_ok_and(|target| target.connection_generation() == generation)
         {
             self.focus_host_group_pane(id, pane, ctx);
-            if self.inspect_group_service(pane, generation, unit, ctx) {
+            if self.inspect_group_item(pane, generation, item.target, item.name, ctx) {
                 return;
             }
             if self.tabs.select(id) {
@@ -342,17 +452,22 @@ impl TerminalApp {
         }
         if let Some(group) = self.host_group_mut(id)
             && group.health_check.revision == revision
-            && let Some(page) = &mut group.health_check.failed_services
+            && let Some(page) = &mut group.health_check.findings
         {
+            let noun = match page.kind {
+                CheckKind::Services => "service",
+                CheckKind::Containers => "container",
+            };
             page.feedback = Some(format!(
-                "Pane {pane} closed or its SSH connection changed. Check again before inspecting this service."
+                "Pane {pane} closed or its SSH connection changed. Check again before inspecting this {noun}."
             ));
         }
     }
 
-    pub(super) fn check_group_services(
+    pub(super) fn check_group_findings(
         &mut self,
         id: TabId,
+        kind: CheckKind,
         expected: BTreeSet<u64>,
         ctx: &ComponentContext<Self>,
     ) {
@@ -366,7 +481,8 @@ impl TerminalApp {
         group.health_check.revision += 1;
         let revision = group.health_check.revision;
         let Ok(shown) = selected_hosts(group, &targets, Some(&expected)) else {
-            group.health_check.failed_services = Some(Page {
+            group.health_check.findings = Some(Page {
+                kind,
                 hosts: Vec::new(),
                 feedback: None,
                 running: None,
@@ -397,31 +513,37 @@ impl TerminalApp {
         }
         let (cancel, stopped) = oneshot::channel();
         let mut page = Page {
+            kind,
             hosts,
             feedback: None,
             running: Some(cancel),
-            summary: "Checking services…".into(),
+            summary: match kind {
+                CheckKind::Services => "Checking services…",
+                CheckKind::Containers => "Checking containers…",
+            }
+            .into(),
         };
         if sources.is_empty() {
             page.finish(Ok(Vec::new()));
         } else {
             ctx.spawn_background_with_rejection(
                 move |_| {
-                    let result = failed_services::check_blocking(sources, stopped)
+                    let result = kind
+                        .collect(sources, stopped)
                         .map_err(|error| format!("{error:#}"));
-                    message(id, Action::ServicesFinished(revision, result))
+                    message(id, Action::FindingsFinished(revision, result))
                 },
                 message(
                     id,
-                    Action::ServicesFinished(
+                    Action::FindingsFinished(
                         revision,
-                        Err("Could not schedule the service check".into()),
+                        Err("Could not schedule the host check".into()),
                     ),
                 ),
             );
         }
         if let Some(group) = self.host_group_mut(id) {
-            group.health_check.failed_services = Some(page);
+            group.health_check.findings = Some(page);
         }
     }
 }
@@ -444,6 +566,7 @@ mod tests {
             .collect();
         (
             Page {
+                kind: CheckKind::Services,
                 hosts,
                 feedback: None,
                 running: Some(cancel),
@@ -457,7 +580,7 @@ mod tests {
     fn mixed_results_select_only_confirmed_failures_on_original_logins() {
         let (mut page, _stopped) = pending();
         assert_eq!(page.affected(), None);
-        let unit = ServiceUnit::parse_instance("web.service").unwrap();
+        let unit = Finding::from(ServiceUnit::parse_instance("web.service").unwrap());
         page.finish(Ok(vec![
             (1, Ok(vec![unit])),
             (2, Err("denied".into())),
@@ -485,7 +608,7 @@ mod tests {
     #[test]
     fn a_replaced_login_blocks_the_entire_follow_up() {
         let (mut page, _stopped) = pending();
-        let unit = ServiceUnit::parse_instance("web.service").unwrap();
+        let unit = Finding::from(ServiceUnit::parse_instance("web.service").unwrap());
         page.finish(Ok(vec![
             (1, Ok(vec![unit.clone()])),
             (2, Ok(vec![unit])),
@@ -503,10 +626,10 @@ mod tests {
 
     #[test]
     fn no_selection_action_for_uniform_or_canceled_checks() {
-        let unit = ServiceUnit::parse_instance("web.service").unwrap();
-        for units in [vec![], vec![unit]] {
+        let unit = Finding::from(ServiceUnit::parse_instance("web.service").unwrap());
+        for items in [vec![], vec![unit]] {
             let (mut page, _stopped) = pending();
-            page.finish(Ok((1..=3).map(|pane| (pane, Ok(units.clone()))).collect()));
+            page.finish(Ok((1..=3).map(|pane| (pane, Ok(items.clone()))).collect()));
             assert!(page.affected().is_none());
         }
         let (mut page, _stopped) = pending();
@@ -517,23 +640,27 @@ mod tests {
     #[test]
     fn inspect_only_displayed_failures_on_the_original_pane() {
         let (mut page, _stopped) = pending();
-        let units = (0..=PREVIEW)
-            .map(|index| ServiceUnit::parse_instance(&format!("worker@{index}.service")).unwrap())
+        let items = (0..=PREVIEW)
+            .map(|index| {
+                Finding::from(
+                    ServiceUnit::parse_instance(&format!("worker@{index}.service")).unwrap(),
+                )
+            })
             .collect::<Vec<_>>();
-        page.finish(Ok(vec![(2, Ok(units.clone()))]));
-        assert_eq!(page.source(2, &units[0]), Some(102));
-        assert_eq!(page.source(1, &units[0]), None);
-        assert_eq!(page.source(2, &units[PREVIEW]), None);
-        page.toggle_units(2);
-        assert_eq!(page.source(2, &units[PREVIEW]), Some(102));
-        page.toggle_units(2);
-        assert_eq!(page.source(2, &units[PREVIEW]), None);
+        page.finish(Ok(vec![(2, Ok(items.clone()))]));
+        assert_eq!(page.source(2, &items[0]), Some(102));
+        assert_eq!(page.source(1, &items[0]), None);
+        assert_eq!(page.source(2, &items[PREVIEW]), None);
+        page.toggle_findings(2);
+        assert_eq!(page.source(2, &items[PREVIEW]), Some(102));
+        page.toggle_findings(2);
+        assert_eq!(page.source(2, &items[PREVIEW]), None);
     }
 
     #[test]
     fn group_failures_then_missing_results_then_healthy() {
         let (mut page, _stopped) = pending();
-        let unit = ServiceUnit::parse_instance("backup.service").unwrap();
+        let unit = Finding::from(ServiceUnit::parse_instance("backup.service").unwrap());
         page.finish(Ok(vec![(1, Ok(vec![])), (3, Ok(vec![unit]))]));
         assert_eq!(
             page.hosts.iter().map(|row| row.pane).collect::<Vec<_>>(),
@@ -542,6 +669,40 @@ mod tests {
         assert!(
             page.summary
                 .ends_with("3 hosts · 1 with failures · 1 unavailable")
+        );
+    }
+
+    #[test]
+    fn container_links_use_the_entire_id_and_only_the_checked_login() {
+        let (mut page, _stopped) = pending();
+        page.kind = CheckKind::Containers;
+        let problem = |last: char| unhealthy_containers::Problem {
+            id: health::ContainerId::parse(format!("{}{last}", "a".repeat(63))).unwrap(),
+            name: "web".into(),
+            status: "running · Up 5 minutes (unhealthy)".into(),
+        };
+        let item = Finding::from(problem('b'));
+        page.finish(Ok(findings(vec![
+            (1, Ok(vec![problem('b')])),
+            (2, Err("denied".into())),
+            (3, Ok(vec![])),
+        ])));
+        assert_eq!(item.key(), format!("{}b", "a".repeat(63)));
+        assert!(item.label().contains("(unhealthy)"));
+        assert_eq!(page.source(1, &item), Some(101));
+        assert_eq!(page.source(1, &Finding::from(problem('c'))), None);
+        assert_eq!(page.source(2, &item), None);
+        let affected = page.affected().unwrap();
+        assert_eq!(affected, BTreeSet::from([1]));
+        assert!(!page.matches_selection(
+            &affected,
+            &page.panes(),
+            &BTreeMap::from([(1, "ops@1:22")]),
+            &BTreeMap::from([(1, 201)])
+        ));
+        assert!(
+            page.summary
+                .ends_with("3 hosts · 1 needing attention · 1 unavailable")
         );
     }
 
@@ -559,7 +720,7 @@ mod tests {
                 .all(|host| host.result.as_ref().unwrap().is_err())
         );
         let mut group = HostGroup::default();
-        group.health_check.failed_services = Some(page);
+        group.health_check.findings = Some(page);
         assert!(!group.can_view_run());
     }
 }
