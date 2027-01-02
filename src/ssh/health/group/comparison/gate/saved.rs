@@ -64,6 +64,7 @@ struct StoredHost {
     load_one_minute_delta: Option<ExactFloat>,
     root_available_delta_bytes: Option<i128>,
     root_free_delta_inodes: Option<i128>,
+    uptime_delta_seconds: Option<i128>,
     baseline_error: Option<String>,
     current_error: Option<String>,
     baseline_entries: Option<usize>,
@@ -309,6 +310,7 @@ impl SavedHostReview {
             load_one_minute_delta,
             root_available_delta_bytes,
             root_free_delta_inodes,
+            ..
         } = self.host.outcome
         else {
             return None;
@@ -354,6 +356,7 @@ impl StoredHost {
             load_one_minute_delta,
             root_available_delta_bytes,
             root_free_delta_inodes,
+            uptime_delta_seconds,
             baseline_error,
             current_error,
             baseline_entries,
@@ -374,6 +377,12 @@ impl StoredHost {
             }),
             "Invalid root inode change"
         );
+        ensure!(
+            uptime_delta_seconds.is_none_or(|n| {
+                matches!(status, Status::Compared) && n.unsigned_abs() <= u128::from(u64::MAX)
+            }),
+            "Invalid uptime change"
+        );
         let change = match status {
             Status::Compared => {
                 let memory_used_delta_bytes =
@@ -392,6 +401,7 @@ impl StoredHost {
                     load_one_minute_delta,
                     root_available_delta_bytes,
                     root_free_delta_inodes,
+                    uptime_delta_seconds,
                 }
             }
             Status::ReadingUnavailable => {
@@ -480,6 +490,7 @@ mod tests {
                         load_one_minute,
                         root_space: None,
                         root_inodes: None,
+                        uptime_seconds: 12,
                         sampled_at,
                     }),
                 )
@@ -533,6 +544,37 @@ mod tests {
                 .unwrap()
                 .to_string()
                 .contains("root filesystem")
+        );
+    }
+
+    #[test]
+    fn saved_uptime_changes_require_two_possible_clock_readings() {
+        let source = export();
+        for seconds in ["-18446744073709551616", "18446744073709551616"] {
+            let value = source.replacen(
+                "\"uptime_delta_seconds\": 0",
+                &format!("\"uptime_delta_seconds\": {seconds}"),
+                1,
+            );
+            assert!(
+                SavedCheck::parse(value.as_bytes())
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("uptime")
+            );
+        }
+        let unmatched = source.replacen(
+            "\"status\": \"compared\"",
+            "\"status\": \"only_in_current\"",
+            1,
+        );
+        assert!(
+            SavedCheck::parse(unmatched.as_bytes())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("uptime")
         );
     }
 

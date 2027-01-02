@@ -25,6 +25,8 @@ w11term-cli --pid 12345 ssh-group-health-snapshot --window 1 --tab 9 --output-fi
 
 Without `--output-file`, the control reply includes the report in `result.snapshot`. Saving returns `result.snapshot_path` and requires a new destination. Both forms produce the same versioned report as **Save Health report…**. The command samples up to four hosts at once. Use `--timeout SECONDS` to set the shared collection deadline from 1 to 300 seconds. The default is 30 seconds. Failed or unfinished hosts appear as error rows alongside completed readings.
 
+Successful samples include `reading.uptime_seconds` from the final reading, rounded down to whole seconds. A value of `0` is valid. Reports saved with `sort` set to `shortest_uptime` list measured values in ascending order, followed by failures. Older reports can omit uptime.
+
 When the probe reports capacity for the visible root mount (`/`), `reading.root_space` contains `total_bytes`, `used_bytes` and `available_bytes`. Use `available_bytes` directly because the filesystem may reserve blocks. The displayed percentage rounds `100 × used_bytes / (used_bytes + available_bytes)` up to a whole number and is omitted when the denominator is zero. Older reports and hosts without a root reading omit `root_space`. Reports saved from Windows with `sort` set to `root_available` list the smallest available byte counts first and missing readings last.
 
 `reading.root_inodes` contains `total` and `free` counts for the visible root mount. Zero free inodes means exhaustion. A missing field means no usable count was available. Windows reports with `sort` set to `root_free_inodes` list the fewest free inodes first and missing readings last.
@@ -52,6 +54,8 @@ w11term-cli compare-ssh-group-health .\before.json .\after.json --format markdow
 ```
 
 JSON is the default. The versioned comparison lists hosts in the current report's order, followed by baseline-only hosts. For matched readings, it reports `cpu_delta_percent_points`, `memory_used_delta_bytes`, and `load_one_minute_delta` as current minus baseline. A missing CPU measurement produces `null`. When both readings include root capacity, comparisons and check reports also include `root_available_delta_bytes`. A negative delta means less space is available on `/`. When both readings include inode counts, `root_free_delta_inodes` reports the signed change in free inodes. An omitted delta means the counts could not be compared.
+
+When both samples include uptime, `uptime_delta_seconds` is current minus baseline in comparison and check JSON. Negative changes also appear in the Markdown report. Check the report order before investigating a possible restart. Uptime has no effect on policy limits or exit codes.
 
 Separate statuses identify failed readings, ambiguous endpoints, and hosts present on only one side. Markdown displays completion times in Windows local time. `--output-file` requires a new path and returns it in a JSON reply on success.
 

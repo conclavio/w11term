@@ -4545,13 +4545,16 @@ fn offline_group_health_comparison_preserves_numeric_deltas_and_host_outcomes() 
     baseline_only["status"] = json!("error");
     baseline_only["reading"] = Value::Null;
     baseline_only["error"] = json!("Connection dropped");
+    let mut baseline_web = group_host("ops@WEB:22", "Previous name", 2048, 0.75);
+    baseline_web["reading"]["uptime_seconds"] = json!(10_000);
     let baseline = group_report(&[
-        group_host("ops@WEB:22", "Previous name", 2048, 0.75),
+        baseline_web,
         group_host("ops@db:22", "Old database", 1024, 0.25),
         baseline_only,
     ]);
     let mut current_web = group_host("ops@web:22", "New name", 3072, 0.5);
     current_web["pane_id"] = json!(99);
+    current_web["reading"]["uptime_seconds"] = json!(0);
     current_web["reading"]["cpu_percent"] = Value::Null;
     let mut current_db = group_host("ops@db:22", "Database", 0, 0.0);
     current_db["status"] = json!("error");
@@ -4587,6 +4590,12 @@ fn offline_group_health_comparison_preserves_numeric_deltas_and_host_outcomes() 
     assert!(hosts[0]["cpu_delta_percent_points"].is_null());
     assert_eq!(hosts[0]["memory_used_delta_bytes"], 1024);
     assert_eq!(hosts[0]["load_one_minute_delta"], -0.25);
+    assert_eq!(hosts[0]["uptime_delta_seconds"], -10_000);
+    assert!(
+        hosts[1..]
+            .iter()
+            .all(|host| host.get("uptime_delta_seconds").is_none())
+    );
     assert_eq!(hosts[1]["status"], "reading_unavailable");
     assert_eq!(hosts[1]["current_error"], "Exec refused");
     assert_eq!(hosts[2]["status"], "ambiguous_endpoint");

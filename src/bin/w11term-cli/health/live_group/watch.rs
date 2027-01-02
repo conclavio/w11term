@@ -699,6 +699,7 @@ mod tests {
             load_one_minute: 0.25,
             root_space: None,
             root_inodes: None,
+            uptime_seconds: 1,
             sampled_at: timestamp,
         };
         let baseline = Report::new(

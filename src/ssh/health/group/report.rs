@@ -29,6 +29,7 @@ pub enum Sort {
     Load,
     RootAvailable,
     RootFreeInodes,
+    ShortestUptime,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -86,6 +87,8 @@ pub(super) struct Sample {
     pub(super) root_space: Option<Space>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) root_inodes: Option<Inodes>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) uptime_seconds: Option<u64>,
 }
 
 impl Report {
@@ -322,6 +325,7 @@ impl Host {
                     load_one_minute: reading.load_one_minute,
                     root_space: reading.root_space,
                     root_inodes: reading.root_inodes,
+                    uptime_seconds: Some(reading.uptime_seconds),
                 }),
                 None,
             ),
@@ -354,8 +358,11 @@ impl Host {
             let inodes = sample.root_inodes.map_or_else(String::new, |counts| {
                 format!(" · {}", root_inodes_caption(Some(counts)))
             });
+            let uptime = sample.uptime_seconds.map_or_else(String::new, |seconds| {
+                format!(" · Uptime {}", super::uptime_duration(seconds))
+            });
             format!(
-                "CPU {cpu} · RAM {} / {} · 1 min load {:.2} · {}{inodes} · {}",
+                "CPU {cpu} · RAM {} / {} · 1 min load {:.2} · {}{inodes} · {}{uptime}",
                 bytes(sample.memory_used_bytes),
                 bytes(sample.memory_total_bytes),
                 sample.load_one_minute,
@@ -423,6 +430,7 @@ mod tests {
             load_one_minute: 0.25,
             root_space: None,
             root_inodes: None,
+            uptime_seconds: 12,
             sampled_at: now,
         };
         let mut report = Report::new(

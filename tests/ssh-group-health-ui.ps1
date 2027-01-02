@@ -364,6 +364,17 @@ try {
         $labels = @(Get-NativeTextLabels)
         ($labels -like '*2.0 GiB available*inodes exhausted*0 of 4096 free*') -and ($labels -like '*inodes unavailable*')
     }
+    # The inode sort put South first. Uptime must reverse the successful
+    # hosts while leaving the rejected East probe below both.
+    Select-NativeComboItem 'Sort Health readings' 'Shortest uptime' -Close
+    Wait-HealthOrder 'Fleet West' 'Fleet South'
+    Wait-HealthOrder 'Fleet South' 'Fleet East'
+    $null = Wait-Until 'only sampled hosts show uptime from their final reading' {
+        $labels = @(Get-NativeTextLabels)
+        @($labels -like "* $dot Uptime *").Count -eq 2 -and
+            ($labels -like "CPU 25% * $dot Uptime 12s") -and
+            ($labels -like "*RAM 1.8 GiB / 2.0 GiB* $dot Uptime 1m 00s")
+    }
     Select-NativeComboItem 'Sort Health readings' 'Highest RAM utilization' -Close
     Wait-HealthOrder 'Fleet South' 'Fleet West'
     Wait-HealthOrder 'Fleet West' 'Fleet East'
@@ -391,6 +402,7 @@ try {
     }
     $savedSouth, $savedWest, $savedEast = $report.hosts
     if ($savedWest.status -cne 'sampled' -or $savedWest.pane_id -ne $westPane -or
+        $savedWest.reading.uptime_seconds -ne 12 -or $savedSouth.reading.uptime_seconds -ne 60 -or
         $savedWest.reading.cpu_percent -ne 25 -or $savedWest.reading.memory_used_bytes -ne 3221225472 -or
         $savedWest.reading.memory_total_bytes -ne 8589934592 -or $savedWest.reading.load_one_minute -ne 0.5 -or
         $savedSouth.status -cne 'sampled' -or $savedSouth.profile -cne 'Fleet South' -or
@@ -473,6 +485,8 @@ try {
     $beforeWest.name = 'Former West label'
     $beforeWest.pane_id = 900
     $beforeWest.reading.sampled_at = '2026-01-10T12:00:01.000-08:00'
+    # Older group reports did not record uptime.
+    $beforeWest.reading.PSObject.Properties.Remove('uptime_seconds')
     $beforeWest.reading.cpu_percent = 15
     $beforeWest.reading.memory_used_bytes = 2147483648
     $beforeWest.reading.load_one_minute = 0.25
@@ -717,7 +731,7 @@ try {
         $snapshot.group -cne $roster.label -or ($snapshot.hosts.pane_id -join ',') -ne $expectedOrder -or
         $cliWest.status -cne 'error' -or $cliWest.error -notlike '*timed out*' -or
         $cliEast.status -cne 'error' -or $cliEast.error -notlike '*server rejected*' -or
-        $cliSouth.reading.root_space.available_bytes -ne 2GB -or
+        $cliSouth.reading.uptime_seconds -ne 60 -or $cliSouth.reading.root_space.available_bytes -ne 2GB -or
         $cliSouth.reading.root_inodes.total -ne 4096 -or $cliSouth.reading.root_inodes.free -ne 0 -or
         $cliSouth.status -cne 'sampled' -or $cliSouth.reading.memory_used_bytes -ne 1879048192) {
         throw "The background snapshot did not preserve the requested hosts, successful reading, and errors. $savedText"

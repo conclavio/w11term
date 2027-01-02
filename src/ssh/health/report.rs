@@ -36,6 +36,7 @@ pub struct Report {
 impl Report {
     pub(super) fn group_reading(&self) -> super::group::Reading {
         super::group::Reading {
+            uptime_seconds: self.snapshot.uptime_seconds,
             cpu_percent: self.cpu,
             memory_used: self.snapshot.memory.used(),
             memory_total: self.snapshot.memory.total,

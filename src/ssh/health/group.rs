@@ -34,6 +34,7 @@ pub fn validate_snapshot_timeout(seconds: u64) -> Result<Duration> {
 
 #[derive(Debug)]
 pub struct Reading {
+    pub uptime_seconds: u64,
     pub cpu_percent: Option<u8>,
     pub memory_used: u64,
     pub memory_total: u64,
@@ -41,6 +42,21 @@ pub struct Reading {
     pub root_space: Option<Space>,
     pub root_inodes: Option<Inodes>,
     pub sampled_at: DateTime<FixedOffset>,
+}
+
+pub fn uptime_duration(seconds: u64) -> String {
+    let (days, hours, minutes, seconds) = (
+        seconds / 86_400,
+        seconds / 3_600 % 24,
+        seconds / 60 % 60,
+        seconds % 60,
+    );
+    match (days, hours, minutes) {
+        (0, 0, 0) => format!("{seconds}s"),
+        (0, 0, _) => format!("{minutes}m {seconds:02}s"),
+        (0, _, _) => format!("{hours}h {minutes:02}m {seconds:02}s"),
+        _ => format!("{days}d {hours:02}h {minutes:02}m {seconds:02}s"),
+    }
 }
 
 pub fn root_space_caption(space: Option<Space>) -> String {
@@ -226,6 +242,15 @@ async fn collect(targets: Vec<(u64, Target)>, deadline: Option<Instant>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uptime_durations_keep_seconds_and_do_not_wrap_at_day_boundaries() {
+        assert_eq!(uptime_duration(0), "0s");
+        assert_eq!(uptime_duration(12), "12s");
+        assert_eq!(uptime_duration(60), "1m 00s");
+        assert_eq!(uptime_duration(3601), "1h 00m 01s");
+        assert_eq!(uptime_duration(86400 * 7 + 62), "7d 00h 01m 02s");
+    }
 
     #[test]
     fn no_usable_blocks_has_no_invented_percentage() {

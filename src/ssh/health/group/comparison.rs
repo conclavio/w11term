@@ -68,6 +68,8 @@ enum Outcome {
         root_available_delta_bytes: Option<i128>,
         #[serde(skip_serializing_if = "Option::is_none")]
         root_free_delta_inodes: Option<i128>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        uptime_delta_seconds: Option<i128>,
     },
     ReadingUnavailable {
         baseline_error: Option<String>,
@@ -245,6 +247,7 @@ impl HostChange {
                 load_one_minute_delta,
                 root_available_delta_bytes,
                 root_free_delta_inodes,
+                uptime_delta_seconds,
             } => {
                 let cpu = cpu_delta_percent_points
                     .map_or_else(|| "unavailable".into(), |value| format!("{value:+} pp"));
@@ -259,8 +262,17 @@ impl HostChange {
                     Some(delta) => format!(" · Root (/) free inodes {}", signed_count(*delta)),
                     None => String::new(),
                 };
+                // Reports can be opened in either order. A lower uptime alone
+                // does not establish that the host rebooted.
+                let uptime = match uptime_delta_seconds {
+                    Some(delta) if *delta < 0 => format!(
+                        " · Uptime lower by {}",
+                        super::uptime_duration(delta.unsigned_abs() as u64)
+                    ),
+                    _ => String::new(),
+                };
                 format!(
-                    "CPU {cpu} · RAM {ram} used · 1 min load {load_one_minute_delta:+.2}{disk}{inodes}"
+                    "CPU {cpu} · RAM {ram} used · 1 min load {load_one_minute_delta:+.2}{disk}{inodes}{uptime}"
                 )
             }
             Outcome::ReadingUnavailable {
@@ -329,6 +341,10 @@ fn compare_readings(before: &Host, after: &Host) -> Outcome {
         memory_used_delta_bytes: i128::from(new.memory_used_bytes)
             - i128::from(old.memory_used_bytes),
         load_one_minute_delta: new.load_one_minute - old.load_one_minute,
+        uptime_delta_seconds: old
+            .uptime_seconds
+            .zip(new.uptime_seconds)
+            .map(|(old, new)| i128::from(new) - i128::from(old)),
         root_available_delta_bytes: old
             .root_space
             .zip(new.root_space)
@@ -394,6 +410,60 @@ mod tests {
         saved["sort"] = json!("root_free_inodes");
         saved["hosts"][0]["reading"]["root_inodes"] = json!({ "total": total, "free": free });
         saved
+    }
+
+    #[test]
+    fn uptime_deltas_are_optional_and_lower_readings_are_informational() {
+        let old = with_root_space(2048);
+        let legacy = parse(&old).unwrap();
+        assert!(!legacy.hosts()[0].detail().contains("Uptime"));
+        assert_eq!(serde_json::to_value(&legacy).unwrap(), old);
+        let sample = |seconds: u64| {
+            let mut value = old.clone();
+            value["hosts"][0]["reading"]["uptime_seconds"] = json!(seconds);
+            parse(&value).unwrap()
+        };
+        let before = sample(86412);
+        let after = sample(12);
+        for (baseline, current, delta) in [
+            (&before, &after, Some(-86400)),
+            (&after, &before, Some(86400)),
+            (&after, &after, Some(0)),
+            (&legacy, &after, None),
+            (&after, &legacy, None),
+        ] {
+            let diff = Comparison::new(baseline, current).unwrap();
+            let row = &diff.hosts()[0];
+            let value = serde_json::to_value(row).unwrap();
+            assert_eq!(
+                value.get("uptime_delta_seconds").cloned(),
+                delta.map(Value::from)
+            );
+            let lower = delta.is_some_and(|seconds| seconds < 0);
+            assert_eq!(
+                row.detail().contains("Uptime lower by 1d 00h 00m 00s"),
+                lower
+            );
+            let mut markdown = Vec::new();
+            diff.write_markdown(&mut markdown).unwrap();
+            assert_eq!(
+                String::from_utf8(markdown)
+                    .unwrap()
+                    .contains("Uptime lower"),
+                lower
+            );
+            let checks = diff
+                .check(&Limits {
+                    memory_used_increase_bytes: Some(0),
+                    ..Limits::default()
+                })
+                .unwrap();
+            let mut bytes = Vec::new();
+            checks.write(&mut bytes).unwrap();
+            let reopened = SavedCheck::parse(&bytes).unwrap();
+            assert_eq!(reopened.outcome.label(), "Passed");
+            assert_eq!(reopened.hosts()[0].detail(), row.detail());
+        }
     }
 
     #[test]
