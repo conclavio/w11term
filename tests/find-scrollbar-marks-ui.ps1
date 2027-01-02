@@ -368,6 +368,36 @@ try {
     $null = Wait-Until "next result $next / 3" { (Status) -ceq "$next / 3" }
     Assert-Marks $ssh $next
 
+    # Click a yellow tick by its actual painted position, including at high DPI.
+    $picked = if ($next -eq 1) { 3 } else { 1 }
+    $tick = (Read-Rail $ssh).Stripes[$picked - 1]
+    if ($tick.Kind -cne 'hit') { throw 'Expected a non-current Find tick' }
+    $center = [int][math]::Floor(($tick.Top + $tick.Bottom) / 2.0)
+    Invoke-RailGesture $ssh "find:$center"
+    $null = Wait-Until "clicked Find result $picked / 3" { (Status) -ceq "$picked / 3" }
+    Assert-Marks $ssh $picked
+    $field = Wait-PickerEditor 'Find in scrollback' 'the rail click keeps Find focused'
+    if ($field.GetCurrentPattern($value).Current.Value -cne 'rail-witness') { throw 'Rail click changed the query' }
+    Press-Key 13
+    $following = $picked % 3 + 1
+    $null = Wait-Until 'Enter advances from the clicked Find result' { (Status) -ceq "$following / 3" }
+    Assert-Marks $ssh $following
+
+    # The terminal document is available to UI Automation when Find closes.
+    Invoke-RailGesture $ssh "find:$center"
+    $null = Wait-Until 'return to the same mark' { (Status) -ceq "$picked / 3" }
+    Press-Key 27
+    $line = @('line 020','line 100','line 175')[$picked - 1]
+    $null = Wait-Until "Esc leaves $line visible" {
+        $doc = Get-SshDocument
+        if (!$doc) { return }
+        $range = $doc.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).GetVisibleRanges()[0]
+        $range.GetText(-1).Contains("$line has a rail-witness")
+    }
+    Press-Key 0x75
+    $null = Wait-PickerEditor 'Find in scrollback' 'reopen after the rail jump'
+    $null = Wait-Until 'all three hits after reopening' { (Status) -match '^[1-3] / 3$' }
+
     # Keep Find open while the remote application switches its active screen.
     Send-Bytes $ssh ([char]27 + '[?1049h' + [char]27 + '[Halt-screen-ready')
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15','alt-screen-ready')

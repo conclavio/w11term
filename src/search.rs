@@ -227,6 +227,9 @@ impl Search {
         if changed || !self.open {
             self.selected = None;
             self.newest_window = false;
+            // A click can arrive after editing or reopening Find. Give the
+            // new query its own marks even if it hits exactly the same rows.
+            self.match_rows = Arc::default();
         }
         self.open = true;
         self.query = query;
@@ -373,6 +376,32 @@ impl Search {
         }
         self.reveal(terminal, offset)
     }
+    pub(crate) fn select_mark(
+        &mut self,
+        row: isize,
+        painted: &Arc<[isize]>,
+        terminal: &Terminal,
+        offset: usize,
+    ) -> usize {
+        if !self.open || self.alternate || !Arc::ptr_eq(painted, &self.match_rows) {
+            return offset;
+        }
+        // Several matches can start on the same physical row. Keep an
+        // already selected one, otherwise start with the leftmost match.
+        let index = self.matches.partition_point(|m| m.start().row < row);
+        if self.matches.get(index).is_none_or(|m| m.start().row != row) {
+            return offset;
+        }
+        if self
+            .selected
+            .is_none_or(|i| self.matches[i].start().row != row)
+        {
+            self.selected = Some(index);
+            self.capture_match_text(terminal);
+        }
+        self.reveal(terminal, offset)
+    }
+
     pub fn jump_to_edge(&mut self, newest: bool, terminal: &Terminal, offset: usize) -> usize {
         // A capped search may have discarded the requested edge. Rebuild
         // only when the retained range does not contain it.
@@ -747,6 +776,42 @@ mod tests {
             assert!(invalid.match_rows.is_empty());
             assert_eq!(invalid.selected_row, None);
         }
+    }
+
+    #[test]
+    fn find_mark_selects_the_first_hit_and_keeps_a_selected_sibling() {
+        let term = screen(8, 2, "aa aa\r\n.......aa\r\nnone\r\naa");
+        let mut search = Search::default();
+        let offset = search.configure_with_mode("aa".into(), true, false, &term, 0);
+        let marks = search.match_rows.clone();
+        let offset = search.select_mark(0, &marks, &term, offset);
+        assert_eq!(offset, max_offset(&term));
+        assert_eq!(search.selected, Some(0));
+        let offset = search.navigate(1, &term, offset);
+        search.select_mark(0, &marks, &term, offset);
+        assert_eq!(search.selected, Some(1));
+        search.select_mark(1, &marks, &term, offset);
+        assert_eq!(search.selected, Some(2));
+        // A wrap continuation has no mark of its own.
+        assert_eq!(search.select_mark(2, &marks, &term, 0), 0);
+        assert_eq!(search.selected, Some(2));
+    }
+
+    #[test]
+    fn find_mark_rejects_identical_rows_from_another_query_or_closed_search() {
+        let term = screen(10, 2, "abc\r\nnone\r\nabc");
+        let mut search = Search::default();
+        search.configure_with_mode("a".into(), true, false, &term, 0);
+        let old = search.match_rows.clone();
+        search.configure_with_mode("b".into(), true, false, &term, 0);
+        assert_eq!(search.match_rows, old);
+        assert_eq!(search.select_mark(0, &old, &term, 0), 0);
+        let latest = search.match_rows.clone();
+        search.open = false;
+        assert_eq!(search.select_mark(0, &latest, &term, 0), 0);
+        search.configure_with_mode("b".into(), true, false, &term, 0);
+        assert_eq!(search.select_mark(0, &latest, &term, 0), 0);
+        assert_eq!(search.selected, Some(1));
     }
 
     #[test]
