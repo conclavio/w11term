@@ -64,6 +64,28 @@ function Write-SpikeReading([int]$Tick, [int]$Free, [int]$Kills, [string]$Pressu
 
 . (Join-Path $PSScriptRoot 'support/health-watch.ps1')
 
+function Get-SpikeSelection([string]$Name) {
+    try {
+        $combo = Find-Element $Name ([System.Windows.Automation.ControlType]::ComboBox)
+        if (!$combo) { return }
+        $items = @($combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
+        if ($items.Count -eq 1) { $items[0].Current.Name }
+    } catch {
+        if (!(Test-RetiredNativeProvider $_)) { throw }
+    }
+}
+
+function Get-SpikeTriggerTime {
+    $snapshot = Control @('ssh-health-history','--pane',"$remote")
+    $last = $snapshot.history.buckets[-1]
+    if (!$snapshot.sampled_at -or $snapshot.sampled_at -ne $last.last_sampled_at -or
+        $last.peaks.memory.ram_used_percent -ne 75 -or $snapshot.connection_generation -ne $login.connection_generation -or
+        $snapshot.history.boot_id -cne '9bad41f7-3825-4cc5-b7e9-28eba53a1615') {
+        throw 'Expected the triggering 75% RAM reading from the original login and boot'
+    }
+    $snapshot.sampled_at
+}
+
 Write-SpikeReading 100 6144 8
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -75,6 +97,12 @@ try {
     Invoke-NativeMenuAction 'SSH Health options' $watch
     Select-NativeComboItem 'Health watch metric' 'RAM used' -Close
     Select-NativeComboItem 'Health watch threshold' "$atLeast 75%" -Close
+    $duration = 'Keep sampling after spike'
+    $finish = 'Finish spike capture'
+    $compare = 'Compare spike intervals'
+    $null = Wait-Until 'new watches freeze immediately by default' {
+        (Get-SpikeSelection $duration) -ceq 'Freeze immediately'
+    }
     $countPicker = 'Health watch consecutive readings'
     Select-NativeComboItem $countPicker '2 in a row' -Close
     $processData = @(
@@ -144,7 +172,8 @@ try {
     Wait-Focus $remote
     $null = Wait-Until 'Attention restores the held sample without refreshing' {
         (Find-Element $held) -and (Find-Element 'Resume SSH Health sampling' $button) -and
-            (Find-Element 'Attention inbox, 0 unread' $button)
+            (Find-Element 'Attention inbox, 0 unread' $button) -and
+            !(Find-Element $finish $button) -and !(Find-Element $compare $button)
     }
     # Only the boot and exact five-minute window from the held sample are accepted.
     $sampleTime = (Control @('ssh-health-history','--pane',"$remote")).sampled_at
@@ -557,6 +586,61 @@ try {
         (($hits[10].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'bytes_per_second,connection,ifindex,limit_bytes_per_second,metric' -or
         (($hits[2].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,count,metric') {
         throw 'Expected one alert per held reading and no events from focus changes, cancel or resume'
+    }
+
+    Write-SpikeReading 225 4096 15
+    Click-Spike 'Resume SSH Health sampling'
+    $null = Wait-Until 'a cooler reading before the timed watch' {
+        $recent = (Control @('ssh-health-history','--pane',"$remote")).history
+        $recent.buckets[-1].peaks.memory.ram_used_percent -eq 50 -and (Find-Element 'Pause SSH Health sampling' $button)
+    }
+    Invoke-NativeMenuAction 'SSH Health options' $watch
+    Select-NativeComboItem 'Health watch metric' 'RAM used' -Close
+    Select-NativeComboItem 'Health watch threshold' "$atLeast 75%" -Close
+    Select-NativeComboItem $duration '15 seconds' -Close
+    (Wait-CheckBox 'Keep watching across tabs' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $null = Wait-CheckBox 'Keep watching across tabs' ([System.Windows.Automation.ToggleState]::On)
+    Click-Spike 'Start health watch'
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    $null = Wait-Until 'PowerShell shows the timed watch' { Find-Element $cancel $button }
+    $events = @('events','--pane',"$remote",'--kind','ssh-health-spike','--timeout','0')
+    Write-SpikeReading 230 2048 15
+    $null = Wait-Until 'the background hit alerts before collection finishes' {
+        @((Control $events).journal.events).Count -gt $hits.Count
+    } 20
+    Wait-Focus $local
+    Write-SpikeReading 235 6144 15
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    $null = Wait-Until 'returning to SSH keeps the capture running' {
+        (Find-Element $finish $button) -and !(Find-Element $compare $button)
+    }
+    $trigger = Get-SpikeTriggerTime
+    # Let the timer collect recovery samples without pressing Finish.
+    $beforeRecovery = [IO.FileInfo]::new($trace).Length
+    $null = Wait-Until 'a post-trigger poll while the capture is still active' {
+        [IO.FileInfo]::new($trace).Length -gt $beforeRecovery -and (Find-Element $finish $button)
+    }
+    if ((Get-SpikeTriggerTime) -ne $trigger) { throw 'Collection replaced the trigger' }
+    $null = Wait-Until 'the capture ends automatically with an interval comparison' {
+        (Find-Element $compare $button) -and !(Find-Element $finish $button) -and
+            (Find-Element 'Resume SSH Health sampling' $button)
+    } 25
+    if ((Get-SpikeTriggerTime) -ne $trigger) { throw 'The completed capture replaced the trigger' }
+    $allHits = @((Control $events).journal.events)
+    $hit = $allHits[-1].data
+    if ($allHits.Count -ne $hits.Count + 1 -or $hit.metric -cne 'ram' -or $hit.percent -ne 75 -or
+        $hit.limit -ne 75 -or $hit.connection -ne $login.connection_generation) {
+        throw 'Expected one RAM alert at the trigger, none on return or completion'
+    }
+    Click-Spike $compare
+    $stamp = ([DateTimeOffset]$trigger).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss.fff zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $delta = "RAM used${dot}Before 75%${dot}After 25%"
+    $null = Wait-Until 'the exact trigger is the baseline for the latest recovery interval' {
+        (Find-Element 'Clear interval baseline' $button) -and (Find-Element "Baseline$dot$stamp") -and
+            (Get-SpikeSelection 'SSH Health history interval') -like "Latest$dot*" -and
+            (Get-NativeTextLabels | Where-Object { $_ -and $_.StartsWith($delta) })
     }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"

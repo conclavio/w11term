@@ -98,7 +98,7 @@ impl Connections {
 
     pub(in crate::app::health) fn cancel_watch(&mut self, visit: &Arc<()>) {
         if let Some(index) = self.watch_index(visit) {
-            self.entries[index].1.background = None;
+            self.entries[index].1.stop_watch();
         }
     }
 
@@ -109,19 +109,42 @@ impl Connections {
                 .as_ref()
                 .is_some_and(|w| Some(w.condition.section()) != section)
             {
-                state.background = None;
+                state.stop_watch();
             }
         }
     }
 }
 
 impl Measurements {
-    fn observe_watch(&mut self, reading: &Reading) -> Option<SampleMatch> {
+    pub(super) fn collecting(&self) -> bool {
+        self.background.as_ref().is_some_and(
+            |watch| matches!(&watch.condition, Condition::Spike(spike) if spike.collecting()),
+        )
+    }
+
+    fn stop_watch(&mut self) {
+        // Cancelling after a hit still retains the trigger and any completed intervals.
+        if let Some(Watch {
+            condition: Condition::Spike(spike::Watch::Collecting(trigger)),
+            ..
+        }) = self.background.take()
+        {
+            self.spike = Some(trigger);
+            self.sampling.pause();
+        }
+    }
+
+    fn observe_watch(&mut self, reading: &mut Reading, slot: Instant) -> Option<SampleMatch> {
         let mut watch = self.background.take()?;
         watch.condition = match watch.condition {
             Condition::Spike(mut spike) => {
                 if let Some(trigger) = spike.observe(reading) {
-                    self.spike = Some(trigger);
+                    if spike.begin_capture(reading, slot) {
+                        watch.condition = Condition::Spike(spike);
+                        self.background = Some(watch);
+                    } else {
+                        self.spike = Some(trigger);
+                    }
                     return Some(SampleMatch::Spike(trigger.hit));
                 }
                 Condition::Spike(spike)
@@ -204,8 +227,17 @@ impl TerminalApp {
             let Some(watch) = &state.background else {
                 continue;
             };
+            if state.collecting()
+                && state
+                    .reading
+                    .as_ref()
+                    .is_none_or(|r| r.capture_expired(Instant::now()))
+            {
+                self.health.recent.entries[index].1.stop_watch();
+                continue;
+            }
             let Some((source, session, _)) = self.watch_session(membership, watch.preferred) else {
-                self.health.recent.entries[index].1.background = None;
+                self.health.recent.entries[index].1.stop_watch();
                 continue;
             };
             if watch.pending.is_some() || state.sampling.is_waiting(Instant::now()) {
@@ -254,7 +286,7 @@ impl TerminalApp {
         let (membership, state) = &self.health.recent.entries[index];
         let preferred = state.background.as_ref().and_then(|w| w.preferred);
         let Some((source, ..)) = self.watch_session(membership, preferred) else {
-            self.health.recent.entries[index].1.background = None;
+            self.health.recent.entries[index].1.stop_watch();
             return;
         };
         let state = &mut self.health.recent.entries[index].1;
@@ -279,7 +311,22 @@ impl TerminalApp {
                 return;
             }
         };
-        let reading = Reading::new(
+        if matches!(&watch.condition, Condition::Spike(spike) if spike.collecting()) {
+            state.error = None;
+            state.sampling.completed(
+                pending.slot_at,
+                pending.processes,
+                watch.condition.process_scope(),
+                now,
+            );
+            if state.reading.as_mut().is_none_or(|trigger| {
+                trigger.collect_interval(snapshot, &mut state.history, &pending, source, ctx)
+            }) {
+                state.stop_watch();
+            }
+            return;
+        }
+        let mut reading = Reading::new(
             Arc::from(snapshot),
             &mut state.history,
             resource_history::SampleTime {
@@ -287,7 +334,7 @@ impl TerminalApp {
                 observed_at: now,
             },
             pending.started_at,
-            state.reading.as_deref(),
+            state.reading.as_deref().map(Reading::latest_sample),
             source,
             ctx.sender(),
         );
@@ -298,10 +345,12 @@ impl TerminalApp {
             watch.condition.process_scope(),
             now,
         );
-        let matched = state.observe_watch(&reading);
+        let matched = state.observe_watch(&mut reading, pending.slot_at);
         state.reading = Some(Box::new(reading));
         if let Some(matched) = matched {
-            state.sampling.pause();
+            if !state.collecting() {
+                state.sampling.pause();
+            }
             if let Some(session) = self.history_log_session(source.pane, source.generation) {
                 matched.record(session, source.generation);
             }

@@ -1,3 +1,4 @@
+use super::resource_history::saved_view::{Initial, Inspection};
 use super::*;
 use serde_json::{Value, json};
 use std::{
@@ -265,10 +266,51 @@ impl TerminalApp {
                     report,
                     timed: None,
                 }),
-                peak,
+                peak.map(Initial::Peak),
                 ctx,
             );
         }
+    }
+
+    pub(super) fn inspect_spike_intervals(
+        &mut self,
+        source: flame_graph::Connection,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.health.section() != Some(Section::Overview)
+            || self.health.baseline_picker.is_some()
+            || self.export.pending.is_some()
+        {
+            return;
+        }
+        let Some((reading, link)) = self.health_report_source(source) else {
+            return;
+        };
+        let Some((history, timestamp)) = reading.after_spike() else {
+            return;
+        };
+        let Some(comparison) = Inspection::after_spike(&reading.history, history) else {
+            return;
+        };
+        // Only this review uses the follow-up window. The live drawer and
+        // its snapshot, journal and history commands stay on the trigger.
+        let (host, user, port, _) = link.verified_endpoint();
+        let report = HistoryReport {
+            host: host.to_owned(),
+            user: user.to_owned(),
+            port,
+            history: history.clone(),
+            timestamp,
+            stale: self.health.error.is_some(),
+        };
+        self.open_recorded_health_history(
+            Arc::new(RecordedHistory {
+                report,
+                timed: None,
+            }),
+            Some(Initial::Spike(comparison)),
+            ctx,
+        );
     }
 
     pub(super) fn save_health_history(

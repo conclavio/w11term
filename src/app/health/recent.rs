@@ -44,7 +44,10 @@ impl Connections {
                 return false;
             }
             // Keep a frozen reading only alongside its paused list or spike.
-            if state.paused_list.is_none() && state.spike.is_none() && !state.history.fresh_at(now)
+            if state.paused_list.is_none()
+                && state.spike.is_none()
+                && !state.collecting()
+                && !state.history.fresh_at(now)
             {
                 state.reading = None;
             }
@@ -102,6 +105,9 @@ impl Panel {
         // Remove the destination before evicting anything, so switching to
         // the oldest of four connected hosts still restores its history.
         let mut saved = self.recent.take(transport);
+        if !self.spike.across_tabs() {
+            self.finish_capture();
+        }
         if let Some(watch) = self.recent.active.take()
             && connected(&watch)
             && Some(watch.borrow().id) == self.transport
@@ -163,7 +169,7 @@ impl Panel {
                 && saved.reading.is_some()
         });
         let held = paused_list.is_some() || spike.is_some();
-        if !held && !saved.history.fresh_at(Instant::now()) {
+        if !held && !saved.collecting() && !saved.history.fresh_at(Instant::now()) {
             saved.reading = None;
         }
         self.network_history = saved.network;
@@ -188,6 +194,12 @@ impl Panel {
                 background::Condition::Processes(list) => restore_list = Some(list),
             }
             self.pending = parked.pending;
+        }
+        if let spike::Watch::Collecting(trigger) = self.spike
+            && let Some(reading) = self.reading.take()
+        {
+            self.show_spike_history(trigger, &reading);
+            self.reading = Some(reading);
         }
         if !held {
             self.sampling.resume();
