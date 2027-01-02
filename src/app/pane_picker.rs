@@ -1843,6 +1843,18 @@ impl TerminalApp {
         self.start_picker(Mode::Commands(Search::DropDownHeight), ctx);
     }
 
+    pub(super) fn open_scrollback_position(
+        &mut self,
+        origin: clipboard_paste::Origin,
+        view: w11term::terminal::ScrollbackView,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.start_picker(
+            Mode::Commands(Search::ScrollbackPosition(origin, view)),
+            ctx,
+        );
+    }
+
     pub(super) fn open_title_bar_picker(&mut self, ctx: &ComponentContext<Self>) {
         self.start_picker(Mode::Commands(Search::TitleBar), ctx);
     }
@@ -2280,6 +2292,14 @@ impl TerminalApp {
                     query,
                     windows.drop_down_height(),
                     windows.drop_down(),
+                )
+            }
+            Mode::Commands(Search::ScrollbackPosition(origin, view)) => {
+                command_palette::scrollback_position::rows(
+                    query,
+                    origin,
+                    view,
+                    self.position_view(origin),
                 )
             }
             Mode::Commands(command_palette::Search::ClosedTabs) => self.closed_tab_rows(query),

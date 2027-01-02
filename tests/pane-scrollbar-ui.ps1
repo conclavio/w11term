@@ -34,6 +34,14 @@ function Get-EnabledHistoryJump([string]$Direction) {
     $item = Find-Element "Jump $Direction in scrollback" ([System.Windows.Automation.ControlType]::Button) -Visible
     if ($item -and $item.Current.IsEnabled) { $item }
 }
+function Set-ScrollbackPositionQuery([string]$Query, [int]$Below) {
+    $editor = Wait-PickerEditor 'Go to scrollback position' "enter '$Query'"
+    $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
+    $null = Wait-Until "preview $Below rows above live for '$Query'" {
+        $row = Find-Element "$Below rows above live    Enter" ([System.Windows.Automation.ControlType]::Button)
+        $row -and $row.Current.IsEnabled
+    }
+}
 function Wait-LiveJump([int]$Below) {
     $label = [char]0x2193 + ' Live ' + [char]0xb7 + " $Below"
     Wait-Until "enabled footer '$label'" {
@@ -266,6 +274,53 @@ try {
     }
     Wait-Focus $ssh
     if ((Geometry) -cne $geometry) { throw 'Footer navigation changed pane geometry or sessions' }
+
+    # Use the actual live top after the three gated rows arrived.
+    $tail = Top-WireRow $document
+    $position = 'Go to scrollback position'
+    $go = $position + [char]0x2026
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    Run-Palette $go
+    Set-ScrollbackPositionQuery '19' 19
+    $field = Wait-PickerEditor $position 'replace a valid preview with an out-of-range value'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('99999')
+    $null = Wait-Until 'out-of-range input clears the previous target' {
+        !(Find-Element '19 rows above live    Enter' $contextButton)
+    }
+    Press-Key 13
+    Set-ScrollbackPositionQuery '27' 27
+    Press-Key 13
+    $null = Wait-Until 'absolute position is measured from live output' {
+        !(Find-Element $position $edit) -and (Top-WireRow (Reader 'palette-ssh')) -eq ($tail - 27)
+    }
+    Wait-Focus $ssh
+    Run-Palette $go
+    Set-ScrollbackPositionQuery '12' 12
+    Press-Key 27
+    $null = Wait-Until 'Esc leaves the exact SSH row in place' {
+        !(Find-Element $position $edit) -and (Top-WireRow (Reader 'palette-ssh')) -eq ($tail - 27)
+    }
+    Run-Palette $go
+    Set-ScrollbackPositionQuery '+5' 22
+    Press-Key 13
+    $null = Wait-Until 'positive distance moves down five rows from the current viewport' {
+        !(Find-Element $position $edit) -and (Top-WireRow (Reader 'palette-ssh')) -eq ($tail - 22)
+    }
+    $document = Reader 'palette-ssh'
+    Invoke-Button (Wait-Until 'Back after a relative jump' {
+        $back = Get-EnabledHistoryJump 'back'
+        if ($back -and $back.Current.HelpText -like '*27 rows above live output') { $back }
+    })
+    $null = Wait-Until 'Back restores the absolute target' { (Top-WireRow $document) -eq ($tail - 27) }
+    Invoke-Button (Wait-Until 'Back after an absolute jump' {
+        $back = Get-EnabledHistoryJump 'back'
+        if ($back -and $back.Current.HelpText -like '*Live output') { $back }
+    })
+    $null = Wait-Until 'only the two committed jumps were recorded' {
+        (Top-WireRow $document) -eq $tail -and !(Live-Jump)
+    }
+    Wait-Focus $ssh
+    if ((Geometry) -cne $geometry) { throw 'Position jumps changed pane geometry or sessions' }
     $localDoc = Focus-Reader $local
     if ((Visible $localDoc) -cne $parked) { throw 'SSH footer navigation moved the PowerShell viewport' }
     $null = Wait-Until 'the focused PowerShell split has its own Live button and no SSH history actions' {
