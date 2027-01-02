@@ -3128,7 +3128,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
             "Command history search syntax",
             [
                 "F5 includes other windows. Ctrl+Shift+C copies the command. F2 edits a copy. Shift+Enter inserts the original without running it.",
-                "Start with cwd:here for this folder, ssh:here for this login or addr:here for this SSH address.",
+                "Use cwd:here, ssh:here or addr:here to filter by folder, login or address. Shift+F4 opens a tab in the command’s folder.",
                 "F6 enables fuzzy search. gst matches git status. ^git matches a prefix. !debug excludes a term. build | test matches either term.",
                 "slower:500ms and faster:25% compare with the median of earlier successful runs.",
                 "Filter with exit:2 or duration:>=30s. Add out:error to search output with Fuzzy search off.",
@@ -3512,7 +3512,7 @@ pub(super) fn page_layout<'a>(
         Search::CommandHistory => app
             .picker
             .as_ref()
-            .and_then(pane_picker::Picker::history_copy_notice),
+            .and_then(pane_picker::Picker::history_action_notice),
         Search::RunningCommands => app
             .picker
             .as_ref()
@@ -3802,6 +3802,10 @@ pub(super) fn view(
     let selection_info =
         if let Some(picker) = running {
             picker.running_directory_button(app, ctx)
+        } else if mode == Search::CommandHistory {
+            app.picker.as_ref().map_or_else(View::empty, |picker| {
+                picker.history_directory_button(app, ctx)
+            })
         } else if show_alert_output || alert_entry.is_some() {
             let label = if show_alert_output {
                 "Hide alert command output"

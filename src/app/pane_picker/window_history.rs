@@ -6,6 +6,7 @@ use command_history::{
 use w11term::control::CommandStatus;
 use w11term::events::CommandLink;
 mod copy_menu;
+mod directory;
 mod edit;
 mod export;
 mod matches;
@@ -46,6 +47,7 @@ pub enum Action {
     Save(Arc<()>),
     SaveOutput(Arc<()>, Selection),
     ReadOutput(Arc<()>, Selection),
+    Shell(Arc<()>, Selection, directory_split::Destination),
     Insert(Arc<()>, Selection),
     Compose(Arc<()>, Selection),
     ChangeDraft(Arc<()>, String),
@@ -79,7 +81,7 @@ pub(super) struct Search {
     request: Option<Arc<()>>,
     task: Option<ComponentTask>,
     status: Option<&'static str>,
-    copy_notice: Option<(Selection, &'static str)>,
+    action_notice: Option<(Selection, &'static str)>,
 }
 
 impl Search {
@@ -101,7 +103,7 @@ impl Search {
     fn cancel(&mut self) {
         self.request = None;
         self.status = None;
-        self.copy_notice = None;
+        self.action_notice = None;
         if let Some(task) = self.task.take() {
             task.cancel();
         }
@@ -176,8 +178,8 @@ impl Picker {
         })
     }
 
-    pub(in crate::app) fn history_copy_notice(&self) -> Option<&'static str> {
-        let (target, notice) = self.window_history.copy_notice?;
+    pub(in crate::app) fn history_action_notice(&self) -> Option<&'static str> {
+        let (target, notice) = self.window_history.action_notice?;
         (self.selected_window_command()?.0 == target).then_some(notice)
     }
 
@@ -807,7 +809,7 @@ impl TerminalApp {
                     None => "Nothing to copy for this result",
                 };
                 if let Some(picker) = &mut self.picker {
-                    picker.window_history.copy_notice = Some((target, notice));
+                    picker.window_history.action_notice = Some((target, notice));
                 }
                 self.focus_picker_input(0, ctx);
             }
@@ -841,6 +843,9 @@ impl TerminalApp {
                 if CopyPart::Output.nonempty_text(&command).is_some() {
                     self.export_command_output(target.pane, &command, ctx);
                 }
+            }
+            Action::Shell(launch, target, destination) => {
+                self.open_history_result_shell(&launch, target, destination, ctx);
             }
             Action::Compose(launch, target)
                 if Arc::ptr_eq(&launch, &picker.launch)

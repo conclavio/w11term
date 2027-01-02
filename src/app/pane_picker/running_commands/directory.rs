@@ -91,7 +91,6 @@ impl Component for ShellMenu {
     }
 
     fn view(&self, input: &ShellInput, _: &mut ViewContext<Self>) -> View {
-        use command_history::SHELL_TARGETS;
         const LABEL: &str = "Open shell in running command directory";
         let ShellInput {
             launch,
@@ -107,22 +106,9 @@ impl Component for ShellMenu {
                     .text("▾")
                     .tooltip_with(title_tools::below(LABEL)),
             )
-            .menu(Menu::new(
-                SHELL_TARGETS.map(|(key, label, _)| MenuItem::item(key, label)),
-                sender.callback(move |label: String| {
-                    SHELL_TARGETS
-                        .into_iter()
-                        .find(|(_, text, _)| *text == label)
-                        .map_or(Message::ControlIdle, |(_, _, destination)| {
-                            Message::RunningDirectory(Action::Shell(
-                                launch.clone(),
-                                pane,
-                                target,
-                                destination,
-                            ))
-                        })
-                }),
-            ))
+            .menu(command_history::shell_menu(sender, move |destination| {
+                Message::RunningDirectory(Action::Shell(launch.clone(), pane, target, destination))
+            }))
     }
 }
 
