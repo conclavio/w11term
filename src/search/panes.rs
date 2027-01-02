@@ -27,6 +27,7 @@ pub struct PaneSearchQuery {
     pattern: Option<Regex>,
     single: bool,
     newest_first: bool,
+    find_page: Option<super::FindPage>,
     context: Option<usize>,
     page: Range<usize>,
 }
@@ -51,6 +52,7 @@ impl PaneSearchQuery {
             pattern,
             single: false,
             newest_first: false,
+            find_page: None,
             context: None,
             page: 0..0,
         })
@@ -67,6 +69,36 @@ impl PaneSearchQuery {
     pub fn with_newest_first(mut self, enabled: bool) -> Self {
         self.newest_first = enabled;
         self
+    }
+
+    pub fn with_find_page(mut self, page: Option<super::FindPage>) -> Self {
+        self.find_page = page;
+        self
+    }
+
+    fn find_window(&self, term: &Terminal, cancelled: &impl Fn() -> bool) -> Option<Search> {
+        let mut search = Search {
+            open: true,
+            query: self.text.clone(),
+            sensitive: self.options.sensitive,
+            regex: self.options.regex,
+            whole_word: self.options.whole_word,
+            newest_window: self.newest_first,
+            boundary: self.find_page.map(|page| page.boundary),
+            alternate: term.is_alt_screen_active(),
+            ..Search::default()
+        };
+        search.set_pattern(self.pattern.clone());
+        search.collect_matches(term, cancelled);
+        search.match_row_epoch = term.screen().row_epoch();
+        if cancelled()
+            || self
+                .find_page
+                .is_some_and(|page| !search.retains_selection(term, page.selected))
+        {
+            return None;
+        }
+        Some(search)
     }
 
     pub(crate) fn with_context(mut self, lines: Option<usize>) -> Self {
@@ -96,6 +128,7 @@ impl From<String> for PaneSearchQuery {
             pattern: None,
             single: false,
             newest_first: false,
+            find_page: None,
             context: None,
             page: 0..0,
         }
@@ -238,21 +271,7 @@ impl PaneSearchAnchor {
         }
         // Build ordinary Find off to the side. Only the worker that delivers
         // the success acknowledgement will install it and change the viewport.
-        let mut search = Search {
-            open: true,
-            query,
-            sensitive: self.query.options.sensitive,
-            regex: self.query.options.regex,
-            whole_word: self.query.options.whole_word,
-            newest_window: self.query.newest_first,
-            alternate: self.alternate,
-            ..Search::default()
-        };
-        search.set_pattern(self.query.pattern);
-        search.collect_matches(terminal, &cancelled);
-        if cancelled() {
-            return None;
-        }
+        let mut search = self.query.find_window(terminal, &cancelled)?;
         search.selected = Some(search.matches.iter().position(|hit| *hit == self.matched)?);
         search.capture_match_text(terminal);
         search.update_match_rows(screen.row_epoch());
@@ -324,6 +343,7 @@ impl PaneSearchPreview {
             ..Default::default()
         };
         (preview.truncated, preview.incomplete) = hits.collect(terminal, &query, &cancelled);
+        preview.updating = hits.stale;
         preview.total = hits.total;
         if !cancelled() {
             if query.page.is_empty() {
@@ -358,6 +378,8 @@ impl PaneSearchPreview {
 #[derive(Default)]
 struct PreviewHits {
     total: usize,
+    stale: bool,
+    previous: Option<super::Position>,
     wanted: usize,
     matched: Option<Match>,
     extra_range: Range<usize>,
@@ -378,6 +400,21 @@ impl PreviewHits {
             .verify
             .as_ref()
             .map(|(index, _)| (self.wanted.max(*index) + 1).max(self.extra_range.end));
+        if query.find_page.is_some() {
+            // A local index in a middle window is not an occurrence number
+            // from either end. Rebuild just that bounded window and verify
+            // the Find selection before opening a list, preview or context.
+            let Some(mut search) = query.find_window(terminal, &cancelled) else {
+                self.stale = true;
+                return (false, false);
+            };
+            if query.newest_first {
+                search.matches.reverse();
+            }
+            self.total = search.matches.len();
+            self.collect_window(search.matches);
+            return (search.truncated, search.incomplete);
+        }
         if query.newest_first {
             let take = stop_after.unwrap_or_else(|| (self.wanted + 1).max(self.extra_range.end));
             let recent = super::newest::scan(
@@ -386,23 +423,11 @@ impl PreviewHits {
                 query.options,
                 query.pattern.as_ref(),
                 take,
+                None,
                 cancelled,
             );
             self.total = recent.total;
-            for (index, hit) in recent.hits.into_iter().enumerate() {
-                if self
-                    .verify
-                    .as_ref()
-                    .is_some_and(|(at, expected)| index == *at && hit == *expected)
-                {
-                    self.verify = None;
-                }
-                if index == self.wanted {
-                    self.matched = Some(hit);
-                } else if self.extra_range.contains(&index) {
-                    self.extra.push((index, hit));
-                }
-            }
+            self.collect_window(recent.hits);
             return (recent.truncated, recent.incomplete);
         }
         if let Some(pattern) = &query.pattern {
@@ -429,6 +454,23 @@ impl PreviewHits {
         }
     }
 
+    fn collect_window(&mut self, matches: Vec<Match>) {
+        for (index, hit) in matches.into_iter().enumerate() {
+            if self
+                .verify
+                .as_ref()
+                .is_some_and(|(at, expected)| index == *at && hit == *expected)
+            {
+                self.verify = None;
+            }
+            if index == self.wanted {
+                self.matched = Some(hit);
+            } else if self.extra_range.contains(&index) {
+                self.extra.push((index, hit));
+            }
+        }
+    }
+
     fn add<'a>(
         &mut self,
         cells: impl Iterator<Item = &'a Cell>,
@@ -437,12 +479,17 @@ impl PreviewHits {
         if self.total == LIMIT {
             return false;
         }
+        let mut cells = cells.peekable();
+        let Some(first) = cells.peek() else {
+            return true;
+        };
+        let here = super::Position::next(first.point, &mut self.previous);
         let verify = self
             .verify
             .as_ref()
             .is_some_and(|(index, _)| *index == self.total);
         if verify || self.total == self.wanted || self.extra_range.contains(&self.total) {
-            let hit = Match::from_cells(cells);
+            let hit = Match::from_cells(cells, here.ordinal);
             // The anchor itself may be anywhere inside the requested page.
             if verify {
                 if self.verify.as_ref().map(|(_, expected)| expected) != hit.as_ref() {

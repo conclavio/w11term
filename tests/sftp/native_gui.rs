@@ -5365,10 +5365,23 @@ async fn native_saved_commands_insert_into_the_focused_shell() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "searches wrapped SSH history with native regex Find and resumes typing in both panes"]
 async fn native_regex_find_in_mixed_panes_keeps_search_input_off_the_wire() {
+    // Keep each boundary identifiable without requiring a giant scrollback.
+    // All the old CaseOne searches leave the viewport beyond these matches.
+    let mut history = String::new();
+    for index in 1..=20_003 {
+        if matches!(index, 1 | 10_000 | 10_001 | 20_003) {
+            history.push_str(&format!("\r\nQ{index}\r\n"));
+        } else {
+            history.push('Q');
+            if index % 40 == 0 {
+                history.push_str("\r\n");
+            }
+        }
+    }
     let filler = "x".repeat(360);
-    let mut history = format!(
+    history.push_str(&format!(
         "CaseOne-start{filler}-End-17\r\nCaseOne-start{filler}-End-29\r\ncaseone-start{filler}-end-31\r\n"
-    );
+    ));
     for row in 0..180 {
         history.push_str(&format!("scrollback filler {row}\r\n"));
     }

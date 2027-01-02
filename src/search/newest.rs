@@ -20,10 +20,13 @@ pub(super) fn scan(
     options: SearchOptions,
     pattern: Option<&Regex>,
     take: usize,
+    before: Option<super::Position>,
     cancelled: impl Fn() -> bool,
 ) -> Recent {
     let screen = term.screen();
-    let mut end = screen.scrollback_rows();
+    let mut end = before
+        .and_then(|cut| cut.logical_line(term))
+        .map_or(screen.scrollback_rows(), |r| r.end);
     let mut recent = Recent::default();
     let mut block = VecDeque::new();
     while end > 0 && !recent.truncated {
@@ -43,7 +46,11 @@ pub(super) fn scan(
             first -= 1;
         }
         let remaining = take.min(LIMIT) - recent.hits.len();
+        let mut previous = None;
         let mut add = |hit: Option<Match>| {
+            if remaining != 0 && hit.is_none() {
+                return true;
+            }
             if recent.total < LIMIT {
                 recent.total += 1;
             } else {
@@ -67,7 +74,7 @@ pub(super) fn scan(
                 add(if remaining == 0 {
                     None
                 } else {
-                    Match::from_cells(cells.iter())
+                    Match::in_page(cells.iter(), &mut previous, before, true)
                 })
             });
             recent.incomplete |= incomplete;
@@ -83,7 +90,7 @@ pub(super) fn scan(
                     add(if remaining == 0 {
                         None
                     } else {
-                        Match::from_cells(cells)
+                        Match::in_page(cells, &mut previous, before, true)
                     })
                 },
             );

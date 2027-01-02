@@ -520,7 +520,9 @@ impl Find {
                 if result.truncated { "+" } else { "" }
             )
         };
-        if result.truncated && result.newest_window {
+        if result.page.is_some() {
+            count.push_str(" · More on both sides");
+        } else if result.truncated && result.newest_window {
             count.push_str(" · Newest matches");
         }
         if result.incomplete {

@@ -115,14 +115,14 @@ impl TerminalApp {
         }
         let query = tab.find.query.clone();
         let options = tab.find.options();
-        let (newest_first, selected) = tab
+        let (newest_first, selected, page) = tab
             .session
             .frames
             .load()
             .search
             .as_ref()
             .filter(|result| tab.find.matches(result))
-            .map_or((false, None), |result| {
+            .map_or((false, None, None), |result| {
                 let selected = result.selected.map(|index| {
                     if result.newest_window {
                         result.total - 1 - index
@@ -130,7 +130,7 @@ impl TerminalApp {
                         index
                     }
                 });
-                (result.newest_window, selected)
+                (result.newest_window, selected, result.page)
             });
         if preview && (tab.find.pending || selected.is_none()) {
             return;
@@ -146,6 +146,7 @@ impl TerminalApp {
         self.edit_text_query(query, ctx);
         let state = &mut self.picker.as_mut().unwrap().text;
         state.initial_match = selected;
+        state.find_page = page;
         state.context_from = preview.then_some(ContextOrigin::Find);
         state.seeded = true;
     }
