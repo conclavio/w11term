@@ -67,6 +67,27 @@ function Bookmark-Button([string]$Prefix) {
         Select-Object -First 1
 }
 
+function Copy-BookmarkRange([string]$Expected, [string]$Editor, [string]$Query) {
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'previous contents')
+    Invoke-NativeMenuAction 'Bookmark copy options' 'Copy between bookmarks'
+    try {
+        $null = Wait-Until "inclusive range in terminal order for '$Query'" {
+            (Find-Element 'Bookmark range copied') -and
+                [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq $Expected
+        }
+    } catch {
+        $actual = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE)
+        $i = 0
+        while ($i -lt $actual.Length -and $i -lt $Expected.Length -and $actual[$i] -ceq $Expected[$i]) { $i++ }
+        $start = [Math]::Max(0, $i - 20)
+        $sample = $actual.Substring($start, [Math]::Min(70, $actual.Length - $start))
+        throw "$_ First difference at $i. Got $($actual.Length) of $($Expected.Length). Copied=$([bool](Find-Element 'Bookmark range copied')). Sample $($sample | ConvertTo-Json -Compress)"
+    }
+    $field = Wait-PickerEditor $Editor 'range copy leaves the picker focused'
+    if ($field.GetCurrentPattern($value).Current.Value -cne $Query) { throw 'Range copy changed the filter' }
+    $field
+}
+
 function Copy-BookmarkLine([string]$Expected, [string]$Editor, [string]$Query) {
     [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'previous contents')
     Invoke-Button (Wait-Until 'enabled copy for selected bookmark' {
@@ -187,8 +208,35 @@ try {
     Scroll-Viewport 'return from Find to live output' { param($scroll) $scroll.SetScrollPercent(-1, 100) }
     $null = Wait-Until 'live tail after bookmark action' { (Visible) -like '*deploy-stream-ready*' }
     $before = Wait-Until 'live SSH viewport' { Visible }
+    # Temporarily mark the final gated row. Even filtered-out Omega is inside this range.
+    Press-Key 0x71
     Press-Key 0x73
     $field = Wait-PickerEditor $picker 'Find scrollback bookmark'
+    $query = "'alpha' | ^after-reader"
+    $field.GetCurrentPattern($value).SetValue($query)
+    $null = Wait-Until 'only Alpha and the live row are listed' {
+        (Bookmark-Button 'Deploy Alpha checkpoint') -and (Bookmark-Button 'after-reader') -and
+            !(Bookmark-Button 'Deploy Omega checkpoint')
+    }
+    $omega = 'Deploy Omega checkpoint' + (' ' * 7) + 'end ' + ('z' * 224)
+    $pair = "Deploy Alpha checkpoint`r`n$omega"
+    $numbered = (0..199 | ForEach-Object { 'deploy-log-{0:D3}' -f $_ }) -join "`r`n"
+    # The SSH peer acknowledges each window change before releasing the reader gate.
+    $range = "$pair`r`n$numbered`r`ndeploy-stream-ready"
+    foreach ($ack in ($before -split '\r?\n' -match '^ssh-grid-\d+x\d+ *$')) {
+        $range += "`r`n$($ack.TrimEnd())`r`n"
+    }
+    $range += "`r`nafter-reader"
+    $field = Copy-BookmarkRange $range $picker $query
+    $field.GetCurrentPattern($value).SetValue('^after-reader')
+    $null = Wait-Until 'isolate the temporary endpoint' {
+        (Bookmark-Button 'after-reader') -and !(Bookmark-Button 'Deploy Alpha checkpoint')
+    }
+    Press-Key 0x71
+    $null = Wait-PickerEditor 'Bookmark name' 'edit the temporary endpoint'
+    Invoke-Button (Find-Element 'Remove scrollback bookmark')
+    $field = Wait-PickerEditor $picker 'return after removing the temporary endpoint'
+    $field.GetCurrentPattern($value).SetValue('')
     try {
         $null = Wait-Until 'both bookmark previews' {
             (Bookmark-Button 'Deploy Alpha checkpoint') -and (Bookmark-Button 'Deploy Omega checkpoint')
@@ -253,7 +301,6 @@ try {
             ($rows -like "Deploy Omega checkpoint*Pane $pane *palette-ssh*") -and
             ($rows -like "*markZebra*Pane $local *Palette PowerShell*")
     }
-    $omega = 'Deploy Omega checkpoint' + (' ' * 7) + 'end ' + ('z' * 224)
     # A control request updates the app while the flyout is open. Its item
     # and handler must survive a render unrelated to the search.
     $action = Get-NativeMenuAction 'Bookmark copy options' 'Copy all listed lines' -VisibleItem
@@ -268,6 +315,14 @@ try {
     }
     Wait-Focus $local
     $field = Wait-PickerEditor $windowPicker 'copy all leaves the picker active'
+    $field.GetCurrentPattern($value).SetValue('^deploy')
+    $null = Wait-Until 'only the two SSH bookmarks remain in the window search' {
+        $rows = Buttons
+        ($rows -like "Deploy Alpha checkpoint*Pane $pane *") -and
+            ($rows -like "Deploy Omega checkpoint*Pane $pane *") -and !($rows -like '*markZebra*')
+    }
+    $field = Copy-BookmarkRange $pair $windowPicker '^deploy'
+    Wait-Focus $local
     $field.GetCurrentPattern($value).SetValue('^deploy omega palette-ssh')
     $null = Wait-Until 'window search combines the line with the original profile name' {
         (Bookmark-Button 'Deploy Omega checkpoint') -and !(Bookmark-Button 'Deploy Alpha checkpoint')

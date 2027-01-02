@@ -253,6 +253,8 @@ In either bookmark search, select a result and press **Ctrl+Shift+C** or choose 
 
 To collect several checkpoints, filter the bookmark list and open the arrow beside Copy. **Copy all listed lines** copies the retained lines in result order across all pages. **Copy listed bookmarks as Markdown** adds pane numbers and any names you gave the bookmarks. The search expression, pane titles and connection details stay out of the headings. Each mark contributes one line, even if two marks now share a line after resizing. Check the content for sensitive information before sharing.
 
+To copy a continuous section of output, filter the list to **two bookmarks in the same pane** and choose **Copy between bookmarks**. The clipboard gets both complete lines and everything between them in terminal order, even lines that do not match the filter. Soft wraps join back together and concealed text stays hidden. This works without shell integration. The copy stops if the range changed or exceeds 1 MiB.
+
 Choose **Save listed bookmarks as Markdown…** from the same menu for a local file up to 32 MiB. The Save dialog suggests a timestamped name such as `scrollback-bookmarks-261220_0930.md`. Saving and canceling both keep the filter and leave your clipboard alone.
 
 Refresh with **F5** if some panes were unavailable. List actions require a complete search. If any line is blank, has changed, was discarded or exceeds 1 MiB, the entire operation stops. Clipboard copies also have a combined 1 MiB limit.

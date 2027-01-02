@@ -189,6 +189,72 @@ fn bookmark_line_includes_wrapped_text_but_excludes_other_rows_and_concealed_cel
 }
 
 #[test]
+fn bookmark_range_reads_full_wrapped_lines_in_screen_order_and_ignores_the_tail() {
+    let mut term = terminal(20);
+    term.advance_bytes("before\r\n0123456789abcdef first\r\n\r\n  a\x1b[8msecret\x1b[28m b   \r\nend of range wraps\r\nafter");
+    assert!(term.screen_mut().toggle_scrollback_bookmark(2, 0));
+    assert!(term.screen_mut().toggle_scrollback_bookmark(5, 0));
+    let scope = frame(&term, 0).bookmark_screen().unwrap();
+    let marks = scope.list(&term, 0).unwrap();
+    let endpoints = [1, 0].map(|i| (marks[i].key, marks[i].observed));
+    let expected = "0123456789abcdef first\r\n\r\n  a       b\r\nend of range wraps";
+    assert_eq!(scope.range_text(&term, 0, endpoints).unwrap(), expected);
+    term.advance_bytes("\r\nmore output\r\nappended");
+    assert_eq!(scope.range_text(&term, 0, endpoints).unwrap(), expected);
+    assert!(scope.range_text(&term, 1, endpoints).is_err());
+    term.advance_bytes("\x1b[?1049h");
+    assert!(scope.range_text(&term, 0, endpoints).is_err());
+}
+
+#[test]
+fn bookmark_range_rejects_interior_changes_and_same_row_replacement_marks() {
+    let mut term = terminal(10);
+    term.advance_bytes("first\r\nmiddle\r\nlast");
+    for row in [0, 2] {
+        assert!(term.screen_mut().toggle_scrollback_bookmark(row, 0));
+    }
+    let scope = frame(&term, 0).bookmark_screen().unwrap();
+    let read = |term: &Terminal| {
+        let marks = scope.list(term, 0).unwrap();
+        [0, 1].map(|i| (marks[i].key, marks[i].observed))
+    };
+    let original = read(&term);
+    term.advance_bytes("\x1b[2;1Hinside");
+    assert_eq!(
+        scope.range_text(&term, 0, original),
+        Err("Bookmark range changed. Press F5 to refresh.")
+    );
+    let fresh = read(&term);
+    assert_eq!(
+        scope.range_text(&term, 0, fresh).unwrap(),
+        "first\r\ninside\r\nlast"
+    );
+    assert!(term.screen_mut().remove_scrollback_bookmark(fresh[1].0.id));
+    assert!(term.screen_mut().toggle_scrollback_bookmark(2, 0));
+    assert!(!frame(&term, 0).has_bookmark(fresh[1].0));
+    assert!(scope.range_text(&term, 0, fresh).is_err());
+}
+
+#[test]
+fn bookmark_range_emits_a_shared_logical_line_once_and_rejects_partial_eviction() {
+    let mut term = terminal(1);
+    term.advance_bytes("0123456789abcdefsuffix");
+    for row in [0, 1] {
+        assert!(term.screen_mut().toggle_scrollback_bookmark(row, 0));
+    }
+    let scope = frame(&term, 0).bookmark_screen().unwrap();
+    let marks = scope.list(&term, 0).unwrap();
+    let endpoints = [0, 1].map(|i| (marks[i].key, marks[i].observed));
+    assert_eq!(
+        scope.range_text(&term, 0, endpoints).unwrap(),
+        "0123456789abcdefsuffix"
+    );
+    assert!(scope.range_text(&term, 0, [endpoints[0]; 2]).is_err());
+    term.advance_bytes("\r\na\r\nb\r\nc");
+    assert!(scope.range_text(&term, 0, endpoints).is_err());
+}
+
+#[test]
 fn bookmark_line_rejects_a_partially_evicted_wrapped_line() {
     let mut term = terminal(1);
     term.advance_bytes("0123456789abcdefsuffix");
