@@ -27,6 +27,21 @@ function Top-WireRow($Document) {
     if ($content -notmatch '^wire-(\d{3})') { throw "No numbered top row in '$content'" }
     [int]$Matches[1]
 }
+function Live-Jump {
+    Find-Element 'Jump to live output' ([System.Windows.Automation.ControlType]::Button) -Visible
+}
+function Wait-LiveJump([int]$Below) {
+    $label = [char]0x2193 + ' Live ' + [char]0xb7 + " $Below"
+    Wait-Until "enabled footer '$label'" {
+        try {
+            $jump = Live-Jump
+            if ($jump -and $jump.Current.IsEnabled -and
+                (Find-Element $label ([System.Windows.Automation.ControlType]::Text))) { $jump }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
 function Send-To([int]$Pane, [string]$Text) {
     $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Text))
     $null = Control @('send-text','--pane',"$Pane",'--no-paste','--base64',$b64)
@@ -146,6 +161,7 @@ try {
     if ($scroll.Current.HorizontallyScrollable -or $scroll.Current.HorizontalScrollPercent -ne -1 -or
         $scroll.Current.VerticalViewSize -le 0 -or $scroll.Current.VerticalViewSize -ge 100) { throw 'Unexpected scroll range on primary screen' }
     $geometry = Geometry
+    $initialLiveTop = Top-WireRow $document
     $scroll.SetScrollPercent(-1, 0)
     $null = Wait-Until 'oldest retained numbered row' { (Top-WireRow $document) -eq 0 -and $scroll.Current.VerticalScrollPercent -eq 0 }
     $scroll.Scroll($no, [System.Windows.Automation.ScrollAmount]::SmallIncrement)
@@ -184,7 +200,13 @@ try {
     $localDoc = Reader 'Palette PowerShell'
     if (!(Visible $localDoc).StartsWith($previous)) { throw 'SSH palette action moved PowerShell' }
     Press-Key 0x79 # F10 returns to live PowerShell output.
-    $null = Wait-Until 'PowerShell returns to the original viewport' { (Visible $localDoc) -ceq $localBefore }
+    $null = Wait-Until 'live PowerShell hides the jump for the scrolled SSH neighbor' {
+        (Visible $localDoc) -ceq $localBefore -and !(Live-Jump)
+    }
+    # Leave PowerShell one row back so a jump affecting both splits would be observable.
+    Press-Key 0x78
+    $null = Wait-Until 'PowerShell parked above its tail' { (Visible $localDoc).StartsWith($previous) }
+    $parked = Visible $localDoc
     Press-Key 0x75
     Wait-Focus $ssh
     $document = Reader 'palette-ssh'
@@ -210,11 +232,24 @@ try {
             (Find-Element $contextLabel $contextButton)
     }
     $anchored = Visible $document
+    $below = $initialLiveTop - (Top-WireRow $document)
+    $null = Wait-LiveJump $below
     [IO.File]::Delete($gate)
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15','wire-202')
     if ((Visible $document) -cne $anchored) { throw 'Unsolicited SSH output moved the scrolled viewport' }
-    $scroll.SetScrollPercent(-1, 100)
-    $null = Wait-Until 'new live SSH tail' { (Visible $document).Contains('wire-202') -and $scroll.Current.VerticalScrollPercent -eq 100 }
+    # The gate releases exactly three more rows, wire-200 through wire-202.
+    Invoke-Button (Wait-LiveJump ($below + 3))
+    $null = Wait-Until 'footer jump returns to the new live SSH tail and disappears' {
+        (Visible $document).Contains('wire-202') -and $scroll.Current.VerticalScrollPercent -eq 100 -and !(Live-Jump)
+    }
+    Wait-Focus $ssh
+    if ((Geometry) -cne $geometry) { throw 'Jump to live changed pane geometry or sessions' }
+    $localDoc = Focus-Reader $local
+    if ((Visible $localDoc) -cne $parked) { throw 'Jump to live moved the PowerShell viewport' }
+    $localDoc.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern).SetScrollPercent(-1, 100)
+    $null = Wait-Until 'PowerShell restored after SSH jump' { (Visible $localDoc) -ceq $localBefore }
+    $document = Focus-Reader $ssh
+    $scroll = $document.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
     Gesture $ssh 'drag-up'
     $null = Wait-Until 'thumb drag to oldest row' { (Top-WireRow $document) -eq 0 }
     Gesture $ssh 'drag-down'
@@ -243,10 +278,12 @@ try {
     }
     $document = Test-LinkedWheel $liveTop
     $scroll = $document.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+    Press-Key 0x78
+    $null = Wait-LiveJump 1
     Send-To $ssh ($esc + '[?1049h' + $esc + '[Halternate-proof')
     $null = Wait-Until 'alternate screen exposes no scrollable history' {
         (Visible $document).Contains('alternate-proof') -and !$scroll.Current.VerticallyScrollable -and
-            $scroll.Current.VerticalScrollPercent -eq -1 -and $scroll.Current.VerticalViewSize -eq 100
+            $scroll.Current.VerticalScrollPercent -eq -1 -and $scroll.Current.VerticalViewSize -eq 100 -and !(Live-Jump)
     }
     # The fixture checks the exact SSH input stream, including here where scrolling is unavailable.
     Press-Key 0x78
@@ -257,7 +294,13 @@ try {
     try { $scroll.SetScrollPercent(-1, 0) } catch [System.Management.Automation.MethodInvocationException] { $refused = $true }
     if (!$refused -or !(Visible $document).Contains('alternate-proof')) { throw 'Alternate screen accepted a scrollback request' }
     Send-To $ssh ($esc + '[?1049l')
-    $null = Wait-Until 'restored primary scroll range' { $scroll.Current.VerticallyScrollable -and (Visible $document).Contains('wire-202') }
+    $null = Wait-Until 'restored primary scroll position' {
+        $scroll.Current.VerticallyScrollable -and (Top-WireRow $document) -eq ($liveTop - 1)
+    }
+    Invoke-Button (Wait-LiveJump 1)
+    $null = Wait-Until 'live after returning from alternate screen' {
+        $scroll.Current.VerticalScrollPercent -eq 100 -and (Visible $document).Contains('wire-202') -and !(Live-Jump)
+    }
     if ((Geometry) -cne $geometry) { throw 'The rail changed pane geometry, IDs or SSH generation' }
     Press-Key 0x77
     Wait-Focus $local
