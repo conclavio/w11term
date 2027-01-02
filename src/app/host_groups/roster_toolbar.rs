@@ -133,12 +133,19 @@ impl Scope {
             health_check::MENU_LABEL if !self.checked.is_empty() && !self.rollout_restoring => {
                 Action::HealthCheck(id, health_check::Action::Open(self.checked.clone()))
             }
-            health_check::FAILED_SERVICES_LABEL
+            health_check::FAILED_SERVICES_LABEL | health_check::CONTAINERS_LABEL
                 if !self.checked.is_empty() && !self.rollout_restoring =>
             {
                 Action::HealthCheck(
                     id,
-                    health_check::Action::CheckServices(self.checked.clone()),
+                    health_check::Action::CheckFindings(
+                        if label == health_check::CONTAINERS_LABEL {
+                            health_check::CheckKind::Containers
+                        } else {
+                            health_check::CheckKind::Services
+                        },
+                        self.checked.clone(),
+                    ),
                 )
             }
             triage::MENU_LABEL if self.triage => {
@@ -211,6 +218,11 @@ impl Component for RosterMenu {
             command_menu_item(
                 "failed-services",
                 health_check::FAILED_SERVICES_LABEL,
+                !scope.checked.is_empty() && !scope.rollout_restoring,
+            ),
+            command_menu_item(
+                "unhealthy-containers",
+                health_check::CONTAINERS_LABEL,
                 !scope.checked.is_empty() && !scope.rollout_restoring,
             ),
             command_menu_item("linux-triage", triage::MENU_LABEL, scope.triage),

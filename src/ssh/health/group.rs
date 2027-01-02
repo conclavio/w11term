@@ -14,6 +14,7 @@ pub mod comparison;
 pub mod failed_services;
 pub mod report;
 pub mod rollout_setup;
+pub mod unhealthy_containers;
 pub mod watch;
 
 const MAX_CONCURRENT_HOSTS: usize = 4;

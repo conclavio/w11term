@@ -16,13 +16,15 @@ use w11term::{
 };
 
 pub(super) const MENU_LABEL: &str = "Check SSH Health…";
+pub(super) const CONTAINERS_LABEL: &str = "Check unhealthy containers…";
 pub(super) const FAILED_SERVICES_LABEL: &str = "Check failed services…";
 pub(super) const ROLLOUT_CHECK_LABEL: &str = "Check against rollout baseline…";
 pub(super) const ROLLOUT_RESTORE_LABEL: &str = "Restore rollout baseline…";
 const SAVE_LABEL: &str = "Save Health report…";
 const COMPARE_LABEL: &str = "Compare with baseline…";
 
-mod failed_services;
+mod findings;
+pub(super) use findings::CheckKind;
 mod rollout;
 use rollout::Baseline as RolloutBaseline;
 mod profiles;
@@ -33,7 +35,7 @@ pub(in crate::app) use profiles::{Plan as RolloutProfilePlan, Row as RolloutProf
 pub(super) struct State {
     revision: u64,
     check: Option<Check>,
-    failed_services: Option<failed_services::Page>,
+    findings: Option<findings::Page>,
     order: Order,
     rollout_baseline: Option<RolloutBaseline>,
     rollout_restore: Option<Arc<()>>,
@@ -141,14 +143,14 @@ struct Row {
 }
 
 pub enum Action {
-    CheckServices(BTreeSet<u64>),
-    ServicesFinished(u64, Result<group::failed_services::Results, String>),
-    ServicesRefresh(u64),
-    ServicesCancel(u64),
-    ServicesBack(u64),
-    InspectFailedService(u64, u64, health::ServiceUnit),
-    ToggleServiceList(u64, u64),
-    SelectFailedHosts(u64, BTreeSet<u64>),
+    CheckFindings(CheckKind, BTreeSet<u64>),
+    FindingsFinished(u64, Result<findings::Readings, String>),
+    FindingsRefresh(u64),
+    FindingsCancel(u64),
+    FindingsBack(u64),
+    InspectFinding(u64, u64, findings::Finding),
+    ToggleFindings(u64, u64),
+    SelectAffectedHosts(u64, BTreeSet<u64>),
     Open(BTreeSet<u64>),
     Refresh(u64),
     Cancel(u64),
@@ -403,7 +405,7 @@ impl Row {
 
 impl State {
     pub(super) fn is_open(&self) -> bool {
-        self.check.is_some() || self.failed_services.is_some()
+        self.check.is_some() || self.findings.is_some()
     }
 
     fn install_rollout(&mut self, baseline: RolloutBaseline) {
@@ -510,7 +512,7 @@ impl State {
         export_busy: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<View> {
-        if let Some(page) = &self.failed_services {
+        if let Some(page) = &self.findings {
             return Some(page.view(id, self.revision, ctx));
         }
         let check = self.check.as_ref()?;
@@ -695,49 +697,52 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         match action {
-            Action::CheckServices(expected) => self.check_group_services(id, expected, ctx),
-            Action::SelectFailedHosts(revision, panes) => {
-                self.select_group_failures(id, revision, panes);
+            Action::CheckFindings(kind, expected) => {
+                self.check_group_findings(id, kind, expected, ctx)
             }
-            Action::InspectFailedService(revision, pane, unit) => {
-                self.open_group_failure(id, revision, pane, unit, ctx);
+            Action::SelectAffectedHosts(revision, panes) => {
+                self.select_group_findings(id, revision, panes);
             }
-            Action::ToggleServiceList(revision, pane) => {
+            Action::InspectFinding(revision, pane, item) => {
+                self.open_group_finding(id, revision, pane, item, ctx);
+            }
+            Action::ToggleFindings(revision, pane) => {
                 if let Some(group) = self.host_group_mut(id)
                     && group.health_check.revision == revision
-                    && let Some(page) = &mut group.health_check.failed_services
+                    && let Some(page) = &mut group.health_check.findings
                 {
-                    page.toggle_units(pane);
+                    page.toggle_findings(pane);
                 }
             }
-            Action::ServicesFinished(revision, result) => {
+            Action::FindingsFinished(revision, result) => {
                 if let Some(group) = self.host_group_by_id_mut(id)
                     && group.health_check.revision == revision
-                    && let Some(page) = &mut group.health_check.failed_services
+                    && let Some(page) = &mut group.health_check.findings
                 {
                     page.finish(result);
                 }
             }
-            Action::ServicesRefresh(revision)
-            | Action::ServicesCancel(revision)
-            | Action::ServicesBack(revision) => {
+            Action::FindingsRefresh(revision)
+            | Action::FindingsCancel(revision)
+            | Action::FindingsBack(revision) => {
                 let Some(group) = self
                     .host_group_mut(id)
                     .filter(|group| group.health_check.revision == revision)
                 else {
                     return;
                 };
-                let Some(page) = &mut group.health_check.failed_services else {
+                let Some(page) = &mut group.health_check.findings else {
                     return;
                 };
                 match action {
-                    Action::ServicesRefresh(_) if page.idle() => {
+                    Action::FindingsRefresh(_) if page.idle() => {
                         let expected = page.panes();
-                        group.health_check.failed_services = None;
-                        self.check_group_services(id, expected, ctx);
+                        let kind = page.kind;
+                        group.health_check.findings = None;
+                        self.check_group_findings(id, kind, expected, ctx);
                     }
-                    Action::ServicesCancel(_) => page.finish(Err("Check canceled".into())),
-                    Action::ServicesBack(_) => group.health_check.failed_services = None,
+                    Action::FindingsCancel(_) => page.finish(Err("Check canceled".into())),
+                    Action::FindingsBack(_) => group.health_check.findings = None,
                     _ => {}
                 }
             }
@@ -1561,9 +1566,7 @@ impl TerminalApp {
         let Some(page) = self.host_group_mut(id) else {
             return;
         };
-        if page.health_check.failed_services.is_some()
-            || page.health_check.rollout_restore_pending()
-        {
+        if page.health_check.findings.is_some() || page.health_check.rollout_restore_pending() {
             return;
         }
         let started_at = Local::now().fixed_offset();

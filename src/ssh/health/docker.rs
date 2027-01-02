@@ -285,7 +285,7 @@ impl Target {
         })
     }
 
-    async fn containers(&self) -> Result<Vec<Container>> {
+    pub(super) async fn containers(&self) -> Result<Vec<Container>> {
         let format: String = LIST_FORMAT.lines().map(str::trim).collect();
         let command = format!(
             "LC_ALL=C docker container ls --all --no-trunc --format {}",

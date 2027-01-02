@@ -3921,11 +3921,12 @@ impl TerminalApp {
         self.insert_tab(child, ctx);
     }
 
-    pub(in crate::app) fn inspect_group_service(
+    pub(in crate::app) fn inspect_group_item(
         &mut self,
         pane: u64,
         generation: u64,
-        unit: ServiceUnit,
+        target: InventoryTarget,
+        name: String,
         ctx: &ComponentContext<Self>,
     ) -> bool {
         if !self.triage_session().is_some_and(|session| {
@@ -3940,13 +3941,9 @@ impl TerminalApp {
             self.close_health();
             return false;
         }
-        // Inspect directly. Back will load the full Services list on demand.
-        let mut browser = self.health.inventory_preferences.open(Kind::Systemd);
-        let name = unit.name().to_owned();
-        browser.inspection = Some(inspection::Inspection::new(
-            InventoryTarget::Service(unit),
-            name,
-        ));
+        // Inspect by verified unit or full container ID. Back loads the inventory on demand.
+        let mut browser = self.health.inventory_preferences.open(target.kind());
+        browser.inspection = Some(inspection::Inspection::new(target, name));
         self.open_health_inventory(browser);
         true
     }
