@@ -67,6 +67,7 @@ pub enum PickerStage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryPickerOption {
+    Folder,
     AllWindows,
     Status,
     Order,
@@ -3054,6 +3055,11 @@ impl State {
                     (PickerStage::CommandHistory, 0x78) if modifiers().is_empty() => {
                         Shortcut::PickerHistoryOption(HistoryPickerOption::Output)
                     }
+                    (PickerStage::CommandHistory, 0x79)
+                        if modifiers().is_empty() && !ime::native_composing(message.hwnd) =>
+                    {
+                        Shortcut::PickerHistoryOption(HistoryPickerOption::Folder)
+                    }
                     (PickerStage::CommandHistory, 0x53) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerSaveHistory
                     }
@@ -5254,7 +5260,7 @@ mod tests {
     }
 
     #[test]
-    fn f5_toggles_command_history_scope_once_and_still_refreshes_text_search() {
+    fn f5_and_f10_toggle_history_scopes_once_and_keep_text_search_refresh() {
         let _keys = unmodified_keyboard();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
@@ -5266,6 +5272,10 @@ mod tests {
         assert!(state.handle(&f5(WM_KEYDOWN, false)));
         assert!(state.handle(&f5(WM_KEYDOWN, true)));
         assert!(state.handle(&f5(WM_KEYUP, false)));
+        let f10 = |msg, repeat| find_key(msg, 0x79, 0x44, repeat);
+        assert!(state.handle(&f10(WM_SYSKEYDOWN, false)));
+        assert!(state.handle(&f10(WM_SYSKEYDOWN, true)));
+        assert!(state.handle(&f10(WM_SYSKEYUP, false)));
         state.picker = Some(PickerStage::TextSearch);
         assert!(state.handle(&f5(WM_KEYDOWN, false)));
         assert!(state.handle(&f5(WM_KEYUP, false)));
@@ -5273,6 +5283,7 @@ mod tests {
             actions.take(),
             [
                 Shortcut::PickerHistoryOption(HistoryPickerOption::AllWindows),
+                Shortcut::PickerHistoryOption(HistoryPickerOption::Folder),
                 Shortcut::PickerTextRefresh,
             ]
         );

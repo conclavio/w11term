@@ -258,6 +258,67 @@ try {
         (Find-Element 'No matching commands in this window') -and $lookup -and !$lookup.Current.IsEnabled
     }
 
+    # Both status commands started in /srv/Build Logs/other. SSH has since
+    # moved to its parent, and the picker was opened from PowerShell.
+    $folder = 'Filter to command folder'
+    $clearFolder = 'Clear command folder filter'
+    $emptyFolder = 'No matching commands in the selected folder'
+    $short = "${source}${dot}exit 2${dot}git status --short"
+    $branch = "${source}${dot}exit 0${dot}git status --branch"
+    $log = "${source}${dot}exit 5${dot}git log -5"
+    $show = "${source}${dot}exit 0${dot}git show"
+    $field = Wait-PickerEditor 'Search commands across panes' 'filter by a captured SSH directory'
+    $field.GetCurrentPattern($value).SetValue('git status')
+    $null = Wait-Until 'two commands in the former folder, newest first' {
+        $first = Find-Element $short $button -Visible
+        $second = Find-Element $branch $button -Visible
+        $first -and $second -and $first.Current.BoundingRectangle.Top -lt $second.Current.BoundingRectangle.Top -and
+            (Find-Element $folder $button)
+    }
+    Press-Key 0x28 # Down to the older result
+    Press-Key 0x79 # F10 must not close the tab.
+    $null = Wait-Until 'pinning the folder preserves the query and both commands' {
+        (Find-Element $clearFolder $button) -and (Find-Element $short $button) -and (Find-Element $branch $button) -and
+            (Picker-Search).GetCurrentPattern($value).Current.Value -ceq 'git status'
+    }
+    Press-Key 13
+    $null = Wait-Until 'the older command stays selected through filtering' {
+        (Find-Element "Selected, git status --branch${dot}exit 0" $button) -and
+            (Find-Element "Working directory${dot}/srv/Build Logs/other")
+    }
+    Click 'Back to search results'
+    $field = Wait-PickerEditor 'Search commands across panes' 'restored command folder filter'
+    Wait-Focus $local
+    $null = Wait-Until 'Back restores both the folder and the query' {
+        (Find-Element $clearFolder $button) -and (Find-Element $branch $button) -and
+            $field.GetCurrentPattern($value).Current.Value -ceq 'git status'
+    }
+    $field.GetCurrentPattern($value).SetValue('git show')
+    $null = Wait-Until 'the same folder from a foreign OSC 7 authority is excluded' {
+        (Find-Element $emptyFolder) -and !(Find-Element $show $button)
+    }
+    (Picker-Search).GetCurrentPattern($value).SetValue('git')
+    $null = Wait-Until 'a broader query still searches only the two status commands' {
+        (Find-Element $short $button) -and (Find-Element $branch $button) -and
+            !(Find-Element $log $button) -and !(Find-Element $show $button)
+    }
+    (Picker-Search).GetCurrentPattern($value).SetValue('git log')
+    $null = Wait-Until 'the parent folder is excluded but clearing is still available' {
+        (Find-Element $emptyFolder) -and (Find-Element $clearFolder $button).Current.IsEnabled
+    }
+    Click $clearFolder
+    $null = Wait-Until 'clearing with no selection keeps the text and reveals the parent result' {
+        (Find-Element $log $button -Visible) -and (Picker-Search).GetCurrentPattern($value).Current.Value -ceq 'git log'
+    }
+    Click $folder
+    $null = Wait-Until 'the toolbar applies the folder filter' { Find-Element $clearFolder $button }
+    (Picker-Search).SetFocus()
+    $null = Wait-PickerEditor 'Search commands across panes' 'toggle the folder filter off'
+    Press-Key 0x79
+    $null = Wait-Until 'F10 clears the toolbar filter' {
+        (Find-Element $folder $button) -and !(Find-Element $clearFolder $button) -and (Find-Element $log $button)
+    }
+
     (Wait-CheckBox 'Include retained command output' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
     Select-NativeComboItem 'Window command status' 'Failed'
     (Picker-Search).GetCurrentPattern($value).SetValue($query)
