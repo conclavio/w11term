@@ -1062,6 +1062,17 @@ impl Panel {
         if let Some(resume) = files.resume_draft_button(pane, ctx) {
             rows.push(KeyedView::new("resume-draft", resume));
         }
+        if let Some(label) = viewport
+            .pinned_file
+            .and_then(|source| source.label_for(pane))
+        {
+            rows.push(KeyedView::new(
+                "pinned-for-copy",
+                TextBlock::new()
+                    .text(label)
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+        }
         if !files.status.is_empty() {
             rows.push(KeyedView::new(
                 "status",
@@ -1167,6 +1178,39 @@ impl Panel {
                             .text(&path)
                             .text_wrapping(TextWrapping::Wrap),
                     );
+                let reveal = if self.marked_downloads.is_none()
+                    && generation != 0
+                    && pinned_copy::measure_hit(hit).is_some()
+                {
+                    let (label, glyph, action) = match viewport
+                        .pinned_file
+                        .filter(|file| file.matches_hit(pane, hit))
+                    {
+                        Some(file) => (
+                            "Clear pinned file",
+                            "\u{e77a}",
+                            pinned_copy::Action::Clear(Arc::downgrade(file)),
+                        ),
+                        None => (
+                            "Pin file for copy",
+                            "\u{e718}",
+                            pinned_copy::Action::Pin(FileTarget::Search(serial, hit.clone())),
+                        ),
+                    };
+                    let pin = toolbar::icon_button(
+                        &format!("{label} {path}"),
+                        glyph,
+                        ctx,
+                        ready,
+                        FileAction::PinnedCopy(pane, generation, action),
+                    );
+                    Grid::new()
+                        .columns([GridLength::Star(1.), GridLength::Auto])
+                        .column_spacing(4.)
+                        .children((reveal, Border::new().grid_column(1).content(pin)))
+                } else {
+                    reveal
+                };
                 let mut entry_actions = vec![KeyedView::new("reveal", reveal)];
                 if let Some(hit) = &hit.content_match {
                     entry_actions.push(KeyedView::new(
@@ -1522,6 +1566,30 @@ impl FileDrawer {
             .context("The search results closed")?
             .marked_hits(serial)?;
         Ok((result.root.clone(), hits.into_iter().cloned().collect()))
+    }
+
+    pub(super) fn pin_search_entry(
+        &self,
+        serial: u64,
+        hit: &FilenameMatch,
+    ) -> Option<w11term::sftp::FolderEntry> {
+        let panel = self.search.as_ref()?;
+        if !self.open
+            || self.busy()
+            || self.generation == 0
+            || serial != panel.serial
+            || panel.marked_downloads.is_some()
+        {
+            return None;
+        }
+        // Recheck the exact result, including path and metadata, after any
+        // sort, filter or page change that might have retired this button.
+        let (_, current) = panel
+            .visible_results()
+            .skip(panel.page * RESULTS_PER_PAGE)
+            .take(RESULTS_PER_PAGE)
+            .find(|(_, item)| *item == hit)?;
+        pinned_copy::measure_hit(current)
     }
 
     pub(super) fn search_hit_path(&self, serial: u64, hit: &FilenameMatch) -> Result<String> {
@@ -2630,6 +2698,40 @@ mod tests {
         drawer.saved_search = Some(panel);
         drawer.close();
         assert!(drawer.saved_search.is_none());
+    }
+
+    #[test]
+    fn file_pin_requires_a_current_measured_result_on_this_page() {
+        let mut result = search_result("/project", &[("demo.bin", EntryKind::File)]);
+        result.matches[0].size = Some(15);
+        result.matches[0].mtime = Some(100);
+        let hit = result.matches[0].clone();
+        let mut files = search_drawer(result);
+        let entry = files.pin_search_entry(5, &hit).unwrap();
+        assert_eq!((entry.size, entry.mtime), (Some(15), Some(100)));
+        assert!(files.pin_search_entry(4, &hit).is_none());
+        let mut other = hit.clone();
+        other.parent = "/project".into();
+        assert!(files.pin_search_entry(5, &other).is_none());
+        other = hit.clone();
+        other.mtime = Some(99);
+        assert!(files.pin_search_entry(5, &other).is_none());
+        files.search.as_mut().unwrap().page = 1;
+        assert!(files.pin_search_entry(5, &hit).is_none());
+        files.search.as_mut().unwrap().page = 0;
+        files
+            .search
+            .as_mut()
+            .unwrap()
+            .set_result_filter("unrelated".into());
+        assert!(files.pin_search_entry(5, &hit).is_none());
+        other.size = None;
+        assert!(pinned_copy::measure_hit(&other).is_none());
+        other.size = Some(w11term::sftp::MISSING_FILE_MAX_BYTES + 1);
+        assert!(pinned_copy::measure_hit(&other).is_none());
+        other.size = Some(15);
+        other.kind = Some(EntryKind::Symlink);
+        assert!(pinned_copy::measure_hit(&other).is_none());
     }
 
     #[test]

@@ -115,7 +115,7 @@ impl ActionMenu {
     }
 }
 
-fn icon_button(
+pub(super) fn icon_button(
     label: &str,
     glyph: &str,
     context: &ViewContext<TerminalApp>,

@@ -10,7 +10,7 @@ use w11term::{
 
 #[derive(Clone)]
 pub enum Action {
-    Pin(ListedEntry),
+    Pin(FileTarget),
     Review {
         revision: u64,
         expected: Weak<SourceFile>,
@@ -45,6 +45,14 @@ impl SourceFile {
 
     pub(super) fn label_for(&self, pane: u64) -> Option<String> {
         (self.pane == pane).then(|| format!("Pinned for copy · {}", approval_text(&self.path())))
+    }
+
+    pub(super) fn matches_hit(&self, pane: u64, hit: &FilenameMatch) -> bool {
+        self.pane == pane
+            && self.root == hit.parent
+            && self.name == hit.name
+            && self.entry.size == hit.size
+            && self.entry.mtime == hit.mtime
     }
 }
 
@@ -112,21 +120,38 @@ impl Drop for Running {
     }
 }
 
+fn measurement(
+    parent: &str,
+    name: &str,
+    size: Option<u64>,
+    mtime: Option<u32>,
+) -> Option<FolderEntry> {
+    if !valid_folder_comparison_root(parent) {
+        return None;
+    }
+    entry_path(parent, name).ok()?;
+    let mut measured = FolderEntry::measured_file(size.filter(|&n| n <= MISSING_FILE_MAX_BYTES)?);
+    measured.mtime = mtime;
+    Some(measured)
+}
+
+pub(super) fn measure_hit(hit: &FilenameMatch) -> Option<FolderEntry> {
+    if hit.kind != Some(EntryKind::File) {
+        return None;
+    }
+    measurement(&hit.parent, &hit.name, hit.size, hit.mtime)
+}
+
 impl FileDrawer {
     fn pin_entry(&self, target: &ListedEntry) -> Option<FolderEntry> {
         if !self.can_report_folder(target.revision)
             || target.kind != ListedKind::Known(EntryKind::File)
-            || !valid_folder_comparison_root(&target.parent)
             || self.check_selected(target).is_err()
         {
             return None;
         }
-        entry_path(&target.parent, &target.name).ok()?;
         let entry = self.page_entries().find(|e| e.name == target.name)?;
-        let mut measured =
-            FolderEntry::measured_file(entry.size.filter(|&n| n <= MISSING_FILE_MAX_BYTES)?);
-        measured.mtime = entry.mtime;
-        Some(measured)
+        measurement(&target.parent, &target.name, entry.size, entry.mtime)
     }
 
     pub(super) fn can_pin_file(&self, target: &ListedEntry) -> bool {
@@ -142,9 +167,12 @@ impl FileDrawer {
     ) -> Result<()> {
         match action {
             Action::Pin(target) => {
-                let entry = self
-                    .pin_entry(&target)
-                    .context("Select a regular file up to 32 MiB in the current folder")?;
+                let entry = match &target {
+                    FileTarget::Listed(entry) => self.pin_entry(entry),
+                    FileTarget::Search(serial, hit) => self.pin_search_entry(*serial, hit),
+                }
+                .context("Select a current regular file up to 32 MiB")?;
+                let (root, name) = target.into_location();
                 let changed = session.ssh_connection_changes();
                 let live = session
                     .ssh_connection_at(self.generation)
@@ -155,11 +183,13 @@ impl FileDrawer {
                     input: session.input.downgrade(),
                     changed,
                     peer: BookmarkPeer::from_connection(&live),
-                    root: target.parent,
-                    name: target.name,
+                    root,
+                    name,
                     entry,
                 };
-                self.status.clear();
+                if self.search.is_none() {
+                    self.status.clear();
+                }
                 *pin = Some(Arc::new(source));
             }
             Action::Clear(expected) => {
@@ -169,7 +199,9 @@ impl FileDrawer {
                         .is_some_and(|p| Arc::as_ptr(p) == expected.as_ptr())
                 {
                     *pin = None;
-                    self.status = "File pin cleared".into();
+                    if self.search.is_none() {
+                        self.status = "File pin cleared".into();
+                    }
                 }
             }
             Action::Review { revision, expected } => {
