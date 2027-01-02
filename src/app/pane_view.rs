@@ -570,13 +570,20 @@ impl TerminalApp {
                     .as_ref()
                     .or(mouse_selection.as_ref())
                     .filter(|selection| selection.survives_scrollback_clear(&frame));
+                let mut hovered = hover.borrow_mut();
+                if hints.is_some() || mode.is_some() || mouse_selection.as_ref().is_some_and(|s| s.dragging) {
+                    *hovered = None;
+                } else {
+                    pointer_links::Hover::refresh(&mut hovered, &frame);
+                }
+                renderer.hovered_origin = hovered.as_ref().and_then(|h| h.origin()).map(str::to_owned);
                 let measured = renderer.draw(ctx, &frame, visible_selection)?;
                 renderer.draw_interaction(
                     ctx,
                     &frame,
                     highlights.borrow().as_ref(),
                     visible_selection,
-                    hover.borrow().as_ref(),
+                    hovered.as_ref().map(|h| &h.spans),
                 )?;
                 measured
             };

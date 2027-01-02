@@ -78,6 +78,7 @@ pub struct Renderer {
     pub live_cursor: Option<Rc<RefCell<CursorBlink>>>,
     pub cursor_guide: CursorGuide,
     pub read_only: bool,
+    pub hovered_origin: Option<String>,
     pub copy_cursor: Option<w11term::interaction::Point>,
     normal: TextFormat,
     bold: TextFormat,
@@ -442,6 +443,7 @@ impl Renderer {
             copy_cursor: None,
             cursor_guide: CursorGuide::Off,
             read_only: false,
+            hovered_origin: None,
             normal,
             bold,
             small: TextFormat::new("Segoe UI", 11.0)?.with_word_wrapping(WordWrapping::NoWrap),
@@ -1258,6 +1260,27 @@ impl Renderer {
             use std::fmt::Write as _;
             let _ = write!(label, "   ·   exit {code}");
         }
+        if display == CursorDisplay::Live
+            && let Some(origin) = &self.hovered_origin
+        {
+            let prefix = if self.read_only {
+                "Read-only   ·   Link   "
+            } else {
+                "Link   "
+            };
+            label = format!("{prefix}{origin}");
+            // A clipped suffix can make a different host look like a trusted one.
+            // If the whole origin won't fit, don't paint any of its characters.
+            let fits =
+                TextLayout::new(&label, &self.small, 100000.0, STATUS_HEIGHT).is_ok_and(|layout| {
+                    layout.metrics().width_including_trailing_whitespace.ceil()
+                        <= width - 2.0 * PADDING
+                });
+            if !fits {
+                label = format!("{prefix}Widen pane to see destination");
+            }
+            brush.set_color(ColorF::new(0.48, 0.79, 0.98, 1.0));
+        }
         ctx.draw_text(
             &label,
             &self.small,
@@ -1567,6 +1590,68 @@ mod tests {
             unsafe {
                 windows::Win32::System::Com::CoUninitialize();
             }
+        }
+    }
+
+    #[test]
+    fn offscreen_hovered_origin_only_changes_the_live_footer() {
+        use CursorDisplay::{Live, Static};
+
+        let _com = Apartment::new();
+        let device = windows_canvas::GpuDevice::new_or_warp().unwrap();
+        for dpi in [96.0, 144.0] {
+            let scale = dpi / 96.0;
+            let size = (480.0, 180.0);
+            let width = (size.0 * scale) as u32;
+            let height = (size.1 * scale) as u32;
+            let target = device.create_render_target(width, height).unwrap();
+            let mut renderer = Renderer::new().unwrap();
+            let metrics = renderer.measure(size.0, size.1, scale);
+            let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+            let mut terminal = w11term::terminal::create(
+                wezterm_term::TerminalSize {
+                    cols: metrics.cols,
+                    rows: metrics.rows,
+                    ..Default::default()
+                },
+                tx,
+            );
+            terminal.advance_bytes("\x1b[?25lOpen dashboard");
+            let frame = Snapshot::capture(&terminal, None, 1, 0, "Connected".into(), 0);
+            let render = |renderer: &mut Renderer, display| {
+                target
+                    .draw(|ctx| {
+                        NativeDrawing::new(ctx)?.set_dpi(dpi);
+                        renderer.paint(ctx, size, false, &frame, display, None)?;
+                        Ok(())
+                    })
+                    .unwrap();
+                target.read_pixels().unwrap()
+            };
+
+            let normal = render(&mut renderer, Live);
+            let footer = (height as usize - (STATUS_HEIGHT * scale) as usize) * width as usize * 4;
+            renderer.hovered_origin = Some("https://example.org:8443".into());
+            let first = render(&mut renderer, Live);
+            assert!(first[..footer] == normal[..footer]);
+            assert!(first[footer..] != normal[footer..], "missing at {dpi} DPI");
+            assert!(render(&mut renderer, Static) == normal);
+
+            renderer.hovered_origin = Some("https://another.org:8443".into());
+            let second = render(&mut renderer, Live);
+            assert!(second[..footer] == normal[..footer]);
+            assert!(second[footer..] != normal[footer..]);
+            assert!(second[footer..] != first[footer..], "stale at {dpi} DPI");
+            // Neither prefix may be mistaken for the destination if a very
+            // long hostname would push the distinguishing suffix out of view.
+            renderer.hovered_origin = Some(format!("https://one.{}example", "long.".repeat(36)));
+            let too_wide = render(&mut renderer, Live);
+            renderer.hovered_origin = Some(format!("https://two.{}example", "long.".repeat(36)));
+            assert!(render(&mut renderer, Live) == too_wide);
+            assert!(too_wide[footer..] != normal[footer..]);
+            assert!(too_wide[footer..] != first[footer..]);
+            renderer.hovered_origin = None;
+            assert!(render(&mut renderer, Live) == normal);
         }
     }
 

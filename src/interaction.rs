@@ -641,13 +641,14 @@ pub fn word_range(frame: &Snapshot, point: Point, delimiters: &str) -> Range<usi
     first.col..last.col.saturating_add(1)
 }
 
-fn logical_rows(frame: &Snapshot, index: usize) -> (usize, usize) {
+/// Inclusive visible bounds of the soft-wrapped line containing this grid row.
+pub fn logical_rows(frame: &Snapshot, index: usize) -> (usize, usize) {
     let mut first = index;
     let mut last = index;
-    while first > 0 && frame.rows[first - 1].last_cell_was_wrapped() {
+    while first > 0 && frame.row_is_wrapped(first - 1) {
         first -= 1;
     }
-    while last + 1 < frame.rows.len() && frame.rows[last].last_cell_was_wrapped() {
+    while last + 1 < frame.rows.len() && frame.row_is_wrapped(last) {
         last += 1;
     }
     (first, last)

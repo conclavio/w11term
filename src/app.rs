@@ -222,7 +222,7 @@ struct LiveTab {
     last_size: Rc<Cell<Option<TerminalSize>>>,
     error: Option<String>,
     selection: Rc<RefCell<Option<Selection>>>,
-    hover: Rc<RefCell<Option<w11term::interaction::LinkSpans>>>,
+    hover: Rc<RefCell<Option<pointer_links::Hover>>>,
     remote_mouse: RemoteMouse,
     // Store the resolved destination only between press and release.
     clicked_link: Option<Box<pointer_links::Click>>,
@@ -3406,9 +3406,22 @@ impl TerminalApp {
                 inspector.clear_pointer();
             }
         }
+        let origin = target
+            .url()
+            .filter(|_| {
+                !pointer.is_left_button_pressed
+                    && !pointer.is_middle_button_pressed
+                    && !pointer.is_right_button_pressed
+            })
+            .and_then(|link| pointer_links::web_origin(&link.uri));
         let (link, spans) = target.into_parts(tab, &frame, modifiers);
-        if *tab.hover.borrow() != spans {
-            *tab.hover.borrow_mut() = spans;
+        let hover = spans.map(|spans| {
+            pointer_links::Hover::new(spans, origin, &frame, &hit, preferences.detect_urls)
+        });
+        let previous = tab.hover.replace(hover);
+        if previous.as_ref().map(|h| (&h.spans, h.origin()))
+            != tab.hover.borrow().as_ref().map(|h| (&h.spans, h.origin()))
+        {
             tab.surface.invalidator.invalidate();
         }
         let button = if pointer.is_left_button_pressed {
@@ -3609,6 +3622,11 @@ impl TerminalApp {
                 tab.session
                     .remote_clipboard
                     .set_policy(appearance.interaction.remote_clipboard_policy());
+                if previous.interaction.detect_urls != appearance.interaction.detect_urls
+                    && tab.hover.borrow_mut().take().is_some()
+                {
+                    tab.surface.invalidator.invalidate();
+                }
                 if cursor_changed {
                     let _ = tab.session.input.send(Command::SetDefaultCursorShape(
                         appearance.default_cursor_style.shape(),

@@ -94,6 +94,26 @@ function Move-Pointer([int]$X, [int]$Y) {
 function Move-ToCell($Cell) {
     Move-Pointer ($Cell.X + $Cell.Width / 2) ($Cell.Y + $Cell.Height / 2)
 }
+function Get-PaneBounds([int]$Pane) {
+    $byId = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, "w11term-pane-$Pane")
+    Wait-Until "canvas bounds for pane $Pane" {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $doc = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $byId)
+        if ($doc -and $doc.Current.BoundingRectangle.Height -gt 0) { $doc.Current.BoundingRectangle }
+    }
+}
+function Test-LinkFooter($Bounds) {
+    # The preview's blue accent is distinct from the gray status. Read only
+    # the start of the 26-DIP strip, after verifying fixture ownership.
+    $scale = [FixtureMessages]::GetDpiForWindow($window) / 96.0
+    $pixels = [CursorCellProbe]::ReadPixels($window, $window,
+        ($Bounds.Left + 12 * $scale), ($Bounds.Bottom - 22 * $scale), 56, (18 * $scale))
+    foreach ($pixel in $pixels) {
+        if (($pixel -band 255) - (($pixel -shr 16) -band 255) -gt 75) { return $true }
+    }
+    return $false
+}
 function Set-FollowMouse([bool]$Enabled) {
     Run-Palette 'Settings'
     $field = Wait-Until 'Settings search' { Find-Element 'Search settings' ([System.Windows.Automation.ControlType]::Edit) }
@@ -135,6 +155,7 @@ try {
     Press-Key 0x75
     Wait-Focus $left
     $leftCell = Pane-Cell $left 'LeftPointer'
+    $leftBounds = Get-PaneBounds $left
     Press-Key 0x78
     Wait-Focus $right
     $menu = Wait-Until 'native tab menu' { Find-Element 'Tab menu' -Visible }
@@ -170,6 +191,20 @@ try {
     Move-Pointer ($header.X + $header.Width / 2) ($header.Y + $header.Height / 2)
     Expect-Shape 32512 'default on the tab menu'
     Wait-Focus $right
+
+    # OSC 8 hides the destination behind a caption. Hover in the unfocused
+    # pane without clicking, opening the browser or disturbing keyboard input.
+    Send-Vt $left ($esc + '[5;8H' + $esc + ']8;;https://example.test/docs' + $bell +
+        'Dashboard' + $esc + ']8;;' + $bell)
+    $null = Control @('wait-for-text','--pane',"$left",'--timeout','15','Dashboard')
+    $null = Wait-Until 'plain status before hover' { !(Test-LinkFooter $leftBounds) }
+    Move-ToCell $leftCell
+    $null = Wait-Until 'web origin in left footer' { Test-LinkFooter $leftBounds }
+    Wait-Focus $right
+    Move-Pointer ($header.X + $header.Width / 2) ($header.Y + $header.Height / 2)
+    $null = Wait-Until 'ordinary status on pointer leave' { !(Test-LinkFooter $leftBounds) }
+    Send-Vt $left ($esc + '[5;8HLeftPointer')
+    $null = Control @('wait-for-text','--pane',"$left",'--timeout','15','LeftPointer')
 
     Set-FollowMouse $true
     Send-Vt $left ($esc + ']22;crosshair' + $bell + $esc + '[7;1Hkeys-')
