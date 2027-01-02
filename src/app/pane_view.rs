@@ -324,6 +324,61 @@ fn minimum_canvas(metrics: Metrics, axis: Axis) -> f64 {
     )
 }
 
+// Estimate the smaller child after WinUI rounds the divider and borders
+// to device pixels. Each child gets its own padding and status strip.
+fn choose_split_axis(area: (f32, f32, f32), metrics: Metrics, decorated: bool) -> Option<Axis> {
+    let (width, height, scale) = area;
+    if metrics.scale != scale
+        || ![
+            width,
+            height,
+            scale,
+            metrics.cell_width,
+            metrics.cell_height,
+        ]
+        .into_iter()
+        .all(|v| v.is_finite() && v > 0.0)
+    {
+        return None;
+    }
+    let scale = f64::from(scale);
+    let cells = |extent: f32, divided: bool, padding: f32, cell: f32| {
+        let border = if decorated { 2.0 * scale.floor() } else { 0.0 };
+        let pixels = (f64::from(extent) * scale).round() + border;
+        let child = if divided {
+            ((pixels - (DIVIDER * scale).ceil()) / 2.0).floor()
+        } else {
+            pixels
+        };
+        let canvas = (child - 2.0 * scale.ceil()) / scale;
+        ((canvas - f64::from(padding)) / f64::from(cell) + 0.001).floor()
+    };
+    let score = |axis| {
+        let cols = cells(
+            width,
+            axis == Axis::Columns,
+            2.0 * PADDING,
+            metrics.cell_width,
+        );
+        let rows = cells(
+            height,
+            axis == Axis::Rows,
+            2.0 * PADDING + STATUS_HEIGHT,
+            metrics.cell_height,
+        );
+        // Maximize the limiting dimension relative to an 80 x 24 shell.
+        // If equally usable, keep the larger number of whole cells.
+        (cols >= 1.0 && rows >= 1.0).then_some(((cols * 24.0).min(rows * 80.0), cols * rows))
+    };
+    let right = score(Axis::Columns);
+    let below = score(Axis::Rows);
+    if below > right {
+        Some(Axis::Rows)
+    } else {
+        right.map(|_| Axis::Columns)
+    }
+}
+
 fn rotation_extent(
     area: (f32, f32, f32),
     metrics: Metrics,
@@ -1043,6 +1098,29 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn auto_split_axis(&self, target: TabId) -> Option<Axis> {
+        // Menus can outlive a focus change or resize. Bind the pane at
+        // selection time, but measure it only when the split runs.
+        if self.incoming.is_some()
+            || self.outgoing.is_some()
+            || self.tabs.zoomed()
+            || self.move_source() != Some(target)
+        {
+            return None;
+        }
+        let Page::Terminal(tab) = &self.tabs.get(target)?.page else {
+            return None;
+        };
+        if tab.error.is_some() {
+            return None;
+        }
+        choose_split_axis(
+            tab.surface.area.get()?,
+            tab.surface.metrics.get(),
+            self.active_layout_is_split(),
+        )
+    }
+
     fn split_scale(&self) -> Option<f32> {
         let Page::Terminal(focused) = &self.tabs.active()?.page else {
             return None;
@@ -1569,6 +1647,40 @@ mod tests {
                 !geometry.contains(1, outside, height) && !geometry.contains(2, outside, height)
             );
         }
+    }
+
+    #[test]
+    fn automatic_split_uses_the_focused_grid_and_counts_both_status_bars() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let metrics = Metrics {
+                cell_width: 10.,
+                cell_height: 20.,
+                scale,
+                ..Default::default()
+            };
+            let axis = |w, h, border| choose_split_axis((w, h, scale), metrics, border);
+            assert_eq!(axis(984., 490., false), Some(Axis::Columns));
+            assert_eq!(axis(487., 490., true), Some(Axis::Rows));
+            assert_eq!(axis(340., 950., false), Some(Axis::Rows));
+            // The second footer leaves too few rows for a horizontal divider.
+            assert_eq!(axis(390., 260., true), Some(Axis::Columns));
+            assert_eq!(axis(65., 850., true), Some(Axis::Rows));
+            assert_eq!(axis(1280., 100., false), Some(Axis::Columns));
+            assert_eq!(axis(64., 100., false), None);
+        }
+    }
+
+    #[test]
+    fn automatic_split_requires_consistent_measurements() {
+        let metrics = Metrics::default();
+        for area in [(100., 100., 1.5), (f32::NAN, 400., 1.), (300., 0., 1.)] {
+            assert_eq!(choose_split_axis(area, metrics, false), None);
+        }
+        let zero = Metrics {
+            cell_width: 0.,
+            ..metrics
+        };
+        assert_eq!(choose_split_axis((500., 500., 1.), zero, false), None);
     }
 
     #[test]

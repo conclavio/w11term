@@ -213,7 +213,7 @@ impl TerminalApp {
     }
 
     pub(super) fn pane_layout_items(&self, arrangement: &PaneArrangement) -> Vec<MenuItem> {
-        let mut items = Vec::from(self.split_items());
+        let mut items = Vec::from(self.split_items(arrangement));
         items.push(self.pane_text_size_menu());
         if self.active_layout_is_split() {
             items.push(MenuItem::separator("layout-adjustments"));

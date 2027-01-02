@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","rotate_split":"F8","zoom_pane":"F6","focus_mode":"F14"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","rotate_split":"F8","split_auto":"F13","zoom_pane":"F6","focus_mode":"F14"}}')
 $profiles = Join-Path $State 'profiles.json'
 $recipes = Join-Path $env:W11TERM_DATA_DIR 'workspaces.json'
 $rotate = 'Rotate split    F8'
@@ -58,6 +58,58 @@ function Type-Ssh([string]$Marker) {
     Wait-Focus $ssh
     foreach ($c in $Marker.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15',$Marker)
+}
+function Test-AutomaticSplit {
+    # The whole tab is wide, but either half has more room for rows than columns.
+    $null = Control @('resize','--pane',"$solo",'--cols','96','--rows','22')
+    $soloPid = Stamp $solo autoLeft -Init
+    Run-Palette 'Split automatically    F13'
+    $right = Wait-Until 'the palette splits the wide shell to the right and focuses its new pane' {
+        $view = Control @('get-tab-layout','--pane',"$solo")
+        $tree = $view.layout
+        if ($view.selected -and !$view.zoomed -and $tree.Count -eq 3 -and $tree[0].axis -ceq 'columns' -and
+            $tree[$tree[0].first].pane -eq $solo -and $tree[$tree[0].second].pane -eq $view.focused_pane) {
+            $view.focused_pane
+        }
+    }
+    Wait-Focus $right
+    $null = Control @('wait-for-text','--pane',"$right",'--timeout','15','PS ')
+    $rightPid = Stamp $right autoRight -Init
+
+    Press-Key 0x75 # F6 zooms the new pane.
+    $null = Wait-Until 'right shell fills the zoomed tab' {
+        $p = (Control @('list')).sessions | Where-Object id -eq $right
+        $p.active -and $p.cols -ge 90 -and (Control @('get-tab-layout','--pane',"$right")).zoomed
+    }
+    Press-Key 0x7c # F13 must not split the zoomed view.
+    Press-Key 0x75
+    $null = Wait-Until 'both halves restored with the right shell still focused' {
+        $p = (Control @('list')).sessions | Where-Object id -eq $right
+        $p.active -and $p.cols -ge 40 -and $p.cols -lt 50 -and $p.rows -ge 21
+    }
+    $view = Control @('get-tab-layout','--pane',"$right")
+    if ($view.zoomed -or $view.layout.Count -ne 3) { throw 'F13 changed the layout while zoomed' }
+
+    Press-Key 0x7c
+    $lower = Wait-Until 'F13 splits only the narrow right leaf below and focuses its new shell' {
+        $view = Control @('get-tab-layout','--pane',"$solo")
+        $tree = $view.layout
+        if (!$view.selected -or $view.zoomed -or $view.tab_id -ne $single.tab_id -or
+            $view.window_id -ne $single.window_id -or $tree.Count -ne 5) { return }
+        $branch = $tree[$tree[0].second]
+        if ($tree[0].axis -ceq 'columns' -and $tree[$tree[0].first].pane -eq $solo -and
+            $branch.axis -ceq 'rows' -and $tree[$branch.first].pane -eq $right -and
+            $tree[$branch.second].pane -eq $view.focused_pane) { $view.focused_pane }
+    }
+    Wait-Focus $lower
+    $null = Control @('wait-for-text','--pane',"$lower",'--timeout','15','PS ')
+    if ($rightPid -eq $soloPid -or (Stamp $solo keptLeft) -ne $soloPid -or (Stamp $right keptRight) -ne $rightPid) {
+        throw 'Automatic splitting replaced an existing PowerShell session'
+    }
+    Wait-Focus $lower
+    $null = Control @('close-pane','--pane',"$lower")
+    $null = Control @('close-pane','--pane',"$right")
+    Wait-Focus $solo
 }
 function Expect-Disabled {
     $field = Open-Palette 'Rotate split'
@@ -150,6 +202,7 @@ try {
     Wait-Focus $solo
     Press-Key 0x7d # F14, leave Focus mode
     Expect-Disabled
+    Test-AutomaticSplit
     $null = Get-PaneLayoutAction 'Copy pane as image'
     if (Find-Element $rotate ([System.Windows.Automation.ControlType]::MenuItem)) {
         throw 'Solo Pane layout still offers rotation'

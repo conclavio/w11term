@@ -1539,6 +1539,7 @@ fn tab_menu_message(label: String) -> Message {
         "Cancel command notification" => Message::Attention(attention::Action::WatchCommand(false)),
         "Split right" => Message::SplitPane(Axis::Columns, None),
         "Split below" => Message::SplitPane(Axis::Rows, None),
+        "Split automatically" => Message::Shortcut(Shortcut::SplitAuto),
         command_palette::SPLIT_RIGHT_PROFILE_LABEL => {
             Message::Shortcut(Shortcut::FindProfileSplit(Axis::Columns))
         }
@@ -1739,6 +1740,7 @@ enum PaneMenu {
 /// Pane layout actions offered while this menu is visible.
 #[derive(Clone, Default, PartialEq)]
 struct PaneArrangement {
+    auto_split: Option<TabId>,
     balance: Option<PaneBalance>,
     saved: Option<PaneBalance>,
     undo: Option<PaneRestore>,
@@ -1767,6 +1769,7 @@ impl PaneArrangement {
             return Self::default();
         }
         Self {
+            auto_split: None,
             balance: None,
             saved: None,
             presets: Vec::new(),
@@ -1788,6 +1791,11 @@ impl PaneArrangement {
             Direction::Up => self.up,
             Direction::Down => self.down,
         }
+    }
+
+    fn split_auto(&self) -> Message {
+        self.auto_split
+            .map_or(Message::ControlIdle, Message::SplitAuto)
     }
 
     fn rotate(&self) -> Message {
@@ -2148,6 +2156,7 @@ pub enum Message {
     FocusPreviousPane(previous_pane::Target),
     FollowPaneHistory(PaneHistoryTarget),
     SwapPanes(PaneSwap),
+    SplitAuto(TabId),
     RotateSplit(PaneRotation),
     BalancePanes(PaneBalance, Option<Arrangement>),
     ChoosePaneLayout(PaneBalance),
@@ -5501,6 +5510,7 @@ impl TerminalApp {
                 Message::Shortcut(Shortcut::RenamePane) => tab_title::show_pane(pane.zip(group)),
                 Message::Shortcut(Shortcut::SwapPane(direction)) => offered.message(direction),
                 Message::Shortcut(Shortcut::SwapWithLargestSplit) => offered.swap_largest(),
+                Message::Shortcut(Shortcut::SplitAuto) => offered.split_auto(),
                 Message::Shortcut(Shortcut::RotateSplit) => offered.rotate(),
                 Message::Shortcut(Shortcut::BalancePanes) => offered.balance(),
                 Message::Shortcut(Shortcut::ApplyWorkspaceLayout) => offered.saved_layout(),
@@ -6381,6 +6391,9 @@ impl TerminalApp {
             PaneArrangement::default()
         } else {
             let mut arrangement = PaneArrangement::for_tab(&self.tabs);
+            if !self.tabs.zoomed() {
+                arrangement.auto_split = self.move_source();
+            }
             self.measure_arrangements(&mut arrangement);
             if arrangement.rotation.is_some() && !self.rotation_fits() {
                 arrangement.rotation = None;
@@ -6389,11 +6402,17 @@ impl TerminalApp {
         }
     }
 
-    fn split_items(&self) -> [MenuItem; 4] {
+    fn split_items(&self, arrangement: &PaneArrangement) -> [MenuItem; 5] {
         let can_choose = self.move_source().is_some();
         [
             self.binding_menu("split-right", "Split right", KeyAction::SplitRight),
             self.binding_menu("split-below", "Split below", KeyAction::SplitBelow),
+            self.binding_menu_enabled(
+                "split-auto",
+                "Split automatically",
+                KeyAction::SplitAuto,
+                arrangement.auto_split.is_some(),
+            ),
             self.binding_menu_enabled(
                 "find-profile-split-right",
                 command_palette::SPLIT_RIGHT_PROFILE_LABEL,
@@ -6848,6 +6867,10 @@ impl Component for TerminalApp {
                     .borrow()
                     .as_ref()
                     .map_or(Message::ControlIdle, |menu| menu.arrangement.swap_largest()),
+                Shortcut::SplitAuto => shortcut_menu
+                    .borrow()
+                    .as_ref()
+                    .map_or(Message::ControlIdle, |menu| menu.arrangement.split_auto()),
                 Shortcut::RotateSplit => shortcut_menu
                     .borrow()
                     .as_ref()
@@ -9032,6 +9055,11 @@ impl Component for TerminalApp {
                     self.finish_pane_swap(target.panes());
                 }
             }
+            Message::SplitAuto(target) => {
+                if let Some(axis) = self.auto_split_axis(target) {
+                    self.split_pane(axis, None, context);
+                }
+            }
             Message::RotateSplit(target) => {
                 if self.incoming.is_none()
                     && self.outgoing.is_none()
@@ -9467,6 +9495,7 @@ impl Component for TerminalApp {
                 // The native shortcut and palette bind both panes before dispatch.
                 Shortcut::SwapPane(_)
                 | Shortcut::SwapWithLargestSplit
+                | Shortcut::SplitAuto
                 | Shortcut::RotateSplit
                 | Shortcut::BalancePanes
                 | Shortcut::ApplyWorkspaceLayout

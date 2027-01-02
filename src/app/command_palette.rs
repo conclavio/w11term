@@ -474,6 +474,7 @@ pub enum CommandId {
     ReopenPaneFromHistory(TabId),
     ReopenClosedPane(Option<TabId>),
     SwapPanes(PaneSwap),
+    SplitAuto(TabId),
     RotateSplit(PaneRotation),
     BalancePanes(PaneBalance),
     ArrangePanes(Arrangement, PaneBalance),
@@ -2202,6 +2203,13 @@ impl TerminalApp {
                         row.enabled = false;
                     }
                 }
+                Shortcut::SplitAuto => {
+                    if let Some(target) = arrangement.auto_split {
+                        row.id = CommandId::SplitAuto(target);
+                    } else {
+                        row.enabled = false;
+                    }
+                }
                 Shortcut::RotateSplit => {
                     if let Some(target) = &arrangement.rotation {
                         row.id = CommandId::RotateSplit(target.clone());
@@ -2689,6 +2697,7 @@ impl TerminalApp {
             CommandId::SetTabColor(group, color) => Message::SetTabColor(group, color),
             CommandId::CloseTabs(offer) => offer.map_or(Message::ControlIdle, Message::CloseTabs),
             CommandId::SwapPanes(target) => Message::SwapPanes(target),
+            CommandId::SplitAuto(target) => Message::SplitAuto(target),
             CommandId::RotateSplit(target) => Message::RotateSplit(target),
             CommandId::BalancePanes(target) => Message::BalancePanes(target, None),
             CommandId::ArrangePanes(preset, target) => Message::BalancePanes(target, Some(preset)),

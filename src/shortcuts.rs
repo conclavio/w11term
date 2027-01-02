@@ -41,6 +41,7 @@ pub enum Action {
     SwapPaneDown,
     SplitRight,
     SplitBelow,
+    SplitAuto,
     SplitRightInCurrentDirectory,
     SplitBelowInCurrentDirectory,
     NewTabInCurrentDirectory,
@@ -331,6 +332,13 @@ pub const BINDINGS: &[Binding] = &[
     ),
     Binding::new(SplitRight, "split_right", "Split right", 0x27, PANE),
     Binding::new(SplitBelow, "split_below", "Split below", 0x28, PANE),
+    Binding::new(
+        SplitAuto,
+        "split_auto",
+        "Split automatically",
+        0,
+        Mods::NONE,
+    ),
     Binding::new(
         SplitRightInCurrentDirectory,
         "split_right_in_current_directory",
@@ -1047,6 +1055,7 @@ impl Action {
                 | SwapPaneDown
                 | SplitRight
                 | SplitBelow
+                | SplitAuto
                 | FindProfileSplitRight
                 | FindProfileSplitBelow
                 | SplitRightInCurrentDirectory
@@ -1826,6 +1835,7 @@ mod tests {
             SwapPaneRight,
             SwapPaneUp,
             SwapPaneDown,
+            SplitAuto,
             RotateSplit,
             BalancePanes,
             ArrangePanesGrid,
