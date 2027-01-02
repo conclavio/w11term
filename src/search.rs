@@ -22,7 +22,10 @@ mod line_watch;
 pub use line_watch::MatchLocation;
 pub mod highlights;
 mod literal;
+mod navigation;
 mod newest;
+pub use navigation::FindPage;
+use navigation::Position;
 mod panes;
 pub mod query;
 pub mod saved;
@@ -58,9 +61,11 @@ pub fn validate_occurrence(number: usize) -> Result<(), String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Match {
     pub spans: Vec<(Point, usize)>,
+    // More than one regex or literal hit can start in one grapheme.
+    ordinal: usize,
 }
 impl Match {
-    fn from_cells<'a>(cells: impl Iterator<Item = &'a Cell>) -> Option<Self> {
+    fn from_cells<'a>(cells: impl Iterator<Item = &'a Cell>, ordinal: usize) -> Option<Self> {
         let mut spans: Vec<(Point, usize)> = Vec::new();
         for cell in cells {
             if let Some((point, right)) = spans.last_mut().filter(|(p, _)| p.row == cell.point.row)
@@ -71,7 +76,7 @@ impl Match {
                 spans.push((cell.point, cell.point.col + cell.width));
             }
         }
-        (!spans.is_empty()).then_some(Self { spans })
+        (!spans.is_empty()).then_some(Self { spans, ordinal })
     }
 
     pub fn start(&self) -> Point {
@@ -98,6 +103,7 @@ pub struct SearchSnapshot {
     pub line_target: Option<LineTarget>,
     pub truncated: bool,
     pub newest_window: bool,
+    pub page: Option<FindPage>,
     pub visible: Vec<(bool, Match)>,
 }
 #[derive(Default)]
@@ -119,6 +125,7 @@ pub struct Search {
     selected: Option<usize>,
     truncated: bool,
     newest_window: bool,
+    boundary: Option<Position>,
     alternate: bool,
 }
 struct Cell {
@@ -227,6 +234,7 @@ impl Search {
         if changed || !self.open {
             self.selected = None;
             self.newest_window = false;
+            self.boundary = None;
             // A click can arrive after editing or reopening Find. Give the
             // new query its own marks even if it hits exactly the same rows.
             self.match_rows = Arc::default();
@@ -266,7 +274,18 @@ impl Search {
         let previous = self
             .selected
             .and_then(|i| self.matches.get(i))
-            .map(Match::start);
+            .map(Match::position);
+        if self.match_row_epoch != terminal.screen().row_epoch()
+            || self.alternate != terminal.is_alt_screen_active()
+            || self.boundary.is_some_and(|cut| {
+                terminal
+                    .screen()
+                    .stable_row_to_phys(cut.point.row)
+                    .is_none()
+            })
+        {
+            self.boundary = None;
+        }
         self.matches.clear();
         self.truncated = false;
         self.incomplete = false;
@@ -278,16 +297,20 @@ impl Search {
             return;
         }
         self.collect_matches(terminal, || false);
+        self.normalize_page(terminal);
         let screen = terminal.screen();
         self.update_match_rows(screen.row_epoch());
-        let anchor = previous.unwrap_or(Point {
-            row: screen.visible_row_to_stable_row(0) - offset as isize,
-            col: 0,
+        let anchor = previous.unwrap_or(Position {
+            point: Point {
+                row: screen.visible_row_to_stable_row(0) - offset as isize,
+                col: 0,
+            },
+            ordinal: 0,
         });
         self.selected = self
             .matches
             .iter()
-            .position(|m| m.start() >= anchor)
+            .position(|m| m.position() >= anchor)
             .or_else(|| self.matches.len().checked_sub(1));
         self.capture_match_text(terminal);
     }
@@ -304,6 +327,7 @@ impl Search {
                 },
                 self.compiled.as_ref(),
                 LIMIT,
+                self.boundary,
                 cancelled,
             );
             self.truncated = recent.truncated;
@@ -312,24 +336,40 @@ impl Search {
             // Find navigation, visible spans and scrollbar marks all use
             // screen order, regardless of which end we retained.
             self.matches.reverse();
-        } else if let Some(pattern) = &self.compiled {
-            (self.truncated, self.incomplete) = scan_regex(
-                terminal,
-                0..terminal.screen().scrollback_rows(),
-                pattern,
-                cancelled,
-                |cells| {
-                    if self.matches.len() == LIMIT {
-                        return false;
-                    }
-                    if let Some(hit) = Match::from_cells(cells.iter()) {
-                        self.matches.push(hit);
-                    }
-                    true
-                },
-            );
         } else {
-            self.collect_literal(terminal, cancelled);
+            let first = self
+                .boundary
+                .and_then(|cut| cut.logical_line(terminal))
+                .map_or(0, |r| r.start);
+            let rows = first..terminal.screen().scrollback_rows();
+            let mut previous = None;
+            let mut add = |hit: Match| {
+                if self.matches.len() == LIMIT {
+                    return false;
+                }
+                self.matches.push(hit);
+                true
+            };
+            if let Some(pattern) = &self.compiled {
+                (self.truncated, self.incomplete) =
+                    scan_regex(terminal, rows, pattern, cancelled, |cells| {
+                        Match::in_page(cells.iter(), &mut previous, self.boundary, false)
+                            .is_none_or(&mut add)
+                    });
+            } else {
+                self.truncated = literal::scan(
+                    terminal,
+                    rows,
+                    &self.query,
+                    self.sensitive,
+                    self.whole_word,
+                    cancelled,
+                    |cells| {
+                        Match::in_page(cells, &mut previous, self.boundary, false)
+                            .is_none_or(&mut add)
+                    },
+                );
+            }
         }
     }
 
@@ -347,35 +387,6 @@ impl Search {
         }
     }
 
-    fn collect_literal(&mut self, terminal: &Terminal, cancelled: impl Fn() -> bool) {
-        self.truncated = literal::scan(
-            terminal,
-            0..terminal.screen().scrollback_rows(),
-            &self.query,
-            self.sensitive,
-            self.whole_word,
-            cancelled,
-            |cells| {
-                if self.matches.len() == LIMIT {
-                    return false;
-                }
-                if let Some(hit) = Match::from_cells(cells) {
-                    self.matches.push(hit);
-                }
-                true
-            },
-        );
-    }
-
-    pub fn navigate(&mut self, direction: isize, terminal: &Terminal, offset: usize) -> usize {
-        if !self.matches.is_empty() {
-            let n = self.matches.len() as isize;
-            self.selected =
-                Some((self.selected.unwrap_or(0) as isize + direction).rem_euclid(n) as usize);
-            self.capture_match_text(terminal);
-        }
-        self.reveal(terminal, offset)
-    }
     pub(crate) fn select_mark(
         &mut self,
         row: isize,
@@ -405,7 +416,8 @@ impl Search {
     pub fn jump_to_edge(&mut self, newest: bool, terminal: &Terminal, offset: usize) -> usize {
         // A capped search may have discarded the requested edge. Rebuild
         // only when the retained range does not contain it.
-        if self.truncated && self.newest_window != newest {
+        if self.truncated && (self.newest_window != newest || self.boundary.is_some()) {
+            self.boundary = None;
             self.newest_window = newest;
             self.refresh(terminal, offset);
         }
@@ -485,6 +497,7 @@ impl Search {
             line_target: None,
             truncated: self.truncated,
             newest_window: self.newest_window,
+            page: self.find_page(),
             visible: visible
                 .enumerate()
                 .map(|(i, m)| (Some(start_index + i) == self.selected, m.clone()))

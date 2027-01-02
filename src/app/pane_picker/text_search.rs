@@ -448,6 +448,7 @@ pub(super) struct Results {
     pane_origin: Option<clipboard_paste::Origin>,
     address_origin: Option<Arc<address::Origin>>,
     initial_match: Option<usize>,
+    find_page: Option<w11term::search::FindPage>,
     newest_first: bool,
     context_from: Option<ContextOrigin>,
     context_radius: u8,
@@ -479,6 +480,7 @@ impl Default for Results {
             pane_origin: None,
             address_origin: None,
             initial_match: None,
+            find_page: None,
             newest_first: false,
             context_from: None,
             context_radius: 2,
@@ -1163,6 +1165,7 @@ impl TerminalApp {
         picker.text.seeded = false;
         picker.text.rows.clear();
         picker.text.initial_match = None;
+        picker.text.find_page = None;
         picker.text.reopen_list = None;
         picker.text.refresh_pane = refresh_pane;
         picker.selected = 0;
@@ -1372,6 +1375,10 @@ impl TerminalApp {
                 let query = picker.query.clone();
                 let options = picker.text.options;
                 let newest_first = picker.text.newest_first;
+                let find_page = picker
+                    .text
+                    .find_page
+                    .filter(|_| picker.text.scope == Scope::Pane);
                 let range = match picker.text.scope {
                     Scope::All => SearchRange::All,
                     Scope::Window => SearchRange::Window,
@@ -1475,7 +1482,9 @@ impl TerminalApp {
                 state.task = Some(ctx.spawn_background_with_rejection(
                     move |_| {
                         let query = match PaneSearchQuery::with_options(query, options) {
-                            Ok(query) => query.with_newest_first(newest_first),
+                            Ok(query) => query
+                                .with_newest_first(newest_first)
+                                .with_find_page(find_page),
                             Err(error) => return Message::PaneText(Action::Invalid(epoch, error)),
                         };
                         Message::PaneText(

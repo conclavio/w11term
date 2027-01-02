@@ -32,6 +32,18 @@ pub(super) const STALE: &str = "Results changed. Try again.";
 pub(super) const PARTIAL: &str = "Regex skipped long lines. Use a literal search to include them.";
 
 impl Search {
+    // An unrelated append is fine while a pane-list request is debounced.
+    // Reject a shifted occurrence or a rewrite, even of identical text.
+    pub(super) fn retains_selection(&self, term: &Terminal, expected: LineTarget) -> bool {
+        let Some(mut actual) = self.target_at(expected.index) else {
+            return false;
+        };
+        actual.seqno = expected.seqno;
+        actual == expected
+            && super::panes::hit_rows(term, &self.matches[expected.index])
+                .is_some_and(|mut rows| rows.all(|line| line.current_seqno() <= expected.seqno))
+    }
+
     /// Recheck the selected occurrence against the same screen the worker
     /// searched before mapping it to the immutable command output.
     pub(crate) fn command_output_range(

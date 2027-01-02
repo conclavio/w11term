@@ -146,7 +146,9 @@ Turn on **Whole word** to find `error` in `error: denied` while skipping `errors
 
 Under **Settings → Keyboard**, you can change or clear **Find in scrollback**, **Find next**, and **Find previous**. For example, clearing **Find next** gives the default F3 key back to the terminal application. The command palette shows the current assignments. Enter and Shift+Enter also navigate while the Find box is open.
 
-In the Find text box, press **Ctrl+Up** for the oldest match or **Ctrl+Down** for the newest. Both shortcuts reach the ends of retained scrollback even when the match count exceeds 10,000. Find keeps up to 10,000 matches at the chosen end for navigation. **Up** and **Down** alone still recall previous searches.
+In the Find text box, press **Ctrl+Up** for the oldest match or **Ctrl+Down** for the newest. **Up** and **Down** alone still recall previous searches.
+
+For long logs, Find keeps up to 10,000 matches at a time. **Enter** and **Shift+Enter** move through the full retained history, wrapping only at the very last or first match. The number and scrollbar marks describe the current set. **More on both sides** means there are earlier and later matches. **Ctrl+Enter** opens the current set at the highlighted result, and **F4** opens its surrounding lines. If the output changes before the list opens, refresh the search.
 
 Queries accept up to 4,096 UTF-8 bytes. The match count refreshes as output arrives, and `+` indicates more than 10,000 matches. If a pattern is invalid, the Find bar shows the reason as you edit. Regex search skips logical lines larger than 64 KiB and shows when the results are incomplete. Ordinary scrolling stays anchored to retained rows as new output arrives.
 
@@ -202,7 +204,7 @@ To compare two logs, search the first pane for a pattern such as `error`. In the
 
 To compare the output around an error, choose **With context (2 lines each side) → Use matches and context as reference** in the first pane. Search the second pane and choose **Compare matches and context** in the same submenu. Each side includes nearby lines only when you ask for them. Context and gap markers count toward the 256 KiB limit. Pinning replaces the current pane text reference and leaves the clipboard alone.
 
-Copying and saving all matches cover the entire retained buffer, even beyond the 10,000 matches available for navigation. The clipboard holds up to 1 MiB. Saving captures up to 32 MiB as UTF-8 before the dialog opens and leaves the clipboard alone. If a regex skips a long line, or the text exceeds the chosen limit, the operation stops without writing a partial result.
+Copying and saving all matches cover the entire retained buffer, including results outside the current set. The clipboard holds up to 1 MiB. Saving captures up to 32 MiB as UTF-8 before the dialog opens and leaves the clipboard alone. If a regex skips a long line, or the text exceeds the chosen limit, the operation stops without writing a partial result.
 
 In the same dropdown, **Explain current line with OpenRouter…** opens just the selected logical line. **Explain all matching lines with OpenRouter…** collects matching lines in screen order, including offscreen matches. A line with several hits appears once. Concealed text becomes spaces. The search expression and unrelated rows stay local.
 

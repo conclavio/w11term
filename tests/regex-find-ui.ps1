@@ -5,6 +5,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'find-clipboard'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
 
@@ -80,6 +81,17 @@ function Wait-Status([string]$Expected) {
             }
         }
     } catch { throw "$_ Last Find status: '$($last.Value)'" }
+}
+function Assert-PagedMatch([string]$Expected) {
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before copy')
+    Invoke-Button (Wait-Until "copy $Expected from the current Find page" {
+        $item = Find-Element 'Copy current match' ([System.Windows.Automation.ControlType]::Button) -Visible
+        if ($item -and $item.Current.IsEnabled) { $item }
+    })
+    $null = Wait-Status 'Match copied$'
+    $actual = Read-ClipboardFixture
+    if ($actual -cne $Expected) { throw "Find selected '$actual' instead of '$Expected'" }
+    $null = Wait-PickerEditor 'Find in scrollback' 'resume stepping through matches'
 }
 function Close-Find([int]$Pane) {
     Press-Key 0x1b
@@ -221,6 +233,46 @@ try {
     Press-Key 0x28
     Wait-Query '(' $false
     $null = Wait-Status '^Invalid regex'
+
+    # The first retained window ends at 10000. Neither end window contains 10001.
+    $dense = 'Q[0-9]*'
+    Set-Query $dense
+    $null = Wait-Status '^10000 / 10000\+$'
+    Assert-PagedMatch 'Q10000'
+    Press-Key 13
+    $page = Wait-Status '^(?!.*Match copied)\d+ / \d+'
+    # The count opens the same pane-only list as Ctrl+Enter.
+    Invoke-Button (Wait-Until 'open the interior match list' { Find-Element $page $button })
+    $null = Wait-PickerEditor 'Find in all panes' 'list the interior match'
+    $null = Wait-Until 'the focused result list includes the interior occurrence' {
+        Get-PickerRows "^Pane $remote .*Q10001"
+    }
+    Press-Key 13
+    $null = Wait-PickerEditor 'Find in scrollback' 'return to the interior page'
+    $null = Wait-Status '^\d+ / \d+'
+    Assert-PagedMatch 'Q10001'
+    Press-Key 0x70 # Rebound Find previous crosses the same boundary in reverse.
+    $null = Wait-Status '^(?!.*Match copied)\d+ / \d+'
+    Assert-PagedMatch 'Q10000'
+
+    # Start at the oldest row to exercise both wraps without walking 10,000 hits.
+    Set-Query 'no-such-dense-hit'
+    $null = Wait-Status '^No matches$'
+    Close-Find $remote
+    $doc = Wait-Until 'scrollable SSH document' { Find-Element ('Terminal ' + [char]0xb7 + ' palette-ssh') }
+    $scroll = $doc.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+    $scroll.SetScrollPercent(-1, 0)
+    $null = Wait-Until 'start from the oldest retained row' { $scroll.Current.VerticalScrollPercent -eq 0 }
+    Open-Find
+    Set-Query $dense
+    $null = Wait-Status '^1 / 10000\+$'
+    Assert-PagedMatch 'Q1'
+    Press-Key 0x70
+    $null = Wait-Status '^\d+ / \d+\+ .*Newest matches$'
+    Assert-PagedMatch 'Q20003'
+    Press-Key 0x71 # Rebound Find next wraps back to the first of all 20,003 matches.
+    $null = Wait-Status '^1 / 10000\+$'
+    Assert-PagedMatch 'Q1'
     Close-Find $remote
 
     Picker-Query 'Palette PowerShell'
