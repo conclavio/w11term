@@ -225,6 +225,7 @@ pub enum FileAction {
     Bookmarks(u64, u64, bookmarks::Action),
     OpenSftpFolder(u64, u64, FolderSource, String, PickerOpen),
     OpenFilePath(u64, u64, DocumentView),
+    UploadCopiedHere(u64, u64, String),
     CompareFolderPath(u64, u64, u64),
     OpenSavedSftpCopies(u64, u64),
     RunSavedSftpSearch(u64, u64, find::saved::Choice),
@@ -635,6 +636,7 @@ pub enum FolderNavigation {
 
 enum RevealTarget {
     Navigation(FolderNavigation),
+    UploadCopied(uploads::PendingCopy),
     Existing(String),
     Preview(String, DocumentRequest),
     CompareFolder {
@@ -647,7 +649,9 @@ impl RevealTarget {
     fn name(&self) -> Option<&str> {
         Some(match self {
             Self::Existing(name) | Self::Preview(name, _) => name,
-            Self::CompareFolder { .. } | Self::Navigation(_) => return None,
+            Self::CompareFolder { .. } | Self::Navigation(_) | Self::UploadCopied(_) => {
+                return None;
+            }
             Self::Changed(change) => change.name(),
         })
     }
@@ -4026,6 +4030,9 @@ impl FileDrawer {
                 {
                     check_comparison_directory(requested, &path)?;
                 }
+                if let Some(RevealTarget::UploadCopied(pending)) = &self.reveal {
+                    pending.check_directory(&path)?;
+                }
                 self.job(
                     id,
                     session,
@@ -4459,6 +4466,7 @@ impl TerminalApp {
             | Bookmarks(id, ..)
             | OpenSftpFolder(id, ..)
             | OpenFilePath(id, ..)
+            | UploadCopiedHere(id, ..)
             | CompareFolderPath(id, ..)
             | OpenSavedSftpCopies(id, ..)
             | RunSavedSftpSearch(id, ..)
@@ -4614,6 +4622,7 @@ impl TerminalApp {
                     | ShowTransfer(_)
                     | OpenSftpFolder(..)
                     | OpenFilePath(..)
+                    | UploadCopiedHere(..)
                     | CompareFolderPath(..)
                     | Reveal(..)
                     | RevealPreview(..)
@@ -5692,6 +5701,27 @@ impl TerminalApp {
                         files.last_report = None;
                     }
                 }
+                UploadCopiedHere(_, generation, directory) => {
+                    if may_open_dialog && files.can_reveal_path() && files.generation == generation
+                    {
+                        files.open = true;
+                        // This action already handles the current report. A second
+                        // browse would hide clipboard errors when Follow is on.
+                        files.last_report.clone_from(&frame.reported_directory);
+                        self.initial_grid.set(None);
+                        crate::input::clear_grid();
+                        ensure!(
+                            uploads::reported_upload_directory(session, generation, &ssh.host)
+                                .as_ref()
+                                == Some(&directory),
+                            "The SSH shell directory changed. Review the copied items again."
+                        );
+                        let pending = uploads::PendingCopy::capture(files, &directory)?;
+                        files.command_visit = None;
+                        files.browse(pane, session, directory, None, context)?;
+                        files.reveal = Some(RevealTarget::UploadCopied(pending));
+                    }
+                }
                 action @ (Reveal(..) | RevealPreview(..)) => {
                     let (directory, reveal) = match action {
                         Reveal(_, _, directory, name) => {
@@ -5800,7 +5830,23 @@ impl TerminalApp {
                         }
                         _ => None,
                     };
+                    let upload = files
+                        .reveal
+                        .take_if(|target| matches!(target, RevealTarget::UploadCopied(_)));
                     files.accept_listing(direction, path, result.map_err(|e| anyhow!("{e}"))?);
+                    if let Some(RevealTarget::UploadCopied(pending)) = upload {
+                        let current = uploads::reported_upload_directory(
+                            session,
+                            files.generation,
+                            &ssh.host,
+                        );
+                        if let Err(error) =
+                            pending.show(files, current.as_deref(), may_open_dialog && !covered)
+                        {
+                            files.last_report.clone_from(&frame.reported_directory);
+                            return Err(error);
+                        }
+                    }
                     if let Some(expected) = comparison {
                         context.sender().send(Message::Files(WindowFolderReference(
                             pane,

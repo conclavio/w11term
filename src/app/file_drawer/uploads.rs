@@ -2,7 +2,7 @@ use super::*;
 use w11term::sftp::{DropSource, classify_drop};
 
 mod copied;
-pub(super) use copied::Copied;
+pub(super) use copied::{Copied, PendingCopy, reported_upload_directory};
 
 #[derive(Clone)]
 pub struct DropTarget {
