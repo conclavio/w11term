@@ -2,6 +2,9 @@ use super::{Snapshot, Terminal};
 use crate::session::Command;
 use std::sync::Arc;
 
+mod jumps;
+pub(crate) use jumps::JumpHistory;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CommandContext {
     pub start: isize,
@@ -684,6 +687,10 @@ impl ScrollbackView {
     pub fn scroll_to(&self, top: Option<isize>) -> Command {
         Command::ScrollViewport(self.target(top))
     }
+
+    pub fn jump_to(&self, top: Option<isize>) -> Command {
+        Command::JumpViewport(self.target(top).exact())
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -701,9 +708,17 @@ pub struct ScrollbackTarget {
 }
 
 impl ScrollbackTarget {
+    /// A jump to a named row must not drift to the first remaining line.
+    fn exact(mut self) -> Self {
+        if self.top.is_some() && matches!(self.anchor, Anchor::Clamp) {
+            self.anchor = Anchor::Row;
+        }
+        self
+    }
+
     /// Save a live edge even before the first row scrolls into history. A
     /// scrolled reader instead follows the same row as more output arrives.
-    pub(crate) fn before_find(term: &Terminal, connection: u64, offset: usize) -> Option<Self> {
+    pub(crate) fn position(term: &Terminal, connection: u64, offset: usize) -> Option<Self> {
         if term.is_alt_screen_active() || term.synchronized_output() {
             return None;
         }

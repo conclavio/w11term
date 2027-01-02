@@ -132,6 +132,12 @@ impl Row {
                 KeyAction::ScrollDownLine.binding().id
             }
             CommandId::ScrollMark(_, MarkAction::Toggle) => KeyAction::ToggleBookmark.binding().id,
+            CommandId::ScrollMark(_, MarkAction::History { forward: false }) => {
+                KeyAction::ScrollbackBack.binding().id
+            }
+            CommandId::ScrollMark(_, MarkAction::History { forward: true }) => {
+                KeyAction::ScrollbackForward.binding().id
+            }
             CommandId::ScrollMark(_, MarkAction::Bookmark(true)) => {
                 KeyAction::PreviousBookmark.binding().id
             }

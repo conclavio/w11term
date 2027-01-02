@@ -6,6 +6,7 @@
 - [Search across panes](#search-across-panes)
 - [Find text in one pane](#find-text-in-one-pane)
 - [Bookmark scrollback](#bookmark-scrollback)
+- [Retrace scrollback jumps](#retrace-scrollback-jumps)
 - [Save or clear scrollback](#save-or-clear-scrollback)
 
 ## Find a pane
@@ -207,6 +208,14 @@ Check the editable [analysis preview](analysis.md#select-evidence-and-run-follow
 To add more evidence to an existing conversation, return to its source pane, search again and choose **Attach to follow-up → Current line** or **All matching lines** from the same arrow. This submenu appears after a reply when the pane and connection still match and the draft has no pending attachment. Edit or redact the lines and review your follow-up again. Your question stays in place.
 
 To include nearby output in a follow-up, choose **Attach to follow-up → Current line with context** or **All matches with context**. The attachment keeps its own label when you save and reopen the analysis.
+
+## Retrace scrollback jumps
+
+Use **Jump back in scrollback** and **Jump forward in scrollback** in the command palette to revisit positions in the focused pane. Both commands start unbound. Assign them in **Settings → Keyboard**. For example, jump from the live prompt to a bookmark, then to a failed command. Back returns to the bookmark. Back again follows the latest output, even if more arrived while you were reading.
+
+Bookmarks, command output, prompt jumps and explicit jumps to the start or live edge leave a return position. Close Find with **Esc** to keep the result as one jump, or **Shift+Esc** to return without changing the history. Scrolling and dragging the scrollbar leave history alone. A new jump after Back replaces the forward path. Keyboard copy mode has its own jump history.
+
+Each pane keeps up to 64 positions in each direction in memory. The history stores row numbers, skips evicted lines and cannot cross a reconnect, history clear or screen reflow.
 
 ## Bookmark scrollback
 

@@ -311,6 +311,7 @@ impl InView {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkAction {
+    History { forward: bool },
     Line(bool),
     Toggle,
     Bookmark(bool),
@@ -321,6 +322,7 @@ pub enum MarkAction {
 impl MarkAction {
     pub fn command(self, frame: &w11term::terminal::Snapshot) -> Option<Command> {
         match self {
+            Self::History { forward } => frame.history_jump(forward),
             Self::Line(older) => {
                 let view = frame.scrollback_view()?;
                 let room = if older {
@@ -333,13 +335,13 @@ impl MarkAction {
             Self::Toggle => frame
                 .bookmark_target()
                 .map(Command::ToggleScrollbackBookmark),
-            Self::Bookmark(older) => frame.adjacent_bookmark(older).map(Command::ScrollViewport),
+            Self::Bookmark(older) => frame.adjacent_bookmark(older).map(Command::JumpViewport),
             Self::CommandOutput(older) => frame
                 .adjacent_command_output(older)
-                .map(Command::ScrollViewport),
+                .map(Command::JumpViewport),
             Self::Failed(older) => frame
                 .adjacent_failed_command(older)
-                .map(|(view, row)| view.scroll_to(Some(row))),
+                .map(|(view, row)| view.jump_to(Some(row))),
         }
     }
 }
@@ -3549,7 +3551,7 @@ impl State {
                 }
                 if mods == (KeyModifiers::CTRL | KeyModifiers::SHIFT) && matches!(vk, 0x24 | 0x23) {
                     self.swallowed.insert(slot);
-                    let _ = sender.send(Command::ScrollEdge(vk == 0x24));
+                    let _ = sender.send(Command::JumpEdge(vk == 0x24));
                     return true;
                 }
                 if vk == VK_F5.0 as u32 && frames.load().status.starts_with("Terminal lab") {
@@ -3913,6 +3915,8 @@ impl From<Action> for Shortcut {
             Action::ScrollVisiblePanesDown => Self::ScrollVisiblePage(false),
             Action::PreviousBookmark => Self::ScrollMark(MarkAction::Bookmark(true)),
             Action::NextBookmark => Self::ScrollMark(MarkAction::Bookmark(false)),
+            Action::ScrollbackBack => Self::ScrollMark(MarkAction::History { forward: false }),
+            Action::ScrollbackForward => Self::ScrollMark(MarkAction::History { forward: true }),
             Action::PreviousCommandOutput => Self::ScrollMark(MarkAction::CommandOutput(true)),
             Action::NextCommandOutput => Self::ScrollMark(MarkAction::CommandOutput(false)),
             Action::PreviousFailedCommand => Self::ScrollMark(MarkAction::Failed(true)),

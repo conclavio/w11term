@@ -211,6 +211,12 @@ pub enum Command {
         reply: tokio::sync::oneshot::Sender<Result<(), &'static str>>,
     },
     ScrollViewport(crate::terminal::ScrollbackTarget),
+    JumpViewport(crate::terminal::ScrollbackTarget),
+    JumpEdge(bool),
+    JumpHistory {
+        view: crate::terminal::ScrollbackView,
+        forward: bool,
+    },
     ToggleScrollbackBookmark(crate::terminal::BookmarkTarget),
     ToggleCopyBookmark(
         crate::terminal::BookmarkTarget,
@@ -1244,6 +1250,7 @@ async fn run(
     let mut copy_mark_reply: Option<tokio::sync::oneshot::Sender<bool>> = None;
     let mut search = crate::search::Search::default();
     let mut before_find = None;
+    let mut find_moved = false;
     let mut search_origin = Arc::new(());
     let mut search_dirty = false;
     let mut search_refresh = tokio::time::Instant::now();
@@ -1578,6 +1585,16 @@ async fn run(
                 }
                 let mut changes_screen = matches!(&command,Some(Command::Resize(_) | Command::Key {..} | Command::DetailedKey {..} | Command::Paste(_) | Command::Text(_) | Command::Composed(_) | Command::ReloadDemo));
                 let old_offset=scroll_offset;
+                let discrete_jump = !search.open && matches!(&command, Some(
+                    Command::JumpViewport(_) | Command::JumpEdge(_) | Command::Prompt(_)
+                    | Command::RevealScrollbackBookmark { .. } | Command::RevealMatch(..)
+                    | Command::RevealCommand { .. }
+                ));
+                let publish_jump = matches!(&command, Some(Command::RevealCommand { .. }));
+                let find_step = matches!(&command, Some(
+                    Command::Search { .. } | Command::SearchNavigate(_) | Command::SearchEdge { .. }
+                    | Command::SearchReveal { .. }
+                ));
                 presentation.dirty|=matches!(&command,Some(Command::Scroll(_) | Command::ScrollEdge(_) | Command::Wheel(..) | Command::Prompt(_) | Command::Search{..} | Command::SearchNavigate(_) | Command::SearchEdge { .. } | Command::SearchClose | Command::SearchReturn | Command::ReloadDemo)) || (is_demo && changes_screen);
                 let result = match command {
                     Some(Command::MirroredKeyboard(_)) => unreachable!("mirrored input was unwrapped above"),
@@ -2150,8 +2167,16 @@ async fn run(
                         // The viewport was already published before acknowledging UIA.
                         continue;
                     }
-                    Some(Command::ScrollViewport(target)) => {
+                    Some(Command::ScrollViewport(target) | Command::JumpViewport(target)) => {
                         if let Some(offset) = target.offset(&terminal, connection_generation) {
+                            scroll_offset = offset;
+                        }
+                        Ok(())
+                    }
+                    Some(Command::JumpHistory { view, forward }) => {
+                        if !search.open && let Some(offset) = presentation.jumps.navigate(
+                            &terminal, connection_generation, scroll_offset, view, forward
+                        ) {
                             scroll_offset = offset;
                         }
                         Ok(())
@@ -2244,18 +2269,17 @@ async fn run(
                                 let offset = top.saturating_sub(row).max(0) as usize;
                                 if reply.send(Ok(())).is_ok() && offset != scroll_offset {
                                     scroll_offset = offset;
-                                    presentation.publish_scroll(presentation.scrolled_view(&terminal, offset, &search));
                                 }
                             }
                             Err(error) => { let _ = reply.send(Err(error)); }
                         }
                         Ok(())
                     }
-                    Some(Command::ScrollEdge(oldest)) => { if !terminal.is_alt_screen_active() {scroll_offset = if oldest {crate::search::max_offset(&terminal)}else{0};} Ok(()) }
+                    Some(Command::ScrollEdge(oldest) | Command::JumpEdge(oldest)) => { if !terminal.is_alt_screen_active() {scroll_offset = if oldest {crate::search::max_offset(&terminal)}else{0};} Ok(()) }
                     Some(Command::Prompt(direction)) => {scroll_offset = crate::search::prompt_offset(&mut terminal,scroll_offset,direction);Ok(())}
                     Some(Command::Search { query, sensitive, regex, whole_word }) => {
                         if !search.open {
-                            before_find = crate::terminal::ScrollbackTarget::before_find(&terminal, connection_generation, scroll_offset);
+                            before_find = crate::terminal::ScrollbackTarget::position(&terminal, connection_generation, scroll_offset);
                         }
                         let options = crate::search::SearchOptions { sensitive, regex, whole_word };
                         scroll_offset = search.configure_with_options(query, options, &terminal, scroll_offset);
@@ -2271,12 +2295,16 @@ async fn run(
                         scroll_offset=search.jump_to_edge(newest,&terminal,scroll_offset);Ok(())
                     }
                     Some(close @ (Command::SearchClose | Command::SearchReturn)) => {
-                        if let Some(target) = before_find.take()
-                            && search.open && matches!(close, Command::SearchReturn)
-                            && let Some(offset) = target.offset(&terminal, connection_generation)
-                        {
-                            scroll_offset = offset;
+                        if let Some(target) = before_find.take() && search.open {
+                            if matches!(close, Command::SearchReturn) {
+                                if let Some(offset) = target.offset(&terminal, connection_generation) {
+                                    scroll_offset = offset;
+                                }
+                            } else if find_moved {
+                                presentation.jumps.record(target, &terminal, connection_generation, scroll_offset);
+                            }
                         }
+                        find_moved = false;
                         search.open = false;
                         Ok(())
                     }
@@ -2336,7 +2364,7 @@ async fn run(
                         if let Some((next, offset)) = prepared {
                             if reply.send(true).is_ok() {
                                 if !search.open {
-                                    before_find = crate::terminal::ScrollbackTarget::before_find(&terminal, connection_generation, scroll_offset);
+                                    before_find = crate::terminal::ScrollbackTarget::position(&terminal, connection_generation, scroll_offset);
                                 }
                                 search = next;
                                 search_dirty = false;
@@ -2363,7 +2391,18 @@ async fn run(
                     Some(Command::ReloadDemo) => { if is_demo { scroll_offset = presentation.advance(&mut terminal,demo::bytes(),scroll_offset,&status,total_bytes); } Ok(()) }
                 };
                 if let Err(error) = result { status = format!("Input: {error:#}"); }
-                presentation.dirty|=scroll_offset!=old_offset;
+                if scroll_offset != old_offset {
+                    find_moved |= find_step && search.open;
+                    if discrete_jump && let Some(origin) = crate::terminal::ScrollbackTarget::position(
+                        &terminal, connection_generation, old_offset
+                    ) {
+                        presentation.jumps.record(origin, &terminal, connection_generation, scroll_offset);
+                    }
+                    if publish_jump {
+                        presentation.publish_scroll(presentation.scrolled_view(&terminal, scroll_offset, &search));
+                    }
+                    presentation.dirty = true;
+                }
                 if changes_screen && search.open && !search_dirty {search_dirty=true;search_refresh=tokio::time::Instant::now()+std::time::Duration::from_millis(150);}
             }
             event = output.recv(), if interactive && phase != Phase::Exited => {

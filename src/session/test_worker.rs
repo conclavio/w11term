@@ -41,6 +41,74 @@ async fn session_uses_the_configured_cursor_before_publishing_its_first_frame() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn scrollback_jump_history_commits_find_once_and_preserves_forward_on_return() {
+    with_demo(
+        TerminalSize {
+            cols: 24,
+            rows: 3,
+            ..Default::default()
+        },
+        async |input, frames| {
+            let find = |query: &str| Command::Search {
+                query: query.into(),
+                sensitive: false,
+                regex: false,
+                whole_word: false,
+            };
+            let send = async |command| {
+                input.send(command).unwrap();
+                capture(&input).await;
+                frames.load()
+            };
+            feed(
+                &input,
+                "alpha\none\ntwo\nthree\nbravo\nfive\nsix\nseven\neight\nnine",
+            )
+            .await;
+            let scrolled = send(Command::Scroll(1)).await;
+            assert!(scrolled.history_jump(false).is_none());
+            let live = send(Command::ScrollViewport(
+                scrolled.scrollback_view().unwrap().target(None),
+            ))
+            .await;
+            assert!(live.history_jump(false).is_none());
+            let alpha = send(find("alpha")).await;
+            let bravo = send(find("bravo")).await;
+            assert!(alpha.scroll_offset > bravo.scroll_offset && bravo.scroll_offset > 0);
+            assert!(bravo.history_jump(false).is_none());
+            let kept = send(Command::SearchClose).await;
+            assert_eq!(kept.scroll_offset, bravo.scroll_offset);
+            let back = send(kept.history_jump(false).unwrap()).await;
+            assert_eq!(back.scroll_offset, 0);
+            assert!(back.history_jump(false).is_none());
+            send(find("absent-term")).await;
+            send(Command::Scroll(1)).await;
+            let unmatched = send(Command::SearchClose).await;
+            assert!(unmatched.history_jump(false).is_none());
+            assert!(unmatched.history_jump(true).is_some());
+            send(Command::Scroll(-1)).await;
+            let forward = back.history_jump(true).unwrap();
+            send(find("alpha")).await;
+            assert_eq!(send(forward).await.scroll_offset, alpha.scroll_offset);
+            let restored = send(Command::SearchReturn).await;
+            assert_eq!(restored.scroll_offset, 0);
+            let again = send(restored.history_jump(true).unwrap()).await;
+            assert_eq!(again.first_stable_row, bravo.first_stable_row);
+            let oldest = send(Command::JumpEdge(true)).await;
+            assert_eq!(
+                send(oldest.history_jump(false).unwrap())
+                    .await
+                    .first_stable_row,
+                bravo.first_stable_row
+            );
+            let cleared = send(Command::ClearScrollback).await;
+            assert!(cleared.history_jump(false).is_none() && cleared.history_jump(true).is_none());
+        },
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn select_all_waits_for_a_committed_screen_and_keeps_the_scrolled_read_only_view() {
     let size = TerminalSize {
         cols: 16,

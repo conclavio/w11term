@@ -16,6 +16,7 @@ pub(super) struct Metadata<'a> {
 }
 
 pub(super) struct Presentation {
+    pub jumps: crate::terminal::JumpHistory,
     frames: FrameStore,
     live: FrameStore,
     pending: Option<(Snapshot, Snapshot)>,
@@ -31,6 +32,7 @@ impl Presentation {
     pub fn new(frames: FrameStore, live: FrameStore) -> Self {
         let generation = frames.load().generation;
         Self {
+            jumps: Default::default(),
             frames,
             live,
             pending: None,
@@ -67,6 +69,7 @@ impl Presentation {
         view
     }
     pub fn publish_scroll(&mut self, mut view: Snapshot) {
+        self.jumps.decorate(&mut view);
         self.generation += 1;
         view.generation = self.generation;
         self.frames.publish(view);
@@ -181,6 +184,7 @@ impl Presentation {
                 snapshot.search = search.snapshot_for_frame(snapshot, terminal);
             }
         }
+        self.jumps.decorate(&mut view);
         let view_changed =
             std::mem::take(&mut self.refresh_view) || !view.same_presentation(&self.frames.load());
         let live_changed = !live.same_presentation(&self.live.load());

@@ -114,6 +114,8 @@ pub enum Action {
     ScrollVisiblePanesDown,
     PreviousBookmark,
     NextBookmark,
+    ScrollbackBack,
+    ScrollbackForward,
     PreviousCommandOutput,
     NextCommandOutput,
     InspectCommand,
@@ -754,6 +756,20 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        ScrollbackBack,
+        "scrollback_back",
+        "Jump back in scrollback",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        ScrollbackForward,
+        "scrollback_forward",
+        "Jump forward in scrollback",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         PreviousCommandOutput,
         "previous_command_output",
         "Previous command output",
@@ -1107,6 +1123,8 @@ impl Action {
                 | ScrollVisiblePanesDown
                 | PreviousBookmark
                 | NextBookmark
+                | ScrollbackBack
+                | ScrollbackForward
                 | PreviousCommandOutput
                 | NextCommandOutput
                 | InspectCommand
@@ -1589,6 +1607,8 @@ mod tests {
             ScrollDownLine,
             PreviousBookmark,
             NextBookmark,
+            ScrollbackBack,
+            ScrollbackForward,
             PreviousCommandOutput,
             NextCommandOutput,
             InspectCommand,

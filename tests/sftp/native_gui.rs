@@ -5506,7 +5506,10 @@ async fn run_palette_fixture(script: &str, expected_input: &[u8], history: Optio
             .unwrap();
         }
     }
-    if script == "save-pane-text-ui.ps1" {
+    if matches!(
+        script,
+        "save-pane-text-ui.ps1" | "scrollback-bookmark-ui.ps1"
+    ) {
         let gate = remote.path().join("hold-shell-output");
         fs::write(&gate, []).unwrap();
         fs::write(

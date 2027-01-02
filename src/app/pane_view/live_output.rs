@@ -30,7 +30,7 @@ impl TerminalApp {
             && let Some(current) = self.live_output_view(id, tab)
             && current.same_screen(&offered)
             // Resolve the live edge in the worker, after any queued output.
-            && tab.session.input.send(offered.scroll_to(None)).is_ok()
+            && tab.session.input.send(offered.jump_to(None)).is_ok()
         {
             self.keyboard.focus_canvas();
         }
