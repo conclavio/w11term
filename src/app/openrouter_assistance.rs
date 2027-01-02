@@ -1068,7 +1068,10 @@ impl TerminalApp {
             return;
         };
         self.show_openrouter(
-            Task::SshGroupComparison,
+            match pair.scope {
+                host_groups::DifferenceScope::Hosts => Task::SshGroupComparison,
+                host_groups::DifferenceScope::Runs => Task::SshRunComparison,
+            },
             Evidence::GroupDifference(source, pair, text),
             ctx,
         );
@@ -3619,6 +3622,7 @@ impl PageState {
             Task::CommandOutput => "Explain completed command output",
             Task::CommandComparison => "Review command output differences",
             Task::SshGroupComparison => "Review SSH group output differences",
+            Task::SshRunComparison => "Review SSH run output differences",
             Task::Draft => "Describe the Bash task",
             Task::Triage => "Review Linux performance evidence",
             Task::TriageHosts => "Compare host metrics",
@@ -4632,6 +4636,7 @@ impl PageState {
                 Some(Task::SyscallComparison | Task::SyscallSummary) => "Back to syscall viewer",
                 Some(Task::CommandComparison) => "Back to command differences",
                 Some(Task::SshGroupComparison) => "Back to SSH group differences",
+                Some(Task::SshRunComparison) => "Back to SSH run differences",
                 Some(Task::Scratchpad)
                     if matches!(
                         app.tabs.get(source).map(|tab| &tab.page),

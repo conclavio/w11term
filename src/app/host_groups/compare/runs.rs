@@ -23,6 +23,9 @@ pub enum Action {
     Save {
         revision: u64,
     },
+    Review {
+        revision: u64,
+    },
     Back {
         revision: u64,
     },
@@ -41,6 +44,28 @@ struct Pair {
     earlier: Side,
     current: Side,
     result: Option<Result<OutputComparison, &'static str>>,
+}
+
+pub(super) fn review_data(
+    page: &HostGroup,
+    run: u64,
+    revision: u64,
+) -> Option<diff::ReviewData<'_>> {
+    page.viewed_submission(run)?;
+    let open = page.comparison.runs.as_ref()?;
+    if page.comparison.revision != revision || open.run != run || open.baseline? >= run {
+        return None;
+    }
+    let pair = open.comparison.as_ref()?;
+    let result = pair.result.as_ref()?.as_ref().ok()?;
+    Some(diff::ReviewData {
+        diff: &result.shown,
+        exits: [pair.earlier.exit_code, pair.current.exit_code],
+        outputs: [
+            pair.earlier.output.complete()?,
+            pair.current.output.complete()?,
+        ],
+    })
 }
 
 #[derive(Clone)]
@@ -198,6 +223,9 @@ impl TerminalApp {
                 }
             }
             Action::Save { revision } => self.save_group_run_diff(tab, run, revision, ctx),
+            Action::Review { revision } => {
+                self.review_group_difference(tab, GroupDifference::runs(run, revision), ctx);
+            }
             Action::Back { revision } => {
                 if let Some(page) = self.host_group_mut(tab)
                     && page.comparison.revision == revision
@@ -449,6 +477,7 @@ impl Open {
         tab: TabId,
         page: &HostGroup,
         can_save: bool,
+        can_review: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<View> {
         let current = page.viewed_submission(self.run)?;
@@ -566,6 +595,15 @@ impl Open {
                                         message(tab, run, Action::Save { revision })
                                     }))
                                     .content("Save full run differences…"),
+                                title_tools::button("Review SSH run differences")
+                                    .is_enabled(can_review && ready)
+                                    .on_click(ctx.callback(move |_| {
+                                        message(tab, run, Action::Review { revision })
+                                    }))
+                                    .content(FontIcon::new().glyph("\u{e897}"))
+                                    .tooltip_with(title_tools::below(
+                                        "Review SSH run differences with your model…",
+                                    )),
                             )),
                         details,
                     )),

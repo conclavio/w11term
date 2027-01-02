@@ -8,7 +8,7 @@ use std::{
 use wezterm_term::CompletedCommand;
 
 mod diff;
-pub(in crate::app) use diff::GroupDifference;
+pub(in crate::app) use diff::{DifferenceScope, GroupDifference};
 mod overview;
 mod runs;
 pub use overview::Action as RunOverviewAction;
@@ -592,7 +592,7 @@ impl TerminalApp {
             Action::ReviewDiff { revision } => {
                 self.review_group_difference(
                     id,
-                    GroupDifference::new(submission_id, revision),
+                    GroupDifference::hosts(submission_id, revision),
                     ctx,
                 );
             }
@@ -779,7 +779,13 @@ impl TerminalApp {
         ctx: &ViewContext<Self>,
     ) -> Option<View> {
         if let Some(open) = &page.comparison.runs {
-            return open.view(id, page, self.export.pending.is_none(), ctx);
+            return open.view(
+                id,
+                page,
+                self.export.pending.is_none(),
+                self.can_start_analysis(),
+                ctx,
+            );
         }
         if let Some(open) = &page.comparison.overview {
             return open.view(id, page, self.export.pending.is_none(), ctx);

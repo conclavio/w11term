@@ -64,16 +64,24 @@ function Click([string]$Name) {
     }
     $invoke.Invoke()
 }
-function Test-GroupDifferenceReview([bool]$Ignore) {
-    Click 'Review SSH group differences'
+function Test-GroupDifferenceReview([bool]$Ignore, [switch]$Runs) {
+    if ($Runs) {
+        $kind, $left, $right, $clock = 'run', 'Earlier', 'Current', '11:01:00'
+        $headings = $westName, "Run 1${dot}first${dot}Exit 0", "Run 2${dot}second${dot}Exit 17"
+    } else {
+        $kind, $left, $right, $clock = 'group', 'Reference', 'Selected', '10:02:00'
+        $headings = "Submitted${dot}second", "Reference$dot$eastName${dot}Exit 0", "Selected$dot$westName${dot}Exit 17"
+    }
+    $review = "Review SSH $kind differences"
+    Click $review
     $preview = 'OpenRouter request preview'
     $text = Wait-Until 'editable review of this pair of SSH outputs' {
-        if ((Find-Element 'Review SSH group output differences') -and (Find-Element $preview $edit).Current.IsEnabled) {
+        if ((Find-Element "Review SSH $kind output differences") -and (Find-Element $preview $edit).Current.IsEnabled) {
             (Command-Editor $preview).Current.Value
         }
     }
-    if (!$text.Contains("Reference${dot}Exit 0") -or !$text.Contains("Selected${dot}Exit 17") -or
-        $text -match '\b(East|West|North|second)\b|test@|127\.0\.0\.1|12:02:00Z' -or
+    if (!$text.Contains("$left${dot}Exit 0") -or !$text.Contains("$right${dot}Exit 17") -or
+        $text -match '\b(East|West|North|first|second)\b|test@|127\.0\.0\.1|12:02:00Z' -or
         (Find-Element 'Send reviewed request' $button)) {
         throw 'Review lost the exit codes, exposed host or command details, or skipped approval'
     }
@@ -84,10 +92,12 @@ function Test-GroupDifferenceReview([bool]$Ignore) {
         }
     } else {
         if (!$text.Contains('Timestamps included in comparison.') -or
-            !$text.Contains("Reference line 1${dot}[2026-11-01T10:02:00Z] ready") -or
-            !$text.Contains("Selected line 1${dot}[2026-11-01T11:02:00Z] ready")) {
+            !$text.Contains("$left line 1${dot}[2026-11-01T${clock}Z] ready") -or
+            !$text.Contains("$right line 1${dot}[2026-11-01T11:02:00Z] ready")) {
             throw 'Review used the overview setting instead of the exact differences on screen'
         }
+    }
+    if (!$Ignore -and !$Runs) {
         $limit = 'Input limit for this analysis'
         $null = Select-NativeComboItem $limit '16 KiB' -Close
         $null = Wait-Until 'switching input limits preserves both short lines and the selected mode' {
@@ -102,13 +112,13 @@ function Test-GroupDifferenceReview([bool]$Ignore) {
             }
         }
     }
-    Click 'Back to SSH group differences'
+    Click "Back to SSH $kind differences"
     $row = if ($Ignore) { $exitOnly } else { "Added line 1${dot}[2026-11-01T11:02:00Z] ready" }
-    $null = Wait-Until 'Back restores the original submission, reference and selected host' {
-        (Find-Element "Submitted${dot}second") -and (Find-Element $row) -and
-            (Find-Element "Reference$dot$eastName${dot}Exit 0") -and
-            (Find-Element "Selected$dot$westName${dot}Exit 17") -and
-            (Find-Element 'Review SSH group differences' $button)
+    $null = Wait-Until "Back restores the same SSH $kind comparison and selected hosts" {
+        foreach ($heading in $headings) {
+            if (!(Find-Element $heading)) { return }
+        }
+        (Find-Element $row) -and (Find-Element $review $button)
     }
     $mode = if ($Ignore) { 'On' } else { 'Off' }
     $null = Wait-CheckBox 'Ignore timestamps' $mode
@@ -286,6 +296,7 @@ try {
     $null = Wait-Until 'the host detail inherits the mode and retains the failure' {
         (Find-Element $exitOnly) -and (Find-Element "Run 2${dot}second${dot}Exit 17")
     }
+    Test-GroupDifferenceReview $true -Runs
     Click "Save full run differences$ellipsis"
     $text = Save-Comparison 'Save SSH group differences' "ssh-group-run-diff-1-to-2-pane-$west.txt"
     if (!$text.Contains($exitOnly) -or !$text.Contains('Exit 17') -or $text.Contains('2026-11-01')) {
@@ -293,6 +304,7 @@ try {
     }
     (Wait-CheckBox 'Ignore timestamps' On).Toggle()
     $null = Wait-Until 'return to the original West output' { Find-Element "Added line 1${dot}[2026-11-01T11:02:00Z] ready" }
+    Test-GroupDifferenceReview $false -Runs
     Click 'Back to run overview'
     $null = Wait-CheckBox 'Ignore timestamps' On
     (Wait-CheckBox 'Ignore timestamps' On).Toggle()
