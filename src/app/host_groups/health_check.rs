@@ -148,6 +148,7 @@ pub enum Action {
     ServicesBack(u64),
     InspectFailedService(u64, u64, health::ServiceUnit),
     ToggleServiceList(u64, u64),
+    SelectFailedHosts(u64, BTreeSet<u64>),
     Open(BTreeSet<u64>),
     Refresh(u64),
     Cancel(u64),
@@ -695,6 +696,9 @@ impl TerminalApp {
     ) {
         match action {
             Action::CheckServices(expected) => self.check_group_services(id, expected, ctx),
+            Action::SelectFailedHosts(revision, panes) => {
+                self.select_group_failures(id, revision, panes);
+            }
             Action::InspectFailedService(revision, pane, unit) => {
                 self.open_group_failure(id, revision, pane, unit, ctx);
             }

@@ -32,6 +32,8 @@ Choose **Roster actions → Check failed services…** to ask systemd for failed
 
 Select a failed unit to inspect its current service details in SSH Health on the original pane. **Show more** reveals additional failures on that host. The group tab retains the last check while you investigate. A service may have recovered since the check. If SSH reconnected, check again before opening details.
 
+When only some of the checked hosts have confirmed failures, **Select affected** returns to the roster with just those hosts checked. It excludes hidden, healthy and unavailable hosts. The command draft stays unsent and unchanged. Use **Restore draft** to recover the original selection and filter, including hidden checks. If a selected pane closes or an affected host reconnects, review the roster and check again.
+
 **Check again** repeats the read for the same selection. If the selection changed, go back to the roster and review it first. **Cancel check** or **Back to host group** stops outstanding reads. This check uses up to four SSH tool channels at once and leaves the interactive shells alone.
 
 ## Check a rollout baseline

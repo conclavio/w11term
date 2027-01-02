@@ -14,6 +14,15 @@ $button = [System.Windows.Automation.ControlType]::Button
 $link = [System.Windows.Automation.ControlType]::Hyperlink
 $ellipsis = [char]0x2026
 
+function Field([string]$Name) {
+    Wait-Until "editable '$Name'" {
+        $element = Find-Element $Name ([System.Windows.Automation.ControlType]::Edit)
+        $value = $null
+        if ($element -and $element.TryGetCurrentPattern(
+                [System.Windows.Automation.ValuePattern]::Pattern, [ref]$value)) { $value }
+    }
+}
+
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
         $item = Find-Element $Name $button
@@ -28,7 +37,13 @@ $app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -P
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control manifest' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $targets = @{}
+    $dot = [char]0xb7
+    $catalog = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles
     foreach ($session in (Control @('list')).sessions) {
+        $profile = $catalog.($session.label)
+        $endpoint = "$($profile.user)@$($profile.host):$($profile.port)"
+        $targets[$session.label] = "$($session.label) $dot $endpoint $dot Pane $($session.id)"
         $null = Control @('wait-ssh-connected','--pane',"$($session.id)",'--timeout','15')
     }
     $sessions = (Control @('list')).sessions
@@ -37,8 +52,9 @@ try {
     $null = Control @('focus-pane','--pane',"$($witness.id)")
     Run-Palette 'SSH host group'
     Click 'Select shown'
-    $field = Wait-Until 'host filter' { Find-Element 'Host filter' ([System.Windows.Automation.ControlType]::Edit) -Visible }
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Fleet')
+    $draft = 'systemctl status worker@demo.service'
+    (Field 'Group command').SetValue($draft)
+    (Field 'Host filter').SetValue('Fleet')
     $hidden = '1 selected host is hidden by the filter.'
     $null = Wait-Until 'Witness is selected but hidden' { Find-Element $hidden }
     Invoke-NativeMenuAction 'Roster actions' "Check failed services$ellipsis"
@@ -50,24 +66,41 @@ try {
             $rows -match 'Fleet South [^|]+\|No failed services'
     }
 
-    $name = Get-NativeTextLabels | Where-Object { $_ -like "Fleet West * Pane $($westSession.id)" }
-    $inspect = "Inspect worker@demo.service on $name"
+    $inspect = "Inspect worker@demo.service on $($targets['Fleet West'])"
     Invoke-Button (Wait-Until 'inspect the failed unit on West' { Find-Element $inspect $link -Visible })
     $null = Wait-Until 'the alias opens on the original West connection' {
         $active = (Control @('list')).sessions | Where-Object id -eq $westSession.id
         $active.active -and $active.connection_generation -eq $westSession.connection_generation -and
             (Find-Element 'Close SSH Health' $button) -and
-            (Find-Element "Canonical unit $([char]0xb7) worker@canonical.service")
+            (Find-Element "Canonical unit $dot worker@canonical.service")
     }
     Click 'Close SSH Health'
     Run-Palette 'SSH host group'
     $null = Wait-Until 'return to the same failed service without a new check' { Find-Element $inspect $link }
 
+    Click 'Select hosts with failures'
+    $null = Wait-CheckBox $targets['Fleet West'] On
+    $null = Wait-CheckBox $targets['Fleet East'] Off
+    $null = Wait-CheckBox $targets['Fleet South'] Off
+    if ((Field 'Group command').Current.Value -cne $draft) { throw 'Selecting failed hosts changed the draft' }
+    (Field 'Host filter').SetValue('')
+    $null = Wait-CheckBox $targets['Witness'] Off
+    Click 'Restore draft'
+    $null = Wait-Until 'the Fleet filter hides the checked Witness again' { Find-Element $hidden }
+    if ((Field 'Host filter').Current.Value -cne 'Fleet' -or (Field 'Group command').Current.Value -cne $draft) {
+        throw 'Restore draft lost the original filter or command'
+    }
+    foreach ($hostName in 'Fleet West','Fleet East','Fleet South') {
+        $null = Wait-CheckBox $targets[$hostName] On
+    }
+    Invoke-NativeMenuAction 'Roster actions' "Check failed services$ellipsis"
+    $null = Wait-Until 'recheck with the restored roster' { Find-Element $inspect $link }
+
     [IO.File]::WriteAllText((Join-Path $west 'services-mode'), 'hold')
     Click 'Check again'
     $null = Wait-Until 'all three checks started with West still pending' {
         foreach ($file in $traces) {
-            if (@((Read-AtomicFixtureText $file) -split '\r?\n' -like 'failed-services *').Count -ne 2) { return }
+            if (@((Read-AtomicFixtureText $file) -split '\r?\n' -like 'failed-services *').Count -ne 3) { return }
         }
         Find-Element "Checking services$ellipsis"
     }
@@ -91,14 +124,18 @@ try {
             $rows -match 'Fleet South [^|]+\|1 failed service' -and !(Find-Element $inspect $link)
     }
     $southId = ($sessions | Where-Object label -eq 'Fleet South').id
-    $name = Get-NativeTextLabels | Where-Object { $_ -like "Fleet South * Pane $southId" }
     $null = Control @('close-pane','--pane',"$southId")
     Invoke-Button (Wait-Until 'previously collected unit after its pane closes' {
-        Find-Element "Inspect queue.service on $name" $link -Visible
+        Find-Element "Inspect queue.service on $($targets['Fleet South'])" $link -Visible
     })
     $null = Wait-Until 'stay in the group and require a new reading' {
         (Find-Element 'Failed services') -and
             (Find-Element "Pane $southId closed or its SSH connection changed. Check again before inspecting this service.")
+    }
+    Click 'Select hosts with failures'
+    $null = Wait-Until 'a closed failed host cannot replace the roster' {
+        (Find-Element 'Failed services') -and
+            (Find-Element 'The affected hosts or their SSH logins changed. Review the roster and check again.')
     }
     Click 'Back to host group'
     $null = Wait-Until 'filter and selection are preserved' { Find-Element $hidden }
