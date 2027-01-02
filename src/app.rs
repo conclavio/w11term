@@ -3337,10 +3337,18 @@ impl TerminalApp {
                     let frame = tab.session.frames.load();
                     let retained = match mark {
                         Some(scrollback_bar::ScrollMark::FailedCommand(row)) => {
-                            frame.failed_command_rows.contains(&row)
+                            frame.failed_command_rows.contains(row)
                         }
                         Some(scrollback_bar::ScrollMark::Bookmark(row)) => {
-                            frame.scrollback_bookmarks.binary_search(&row).is_ok()
+                            frame.scrollback_bookmarks.binary_search(row).is_ok()
+                        }
+                        Some(scrollback_bar::ScrollMark::Find(_, painted)) => {
+                            tab.find.open
+                                && !tab.find.pending
+                                && frame.search.as_ref().is_some_and(|result| {
+                                    tab.find.matches(result)
+                                        && Arc::ptr_eq(painted, &result.match_rows)
+                                })
                         }
                         None => true,
                     };
@@ -3349,11 +3357,16 @@ impl TerminalApp {
                     }
                     frame.scrollback_view()
                 },
-                |view, row, jump| {
-                    let _ = tab.session.input.send(if jump {
-                        view.jump_to(row)
-                    } else {
-                        view.scroll_to(row)
+                |view, action| {
+                    use scrollback_bar::{ScrollAction, ScrollMark};
+                    let _ = tab.session.input.send(match action {
+                        ScrollAction::Position(row) => view.scroll_to(row),
+                        ScrollAction::Mark(
+                            ScrollMark::FailedCommand(row) | ScrollMark::Bookmark(row),
+                        ) => view.jump_to(Some(row)),
+                        ScrollAction::Mark(ScrollMark::Find(row, painted)) => {
+                            Command::SearchMark { view, row, painted }
+                        }
                     });
                 },
             )

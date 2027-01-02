@@ -41,6 +41,60 @@ async fn session_uses_the_configured_cursor_before_publishing_its_first_frame() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn scrollback_find_click_selects_copies_and_commits_one_jump() {
+    with_demo(
+        TerminalSize {
+            cols: 24,
+            rows: 3,
+            ..Default::default()
+        },
+        async |input, frames| {
+            let send = async |command| {
+                input.send(command).unwrap();
+                capture(&input).await;
+                frames.load()
+            };
+            feed(
+                &input,
+                "hit-A\none\ntwo\nthree\nhit-B\nfive\nsix\nseven\nhit-C",
+            )
+            .await;
+            send(Command::SetReadOnly(true)).await;
+            let live = send(Command::Search {
+                query: "hit-[A-Z]".into(),
+                sensitive: true,
+                regex: true,
+                whole_word: false,
+            })
+            .await;
+            let painted = &live.search.as_ref().unwrap().match_rows;
+            let click = |index: usize| Command::SearchMark {
+                view: live.scrollback_view().unwrap(),
+                row: painted[index],
+                painted: painted.clone(),
+            };
+            assert_eq!(live.scroll_offset, 0);
+            let first = send(click(0)).await;
+            let middle = send(click(1)).await;
+            assert!(first.scroll_offset > middle.scroll_offset && middle.scroll_offset > 0);
+            let result = middle.search.as_ref().unwrap();
+            assert_eq!(result.selected, Some(1));
+            assert_eq!(
+                result.matched_text,
+                Some(crate::search::MatchText::Complete("hit-B".into()))
+            );
+            assert!(result.visible.iter().any(|(selected, _)| *selected));
+            let closed = send(Command::SearchClose).await;
+            assert_eq!(send(click(0)).await.scroll_offset, closed.scroll_offset);
+            let back = send(closed.history_jump(false).unwrap()).await;
+            assert_eq!(back.scroll_offset, 0);
+            assert!(back.history_jump(false).is_none());
+        },
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn scrollback_jump_history_commits_find_once_and_preserves_forward_on_return() {
     with_demo(
         TerminalSize {

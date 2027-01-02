@@ -87,30 +87,35 @@ impl TerminalApp {
                 let Page::Terminal(tab) = &self.tabs.get(id).unwrap().page else {
                     panic!("scrollbar probe must target a fixture pane")
                 };
-                let (x, press, drag) = if let Some(pixel) = gesture.strip_prefix("failure:") {
-                    let (width, _, scale) = tab.surface.area.get().unwrap();
-                    (
-                        width - PADDING + 1.5,
-                        ((PADDING * scale).round() + pixel.parse::<f32>().unwrap()) / scale,
-                        None,
-                    )
-                } else {
-                    // UI Automation can observe scroll changes before the swap chain
-                    // paints the thumb. Wait for the rail that will receive the press.
-                    let Some((track, top, bottom)) = tab
-                        .surface
-                        .scrollbar
-                        .painted_track(&tab.session.frames.load())
-                    else {
-                        return;
+                let (x, press, drag) =
+                    if let Some((mark @ ("failure" | "find"), pixel)) = gesture.split_once(':') {
+                        let (width, _, scale) = tab.surface.area.get().unwrap();
+                        (
+                            if mark == "find" {
+                                width - 3.5
+                            } else {
+                                width - PADDING + 1.5
+                            },
+                            ((PADDING * scale).round() + pixel.parse::<f32>().unwrap()) / scale,
+                            None,
+                        )
+                    } else {
+                        // UI Automation can observe scroll changes before the swap chain
+                        // paints the thumb. Wait for the rail that will receive the press.
+                        let Some((track, top, bottom)) = tab
+                            .surface
+                            .scrollbar
+                            .painted_track(&tab.session.frames.load())
+                        else {
+                            return;
+                        };
+                        match gesture {
+                            "drag-up" => (track, bottom, Some(top)),
+                            "drag-down" => (track, top, Some(bottom)),
+                            "page-up" => (track, top, None),
+                            _ => panic!("unknown scrollbar probe"),
+                        }
                     };
-                    match gesture {
-                        "drag-up" => (track, bottom, Some(top)),
-                        "drag-down" => (track, top, Some(bottom)),
-                        "page-up" => (track, top, None),
-                        _ => panic!("unknown scrollbar probe"),
-                    }
-                };
                 let event = |y: f32, held| PointerEventInfo {
                     x: f64::from(x),
                     y: y as f64,

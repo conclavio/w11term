@@ -287,6 +287,11 @@ pub enum Command {
         whole_word: bool,
     },
     SearchNavigate(isize),
+    SearchMark {
+        view: crate::terminal::ScrollbackView,
+        row: isize,
+        painted: Arc<[isize]>,
+    },
     SearchEdge {
         newest: bool,
     },
@@ -1593,9 +1598,9 @@ async fn run(
                 let publish_jump = matches!(&command, Some(Command::RevealCommand { .. }));
                 let find_step = matches!(&command, Some(
                     Command::Search { .. } | Command::SearchNavigate(_) | Command::SearchEdge { .. }
-                    | Command::SearchReveal { .. }
+                    | Command::SearchMark { .. } | Command::SearchReveal { .. }
                 ));
-                presentation.dirty|=matches!(&command,Some(Command::Scroll(_) | Command::ScrollEdge(_) | Command::Wheel(..) | Command::Prompt(_) | Command::Search{..} | Command::SearchNavigate(_) | Command::SearchEdge { .. } | Command::SearchClose | Command::SearchReturn | Command::ReloadDemo)) || (is_demo && changes_screen);
+                presentation.dirty|=matches!(&command,Some(Command::Scroll(_) | Command::ScrollEdge(_) | Command::Wheel(..) | Command::Prompt(_) | Command::Search{..} | Command::SearchNavigate(_) | Command::SearchEdge { .. } | Command::SearchMark { .. } | Command::SearchClose | Command::SearchReturn | Command::ReloadDemo)) || (is_demo && changes_screen);
                 let result = match command {
                     Some(Command::MirroredKeyboard(_)) => unreachable!("mirrored input was unwrapped above"),
                     Some(Command::SetGroupPrompt { expected, replacement, reply }) => {
@@ -2289,6 +2294,13 @@ async fn run(
                     Some(Command::SearchNavigate(direction)) => {
                         if search_dirty {search.refresh(&terminal,scroll_offset);search_dirty=false;}
                         scroll_offset=search.navigate(direction,&terminal,scroll_offset);Ok(())
+                    }
+                    Some(Command::SearchMark { view, row, painted }) => {
+                        if search.open && view.max_offset(&terminal, connection_generation).is_some() {
+                            if search_dirty {search.refresh(&terminal,scroll_offset);search_dirty=false;}
+                            scroll_offset = search.select_mark(row, &painted, &terminal, scroll_offset);
+                        }
+                        Ok(())
                     }
                     Some(Command::SearchEdge { newest }) => {
                         if search_dirty {search.refresh(&terminal,scroll_offset);search_dirty=false;}

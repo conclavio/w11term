@@ -11,6 +11,7 @@ use windows_canvas::{Brush, ColorF, DrawContext, DrawingSession, Rect};
 use windows_reactor::PointerEventInfo;
 
 const FAILURE_MARK_WIDTH: f32 = 3.0;
+const FIND_MARK_WIDTH: f32 = 3.0;
 
 #[derive(Clone, Copy)]
 struct Rail {
@@ -55,6 +56,11 @@ impl Rail {
 
     fn bookmark_lane(self) -> Range<f32> {
         self.width - 2.0..self.width
+    }
+
+    fn find_lane(self) -> Range<f32> {
+        let end = self.bookmark_lane().start;
+        end - FIND_MARK_WIDTH..end
     }
 
     fn thumb(self) -> (f32, f32) {
@@ -189,18 +195,16 @@ pub(super) struct ScrollBar {
     drag: Cell<Option<Drag>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum ScrollMark {
     FailedCommand(isize),
     Bookmark(isize),
+    Find(isize, Arc<[isize]>),
 }
 
-impl ScrollMark {
-    fn row(self) -> isize {
-        match self {
-            Self::FailedCommand(row) | Self::Bookmark(row) => row,
-        }
-    }
+pub(super) enum ScrollAction {
+    Position(Option<isize>),
+    Mark(ScrollMark),
 }
 
 impl ScrollBar {
@@ -369,34 +373,33 @@ impl ScrollBar {
     }
 
     fn mark_at(&self, rail: Rail, x: f32, y: f32) -> Option<ScrollMark> {
-        let (rows, kind) = if rail.failure_lane().contains(&x) {
-            (
-                &self.failure_rows,
-                ScrollMark::FailedCommand as fn(isize) -> ScrollMark,
-            )
-        } else if rail.bookmark_lane().contains(&x) {
-            (
-                &self.bookmark_rows,
-                ScrollMark::Bookmark as fn(isize) -> ScrollMark,
-            )
-        } else {
-            return None;
-        };
-        let rows = rows.borrow();
         let scale = MarkScale::new(rail);
         let pixel = (y * rail.scale - (PADDING * rail.scale).round()).max(0.0);
         // The separate lane gives small marks a forgiving vertical target.
         // When distant rows share a pixel, pick the newer retained row.
-        rows.as_ref()?
-            .iter()
-            .filter_map(|&row| {
-                let band = scale.band(row, scale.thickness)?;
-                let center = (band.start as f32 + band.end as f32) / 2.0;
-                let distance = (pixel - center).abs();
-                (distance <= 3.0_f32.max(scale.thickness as f32 / 2.0)).then_some((distance, row))
-            })
-            .min_by(|(a, first), (b, second)| a.total_cmp(b).then_with(|| second.cmp(first)))
-            .map(|(_, row)| kind(row))
+        let nearest = |rows: &[isize]| {
+            rows.iter()
+                .filter_map(|&row| {
+                    let band = scale.band(row, scale.thickness)?;
+                    let center = (band.start as f32 + band.end as f32) / 2.0;
+                    let distance = (pixel - center).abs();
+                    (distance <= 3.0_f32.max(scale.thickness as f32 / 2.0))
+                        .then_some((distance, row))
+                })
+                .min_by(|(a, first), (b, second)| a.total_cmp(b).then_with(|| second.cmp(first)))
+                .map(|(_, row)| row)
+        };
+        if rail.failure_lane().contains(&x) {
+            nearest(self.failure_rows.borrow().as_deref()?).map(ScrollMark::FailedCommand)
+        } else if rail.bookmark_lane().contains(&x) {
+            nearest(self.bookmark_rows.borrow().as_deref()?).map(ScrollMark::Bookmark)
+        } else if rail.find_lane().contains(&x) {
+            let cache = self.marks.borrow();
+            let rows = &cache.as_ref()?.rows;
+            nearest(rows).map(|row| ScrollMark::Find(row, rows.clone()))
+        } else {
+            None
+        }
     }
 
     fn paint_marks(
@@ -412,7 +415,7 @@ impl ScrollBar {
             let y = (pixel_top + band.start as f32) / rail.scale;
             ctx.fill_rect(
                 &Rect::from_xywh(
-                    rail.width - 2.0 - width,
+                    rail.find_lane().end - width,
                     y,
                     width,
                     (band.end - band.start) as f32 / rail.scale,
@@ -424,7 +427,7 @@ impl ScrollBar {
         brush.set_color(ColorF::new(1.0, 216.0 / 255.0, 76.0 / 255.0, 1.0));
         let mut cache = self.marks.borrow_mut();
         for band in MarkBands::project(&mut cache, &search.match_rows, scale) {
-            fill(band, 3.0);
+            fill(band, FIND_MARK_WIDTH);
         }
         let selected_height = ((4.0 * rail.scale).round() as u32).clamp(1, scale.pixels);
         if let Some(band) = search
@@ -440,8 +443,8 @@ impl ScrollBar {
         &self,
         pointer: PointerEventInfo,
         kind: MouseEventKind,
-        current: impl FnOnce(Option<ScrollMark>) -> Option<ScrollbackView>,
-        mut scroll: impl FnMut(ScrollbackView, Option<isize>, bool),
+        current: impl FnOnce(Option<&ScrollMark>) -> Option<ScrollbackView>,
+        mut scroll: impl FnMut(ScrollbackView, ScrollAction),
     ) -> bool {
         let x = pointer.x as f32;
         let y = pointer.y as f32;
@@ -452,11 +455,11 @@ impl ScrollBar {
             let Some(rail) = hit else { return false };
             let mark = self.mark_at(rail, x, y);
             if pointer.is_left_button_pressed
-                && current(mark).is_some_and(|view| rail.view.same_screen(&view))
+                && current(mark.as_ref()).is_some_and(|view| rail.view.same_screen(&view))
             {
                 let (top, height) = rail.thumb();
                 if let Some(mark) = mark {
-                    scroll(rail.view, Some(mark.row()), true);
+                    scroll(rail.view, ScrollAction::Mark(mark));
                 } else if (top..top + height).contains(&y) {
                     if pointer.capture_succeeded {
                         self.drag.set(Some(Drag {
@@ -466,7 +469,7 @@ impl ScrollBar {
                         }));
                     }
                 } else {
-                    scroll(rail.view, rail.page(y < top), false);
+                    scroll(rail.view, ScrollAction::Position(rail.page(y < top)));
                 }
             }
             return true;
@@ -481,7 +484,7 @@ impl ScrollBar {
             {
                 let target = drag.rail.drag_target(y, drag.grab);
                 if target != drag.last_target {
-                    scroll(drag.rail.view, target, false);
+                    scroll(drag.rail.view, ScrollAction::Position(target));
                     drag.last_target = target;
                 }
                 if kind != MouseEventKind::Release {
@@ -551,7 +554,12 @@ mod tests {
                 point(WIDTH - 6.0, y, kind == MouseEventKind::Press),
                 kind,
                 |_| Some(rail.view),
-                |_, target, _| sent.push(target)
+                |_, action| {
+                    let ScrollAction::Position(target) = action else {
+                        panic!("unexpected jump")
+                    };
+                    sent.push(target);
+                }
             ));
         }
         sent
@@ -581,10 +589,10 @@ mod tests {
             point(x, y, true),
             MouseEventKind::Press,
             |target| {
-                assert_eq!(target, Some(ScrollMark::FailedCommand(row)));
+                assert_eq!(target, Some(&ScrollMark::FailedCommand(row)));
                 None // The output was erased after this mark was drawn.
             },
-            |_, _, _| panic!("would scroll to a stale command")
+            |_, _| panic!("would scroll to a stale command")
         ));
         assert!(bar.configure(true, false, false));
         assert_eq!(bar.mark_at(rail, x, y), None);
@@ -616,13 +624,57 @@ mod tests {
         assert!(bar.pointer(
             point(WIDTH - 1.0, y, true),
             MouseEventKind::Press,
-            |mark| (mark == Some(ScrollMark::Bookmark(row))).then_some(rail.view),
-            |_, row, jump| {
-                assert!(jump);
-                jumped = row;
+            |mark| (mark == Some(&ScrollMark::Bookmark(row))).then_some(rail.view),
+            |_, action| {
+                let ScrollAction::Mark(ScrollMark::Bookmark(target)) = action else {
+                    panic!("expected bookmark")
+                };
+                jumped = Some(target);
             },
         ));
         assert_eq!(jumped, Some(row));
+    }
+
+    #[test]
+    fn find_click_uses_only_the_painted_lane_and_carries_the_result_set_once() {
+        let mut term = terminal();
+        term.advance_bytes(b"x\r\n".repeat(200));
+        let mut rail = rail(&term, 0);
+        rail.scale = 1.5;
+        let row = rail.view.oldest + 40;
+        let rows: Arc<[isize]> = Arc::from([row, row + 50]);
+        let scale = MarkScale::new(rail);
+        let band = scale.band(row, scale.thickness).unwrap();
+        let y =
+            ((PADDING * rail.scale).round() + (band.start + band.end) as f32 / 2.0) / rail.scale;
+        let bar = ScrollBar::default();
+        bar.configure(true, true, true);
+        bar.present(Some(rail));
+        *bar.marks.borrow_mut() = Some(MarkBands::new(&rows, scale));
+        let x = WIDTH - 3.5;
+        for outside in [WIDTH - 11.0, WIDTH - 6.0, WIDTH - 1.0] {
+            assert_eq!(bar.mark_at(rail, outside, y), None);
+        }
+        assert_eq!(bar.mark_at(rail, x, y + 10.0), None);
+        let mut clicks = 0;
+        for kind in [MouseEventKind::Press, MouseEventKind::Release] {
+            assert!(bar.pointer(
+                point(x, y, kind == MouseEventKind::Press),
+                kind,
+                |_| Some(rail.view),
+                |_, action| {
+                    let ScrollAction::Mark(ScrollMark::Find(target, painted)) = action else {
+                        panic!("expected result")
+                    };
+                    assert_eq!(target, row);
+                    assert!(Arc::ptr_eq(&rows, &painted));
+                    clicks += 1;
+                },
+            ));
+        }
+        assert_eq!(clicks, 1);
+        bar.configure(true, false, true);
+        assert_eq!(bar.mark_at(rail, x, y), None);
     }
 
     #[test]
@@ -753,7 +805,7 @@ mod tests {
             point(WIDTH - 6.0, PADDING + grab, true),
             MouseEventKind::Press,
             |_| Some(first.view),
-            |_, _, _| panic!("thumb press scrolled")
+            |_, _| panic!("thumb press scrolled")
         ));
         term.advance_bytes(b"new\r\n".repeat(100));
         let grown = rail(&term, usize::MAX);
@@ -770,8 +822,10 @@ mod tests {
                 point(-80.0, y, kind == MouseEventKind::Move),
                 kind,
                 |_| Some(grown.view),
-                |_, target, jump| {
-                    assert!(!jump);
+                |_, action| {
+                    let ScrollAction::Position(target) = action else {
+                        panic!("drag jumped")
+                    };
                     sent.push(target);
                 }
             ));
@@ -787,7 +841,7 @@ mod tests {
             point(-80.0, halfway, true),
             MouseEventKind::Move,
             |_| panic!(),
-            |_, _, _| panic!()
+            |_, _| panic!()
         ));
     }
 
@@ -811,7 +865,7 @@ mod tests {
                 press,
                 MouseEventKind::Press,
                 |_| Some(oldest.view),
-                |_, _, _| panic!()
+                |_, _| panic!()
             ));
             let mut current = Some(oldest.view);
             match cause {
@@ -834,7 +888,7 @@ mod tests {
                     point(50.0, 155.0, kind == MouseEventKind::Move),
                     kind,
                     |_| current,
-                    |_, _, _| panic!("{cause} left the drag active")
+                    |_, _| panic!("{cause} left the drag active")
                 ));
             }
         }
@@ -845,7 +899,7 @@ mod tests {
                 point(WIDTH - 6.0, 50.0, kind == MouseEventKind::Move),
                 kind,
                 |_| panic!(),
-                |_, _, _| panic!()
+                |_, _| panic!()
             ));
         }
     }
