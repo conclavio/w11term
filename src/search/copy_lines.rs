@@ -46,6 +46,14 @@ impl Search {
         };
         actual.seqno = expected.seqno;
         actual == expected
+            // A middle window can retain the very same first hit after
+            // its predecessor rolls off. Its previous page is now gone.
+            && self.boundary.is_none_or(|cut| {
+                cut.logical_line(term).is_some_and(|rows| {
+                    term.screen().physical_lines().skip(rows.start).take(rows.len())
+                        .all(|line| line.current_seqno() <= expected.seqno)
+                })
+            })
             && super::panes::hit_rows(term, &self.matches[expected.index])
                 .is_some_and(|mut rows| rows.all(|line| line.current_seqno() <= expected.seqno))
     }

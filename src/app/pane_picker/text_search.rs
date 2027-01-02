@@ -297,6 +297,7 @@ fn adjacent_hit(index: usize, total: usize, previous: bool) -> Option<usize> {
 #[derive(Default)]
 pub struct Report {
     rows: Vec<Row>,
+    retained: Option<u64>,
     watch: Option<watches::Plan>,
     updating: usize,
     incomplete: usize,
@@ -310,7 +311,10 @@ impl Report {
         }
         self.updating += usize::from(preview.updating);
         self.incomplete += usize::from(preview.incomplete);
-        if let Some((excerpt, anchor)) = preview.first {
+        if preview.occurrence.is_some() {
+            self.retained = Some(target.pane);
+        }
+        if let Some((excerpt, anchor)) = preview.occurrence.or(preview.first) {
             self.rows.push(Row {
                 pane: target.pane,
                 window: target.window,
@@ -325,7 +329,12 @@ impl Report {
     }
 }
 
-async fn scan(targets: Vec<Target>, query: PaneSearchQuery, range: SearchRange) -> Report {
+async fn scan(
+    targets: Vec<Target>,
+    query: PaneSearchQuery,
+    range: SearchRange,
+    refresh: Option<(u64, Arc<PaneSearchAnchor>)>,
+) -> Report {
     let mut report = Report {
         watch: Some(watches::Plan::new(query.clone())),
         ..Default::default()
@@ -343,14 +352,17 @@ async fn scan(targets: Vec<Target>, query: PaneSearchQuery, range: SearchRange) 
                 continue;
             }
             let (reply, result) = oneshot::channel();
-            if target
-                .input
-                .send(Command::SearchPreview {
+            let command = match &refresh {
+                Some((pane, anchor)) if *pane == target.pane => Command::RefreshSearchPreview {
+                    anchor: Arc::clone(anchor),
+                    reply,
+                },
+                _ => Command::SearchPreview {
                     query: query.clone(),
                     reply,
-                })
-                .is_ok()
-            {
+                },
+            };
+            if target.input.send(command).is_ok() {
                 pending.spawn(async move {
                     let preview = tokio::time::timeout(PANE_TIMEOUT, result)
                         .await
@@ -446,7 +458,7 @@ enum ContextOrigin {
 pub(super) struct Results {
     group: group::Plan,
     watch: Option<watches::Plan>,
-    watch_notice: Option<String>,
+    result_notice: Option<String>,
     instance: u64,
     epoch: u64,
     scope: Scope,
@@ -463,6 +475,7 @@ pub(super) struct Results {
     pub(super) rows: Vec<Row>,
     list: Option<MatchList>,
     refresh_pane: Option<u64>,
+    refresh_anchor: Option<Arc<PaneSearchAnchor>>,
     pub(super) copy_notice: Option<&'static str>,
     status: String,
     options: SearchOptions,
@@ -480,7 +493,7 @@ impl Default for Results {
             epoch: instance,
             group: group::Plan::default(),
             watch: None,
-            watch_notice: None,
+            result_notice: None,
             scope: Scope::default(),
             pane_origin: None,
             address_origin: None,
@@ -495,6 +508,7 @@ impl Default for Results {
             rows: vec![],
             list: None,
             refresh_pane: None,
+            refresh_anchor: None,
             copy_notice: None,
             status: String::new(),
             options: SearchOptions::default(),
@@ -523,7 +537,8 @@ impl Results {
     fn cancel(&mut self) {
         self.group = group::Plan::default();
         self.watch = None;
-        self.watch_notice = None;
+        self.result_notice = None;
+        self.refresh_anchor = None;
         self.list = None;
         self.copy_notice = None;
         self.stop.take();
@@ -565,10 +580,19 @@ impl Results {
                 report.incomplete
             ));
         }
-        self.refresh_pane
+        let selection = self
+            .refresh_pane
             .take()
-            .and_then(|pane| self.rows.iter().position(|row| row.pane == pane))
-            .unwrap_or(0)
+            .and_then(|pane| self.rows.iter().position(|row| row.pane == pane));
+        if self.refresh_anchor.take().is_some()
+            && (selection.is_none() || report.retained.is_none())
+        {
+            self.result_notice = Some("Previous match unavailable".into());
+            if selection.is_none() {
+                self.context_from = None;
+            }
+        }
+        selection.unwrap_or(0)
     }
 
     fn status(&self) -> String {
@@ -584,7 +608,7 @@ impl Results {
             }
             status.push_str("Newest first");
         }
-        if let Some(notice) = &self.watch_notice {
+        if let Some(notice) = &self.result_notice {
             status = format!("{notice} · {status}");
         }
         match self.copy_notice {
@@ -602,7 +626,16 @@ impl Drop for Results {
 
 impl Picker {
     fn can_refresh_text(&self) -> bool {
-        !self.text.revealing && !self.query.is_empty() && self.query.len() <= MAX_QUERY_BYTES
+        // The first focused scan and its list fetch are one operation.
+        // Restarting between them would replace the seed with hit zero.
+        let opening = self.text.seeded
+            && self.text.scope == Scope::Pane
+            && self.text.task.is_some()
+            && self.text_selection().is_none();
+        !opening
+            && !self.text.revealing
+            && !self.query.is_empty()
+            && self.query.len() <= MAX_QUERY_BYTES
     }
 
     pub(super) fn text_choice(&self) -> Option<Action> {
@@ -1296,7 +1329,7 @@ impl TerminalApp {
             Action::Watch(_, interval) => self.watch_pane_search(interval, ctx),
             Action::Group(_) => self.group_search_results(ctx),
             Action::WatchResult(_, notice) => {
-                picker.text.watch_notice = Some(notice);
+                picker.text.result_notice = Some(notice);
                 self.announce_text_selection();
             }
             Action::Saved(_) => {
@@ -1390,16 +1423,25 @@ impl TerminalApp {
                 if !picker.can_refresh_text() {
                     return;
                 }
-                // Refresh can be pressed again while the rows are empty. Keep
-                // only the pane ID, never a previous excerpt or reveal anchor.
-                let pane = picker
-                    .text
-                    .rows
-                    .get(picker.selected)
-                    .map(|row| row.pane)
-                    .or(picker.text.refresh_pane);
+                // The selected list hit can be many pages from its overview.
+                // Keep its coordinates through repeated F5s, never its excerpt.
+                let row = picker
+                    .text_selection()
+                    .or_else(|| picker.text.rows.get(picker.selected));
+                let pane = row.map(|row| row.pane).or(picker.text.refresh_pane);
+                let anchor = row
+                    .map(|row| Arc::new(row.anchor.clone()))
+                    .or_else(|| picker.text.refresh_anchor.clone());
+                let reopen = if picker.text.list.is_some() {
+                    pane
+                } else {
+                    picker.text.reopen_list
+                };
                 let query = picker.query.clone();
                 self.start_text_query(query, pane, ctx);
+                let state = &mut self.picker.as_mut().unwrap().text;
+                state.refresh_anchor = anchor;
+                state.reopen_list = reopen;
                 self.focus_picker_input(0, ctx);
             }
             Action::Start(_) => {
@@ -1508,6 +1550,7 @@ impl TerminalApp {
                 let group = group::Plan::capture(self);
                 let state = &mut self.picker.as_mut().unwrap().text;
                 state.group = group;
+                let refresh = state.refresh_pane.zip(state.refresh_anchor.clone());
                 state.range = Some(range.clone());
                 state.stop = Some(stop);
                 state.task = Some(ctx.spawn_background_with_rejection(
@@ -1519,7 +1562,10 @@ impl TerminalApp {
                             Err(error) => return Message::PaneText(Action::Invalid(epoch, error)),
                         };
                         Message::PaneText(
-                            match wait_for_query(scan(targets, query, range), Some(cancelled)) {
+                            match wait_for_query(
+                                scan(targets, query, range, refresh),
+                                Some(cancelled),
+                            ) {
                                 Some(report) => Action::Ready(epoch, report),
                                 None => Action::Unavailable(epoch),
                             },
@@ -1549,7 +1595,7 @@ impl TerminalApp {
                         .text
                         .initial_match
                         .take()
-                        .unwrap_or(0)
+                        .unwrap_or_else(|| row.anchor.index())
                         .min(row.total - 1);
                     picker.text.list = Some(MatchList::default());
                     self.preview_text_at(index, ctx);
@@ -2109,7 +2155,9 @@ mod tests {
             })
             .collect();
         let scanning =
-            tokio::spawn(async move { scan(targets, "needle".into(), SearchRange::All).await });
+            tokio::spawn(
+                async move { scan(targets, "needle".into(), SearchRange::All, None).await },
+            );
         let mut stalled = vec![];
         for _ in 0..PARALLEL_PANES {
             let Some(Command::SearchPreview { reply, .. }) = commands.recv().await else {

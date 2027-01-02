@@ -12,7 +12,7 @@ pub struct PaneSearchPreview {
     pub incomplete: bool,
     pub updating: bool,
     pub first: Option<(String, PaneSearchAnchor)>,
-    /// Additional occurrence requested by the control pipe, if any.
+    /// Additional occurrence requested by the control pipe or retained by F5.
     pub occurrence: Option<(String, PaneSearchAnchor)>,
     /// A bounded window of occurrences from this same count pass.
     pub matches: Vec<(String, PaneSearchAnchor)>,
@@ -370,6 +370,87 @@ impl PaneSearchAnchor {
         let offset = search.reveal(terminal, offset);
         Some((search, offset))
     }
+
+    /// A refresh may change an occurrence's number. Only keep it if the
+    /// original cells, their revisions and the match itself still agree.
+    pub(crate) fn refresh(
+        &self,
+        terminal: &Terminal,
+        origin: &Arc<()>,
+        cancelled: impl Fn() -> bool,
+    ) -> PaneSearchPreview {
+        let mut fresh = self.query.clone().with_find_page(None);
+        if !cancelled()
+            && self.current(terminal, origin)
+            && let Some((mut search, index)) = self.refind(terminal, &fresh, &cancelled)
+            && !cancelled()
+        {
+            search.selected = Some(index);
+            fresh.find_page = search.find_page();
+            let total = search.matches.len();
+            let display = if fresh.newest_first {
+                total - 1 - index
+            } else {
+                index
+            };
+            return PaneSearchPreview {
+                total,
+                truncated: search.truncated,
+                incomplete: search.incomplete,
+                occurrence: PreviewHits::render(
+                    terminal,
+                    origin,
+                    fresh,
+                    display,
+                    self.matched.clone(),
+                ),
+                ..Default::default()
+            };
+        }
+        // Never use the old ordinal as a substitute for a retired match.
+        PaneSearchPreview::scan(terminal, origin, fresh, cancelled)
+    }
+
+    fn refind(
+        &self,
+        term: &Terminal,
+        fresh: &PaneSearchQuery,
+        cancelled: &impl Fn() -> bool,
+    ) -> Option<(Search, usize)> {
+        let position = self.matched.position();
+        let locate = |s: &Search| {
+            s.matches
+                .binary_search_by_key(&position, Match::position)
+                .ok()
+                .filter(|&i| s.matches[i] == self.matched)
+        };
+        // Keep the current slice if its anchor still verifies. A shifted
+        // newest-first search instead needs a fresh count from the end.
+        if self.query.find_page.is_some()
+            && let Some(s) = self.query.find_window(term, cancelled)
+            && let Some(i) = locate(&s)
+        {
+            return Some((s, i));
+        }
+        if cancelled() {
+            return None;
+        }
+        let mut search = fresh.find_window(term, cancelled)?;
+        if let Some(i) = locate(&search) {
+            return Some((search, i));
+        }
+        if !search.truncated {
+            return None;
+        }
+        // The hit may have fallen outside the newest or oldest 10k. Seek
+        // directly to its predecessor in display order, then scan from there.
+        search.open = false;
+        let prev = search.load_page(term, fresh.newest_first, Some(position), cancelled)?;
+        let cut = search.matches[prev].position();
+        search.load_page(term, !fresh.newest_first, Some(cut), cancelled)?;
+        let i = locate(&search)?;
+        Some((search, i))
+    }
 }
 
 pub(super) fn hit_rows<'a>(
@@ -719,6 +800,110 @@ mod tests {
 
     fn scan(t: &Terminal, id: &Arc<()>, query: &str) -> PaneSearchPreview {
         PaneSearchPreview::scan(t, id, query.into(), || false)
+    }
+
+    #[test]
+    fn refresh_tracks_the_exact_selected_occurrence_as_newer_hits_arrive() {
+        let id = Arc::new(());
+        for newest in [false, true] {
+            let mut term = screen(28, 5, "rx1 old\r\nrx2 and rx3\r\n");
+            let query = PaneSearchQuery::new("rx[0-9]".into(), false, true)
+                .unwrap()
+                .with_newest_first(newest);
+            let (_, first) = PaneSearchPreview::scan(&term, &id, query, || false)
+                .first
+                .unwrap();
+            let (_, selected) = first.preview_at(&term, &id, 1, || false).unwrap();
+            term.advance_bytes("rx4 new\r\n");
+            let result = selected.refresh(&term, &id, || false);
+            assert_eq!(result.total, 4);
+            let (text, hit) = result.occurrence.unwrap();
+            assert_eq!(hit.index(), if newest { 2 } else { 1 });
+            assert_eq!(hit.matched, selected.matched);
+            assert_eq!(&text[hit.excerpt_match().unwrap()], "rx2");
+            let (find, _) = hit
+                .prepare_reveal(&term, &id, "rx[0-9]".into(), 0, || false)
+                .unwrap();
+            assert_eq!(find.matches[find.selected.unwrap()], selected.matched);
+        }
+    }
+
+    #[test]
+    fn refresh_follows_a_hit_pushed_beyond_both_end_windows() {
+        let id = Arc::new(());
+        let block = ("x ".repeat(40) + "\r\n").repeat(LIMIT / 40 + 1);
+        let mut term = screen(87, 5, &format!("{block}X middle\r\n"));
+        let query = PaneSearchQuery::from("x").with_newest_first(true);
+        let (_, original) = PaneSearchPreview::scan(&term, &id, query, || false)
+            .first
+            .unwrap();
+        term.advance_bytes(block);
+        let result = original.refresh(&term, &id, || false);
+        assert!(result.truncated && result.total == LIMIT);
+        let (excerpt, retained) = result.occurrence.unwrap();
+        assert_eq!(excerpt, "X middle");
+        assert_eq!(retained.matched, original.matched);
+        assert!(retained.has_more(false) && retained.has_more(true));
+        let again = retained.refresh(&term, &id, || false).occurrence.unwrap().1;
+        assert_eq!(again.index(), retained.index());
+        let (find, _) = again
+            .prepare_reveal(&term, &id, "x".into(), 0, || false)
+            .unwrap();
+        assert_eq!(find.matches[find.selected.unwrap()], original.matched);
+    }
+
+    #[test]
+    fn refresh_drops_a_retired_page_boundary_but_keeps_its_first_match() {
+        let id = Arc::new(());
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut term = terminal::create_with_profile(
+            TerminalSize {
+                rows: 5,
+                cols: 87,
+                ..Default::default()
+            },
+            tx,
+            crate::options::ScrollbackLines::try_from(500).unwrap(),
+            crate::options::ColorScheme::Default,
+        );
+        let block = ("x ".repeat(40) + "\r\n").repeat(LIMIT / 40);
+        term.advance_bytes(format!("{block}X middle\r\n{block}"));
+        let (_, start) = scan(&term, &id, "x").first.unwrap();
+        let middle = browse(
+            start,
+            &term,
+            &id,
+            PaneSearchTarget::Beyond { previous: false },
+        );
+        assert!(middle.has_more(true));
+        term.advance_bytes("\r\n".repeat(253));
+        assert_eq!(
+            term.screen().stable_row_to_phys(middle.start().row),
+            Some(0)
+        );
+        let refreshed = middle.refresh(&term, &id, || false).occurrence.unwrap().1;
+        assert_eq!(middle.matched, refreshed.matched);
+        assert!(!refreshed.has_more(true));
+        assert!(refreshed.has_more(false));
+    }
+
+    #[test]
+    fn refresh_falls_back_to_new_results_after_rewrite_and_does_not_cross_connections() {
+        let id = Arc::new(());
+        let mut term = screen(40, 4, "hit one\r\nhit two\r\n");
+        let (_, first) = scan(&term, &id, "hit").first.unwrap();
+        let (_, hit) = first.preview_at(&term, &id, 1, || false).unwrap();
+        assert!(
+            hit.refresh(&term, &Arc::new(()), || false)
+                .occurrence
+                .is_none()
+        );
+        let cancelled = hit.refresh(&term, &id, || true);
+        assert!(cancelled.first.is_none() && cancelled.occurrence.is_none());
+        term.advance_bytes("\x1b[2;1Hhit two");
+        let changed = hit.refresh(&term, &id, || false);
+        assert!(changed.occurrence.is_none());
+        assert_eq!(changed.first.unwrap().0, "hit one");
     }
 
     fn browse(

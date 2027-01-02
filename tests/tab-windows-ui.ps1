@@ -236,6 +236,18 @@ function Open-WindowTextSearch([IntPtr]$Hwnd, [int]$LocalPane, [int]$RemotePane,
     }
 }
 
+function Wait-WindowTextMatch([int]$LocalPane, [int]$RemotePane, [string]$Expected) {
+    $null = Wait-Until "the local search result to show '$Expected' and retain the sibling" {
+        try {
+            $rows = @(Get-PickerRows)
+            $rows.Count -eq 2 -and $rows[0] -like "Pane $LocalPane *$Expected*" -and
+                $rows[1] -like "Pane $RemotePane *old fleet needle*"
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+
 function Choose-WindowPanePlacement([IntPtr]$Hwnd, [long]$WindowId, [string]$Label) {
     Use-Window $Hwnd
     $window = $Hwnd
@@ -3216,6 +3228,15 @@ try {
         }
 
         Open-WindowTextSearch $origin $anchor.id $ssh.id $newOwner -LocalHits 2
+        $window = $origin
+        Press-Key 0x77 # F8, newest first
+        Wait-WindowTextMatch $anchor.id $ssh.id '1 of 2 matches *updated fleet needle'
+        Send-Line $anchor.id 'Write-Output ("third fleet" + " needle")'
+        Expect-Text $anchor.id 'third fleet needle'
+        Press-Key 0x74
+        Wait-WindowTextMatch $anchor.id $ssh.id '2 of 3 matches *updated fleet needle'
+        Press-Key 0x77 # Restore the original order for the stale sibling check.
+        Wait-WindowTextMatch $anchor.id $ssh.id '1 of 3 matches *local fleet needle'
         Close-FixtureWindow $destination
         $null = Wait-Until 'the matched sibling window closes' { [TabFixtureWindows]::OwnedBy($app.Id) -notcontains $destination }
         $window = $origin

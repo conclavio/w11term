@@ -94,7 +94,7 @@ function Assert-PagedMatch([string]$Expected) {
     if ($actual -cne $Expected) { throw "Find selected '$actual' instead of '$Expected'" }
     $null = Wait-PickerEditor 'Find in scrollback' 'resume stepping through matches'
 }
-function Assert-ListHit([string]$Expected, [switch]$Preview) {
+function Assert-ListHit([string]$Expected, [switch]$Preview, [switch]$Refresh) {
     $null = Wait-Until "SSH result row for $Expected" {
         $rows = @(Get-PickerRows "^Pane $remote ")
         if (!($rows -clike "Pane $remote * $Expected")) { return }
@@ -104,7 +104,7 @@ function Assert-ListHit([string]$Expected, [switch]$Preview) {
         }
         Find-Element 'Close match list' $button
     }
-    if (!$Preview) {
+    if (!$Preview -or $Refresh) {
         # Several rows can be visible. Check which one actually owns the selection.
         [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before copy')
         Invoke-Button (Wait-Until 'copy the selected list hit' {
@@ -114,6 +114,13 @@ function Assert-ListHit([string]$Expected, [switch]$Preview) {
         $null = Wait-Until "selected $Expected" { (Read-ClipboardFixture) -ceq $Expected }
     }
     $null = Wait-PickerEditor 'Find in all panes' "continue from $Expected"
+    if ($Refresh) {
+        # F5 clears this notice when it discards the old rows. The loading state may be brief.
+        $null = Wait-Until 'copy notice before refresh' { (Get-NativeTextLabels) -like 'Match copied *' }
+        Press-Key 0x74
+        $null = Wait-Until 'refresh cleared the notice' { !((Get-NativeTextLabels) -like 'Match copied *') }
+        Assert-ListHit $Expected -Preview:$Preview
+    }
 }
 function Wait-CopyHit([string]$Line, [string]$Selected = $Line, [string]$Status = 'Match') {
     $null = Wait-Until "copy mode $Status selecting '$Selected' on '$Line'" {
@@ -275,7 +282,7 @@ try {
     Invoke-Button (Wait-Until 'open the focused match list at its boundary' { Find-Element $edge $button })
     Assert-ListHit 'Q10000'
     Press-Key 0x28 # Down into the next window
-    Assert-ListHit 'Q10001'
+    Assert-ListHit 'Q10001' -Refresh
     Press-Key 0x26 # Up back to the last hit of the first window
     Assert-ListHit 'Q10000'
     Press-Key 27
@@ -284,7 +291,7 @@ try {
     Press-Key 0x73 # F4 directly from focused Find
     Assert-ListHit 'Q10000' -Preview
     Press-Key 0x72 # F3 steps in the preview, despite the Find remapping.
-    Assert-ListHit 'Q10001' -Preview
+    Assert-ListHit 'Q10001' -Preview -Refresh
     Press-Key 27
     $null = Wait-PickerEditor 'Find in scrollback' 'keep the original hit after preview'
     $null = Wait-Status '^10000 / 10000\+$'

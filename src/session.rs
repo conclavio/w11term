@@ -362,6 +362,10 @@ pub enum Command {
         query: crate::search::PaneSearchQuery,
         reply: tokio::sync::oneshot::Sender<crate::search::PaneSearchPreview>,
     },
+    RefreshSearchPreview {
+        anchor: std::sync::Arc<crate::search::PaneSearchAnchor>,
+        reply: tokio::sync::oneshot::Sender<crate::search::PaneSearchPreview>,
+    },
     SearchPreviewAt {
         anchor: crate::search::PaneSearchAnchor,
         index: usize,
@@ -2395,6 +2399,11 @@ async fn run(
                     }
                     Some(Command::SearchPreview { query, reply }) => {
                         let preview = crate::search::PaneSearchPreview::scan(&terminal, &search_origin, query, || reply.is_closed());
+                        let _ = reply.send(preview);
+                        Ok(())
+                    }
+                    Some(Command::RefreshSearchPreview { anchor, reply }) => {
+                        let preview = anchor.refresh(&terminal, &search_origin, || reply.is_closed());
                         let _ = reply.send(preview);
                         Ok(())
                     }

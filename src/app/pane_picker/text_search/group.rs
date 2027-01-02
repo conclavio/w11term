@@ -195,7 +195,7 @@ impl TerminalApp {
         } else {
             let text = &mut self.picker.as_mut().unwrap().text;
             text.group = Plan::default();
-            text.watch_notice = Some("SSH panes changed. Press F5 before grouping.".into());
+            text.result_notice = Some("SSH panes changed. Press F5 before grouping.".into());
             self.announce_text_selection();
         }
     }
