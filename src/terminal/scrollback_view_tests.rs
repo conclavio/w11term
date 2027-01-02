@@ -338,12 +338,16 @@ fn drag_targets_keep_the_same_row_or_clamp_to_the_oldest_survivor() {
     assert_eq!((view.oldest, view.top, view.live, view.rows), (0, 1, 3, 3));
     let captured_live_row = view.target(Some(view.live));
     let evicted = view.target(Some(view.top));
+    let Command::JumpViewport(mark) = view.jump_to(Some(view.top)) else {
+        unreachable!()
+    };
     let follow_output = view.target(None);
 
     term.advance_bytes("\r\nG\r\nH\r\nI");
     let next = frame(&term, 0).scrollback_view().unwrap();
     assert!(view.same_screen(&next));
     assert_eq!((next.oldest, next.top, next.live), (2, 6, 6));
+    assert_eq!(mark.offset(&term, 0), None);
     for (target, expected_top, expected_line) in [
         (captured_live_row, 3, "D"),
         (evicted, 2, "C"),
@@ -358,9 +362,105 @@ fn drag_targets_keep_the_same_row_or_clamp_to_the_oldest_survivor() {
 }
 
 #[test]
+fn scrollback_jump_history_skips_evicted_rows_and_follows_live_output() {
+    let mut term = terminal(4);
+    term.advance_bytes(LINES);
+    let mut history = JumpHistory::default();
+    let view = frame(&term, 0).scrollback_view().unwrap();
+    // Live -> B -> A -> C. Both intermediate rows age out.
+    for (from, to) in [(0, 2), (2, 3), (3, 1)] {
+        history.record(
+            ScrollbackTarget::position(&term, 0, from).unwrap(),
+            &term,
+            0,
+            to,
+        );
+    }
+    term.advance_bytes("\r\nG\r\nH\r\nI");
+    assert_eq!(history.navigate(&term, 0, 4, view, false), Some(0));
+    let mut live = frame(&term, 0);
+    history.decorate(&mut live);
+    assert!(live.history_jump(false).is_none());
+    assert!(live.history_jump(true).is_some());
+    // A no-op jump cannot clear Forward.
+    history.record(
+        ScrollbackTarget::position(&term, 0, 0).unwrap(),
+        &term,
+        0,
+        0,
+    );
+    assert_eq!(history.navigate(&term, 0, 0, view, true), Some(4));
+}
+
+#[test]
+fn scrollback_jump_history_refuses_other_screens_and_synchronized_output() {
+    let mut term = terminal(8);
+    term.advance_bytes(LINES);
+    let mut history = JumpHistory::default();
+    let view = frame(&term, 0).scrollback_view().unwrap();
+    history.record(
+        ScrollbackTarget::position(&term, 0, 2).unwrap(),
+        &term,
+        0,
+        0,
+    );
+    assert_eq!(history.navigate(&term, 1, 0, view, false), None);
+    term.advance_bytes("\x1b[?2026h");
+    assert_eq!(history.navigate(&term, 0, 0, view, false), None);
+    term.advance_bytes("\x1b[?2026l");
+    assert_eq!(history.navigate(&term, 0, 0, view, false), Some(2));
+    term.advance_bytes("\x1b[?1049h");
+    assert_eq!(history.navigate(&term, 0, 0, view, true), None);
+    term.advance_bytes("\x1b[?1049l\x1b[3J");
+    term.advance_bytes(LINES);
+    let current = frame(&term, 2).scrollback_view().unwrap();
+    assert_eq!(history.navigate(&term, 0, 2, current, true), None);
+    history.record(
+        ScrollbackTarget::position(&term, 0, 2).unwrap(),
+        &term,
+        0,
+        0,
+    );
+    term.resize(TerminalSize { cols: 10, ..size() });
+    assert_eq!(history.navigate(&term, 0, 0, current, false), None);
+}
+
+#[test]
+fn scrollback_jump_history_is_bounded_and_new_jumps_replace_forward() {
+    let mut term = terminal(100);
+    term.advance_bytes("row\r\n".repeat(90));
+    let mut history = JumpHistory::default();
+    let view = frame(&term, 0).scrollback_view().unwrap();
+    for offset in 0..70 {
+        history.record(
+            ScrollbackTarget::position(&term, 0, offset).unwrap(),
+            &term,
+            0,
+            offset + 1,
+        );
+    }
+    for offset in (7..=70).rev() {
+        assert_eq!(
+            history.navigate(&term, 0, offset, view, false),
+            Some(offset - 1)
+        );
+    }
+    assert_eq!(history.navigate(&term, 0, 6, view, false), None);
+    assert_eq!(history.navigate(&term, 0, 6, view, true), Some(7));
+    history.record(
+        ScrollbackTarget::position(&term, 0, 7).unwrap(),
+        &term,
+        0,
+        1,
+    );
+    assert_eq!(history.navigate(&term, 0, 1, view, true), None);
+    assert_eq!(history.navigate(&term, 0, 1, view, false), Some(7));
+}
+
+#[test]
 fn find_return_follows_live_or_a_stable_row_and_refuses_a_replaced_screen() {
     let mut term = terminal(8);
-    let remember = |term: &Terminal, offset| super::ScrollbackTarget::before_find(term, 7, offset);
+    let remember = |term: &Terminal, offset| super::ScrollbackTarget::position(term, 7, offset);
     let live = remember(&term, 0).unwrap();
     term.advance_bytes(LINES);
     let older = remember(&term, 2).unwrap();
@@ -622,7 +722,17 @@ async fn worker_publishes_bookmark_toggles_and_jumps_in_a_read_only_pane() {
     assert_eq!(&*barrier().await.scrollback_bookmarks, &[view.oldest]);
     session.input.send(view.scroll_to(None)).unwrap();
     let jump = barrier().await.adjacent_bookmark(true).unwrap();
-    session.input.send(Command::ScrollViewport(jump)).unwrap();
+    session.input.send(Command::JumpViewport(jump)).unwrap();
+    assert_eq!(barrier().await.first_stable_row, view.oldest);
+    session
+        .input
+        .send(barrier().await.history_jump(false).unwrap())
+        .unwrap();
+    assert_eq!(barrier().await.scroll_offset, 0);
+    session
+        .input
+        .send(barrier().await.history_jump(true).unwrap())
+        .unwrap();
     assert_eq!(barrier().await.first_stable_row, view.oldest);
     session
         .input

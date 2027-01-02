@@ -3345,8 +3345,12 @@ impl TerminalApp {
                     }
                     frame.scrollback_view()
                 },
-                |view, row| {
-                    let _ = tab.session.input.send(view.scroll_to(row));
+                |view, row, jump| {
+                    let _ = tab.session.input.send(if jump {
+                        view.jump_to(row)
+                    } else {
+                        view.scroll_to(row)
+                    });
                 },
             )
         {
@@ -8986,7 +8990,7 @@ impl Component for TerminalApp {
                         ..
                     }) = self.tabs.get(id)
                 {
-                    let _ = tab.session.input.send(Command::ScrollViewport(target));
+                    let _ = tab.session.input.send(Command::JumpViewport(target));
                     self.focus_pane(id, context);
                 }
             }

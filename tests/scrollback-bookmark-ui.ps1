@@ -122,6 +122,38 @@ try {
 
     Scroll-Viewport 'return to live output' { param($scroll) $scroll.SetScrollPercent(-1, 100) }
     $null = Wait-Until 'live tail' { (Visible) -like '*deploy-stream-ready*' }
+
+    # Build live -> Omega -> Alpha, then advance the live edge without shell input.
+    $back = 'Jump back in scrollback'
+    $forward = 'Jump forward in scrollback'
+    Press-Key 0x77 # F8, previous bookmark
+    $null = Wait-Until 'previous bookmark from live reaches Omega' { (Visible) -like 'Deploy Omega checkpoint*' }
+    Press-Key 0x77
+    $null = Wait-Until 'previous bookmark from Omega reaches Alpha' { (Visible) -like 'Deploy Alpha checkpoint*' }
+    [IO.File]::Delete([IO.File]::ReadAllText((Join-Path $State 'reader-gate')))
+    $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15','after-reader')
+    Run-Palette $back
+    $null = Wait-Until 'Back restores the intervening bookmark' { (Visible) -like 'Deploy Omega checkpoint*' }
+    Run-Palette $back
+    $null = Wait-Until 'Back follows the new live edge' { (Visible) -like '*after-reader*' }
+    Run-Palette $forward
+    $null = Wait-Until 'Forward returns to Omega' { (Visible) -like 'Deploy Omega checkpoint*' }
+
+    # Branch at Omega. The old Forward destination (Alpha) must be discarded.
+    $button = [System.Windows.Automation.ControlType]::Button
+    Invoke-Button (Wait-Until 'branch to live output' { Find-Element 'Jump to live output' $button -Visible })
+    $null = Wait-Until 'live after the new jump' { (Visible) -like '*after-reader*' }
+    $field = Open-Palette $forward
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($forward)
+    $null = Wait-Until 'Forward is disabled after branching' {
+        $row = Find-Element $forward $button
+        $row -and !$row.Current.IsEnabled
+    }
+    Press-Key 27
+    $null = Wait-Until 'closing the palette keeps the live view' {
+        !(Find-Element 'Search commands') -and (Visible) -like '*after-reader*'
+    }
+
     Run-Palette 'Find in scrollback    Ctrl+Shift+F'
     $search = Wait-PickerEditor 'Find in scrollback' 'bookmark from Find'
     $value = [System.Windows.Automation.ValuePattern]::Pattern

@@ -441,7 +441,7 @@ impl ScrollBar {
         pointer: PointerEventInfo,
         kind: MouseEventKind,
         current: impl FnOnce(Option<ScrollMark>) -> Option<ScrollbackView>,
-        mut scroll: impl FnMut(ScrollbackView, Option<isize>),
+        mut scroll: impl FnMut(ScrollbackView, Option<isize>, bool),
     ) -> bool {
         let x = pointer.x as f32;
         let y = pointer.y as f32;
@@ -456,7 +456,7 @@ impl ScrollBar {
             {
                 let (top, height) = rail.thumb();
                 if let Some(mark) = mark {
-                    scroll(rail.view, Some(mark.row()));
+                    scroll(rail.view, Some(mark.row()), true);
                 } else if (top..top + height).contains(&y) {
                     if pointer.capture_succeeded {
                         self.drag.set(Some(Drag {
@@ -466,7 +466,7 @@ impl ScrollBar {
                         }));
                     }
                 } else {
-                    scroll(rail.view, rail.page(y < top));
+                    scroll(rail.view, rail.page(y < top), false);
                 }
             }
             return true;
@@ -481,7 +481,7 @@ impl ScrollBar {
             {
                 let target = drag.rail.drag_target(y, drag.grab);
                 if target != drag.last_target {
-                    scroll(drag.rail.view, target);
+                    scroll(drag.rail.view, target, false);
                     drag.last_target = target;
                 }
                 if kind != MouseEventKind::Release {
@@ -551,7 +551,7 @@ mod tests {
                 point(WIDTH - 6.0, y, kind == MouseEventKind::Press),
                 kind,
                 |_| Some(rail.view),
-                |_, target| sent.push(target)
+                |_, target, _| sent.push(target)
             ));
         }
         sent
@@ -584,7 +584,7 @@ mod tests {
                 assert_eq!(target, Some(ScrollMark::FailedCommand(row)));
                 None // The output was erased after this mark was drawn.
             },
-            |_, _| panic!("would scroll to a stale command")
+            |_, _, _| panic!("would scroll to a stale command")
         ));
         assert!(bar.configure(true, false, false));
         assert_eq!(bar.mark_at(rail, x, y), None);
@@ -617,7 +617,10 @@ mod tests {
             point(WIDTH - 1.0, y, true),
             MouseEventKind::Press,
             |mark| (mark == Some(ScrollMark::Bookmark(row))).then_some(rail.view),
-            |_, row| jumped = row,
+            |_, row, jump| {
+                assert!(jump);
+                jumped = row;
+            },
         ));
         assert_eq!(jumped, Some(row));
     }
@@ -750,7 +753,7 @@ mod tests {
             point(WIDTH - 6.0, PADDING + grab, true),
             MouseEventKind::Press,
             |_| Some(first.view),
-            |_, _| panic!("thumb press scrolled")
+            |_, _, _| panic!("thumb press scrolled")
         ));
         term.advance_bytes(b"new\r\n".repeat(100));
         let grown = rail(&term, usize::MAX);
@@ -767,7 +770,10 @@ mod tests {
                 point(-80.0, y, kind == MouseEventKind::Move),
                 kind,
                 |_| Some(grown.view),
-                |_, target| sent.push(target)
+                |_, target, jump| {
+                    assert!(!jump);
+                    sent.push(target);
+                }
             ));
         }
         assert_eq!(
@@ -781,7 +787,7 @@ mod tests {
             point(-80.0, halfway, true),
             MouseEventKind::Move,
             |_| panic!(),
-            |_, _| panic!()
+            |_, _, _| panic!()
         ));
     }
 
@@ -805,7 +811,7 @@ mod tests {
                 press,
                 MouseEventKind::Press,
                 |_| Some(oldest.view),
-                |_, _| panic!()
+                |_, _, _| panic!()
             ));
             let mut current = Some(oldest.view);
             match cause {
@@ -828,7 +834,7 @@ mod tests {
                     point(50.0, 155.0, kind == MouseEventKind::Move),
                     kind,
                     |_| current,
-                    |_, _| panic!("{cause} left the drag active")
+                    |_, _, _| panic!("{cause} left the drag active")
                 ));
             }
         }
@@ -839,7 +845,7 @@ mod tests {
                 point(WIDTH - 6.0, 50.0, kind == MouseEventKind::Move),
                 kind,
                 |_| panic!(),
-                |_, _| panic!()
+                |_, _, _| panic!()
             ));
         }
     }
