@@ -146,6 +146,8 @@ pub enum Action {
     ServicesRefresh(u64),
     ServicesCancel(u64),
     ServicesBack(u64),
+    InspectFailedService(u64, u64, health::ServiceUnit),
+    ToggleServiceList(u64, u64),
     Open(BTreeSet<u64>),
     Refresh(u64),
     Cancel(u64),
@@ -693,6 +695,17 @@ impl TerminalApp {
     ) {
         match action {
             Action::CheckServices(expected) => self.check_group_services(id, expected, ctx),
+            Action::InspectFailedService(revision, pane, unit) => {
+                self.open_group_failure(id, revision, pane, unit, ctx);
+            }
+            Action::ToggleServiceList(revision, pane) => {
+                if let Some(group) = self.host_group_mut(id)
+                    && group.health_check.revision == revision
+                    && let Some(page) = &mut group.health_check.failed_services
+                {
+                    page.toggle_units(pane);
+                }
+            }
             Action::ServicesFinished(revision, result) => {
                 if let Some(group) = self.host_group_by_id_mut(id)
                     && group.health_check.revision == revision

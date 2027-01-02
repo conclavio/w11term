@@ -11,6 +11,7 @@ $traces = foreach ($name in 'Fleet West','Fleet East','Fleet South') {
     Join-Path ([IO.File]::ReadAllText((Join-Path $State $name))) 'services-trace'
 }
 $button = [System.Windows.Automation.ControlType]::Button
+$link = [System.Windows.Automation.ControlType]::Hyperlink
 $ellipsis = [char]0x2026
 
 function Click([string]$Name) {
@@ -30,6 +31,10 @@ try {
     foreach ($session in (Control @('list')).sessions) {
         $null = Control @('wait-ssh-connected','--pane',"$($session.id)",'--timeout','15')
     }
+    $sessions = (Control @('list')).sessions
+    $westSession = $sessions | Where-Object label -eq 'Fleet West'
+    $witness = $sessions | Where-Object label -eq 'Witness'
+    $null = Control @('focus-pane','--pane',"$($witness.id)")
     Run-Palette 'SSH host group'
     Click 'Select shown'
     $field = Wait-Until 'host filter' { Find-Element 'Host filter' ([System.Windows.Automation.ControlType]::Edit) -Visible }
@@ -40,10 +45,23 @@ try {
     $null = Wait-Until 'failed, unavailable and healthy results on the correct hosts' {
         $rows = (Get-NativeTextLabels) -join '|'
         (Find-Element 'Failed services') -and
-            $rows -match 'Fleet West [^|]+\|1 failed service\|worker@demo\.service' -and
+            $rows -match 'Fleet West [^|]+\|1 failed service' -and
             $rows -match 'Fleet East [^|]+\|Unavailable ' -and
             $rows -match 'Fleet South [^|]+\|No failed services'
     }
+
+    $name = Get-NativeTextLabels | Where-Object { $_ -like "Fleet West * Pane $($westSession.id)" }
+    $inspect = "Inspect worker@demo.service on $name"
+    Invoke-Button (Wait-Until 'inspect the failed unit on West' { Find-Element $inspect $link -Visible })
+    $null = Wait-Until 'the alias opens on the original West connection' {
+        $active = (Control @('list')).sessions | Where-Object id -eq $westSession.id
+        $active.active -and $active.connection_generation -eq $westSession.connection_generation -and
+            (Find-Element 'Close SSH Health' $button) -and
+            (Find-Element "Canonical unit $([char]0xb7) worker@canonical.service")
+    }
+    Click 'Close SSH Health'
+    Run-Palette 'SSH host group'
+    $null = Wait-Until 'return to the same failed service without a new check' { Find-Element $inspect $link }
 
     [IO.File]::WriteAllText((Join-Path $west 'services-mode'), 'hold')
     Click 'Check again'
@@ -62,13 +80,25 @@ try {
     }
 
     [IO.File]::WriteAllText((Join-Path $west 'services-mode'), 'ok')
+    $south = [IO.File]::ReadAllText((Join-Path $State 'Fleet South'))
+    [IO.File]::WriteAllText((Join-Path $south 'failed-services-output'), "w11term-group-failed-services-v1`nqueue.service loaded failed failed Jobs`nend`n")
     [IO.File]::WriteAllText((Join-Path $west 'failed-services-output'), "w11term-group-failed-services-v1`nend`n")
     Click 'Check again'
     $null = Wait-Until 'new check shows West recovered and East still unavailable' {
         $rows = (Get-NativeTextLabels) -join '|'
         $rows -match 'Fleet West [^|]+\|No failed services' -and
             $rows -match 'Fleet East [^|]+\|Unavailable ' -and
-            $rows -match 'Fleet South [^|]+\|No failed services' -and $rows -notlike '*worker@demo.service*'
+            $rows -match 'Fleet South [^|]+\|1 failed service' -and !(Find-Element $inspect $link)
+    }
+    $southId = ($sessions | Where-Object label -eq 'Fleet South').id
+    $name = Get-NativeTextLabels | Where-Object { $_ -like "Fleet South * Pane $southId" }
+    $null = Control @('close-pane','--pane',"$southId")
+    Invoke-Button (Wait-Until 'previously collected unit after its pane closes' {
+        Find-Element "Inspect queue.service on $name" $link -Visible
+    })
+    $null = Wait-Until 'stay in the group and require a new reading' {
+        (Find-Element 'Failed services') -and
+            (Find-Element "Pane $southId closed or its SSH connection changed. Check again before inspecting this service.")
     }
     Click 'Back to host group'
     $null = Wait-Until 'filter and selection are preserved' { Find-Element $hidden }
