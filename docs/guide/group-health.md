@@ -3,6 +3,7 @@
 [All guides](../README.md) · [CLI reference](../../CONTROL.md) · [w11term](../../README.md)
 
 - [Compare SSH host groups](#compare-ssh-host-groups)
+- [Find failed services](#find-failed-services)
 - [Check a rollout baseline](#check-a-rollout-baseline)
 - [Watch a rollout](#watch-a-rollout)
 - [Collect Linux triage across hosts](#collect-linux-triage-across-hosts)
@@ -24,6 +25,12 @@ You can also sort by CPU, percentage of RAM used, or one-minute load. Hosts with
 Choose **Save Health report…** after a check finishes to save a versioned JSON report in the displayed order. The file includes each checked host's identity, Windows-local sample time, raw CPU, memory, load, available root disk space and inode counts, or the error that prevented a reading.
 
 Use **Compare with baseline…** after a check finishes to compare it with a saved group Health report. It matches the SSH username, host, and port across checks and shows changes in CPU percentage points, used RAM and one-minute load. When both reports include root space, the comparison also shows how much available space the host gained or lost. A negative value means less space remains. The free inode change works the same way when both readings have counts. You can set rollout limits independently for space and inode consumption. The comparison flags repeated endpoints, failed probes, and hosts present in only one report.
+
+## Find failed services
+
+Choose **Roster actions → Check failed services…** to ask systemd for failed system services on each checked, visible pane. Hosts with failures come first, followed by unavailable hosts and then hosts reporting no failures. A failed query, missing systemd, incomplete reply or more than 256 failed units on one host shows **Unavailable** for that host. A clean result covers only system services.
+
+**Check again** repeats the read for the same selection. If the selection changed, go back to the roster and review it first. **Cancel check** or **Back to host group** stops outstanding reads. This check uses up to four SSH tool channels at once and leaves the interactive shells alone.
 
 ## Check a rollout baseline
 
