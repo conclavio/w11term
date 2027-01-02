@@ -76,7 +76,8 @@ function Wait-Status([string]$Expected) {
             $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
             $status = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
             if ($status) {
-                $last.Value = $status.Current.Name
+                try { $last.Value = $status.Current.Name }
+                catch { if (Test-RetiredNativeProvider $_) { return } else { throw } }
                 if ($last.Value -match $Expected) { return $last.Value }
             }
         }
@@ -92,6 +93,27 @@ function Assert-PagedMatch([string]$Expected) {
     $actual = Read-ClipboardFixture
     if ($actual -cne $Expected) { throw "Find selected '$actual' instead of '$Expected'" }
     $null = Wait-PickerEditor 'Find in scrollback' 'resume stepping through matches'
+}
+function Assert-ListHit([string]$Expected, [switch]$Preview) {
+    $null = Wait-Until "SSH result row for $Expected" {
+        $rows = @(Get-PickerRows "^Pane $remote ")
+        if (!($rows -clike "Pane $remote * $Expected")) { return }
+        if ($Preview) {
+            $text = Read-NativeDocumentText (Find-Element 'Surrounding lines')
+            return $rows.Count -eq 1 -and $text -clike "*$Expected*"
+        }
+        Find-Element 'Close match list' $button
+    }
+    if (!$Preview) {
+        # Several rows can be visible. Check which one actually owns the selection.
+        [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before copy')
+        Invoke-Button (Wait-Until 'copy the selected list hit' {
+            $item = Find-Element 'Copy pane search match' $button -Visible
+            if ($item -and $item.Current.IsEnabled) { $item }
+        })
+        $null = Wait-Until "selected $Expected" { (Read-ClipboardFixture) -ceq $Expected }
+    }
+    $null = Wait-PickerEditor 'Find in all panes' "continue from $Expected"
 }
 function Wait-CopyHit([string]$Line, [string]$Selected = $Line, [string]$Status = 'Match') {
     $null = Wait-Until "copy mode $Status selecting '$Selected' on '$Line'" {
@@ -249,6 +271,22 @@ try {
     # The first retained window ends at 10000. Neither end window contains 10001.
     $dense = 'Q[0-9]*'
     Set-Query $dense
+    $edge = Wait-Status '^10000 / 10000\+$'
+    Invoke-Button (Wait-Until 'open the focused match list at its boundary' { Find-Element $edge $button })
+    Assert-ListHit 'Q10000'
+    Press-Key 0x28 # Down into the next window
+    Assert-ListHit 'Q10001'
+    Press-Key 0x26 # Up back to the last hit of the first window
+    Assert-ListHit 'Q10000'
+    Press-Key 27
+    $null = Wait-PickerEditor 'Find in scrollback' 'dismiss the list without accepting'
+    $null = Wait-Status '^10000 / 10000\+$'
+    Press-Key 0x73 # F4 directly from focused Find
+    Assert-ListHit 'Q10000' -Preview
+    Press-Key 0x72 # F3 steps in the preview, despite the Find remapping.
+    Assert-ListHit 'Q10001' -Preview
+    Press-Key 27
+    $null = Wait-PickerEditor 'Find in scrollback' 'keep the original hit after preview'
     $null = Wait-Status '^10000 / 10000\+$'
     Assert-PagedMatch 'Q10000'
     Press-Key 13

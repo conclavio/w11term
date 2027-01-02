@@ -104,7 +104,7 @@ Choose the **bell** beside the scope to watch new matching lines across the disp
 
 Only panes in that scan can be armed. Existing line watches stay in place. A moved, reconnected, unavailable or unresponsive pane can reduce the confirmed count. Press **F5** to refresh. To see pending one-shot watches use `is:watched` in Find Pane. For repeated watches use `notify:match`. Use **Cancel matching line notification** in the relevant pane to stop a watch.
 
-Press **F8** or use the arrow beside the scope to switch between oldest and newest matches first. This changes the order within each pane and keeps the panes in place. For long logs, **Newest first** searches from the bottom and retains the latest 10,000 matches per pane. Opening a result preserves that range in the Find bar, where the arrows still follow screen order. **Ctrl+Enter** reopens the list at that match with the same ordering.
+Press **F8** or use the arrow beside the scope to switch between oldest and newest matches first. This changes the order within each pane and keeps the panes in place. **Newest first** starts with the latest 10,000 matches per pane. Open the match list to keep browsing earlier results. Opening a result preserves that range in the Find bar, where the arrows still follow screen order. **Ctrl+Enter** reopens the list at that match with the same ordering.
 
 **This folder** appears when the active shell reports a valid directory. It uses the same matching rules as `cwd:here` and searches the entire retained history of each matching pane, including output from before it entered that directory. If either shell changes folders, press **F5** to search again. Losing the active folder report leaves the scope selected and the search paused until you refresh or choose another scope.
 
@@ -170,6 +170,8 @@ In that selection, **n** or **F3** selects the next match. **Shift+N** or **Shif
 
 Press **Ctrl+Enter** in **Find in scrollback** to browse results in one pane. With multiple matches you can also click the match count. The list opens at the current occurrence and keeps your search options. Move with **Up**, **Down**, **Page Up** or **Page Down**. Press **Enter** to reveal the selected match or **Esc** to return to the original Find bar. You can edit the query in the list without changing the original search until you choose a result.
 
+The list and surrounding lines preview load more matches as you go. For example, **Down** on match 10,000 selects the next hit, even if its number in the new set is 1. The arrows stop at the ends of the log. **F3** and **Shift+F3** wrap at those ends. If the starting hit changed, press **F5** to refresh.
+
 Press **F4** in the Find box to preview the lines around the current match. When there is one match, you can also click **1 / 1**. Use **F3** or **Shift+F3** to inspect another match and **Shift+F4** to change the number of nearby lines. Press **Enter** to jump there. **Esc** or **F4** returns to the original Find occurrence. A shortcut assigned to F4 that works in Find takes priority.
 
 In **Find in scrollback**, choose **Copy current match** or press **Ctrl+Shift+C** to copy the selected occurrence as plain text. For example, searching for `id=[0-9]+` with Regex on and Match case off can copy `ID=123`. Soft wraps add no newlines. Concealed cells contribute spaces. Matches larger than 64 KiB leave the clipboard unchanged. **Ctrl+C** copies selected text in the search field.
@@ -178,7 +180,7 @@ Open the arrow beside the copy icon for **Copy current line**, **Copy all matchi
 
 To extract a list of values, open **Find copy options → Only matching text**. For example, enable **Regex** and search for `job-[0-9]+`. **Copy each match** puts each job ID on its own line in screen order, including multiple IDs in the same log entry. **Copy unique matches** keeps the first occurrence of each exact spelling. With case-insensitive search, `JOB-7` and `job-7` stay distinct.
 
-**Save each match…** and **Save unique matches…** write the same plain text to a timestamped UTF-8 file and leave your clipboard unchanged. Both copy and save include offscreen matches beyond the navigation limit. Unique lists support up to 100,000 distinct values. A skipped regex line or an exceeded size limit stops the entire export.
+**Save each match…** and **Save unique matches…** write the same plain text to a timestamped UTF-8 file and leave your clipboard unchanged. Both copy and save include offscreen matches outside the current set. Unique lists support up to 100,000 distinct values. A skipped regex line or an exceeded size limit stops the entire export.
 
 To extract part of a match, put parentheses around the field in your regular expression. For example, search for `job-(?<id>[0-9]+)` and choose **Only matching text → Group 1 · id → Copy group 1** to get just the numbers. Each of the first eight capture groups has copy, save and unique options. Empty groups and groups that did not match are skipped. If no values remain, Find leaves the clipboard unchanged.
 

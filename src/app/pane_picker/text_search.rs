@@ -6,7 +6,8 @@ use std::sync::{
 use tokio::sync::{mpsc, oneshot, watch};
 use w11term::copy_mode::ScreenId;
 use w11term::search::{
-    MAX_QUERY_BYTES, PaneSearchAnchor, PaneSearchPreview, PaneSearchQuery, SearchOptions,
+    MAX_QUERY_BYTES, PaneSearchAnchor, PaneSearchBatch, PaneSearchPreview, PaneSearchQuery,
+    PaneSearchTarget, SearchOptions,
 };
 use w11term::ssh::SshTransport;
 
@@ -174,7 +175,7 @@ pub enum Action {
     Order(u64, bool),
     Start(u64),
     Ready(u64, Report),
-    Stepped(u64, u64, usize, Option<Vec<(String, PaneSearchAnchor)>>),
+    Stepped(u64, u64, Option<PaneSearchBatch>),
     ToggleList(u64, u64, usize),
     Invalid(u64, String),
     Choose(u64, u64, usize),
@@ -208,6 +209,10 @@ pub(super) struct Row {
 }
 
 impl Row {
+    fn more_matches(&self, previous: bool) -> bool {
+        self.truncated && self.anchor.has_more(previous)
+    }
+
     fn matched_text(&self) -> Option<&str> {
         self.excerpt.get(self.anchor.excerpt_match()?)
     }
@@ -882,7 +887,11 @@ impl Picker {
                     .spacing(8.0)
                     .children((
                         Button::new()
-                            .is_enabled(offset + first > 0)
+                            .is_enabled(
+                                offset + first > 0
+                                    || (listing
+                                        && selected.is_some_and(|row| row.more_matches(true))),
+                            )
                             .automation_name(if listing {
                                 "Previous matches"
                             } else {
@@ -892,7 +901,11 @@ impl Picker {
                             .content("Previous")
                             .tooltip_with(title_tools::below("Previous page · Page Up")),
                         Button::new()
-                            .is_enabled(offset + (first + page).min(rows.len()) < total)
+                            .is_enabled(
+                                offset + (first + page).min(rows.len()) < total
+                                    || (listing
+                                        && selected.is_some_and(|row| row.more_matches(false))),
+                            )
                             .automation_name(if listing {
                                 "Next matches"
                             } else {
@@ -995,10 +1008,23 @@ impl TerminalApp {
         let Some(index) = adjacent_hit(row.anchor.index(), row.total, previous) else {
             return;
         };
-        self.preview_text_at(index, ctx);
+        let wrap = if previous {
+            index == row.total - 1
+        } else {
+            index == 0
+        };
+        if wrap && row.truncated {
+            self.preview_text_page(PaneSearchTarget::Beyond { previous }, ctx);
+        } else {
+            self.preview_text_at(index, ctx);
+        }
     }
 
     fn preview_text_at(&mut self, index: usize, ctx: &ComponentContext<Self>) {
+        self.preview_text_page(PaneSearchTarget::Index(index), ctx);
+    }
+
+    fn preview_text_page(&mut self, target: PaneSearchTarget, ctx: &ComponentContext<Self>) {
         let Some(picker) = self
             .picker
             .as_mut()
@@ -1007,13 +1033,19 @@ impl TerminalApp {
             return;
         };
         picker.text.copy_notice = None;
-        if let Some(list) = &mut picker.text.list
+        if let PaneSearchTarget::Index(index) = target
+            && let Some(list) = &mut picker.text.list
             && list.select(index)
         {
             self.announce_text_selection();
             return;
         }
-        let Some(row) = picker.text.rows.get(picker.selected) else {
+        // After the first fetch the list may have moved beyond the
+        // overview's search window. Keep the overview intact for Esc.
+        let Some(row) = picker
+            .text_selection()
+            .or_else(|| picker.text.rows.get(picker.selected))
+        else {
             return;
         };
         let listing = picker.text.list.is_some();
@@ -1041,8 +1073,6 @@ impl TerminalApp {
         } else {
             1
         };
-        let offset = index / page * page;
-        let limit = page.min(total - offset);
         let (stop, cancelled) = oneshot::channel();
         let (reply, receiver) = oneshot::channel();
         let task = ctx.spawn_background_with_rejection(
@@ -1057,15 +1087,16 @@ impl TerminalApp {
                     Some(cancelled),
                 )
                 .flatten();
-                Message::PaneText(Action::Stepped(epoch, pane, index, result))
+                Message::PaneText(Action::Stepped(epoch, pane, result))
             },
-            Message::PaneText(Action::Stepped(epoch, pane, index, None)),
+            Message::PaneText(Action::Stepped(epoch, pane, None)),
         );
         if task.status() != ComponentTaskStatus::Rejected {
             let _ = input.send(Command::SearchPreviewPage {
                 anchor,
-                offset,
-                limit,
+                target,
+                total,
+                size: page,
                 reply,
             });
         }
@@ -1538,10 +1569,10 @@ impl TerminalApp {
                 self.announce_text_selection();
                 self.focus_picker_input(0, ctx);
             }
-            Action::Stepped(_, pane, index, result) => {
+            Action::Stepped(_, pane, result) => {
                 picker.text.task.take();
                 picker.text.stop.take();
-                if let Some(mut hits) = result
+                if let Some(PaneSearchBatch { index, mut hits }) = result
                     && picker
                         .text
                         .range
