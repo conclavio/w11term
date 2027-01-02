@@ -1,5 +1,59 @@
 use super::*;
 use std::io::{self, Write};
+use w11term::openrouter::InputLimit;
+
+// A local handle to the displayed pair. Opening another diff or toggling
+// timestamps changes the revision. An analysis never owns the raw captures.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct GroupDifference {
+    submission: u64,
+    revision: u64,
+}
+
+impl GroupDifference {
+    pub(super) fn new(submission: u64, revision: u64) -> Self {
+        Self {
+            submission,
+            revision,
+        }
+    }
+
+    fn panel(self, page: &HostGroup) -> Option<(&Panel, &text_diff::OutputComparison)> {
+        page.viewed_submission(self.submission)?;
+        let state = &page.comparison;
+        let open = state.open.as_ref()?;
+        if state.revision != self.revision || open.submission != self.submission || open.updating {
+            return None;
+        }
+        let panel = open.diff.as_ref()?;
+        Some((panel, panel.result.as_ref()?.as_ref().ok()?))
+    }
+
+    pub(in crate::app) fn current(self, app: &TerminalApp, id: TabId) -> bool {
+        matches!(app.tabs.get(id).map(|tab| &tab.page), Some(Page::HostGroup(page)) if self.panel(page).is_some())
+    }
+
+    pub(in crate::app) fn excerpt(
+        self,
+        app: &TerminalApp,
+        id: TabId,
+        limit: InputLimit,
+    ) -> Option<String> {
+        let Page::HostGroup(page) = &app.tabs.get(id)?.page else {
+            return None;
+        };
+        let (panel, comparison) = self.panel(page)?;
+        Some(command_history::group_comparison_excerpt(
+            &comparison.shown,
+            [panel.reference.exit_code, panel.selected.exit_code],
+            [
+                panel.reference.output.complete()?,
+                panel.selected.output.complete()?,
+            ],
+            limit,
+        ))
+    }
+}
 
 pub(super) struct Panel {
     reference: Side,
@@ -29,6 +83,7 @@ impl Panel {
         command: &str,
         revision: u64,
         can_save: bool,
+        can_review: bool,
         action: impl Fn(Action) -> Message + Copy + 'static,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
@@ -82,6 +137,15 @@ impl Panel {
                                     ctx.callback(move |_| action(Action::SaveDiff { revision })),
                                 )
                                 .content("Save full differences…"),
+                            title_tools::button("Review SSH group differences")
+                                .is_enabled(can_review && result.is_some())
+                                .on_click(
+                                    ctx.callback(move |_| action(Action::ReviewDiff { revision })),
+                                )
+                                .content(FontIcon::new().glyph("\u{e897}"))
+                                .tooltip_with(title_tools::below(
+                                    "Review SSH group differences with your model…",
+                                )),
                         )),
                 )),
                 ScrollViewer::new().grid_row(1).content(content),
@@ -103,22 +167,11 @@ impl TerminalApp {
         let Some(page) = self.host_group_mut(id) else {
             return;
         };
-        if page.comparison.revision != revision {
-            return;
-        }
         let Some(submission) = page.viewed_submission(submission_id) else {
             return;
         };
-        let Some(panel) = page
-            .comparison
-            .open
-            .as_ref()
-            .filter(|open| open.submission == submission_id)
-            .and_then(|open| open.diff.as_ref())
+        let Some((panel, result)) = GroupDifference::new(submission_id, revision).panel(page)
         else {
-            return;
-        };
-        let Some(Ok(result)) = &panel.result else {
             return;
         };
         let ignore = result.shown.ignore_timestamps;
@@ -230,5 +283,75 @@ impl TerminalApp {
             },
             ready(Err("Could not start the output comparison.")),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn group_comparison_review_only_resolves_the_original_ready_detail() {
+        let deliveries = [1, 2].map(|pane| {
+            super::super::tests::completed(
+                pane,
+                Some(0),
+                GroupOutput::Captured {
+                    text: format!("host {pane}\n"),
+                    truncated: false,
+                },
+            )
+        });
+        let [reference, selected] = deliveries.each_ref().map(|delivery| {
+            let (exit_code, _, output) = capture_output(delivery, |_| None).unwrap();
+            Side {
+                pane: delivery.target.pane,
+                heading: delivery.target.name.clone(),
+                exit_code,
+                output,
+            }
+        });
+        let diff =
+            text_diff::OutputComparison::new(reference.output.text(), selected.output.text());
+        let mut page = HostGroup::default();
+        page.submit(
+            SubmissionContent::Command("check".into()),
+            deliveries.into(),
+            GroupTranscript::default(),
+        );
+        let request = GroupDifference::new(page.viewing, 3);
+        page.comparison.revision = 3;
+        page.comparison.open = Some(Box::new(Open {
+            submission: page.viewing,
+            comparison: None,
+            feedback: None,
+            diff: Some(Panel {
+                reference,
+                selected,
+                result: None,
+            }),
+            updating: false,
+        }));
+        assert!(request.panel(&page).is_none());
+        page.comparison
+            .open
+            .as_mut()
+            .unwrap()
+            .diff
+            .as_mut()
+            .unwrap()
+            .result = Some(Ok(diff));
+        assert!(request.panel(&page).is_some());
+        assert!(
+            GroupDifference::new(page.viewing + 1, 3)
+                .panel(&page)
+                .is_none()
+        );
+        page.comparison.revision += 1;
+        assert!(request.panel(&page).is_none());
+        let fresh = GroupDifference::new(page.viewing, 4);
+        assert!(fresh.panel(&page).is_some());
+        page.comparison.close();
+        assert!(fresh.panel(&page).is_none());
     }
 }

@@ -8,6 +8,7 @@ use std::{
 use wezterm_term::CompletedCommand;
 
 mod diff;
+pub(in crate::app) use diff::GroupDifference;
 mod overview;
 mod runs;
 pub use overview::Action as RunOverviewAction;
@@ -35,6 +36,9 @@ pub enum Action {
         ignore: bool,
     },
     SaveDiff {
+        revision: u64,
+    },
+    ReviewDiff {
         revision: u64,
     },
     Runs(RunDiffAction),
@@ -585,6 +589,13 @@ impl TerminalApp {
             Action::SaveDiff { revision } => {
                 self.save_group_diff(id, submission_id, revision, ctx);
             }
+            Action::ReviewDiff { revision } => {
+                self.review_group_difference(
+                    id,
+                    GroupDifference::new(submission_id, revision),
+                    ctx,
+                );
+            }
             Action::DiffReady { revision, result } => {
                 if let Some(Page::HostGroup(page)) = self.tabs.get_mut(id).map(|tab| &mut tab.page)
                     && page.comparison.revision == revision
@@ -783,6 +794,7 @@ impl TerminalApp {
                 &submission.content.display_label(),
                 page.comparison.revision,
                 self.export.pending.is_none(),
+                self.can_start_analysis(),
                 action,
                 ctx,
             ));

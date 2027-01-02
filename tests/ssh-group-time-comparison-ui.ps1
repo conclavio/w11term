@@ -64,6 +64,55 @@ function Click([string]$Name) {
     }
     $invoke.Invoke()
 }
+function Test-GroupDifferenceReview([bool]$Ignore) {
+    Click 'Review SSH group differences'
+    $preview = 'OpenRouter request preview'
+    $text = Wait-Until 'editable review of this pair of SSH outputs' {
+        if ((Find-Element 'Review SSH group output differences') -and (Find-Element $preview $edit).Current.IsEnabled) {
+            (Command-Editor $preview).Current.Value
+        }
+    }
+    if (!$text.Contains("Reference${dot}Exit 0") -or !$text.Contains("Selected${dot}Exit 17") -or
+        $text -match '\b(East|West|North|second)\b|test@|127\.0\.0\.1|12:02:00Z' -or
+        (Find-Element 'Send reviewed request' $button)) {
+        throw 'Review lost the exit codes, exposed host or command details, or skipped approval'
+    }
+    if ($Ignore) {
+        if (!$text.Contains('Leading timestamps ignored for comparison.') -or
+            !$text.Contains('No output changes.') -or $text -match '2026-11-01|ready') {
+            throw 'An exit-only review included hidden clock differences or unchanged output'
+        }
+    } else {
+        if (!$text.Contains('Timestamps included in comparison.') -or
+            !$text.Contains("Reference line 1${dot}[2026-11-01T10:02:00Z] ready") -or
+            !$text.Contains("Selected line 1${dot}[2026-11-01T11:02:00Z] ready")) {
+            throw 'Review used the overview setting instead of the exact differences on screen'
+        }
+        $limit = 'Input limit for this analysis'
+        $null = Select-NativeComboItem $limit '16 KiB' -Close
+        $null = Wait-Until 'switching input limits preserves both short lines and the selected mode' {
+            try {
+                $combo = Find-Element $limit ([System.Windows.Automation.ControlType]::ComboBox)
+                if (!$combo) { return }
+                $selected = @($combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
+                $selected.Count -eq 1 -and $selected[0].Current.Name -ceq '16 KiB' -and
+                    (Command-Editor $preview).Current.Value -ceq $text
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+            }
+        }
+    }
+    Click 'Back to SSH group differences'
+    $row = if ($Ignore) { $exitOnly } else { "Added line 1${dot}[2026-11-01T11:02:00Z] ready" }
+    $null = Wait-Until 'Back restores the original submission, reference and selected host' {
+        (Find-Element "Submitted${dot}second") -and (Find-Element $row) -and
+            (Find-Element "Reference$dot$eastName${dot}Exit 0") -and
+            (Find-Element "Selected$dot$westName${dot}Exit 17") -and
+            (Find-Element 'Review SSH group differences' $button)
+    }
+    $mode = if ($Ignore) { 'On' } else { 'Off' }
+    $null = Wait-CheckBox 'Ignore timestamps' $mode
+}
 function Open-RunComparison {
     Invoke-RunAction "Compare runs$ellipsis"
     $null = Select-NativeComboItem 'Earlier group run' "Run 1${dot}first" -Close
@@ -107,8 +156,12 @@ function Save-Comparison([string]$Title, [string]$Name) {
 
 $launchArgs = @('--profiles',('"' + $profiles + '"'),'--profile','East',
     '--tab','West','--tab','North','--cols','120','--rows','38')
-$app = Start-Process -FilePath $Gui -ArgumentList $launchArgs -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+# An unapproved model request in the smoke build would connect here.
+$listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+$listener.Start()
 try {
+    $env:W11TERM_OPENROUTER_FIXTURE_PORT = "$($listener.LocalEndpoint.Port)"
+    $app = Start-Process -FilePath $Gui -ArgumentList $launchArgs -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $sessions = (Control @('list')).sessions
@@ -177,6 +230,7 @@ try {
     $null = Wait-Until 'detail originally compares the messages' {
         (Find-Element $exitOnly) -and (Find-Element "Selected${dot}$westName${dot}Exit 17")
     }
+    Test-GroupDifferenceReview $true
     Click "Save full differences$ellipsis"
     $text = Save-Comparison 'Save SSH group differences' "ssh-group-diff-2-$east-to-$west.txt"
     if (!$text.Contains($exitOnly) -or !$text.Contains('Exit 17') -or $text.Contains('2026-11-01')) {
@@ -187,6 +241,7 @@ try {
         (Find-Element "Removed line 1${dot}[2026-11-01T10:02:00Z] ready") -and
             (Find-Element "Added line 1${dot}[2026-11-01T11:02:00Z] ready")
     }
+    Test-GroupDifferenceReview $false
     Click 'Back to comparison'
     $null = Wait-CheckBox 'Ignore timestamps' On
     Click 'Back to results'
@@ -328,8 +383,9 @@ try {
             !(Find-Element "Focus output pane $north" $button)
     }
     Test-HostDraft $fromOutput Off On Off
+    if ($listener.Pending()) { throw 'Reviewing SSH group differences contacted the model endpoint' }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {
-    Close-FixtureApp $app
+    try { if ($app) { Close-FixtureApp $app } } finally { $listener.Stop() }
 }

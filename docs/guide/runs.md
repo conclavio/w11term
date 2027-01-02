@@ -131,7 +131,11 @@ When two or more groups differ from the reference, choose **Prepare follow-up fo
 
 Every differing host must still be visible in the roster on its original SSH login. The editor loads your original command for review. Edit it and check the recipients before sending, or choose **Restore draft** to return to your previous command, filter and selection.
 
-Choose **View differences** on a result to see added and removed lines against the reference group with original line numbers and both exit codes. Large differences show a bounded excerpt. Use **View full output** from the comparison to inspect a longer result in its command history. The detail view starts with the group’s timestamp setting. Changing it here only affects the detail view and **Save full differences…**. Going back preserves your groups.
+Choose **View differences** on a result to see added and removed lines against the reference group with original line numbers and both exit codes. Large differences show a bounded excerpt. Use **View full output** from the comparison to inspect a longer result in its command history. The detail view starts with the group’s timestamp setting. Changing it here affects the detail view, **Save full differences…** and new analysis previews. Going back preserves your groups.
+
+Choose **Review SSH group differences** to ask your configured model about those two hosts. The editable preview includes both exit codes even when the output matches. It uses the displayed timestamp setting and includes only numbered changes. Host labels and the submitted command are omitted, but output itself can contain private data. Check and redact it before sending. Opening the preview neither sends a request nor runs another command.
+
+Use **Back to SSH group differences** to revisit the original pair. Changing the input limit can rebuild an untouched preview while that comparison remains open. If the pair or timestamp setting changed, open a fresh review from the new view. Your edited or redacted text stays intact.
 
 Use **Compare with earlier run…** on a completed host result to compare the same pane and SSH address across two retained runs. Pick the earlier run and choose **Compare output**. Both sides need complete output and a reported exit code. The view shows the two run IDs, command labels, and exit codes. Choose **Save full run differences…** to export the complete line changes.
 

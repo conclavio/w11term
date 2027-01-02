@@ -9,7 +9,7 @@ use w11term::terminal::Snapshot;
 use wezterm_term::CompletedCommand;
 
 mod assistance;
-pub(super) use assistance::{Excerpt, comparison as comparison_excerpt};
+pub(super) use assistance::{Excerpt, comparison as comparison_excerpt, group_comparison_excerpt};
 mod browser;
 mod compare;
 mod completion;

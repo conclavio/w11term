@@ -126,12 +126,19 @@ impl TerminalApp {
             page.status = Some("Kept your comparison edits and redactions.".into());
             return;
         }
-        let (Some(source), Some(comparison)) = (page.source_tab, &page.comparison) else {
+        let Some(source) = page.source_tab else {
             return;
         };
-        let request = comparison.request.clone();
         let limit = page.input_limit;
-        let rebuilt = self.comparison_preview(source, request, limit);
+        let rebuilt = if let Some(pair) = page.group_difference {
+            pair.excerpt(self, source, limit).map(|text| (text, None))
+        } else if let Some(comparison) = &page.comparison {
+            let request = comparison.request.clone();
+            self.comparison_preview(source, request, limit)
+                .map(|(text, capture)| (text, Some(capture)))
+        } else {
+            return;
+        };
         let Some(page) = self.openrouter_page(id) else {
             return;
         };
@@ -145,9 +152,13 @@ impl TerminalApp {
             // Retire the old editor and queued events with the old citation map.
             page.sequence += 1;
             page.evidence = updated;
-            page.comparison = Some(capture);
+            page.comparison = capture;
             page.review = None;
-            page.status = Some("Updated the comparison from the same two commands. Review the changes before sending.".into());
+            page.status = Some(if page.group_difference.is_some() {
+                "Updated the comparison from the same two hosts. Review the changes before sending."
+            } else {
+                "Updated the comparison from the same two commands. Review the changes before sending."
+            }.into());
         }
     }
 }

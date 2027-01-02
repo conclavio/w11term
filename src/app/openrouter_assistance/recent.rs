@@ -130,6 +130,7 @@ pub(super) struct Analysis {
     output_source: Option<output::Source>,
     scrollback: Option<source::Scrollback>,
     comparison: Option<Arc<output::Comparison>>,
+    group_difference: Option<host_groups::GroupDifference>,
     last_result: u32,
     switched_at: chrono::DateTime<chrono::Local>,
     pub(super) pane: Option<(u64, u64)>,
@@ -283,6 +284,7 @@ impl PageState {
         self.output_source = None;
         self.scrollback = None;
         self.comparison = None;
+        self.group_difference = None;
         self.last_result = 0;
         self.reviewed_prompt = None;
         self.linked = None;
@@ -351,6 +353,7 @@ impl PageState {
                 output_source: self.output_source.clone(),
                 scrollback: self.scrollback,
                 comparison: self.comparison.clone(),
+                group_difference: self.group_difference,
                 last_result: self.last_result,
                 switched_at: chrono::Local::now(),
                 pane: self.pane,
@@ -404,6 +407,7 @@ impl PageState {
         self.output_source = saved.output_source;
         self.scrollback = saved.scrollback;
         self.comparison = saved.comparison;
+        self.group_difference = saved.group_difference;
         self.last_result = saved.last_result;
         self.reviewed_prompt = saved.reviewed_prompt;
         self.source_tab = saved.source;
