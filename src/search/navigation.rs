@@ -75,31 +75,52 @@ impl Search {
 
     // Slide a short final page up against the actual end. This preserves
     // the original count, edge shortcuts and whole-search export semantics.
-    pub(super) fn normalize_page(&mut self, term: &Terminal) {
-        if self.boundary.is_some() && !self.truncated {
+    pub(super) fn normalize_page(&mut self, term: &Terminal, cancelled: &impl Fn() -> bool) {
+        if self.boundary.is_some() && !self.truncated && !cancelled() {
             self.boundary = None;
             self.newest_window = !self.newest_window;
             self.matches.clear();
-            self.collect_matches(term, || false);
+            self.collect_matches(term, cancelled);
         }
     }
 
-    fn cross_page(&mut self, term: &Terminal, forward: bool) -> Option<usize> {
+    pub(super) fn next_boundary(&self, forward: bool) -> Option<Position> {
+        if self.boundary.is_none() && self.newest_window == forward {
+            // Reached the true edge. Start at the other end.
+            return None;
+        }
+        (if forward {
+            self.matches.last()
+        } else {
+            self.matches.first()
+        })
+        .map(Match::position)
+    }
+
+    pub(super) fn load_page(
+        &mut self,
+        term: &Terminal,
+        forward: bool,
+        cut: Option<Position>,
+        cancelled: &impl Fn() -> bool,
+    ) -> Option<usize> {
         let edge = |hits: &[Match], last: bool| {
             (if last { hits.last() } else { hits.first() }).map(Match::position)
         };
-        let wrap = self.boundary.is_none() && self.newest_window == forward;
-        self.boundary = if wrap {
-            None
-        } else {
-            edge(&self.matches, forward)
-        };
+        self.boundary = cut;
         self.newest_window = !forward;
         self.matches.clear();
         self.incomplete = false;
-        self.collect_matches(term, || false);
+        self.collect_matches(term, cancelled);
+        // A copy cursor can start after the last or before the first hit.
+        if self.matches.is_empty() && self.boundary.take().is_some() && !cancelled() {
+            self.collect_matches(term, cancelled);
+        }
         let next = edge(&self.matches, !forward);
-        self.normalize_page(term);
+        self.normalize_page(term, cancelled);
+        if cancelled() {
+            return None;
+        }
         // Two pages can occupy the same row. Retire outstanding scrollbar
         // clicks even if the set of physical row numbers did not change.
         self.match_rows = Default::default();
@@ -114,9 +135,26 @@ impl Search {
         if self.matches.is_empty() {
             return offset;
         }
+        let Some(index) =
+            self.step_index(self.selected.unwrap_or(0), direction, terminal, &|| false)
+        else {
+            self.refresh(terminal, offset);
+            return self.reveal(terminal, offset);
+        };
+        self.selected = Some(index);
+        self.capture_match_text(terminal);
+        self.reveal(terminal, offset)
+    }
+
+    pub(super) fn step_index(
+        &mut self,
+        mut index: usize,
+        direction: isize,
+        terminal: &Terminal,
+        cancelled: &impl Fn() -> bool,
+    ) -> Option<usize> {
         let forward = direction > 0;
         let mut steps = direction.unsigned_abs();
-        let mut index = self.selected.unwrap_or(0);
         let mut last_wrap = None;
         while steps != 0 {
             let count = self.matches.len();
@@ -141,20 +179,14 @@ impl Search {
                     }
                     last_wrap = Some(steps);
                 }
-                let Some(index) = self.cross_page(terminal, forward) else {
-                    self.refresh(terminal, offset);
-                    return self.reveal(terminal, offset);
-                };
-                index
+                self.load_page(terminal, forward, self.next_boundary(forward), cancelled)?
             } else if forward {
                 0
             } else {
                 count - 1
             };
         }
-        self.selected = Some(index);
-        self.capture_match_text(terminal);
-        self.reveal(terminal, offset)
+        Some(index)
     }
 }
 

@@ -297,7 +297,7 @@ impl Search {
             return;
         }
         self.collect_matches(terminal, || false);
-        self.normalize_page(terminal);
+        self.normalize_page(terminal, &|| false);
         let screen = terminal.screen();
         self.update_match_rows(screen.row_epoch());
         let anchor = previous.unwrap_or(Position {

@@ -115,6 +115,11 @@ impl Search {
             || self.alternate != term.is_alt_screen_active()
             || self.match_row_epoch != term.screen().row_epoch()
             || self.target_at(from.index)? != from
+            || (from.truncated
+                && from
+                    .index
+                    .checked_add_signed(direction)
+                    .is_none_or(|i| i >= from.total))
         {
             return None;
         }
@@ -426,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_navigation_wraps_within_the_chosen_find_window() {
+    fn crossing_a_capped_window_requires_a_new_scan() {
         let term = screen(100, 4, &"x".repeat(LIMIT + 7));
         let mut search = Search::default();
         for newest in [false, true] {
@@ -436,10 +441,7 @@ mod tests {
             assert!(hit.truncated);
             search.open = false;
             let step = if newest { 1 } else { -1 };
-            let wrapped = search.step_copy_match(&term, hit, step).unwrap();
-            assert_eq!(wrapped.index, if newest { 0 } else { LIMIT - 1 });
-            assert_eq!(wrapped.start.col, if newest { 7 } else { 99 });
-            assert_eq!(search.step_copy_match(&term, wrapped, -step), Some(hit));
+            assert!(search.step_copy_match(&term, hit, step).is_none());
         }
     }
 

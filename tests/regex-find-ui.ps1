@@ -93,6 +93,18 @@ function Assert-PagedMatch([string]$Expected) {
     if ($actual -cne $Expected) { throw "Find selected '$actual' instead of '$Expected'" }
     $null = Wait-PickerEditor 'Find in scrollback' 'resume stepping through matches'
 }
+function Wait-CopyHit([string]$Line, [string]$Selected = $Line, [string]$Status = 'Match') {
+    $null = Wait-Until "copy mode $Status selecting '$Selected' on '$Line'" {
+        if (!((Get-NativeTextLabels) -like "Copy mode*$Status *")) { return }
+        $doc = Find-Element ('Terminal ' + [char]0xb7 + ' palette-ssh')
+        if (!$doc) { return }
+        $ranges = $doc.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).GetSelection()
+        if ($ranges.Count -ne 1 -or $ranges[0].GetText(-1) -cne $Selected) { return }
+        # After * every selection looks the same. Check its row independently.
+        $ranges[0].ExpandToEnclosingUnit([System.Windows.Automation.Text.TextUnit]::Line)
+        $ranges[0].GetText(-1).TrimEnd() -ceq $Line
+    }
+}
 function Close-Find([int]$Pane) {
     Press-Key 0x1b
     $null = Wait-Until 'Escape to dismiss Find' { !(Find-Field) }
@@ -254,6 +266,27 @@ try {
     Press-Key 0x70 # Rebound Find previous crosses the same boundary in reverse.
     $null = Wait-Status '^(?!.*Match copied)\d+ / \d+'
     Assert-PagedMatch 'Q10000'
+
+    Invoke-NativeMenuAction 'Find copy options' 'Select match in copy mode'
+    Wait-CopyHit 'Q10000'
+    Press-Key 0x4e # n
+    Wait-CopyHit 'Q10001'
+    Press-Key 0x70 # Rebound Find previous (N)
+    Wait-CopyHit 'Q10000'
+    Press-Key 0x32
+    Press-Key 0x4e # 2n
+    Wait-CopyHit 'Q10002'
+    Press-Key 0x24 # Home narrows the selection to the first character.
+    Wait-CopyHit 'Q10002' 'Q' 'Character selection'
+    Press-Key 0x6a # Numpad * starts a literal search beyond the first 10,000 hits.
+    Wait-CopyHit 'Q10003' 'Q'
+    Press-Key 0x33
+    Press-Key 0x70 # 3N
+    Wait-CopyHit 'Q10000' 'Q'
+    Press-Key 27
+    $null = Wait-Until 'paged copy mode closed' { !(Copy-ModeOpen) }
+    Wait-Focus $remote
+    Open-Find
 
     # Start at the oldest row to exercise both wraps without walking 10,000 hits.
     Set-Query 'no-such-dense-hit'
