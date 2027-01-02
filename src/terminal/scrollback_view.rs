@@ -258,6 +258,7 @@ impl BookmarkScreen {
         term: &Terminal,
         connection: u64,
         endpoints: [(BookmarkKey, BookmarkRevision); 2],
+        output: crate::session::BookmarkRangeOutput,
     ) -> Result<String, &'static str> {
         use crate::interaction::{TextShape, TextVisibility, plain_text};
         let [(a, first), (b, second)] = endpoints;
@@ -282,6 +283,7 @@ impl BookmarkScreen {
             return Err("Bookmark range changed. Press F5 to refresh.");
         }
         // Two marks can belong to one wrapped line. Emit it just once.
+        let (limit, too_large) = output.limit();
         let cols = screen.physical_cols;
         let rows = screen
             .physical_lines()
@@ -292,8 +294,8 @@ impl BookmarkScreen {
             cols,
             TextShape::Linear,
             TextVisibility::Visible,
-            crate::clipboard::MAX_TEXT,
-            "Bookmark range exceeds the 1 MiB clipboard limit. Choose closer bookmarks.",
+            limit,
+            too_large,
         )?;
         if text.trim().is_empty() {
             return Err("No visible text in this bookmark range.");

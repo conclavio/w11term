@@ -65,6 +65,32 @@ pub enum BookmarkChange {
     Remove,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BookmarkRangeOutput {
+    Clipboard,
+    TextFile,
+    Analysis,
+}
+
+impl BookmarkRangeOutput {
+    pub(crate) fn limit(self) -> (usize, &'static str) {
+        match self {
+            Self::Clipboard => (
+                crate::clipboard::MAX_TEXT,
+                "Bookmark range exceeds the 1 MiB clipboard limit. Save the range as text or choose closer bookmarks.",
+            ),
+            Self::TextFile => (
+                terminal::TEXT_EXPORT_LIMIT,
+                "Bookmark range exceeds the 32 MiB file limit. Choose closer bookmarks.",
+            ),
+            Self::Analysis => (
+                crate::openrouter::HARD_INPUT,
+                "Bookmark range exceeds the 1 MiB Analysis limit. Choose closer bookmarks.",
+            ),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum Command {
     /// Additional keyboard destination, bound to the connection that opted in.
@@ -238,6 +264,7 @@ pub enum Command {
         reply: tokio::sync::oneshot::Sender<Result<String, &'static str>>,
     },
     ReadBookmarkRange {
+        output: BookmarkRangeOutput,
         screen: crate::terminal::BookmarkScreen,
         endpoints: [(
             crate::terminal::BookmarkKey,
@@ -2230,9 +2257,9 @@ async fn run(
                         }
                         Ok(())
                     }
-                    Some(Command::ReadBookmarkRange { screen, endpoints, reply }) => {
+                    Some(Command::ReadBookmarkRange { screen, endpoints, output, reply }) => {
                         if !reply.is_closed() {
-                            let _ = reply.send(screen.range_text(&terminal, connection_generation, endpoints));
+                            let _ = reply.send(screen.range_text(&terminal, connection_generation, endpoints, output));
                         }
                         Ok(())
                     }

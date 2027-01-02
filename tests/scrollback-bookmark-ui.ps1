@@ -227,7 +227,34 @@ try {
         $range += "`r`n$($ack.TrimEnd())`r`n"
     }
     $range += "`r`nafter-reader"
-    $field = Copy-BookmarkRange $range $picker $query
+    $null = Copy-BookmarkRange $range $picker $query
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'keep the clipboard')
+    $saveRange = 'Save bookmark range as text' + [char]0x2026
+    $title = 'Save bookmark range'
+    Invoke-NativeMenuAction 'Bookmark copy options' $saveRange
+    $dialog = Wait-OwnedDialog $title
+    $suggestion = Get-ExportSuggestion $dialog 'scrollback-range.txt'
+    $null = Wait-Until 'cancel range export' { [FixtureDialog]::ClickButton($dialog, 2) }
+    $null = Wait-Until 'range export canceled' { Find-Element 'Bookmark range save canceled' }
+    $field = Wait-PickerEditor $picker 'range cancel restores the picker'
+    if ($field.GetCurrentPattern($value).Current.Value -cne $query -or
+        [IO.File]::Exists((Join-Path $State $suggestion)) -or
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'keep the clipboard') {
+        throw 'Cancel changed the range query or clipboard, or created a file'
+    }
+    Invoke-NativeMenuAction 'Bookmark copy options' $saveRange
+    $dialog = Wait-OwnedDialog $title
+    $null = Get-ExportSuggestion $dialog 'scrollback-range.txt'
+    $path = Join-Path $State 'range.txt'
+    Save-ComparisonDialog $title $path
+    $null = Wait-Until 'saved the range' { [IO.File]::Exists($path) -and (Find-Element 'Bookmark range saved') }
+    $field = Wait-PickerEditor $picker 'range save restores the picker'
+    if ($field.GetCurrentPattern($value).Current.Value -cne $query -or
+        [IO.File]::ReadAllText($path) -cne $range -or
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'keep the clipboard') {
+        throw 'Range export changed the filter or clipboard, or differed from the copied text'
+    }
+    Wait-Focus $pane
     $field.GetCurrentPattern($value).SetValue('^after-reader')
     $null = Wait-Until 'isolate the temporary endpoint' {
         (Bookmark-Button 'after-reader') -and !(Bookmark-Button 'Deploy Alpha checkpoint')
@@ -515,6 +542,32 @@ try {
     if ((Find-Element "Go to source pane $pane") -or (Find-Element 'Send reviewed request') -or
         [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'unchanged') {
         throw 'Review inherited a terminal, offered an unconfigured send or changed the clipboard'
+    }
+
+    # Start the plain-text review independently of the listed-bookmark Markdown draft.
+    Run-Palette 'Close tab    Ctrl+Shift+W'
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $null = Wait-Until 'listed bookmark review closed' { !(Find-Element 'OpenRouter request preview' $edit) }
+    $null = Control @('focus-pane','--pane',"$pane")
+    Wait-Focus $pane
+    Press-Key 0x75
+    $field = Wait-PickerEditor $windowPicker 'select both SSH bookmarks for review'
+    $field.GetCurrentPattern($value).SetValue('^deploy')
+    $null = Wait-Until 'both range endpoints are available' {
+        (Bookmark-Button 'Deploy Alpha checkpoint') -and (Bookmark-Button 'Deploy Omega checkpoint')
+    }
+    Invoke-NativeMenuAction 'Bookmark copy options' ('Review bookmark range in Analysis' + [char]0x2026)
+    $null = Wait-Until 'editable range review contains only the inclusive plain text' {
+        $editor = Find-Element 'OpenRouter request preview' $edit
+        $editor -and $editor.Current.IsEnabled -and
+            ($editor.GetCurrentPattern($value).Current.Value.TrimEnd() -replace '\r\n?', [char]10) -ceq
+                ($pair -replace '\r\n?', [char]10) -and
+            (Find-Element 'Review text between bookmarks for secrets before sharing') -and
+            !(Find-Element $windowPicker)
+    }
+    if ((Find-Element "Go to source pane $pane") -or (Find-Element 'Send reviewed request') -or
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'unchanged') {
+        throw 'Range review inherited a terminal, offered an unconfigured send or changed the clipboard'
     }
 } finally {
     Close-FixtureApp $app

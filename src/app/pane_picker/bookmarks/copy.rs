@@ -1,10 +1,13 @@
 use super::*;
 use w11term::diagnostic_text::approval_reply_text;
+use w11term::session::BookmarkRangeOutput as RangeOutput;
 
 const UNAVAILABLE: &str = "Cannot read every bookmark. Press F5 to refresh.";
 const LIMIT: &str = "Bookmarks exceed the 1 MiB clipboard limit. Narrow the search.";
 const PLAIN: &str = "Copy all listed lines";
 const RANGE: &str = "Copy between bookmarks";
+const SAVE_RANGE: &str = "Save bookmark range as text…";
+const REVIEW_RANGE: &str = "Review bookmark range in Analysis…";
 const MARKDOWN: &str = "Copy listed bookmarks as Markdown";
 const SAVE: &str = "Save listed bookmarks as Markdown…";
 const FILE_LIMIT: &str = "Bookmarks exceed the 32 MiB file limit. Narrow the search.";
@@ -37,13 +40,21 @@ fn line(row: &Row) -> Option<Line> {
 enum Format {
     Current,
     Listed,
-    Range,
+    Range(RangeOutput),
     Markdown,
     SaveMarkdown,
     Review,
 }
 
 impl Format {
+    fn export(self) -> Option<text_export::Subject> {
+        match self {
+            Self::SaveMarkdown => Some(text_export::Subject::ScrollbackBookmarks),
+            Self::Range(RangeOutput::TextFile) => Some(text_export::Subject::BookmarkRange),
+            _ => None,
+        }
+    }
+
     fn check_size(self, bytes: usize) -> Result<(), &'static str> {
         if self == Self::SaveMarkdown {
             if bytes > w11term::terminal::TEXT_EXPORT_LIMIT {
@@ -199,10 +210,13 @@ impl Component for BookmarkMenu {
             .menu(Menu::new(
                 [
                     MenuItem::item("plain", PLAIN),
-                    command_menu_item("range", RANGE, can_copy_range),
                     MenuItem::item("markdown", MARKDOWN),
                     command_menu_item("save", SAVE, can_save),
                     command_menu_item("review", REVIEW, can_review),
+                    MenuItem::separator("bookmark-range"),
+                    command_menu_item("range", RANGE, can_copy_range),
+                    command_menu_item("save-range", SAVE_RANGE, can_copy_range && can_save),
+                    command_menu_item("review-range", REVIEW_RANGE, can_copy_range && can_review),
                 ],
                 input.sender.callback(move |label: String| {
                     let Some(mut request) = offered.clone() else {
@@ -210,7 +224,13 @@ impl Component for BookmarkMenu {
                     };
                     request.format = match label.as_str() {
                         PLAIN => Format::Listed,
-                        RANGE if can_copy_range => Format::Range,
+                        RANGE if can_copy_range => Format::Range(RangeOutput::Clipboard),
+                        SAVE_RANGE if can_copy_range && can_save => {
+                            Format::Range(RangeOutput::TextFile)
+                        }
+                        REVIEW_RANGE if can_copy_range && can_review => {
+                            Format::Range(RangeOutput::Analysis)
+                        }
                         MARKDOWN => Format::Markdown,
                         SAVE if can_save => Format::SaveMarkdown,
                         REVIEW if can_review => Format::Review,
@@ -269,7 +289,7 @@ fn append_line(
 // One outstanding request keeps memory bounded even for a large window.
 // The source order here is the picker order across all pages.
 async fn collect_lines(sources: Vec<Source>, format: Format) -> Result<String, &'static str> {
-    if format == Format::Range {
+    if let Format::Range(output) = format {
         let [a, b] = sources.as_slice() else {
             return Err(UNAVAILABLE);
         };
@@ -279,6 +299,7 @@ async fn collect_lines(sources: Vec<Source>, format: Format) -> Result<String, &
         let (reply, receiver) = oneshot::channel();
         a.input
             .send(Command::ReadBookmarkRange {
+                output,
                 screen: a.line.target.screen,
                 endpoints: [(a.line.key, a.observed), (b.line.key, b.observed)],
                 reply,
@@ -388,32 +409,44 @@ impl TerminalApp {
             self.bookmark_frame(scope, line.target)
                 .is_some_and(|(_, _, frame)| frame.has_bookmark(line.key))
         });
-        let status = match result {
-            Err(error) => error,
-            Ok(_) if !valid => UNAVAILABLE,
-            Ok(text) if request.format == Format::Review => {
-                if self.review_bookmarks(text, ctx) {
+        let status = match (result, request.format.export()) {
+            (Err(error), _) => error,
+            (Ok(_), _) if !valid => UNAVAILABLE,
+            (Ok(text), _)
+                if matches!(
+                    request.format,
+                    Format::Review | Format::Range(RangeOutput::Analysis)
+                ) =>
+            {
+                let opened = if request.format == Format::Review {
+                    self.review_bookmarks(text, ctx)
+                } else {
+                    self.review_bookmark_range(text, ctx)
+                };
+                if opened {
                     return;
                 }
                 "Finish the active review or dialog first."
             }
-            Ok(text) if request.format == Format::SaveMarkdown => {
+            (Ok(text), Some(subject)) => {
                 if self.export.pending.is_some() {
                     "Another export is in progress. Try again when it finishes."
                 } else {
                     self.begin_text_export(
-                        text_export::Subject::ScrollbackBookmarks,
+                        subject,
                         move |file| std::io::Write::write_all(file, text.as_bytes()),
                         ctx,
                     );
                     "Saving bookmarks…"
                 }
             }
-            Ok(text) => match w11term::clipboard::write(&text) {
+            (Ok(text), None) => match w11term::clipboard::write(&text) {
                 Err(_) => "Could not copy bookmarked text.",
                 Ok(_) if request.format == Format::Current => "Bookmarked line copied",
                 Ok(_) if request.format == Format::Listed => "Listed lines copied",
-                Ok(_) if request.format == Format::Range => "Bookmark range copied",
+                Ok(_) if request.format == Format::Range(RangeOutput::Clipboard) => {
+                    "Bookmark range copied"
+                }
                 Ok(_) => "Bookmarks copied as Markdown",
             },
         };
@@ -424,6 +457,7 @@ impl TerminalApp {
 
     pub(in crate::app) fn finish_bookmark_export(
         &mut self,
+        subject: text_export::Subject,
         message: &'static str,
         ctx: &ComponentContext<Self>,
     ) {
@@ -433,7 +467,7 @@ impl TerminalApp {
         let Some((request, _)) = picker.bookmarks.copied.as_ref() else {
             return;
         };
-        if request.format == Format::SaveMarkdown && picker.matches_copy(request) {
+        if request.format.export() == Some(subject) && picker.matches_copy(request) {
             picker.bookmarks.copied = Some((request.clone(), message));
             self.focus_picker_input(0, ctx);
         }
@@ -570,20 +604,27 @@ mod tests {
             vec![source(&pane, 1), source(&pane, 1)],
             vec![source(&pane, 1), source(&pane, 2), source(&pane, 3)],
         ] {
-            assert_eq!(collect_lines(lines, Format::Range).await, Err(UNAVAILABLE));
+            assert_eq!(
+                collect_lines(lines, Format::Range(RangeOutput::Clipboard)).await,
+                Err(UNAVAILABLE)
+            );
         }
         assert!(rx.try_recv().is_err() && other_rx.try_recv().is_err());
         let task = tokio::spawn(collect_lines(
             vec![source(&pane, 9), source(&pane, 4)],
-            Format::Range,
+            Format::Range(RangeOutput::TextFile),
         ));
         let Some(Command::ReadBookmarkRange {
-            endpoints, reply, ..
+            endpoints,
+            output,
+            reply,
+            ..
         }) = rx.recv().await
         else {
             panic!()
         };
         assert_eq!(endpoints.map(|(key, _)| key.id), [9, 4]);
+        assert_eq!(output, RangeOutput::TextFile);
         reply.send(Ok("earlier\r\nmiddle\r\nlater".into())).unwrap();
         assert_eq!(task.await.unwrap().unwrap(), "earlier\r\nmiddle\r\nlater");
         assert!(rx.try_recv().is_err());

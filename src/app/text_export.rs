@@ -82,6 +82,7 @@ pub enum Subject {
         changes: bool,
     },
     ScrollbackBookmarks,
+    BookmarkRange,
     PaneImage(u64),
     PaneText(u64),
     PaneSelection(u64),
@@ -219,6 +220,7 @@ impl Subject {
             Self::CountTable { changes: true, .. } => "Find count changes".into(),
             Self::CountTable { changes: false, .. } => "Find counts".into(),
             Self::ScrollbackBookmarks => "scrollback bookmarks".into(),
+            Self::BookmarkRange => "bookmark range".into(),
             Self::PaneImage(pane) => format!("image of pane {pane}"),
             Self::PaneText(pane) => format!("visible text from pane {pane}"),
             Self::PaneSelection(pane) => format!("selection from pane {pane}"),
@@ -397,6 +399,7 @@ impl Subject {
                 file_picker::Purpose::FindValues(format!("pane-{pane}-{scope}-{suffix}.txt"))
             }
             Self::ScrollbackBookmarks => file_picker::Purpose::ScrollbackBookmarks,
+            Self::BookmarkRange => file_picker::Purpose::BookmarkRange,
             Self::PaneImage(_) => file_picker::Purpose::PaneImage,
             Self::PaneText(_) => file_picker::Purpose::PaneText,
             Self::PaneSelection(_) => file_picker::Purpose::PaneSelection,
@@ -819,13 +822,19 @@ impl TerminalApp {
                     };
                     self.finish_count_export(subject, notice, context);
                 }
-                if subject == Subject::ScrollbackBookmarks {
-                    let message = match &result {
-                        Ok(Some(_)) => "Bookmarks saved",
-                        Ok(None) => "Bookmark save canceled",
-                        Err(_) => "Could not save bookmarks.",
+                if matches!(
+                    subject,
+                    Subject::ScrollbackBookmarks | Subject::BookmarkRange
+                ) {
+                    let message = match (subject, &result) {
+                        (Subject::BookmarkRange, Ok(Some(_))) => "Bookmark range saved",
+                        (Subject::BookmarkRange, Ok(None)) => "Bookmark range save canceled",
+                        (Subject::BookmarkRange, Err(_)) => "Could not save bookmark range.",
+                        (_, Ok(Some(_))) => "Bookmarks saved",
+                        (_, Ok(None)) => "Bookmark save canceled",
+                        (_, Err(_)) => "Could not save bookmarks.",
                     };
-                    self.finish_bookmark_export(message, context);
+                    self.finish_bookmark_export(subject, message, context);
                 }
                 self.export.finish(subject, result);
                 if let Subject::SftpLog {
