@@ -342,6 +342,7 @@ pub enum CommandId {
     FindSftpFolder(SftpFolderScope, Option<clipboard_paste::Origin>),
     OpenSftpFolder(clipboard_paste::Origin, FolderSource, String),
     OpenSftpDocument(DocumentView, Option<clipboard_paste::Origin>),
+    UploadCopiedHere(Option<(clipboard_paste::Origin, String)>),
     CompareSftpFolder(u64, Option<clipboard_paste::Origin>),
     FindSavedSftpCopies(Option<clipboard_paste::Origin>),
     RecoverOfflineSftpCopies,
@@ -1790,6 +1791,13 @@ impl TerminalApp {
                 enabled: true,
             });
         }
+        let upload_here = self.sftp_upload_origin();
+        rows.push(Row {
+            enabled: upload_here.is_some(),
+            id: CommandId::UploadCopiedHere(upload_here),
+            label: "Upload copied items to SSH shell directory…".into(),
+            chord: String::new(),
+        });
         let document_origin = self.sftp_document_origin();
         for (view, label) in [
             (DocumentView::File, "Preview SFTP file…"),
@@ -2834,6 +2842,17 @@ impl TerminalApp {
                 ))
             }
             CommandId::OpenSftpDocument(..) => return,
+            CommandId::UploadCopiedHere(Some(offered))
+                if self.sftp_upload_origin().as_ref() == Some(&offered) =>
+            {
+                let (origin, path) = offered;
+                Message::Files(FileAction::UploadCopiedHere(
+                    origin.pane,
+                    origin.connection,
+                    path,
+                ))
+            }
+            CommandId::UploadCopiedHere(_) => return,
             CommandId::CompareSftpFolder(id, Some(origin))
                 if self.sftp_document_origin() == Some(origin) =>
             {

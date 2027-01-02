@@ -59,7 +59,12 @@ drawer to stop it.
 
 ## Upload folders and files
 
-Copy files or folders in Explorer, open the destination in **SSH Files**, then choose **More folder actions → Upload copied items…**. Check the account, remote directory and every Windows path before choosing **Upload copied items**. The review keeps the path list even if you copy something else. It reads the files at upload time. Folders include their contents. This action never removes the originals or replaces existing files, even if **Replace existing files** is on. A collision stops the queue and leaves earlier uploads in place.
+Copy files or folders in Explorer. Choose the remote destination in one of two ways.
+
+- For the current SSH prompt, open the command palette and choose **Upload copied items to SSH shell directory…**. This requires a directory reported by the active SSH shell (OSC 7). If the path resolves elsewhere, open that folder in SSH Files and check the destination there.
+- For a different folder, open it in **SSH Files** and choose **More folder actions → Upload copied items…**.
+
+Check the account, remote directory and every Windows path before choosing **Upload copied items**. The review keeps the path list even if you copy something else. It reads the files at upload time. Folders include their contents. This action never removes the originals or replaces existing files, even if **Replace existing files** is on. A collision stops the queue and leaves earlier uploads in place.
 
 Choose up to 64 items with distinct names on Windows drive paths. For network shares, use the file picker. Pasting in the SSH terminal itself still handles only text.
 

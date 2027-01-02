@@ -22,9 +22,15 @@ function Drop-Items([string[]]$Names) {
     [IO.File]::WriteAllText($env:W11TERM_SFTP_DROP_SMOKE_ITEMS, $json)
     Click 'Drop fixture items'
 }
-function Open-CopiedReview([string]$First, [string]$Second) {
-    Invoke-SftpFolderAction ('Upload copied items' + [char]0x2026)
-    $null = Wait-Until 'review both copied paths before uploading' {
+function Open-CopiedReview([string]$First, [string]$Second, [switch]$Here) {
+    if ($Here) {
+        Run-Palette ('Upload copied items to SSH shell directory' + [char]0x2026)
+    } else {
+        Invoke-SftpFolderAction ('Upload copied items' + [char]0x2026)
+    }
+    $ssh = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
+    $null = Wait-Until 'review both copied paths and the SSH destination before uploading' {
+        (Find-Element "2 items to $($ssh.user)@$($ssh.host):$($ssh.port)") -and (Find-Element '/shell directory') -and
         (Find-Element 'Review copied items') -and (Find-Element $First) -and (Find-Element $Second) -and
             (Find-Element 'Upload copied items' $button)
     }
@@ -70,7 +76,13 @@ try {
     Open-CopiedReview $file $folder
     Click 'Cancel'
     $null = Wait-Until 'cancel copied items' { !(Find-Element 'Upload copied items' $button) }
-    Open-CopiedReview $file $folder
+    # The palette must use OSC 7, even when Files last showed a different folder.
+    Click "$release/"
+    Click 'Open folder'
+    $null = Wait-Until 'Files shows the child folder' { Find-Element "/shell directory/$release" }
+    Click 'Close files'
+    $null = Wait-Until 'Files is closed' { !(Find-Element 'Close files' $button) }
+    Open-CopiedReview $file $folder -Here
     if ((Read-PeerTrace $reader).Length -ne $before) { throw 'Review or cancel started a transfer' }
     # Only the reviewed selection may be sent, even if Explorer changes the clipboard.
     Set-FixturePaths @($collision, $skipped)

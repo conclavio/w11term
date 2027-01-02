@@ -247,6 +247,15 @@ impl TerminalApp {
         self.sftp_folder_context().map(|(_, origin)| origin)
     }
 
+    pub(in crate::app) fn sftp_upload_origin(&self) -> Option<(clipboard_paste::Origin, String)> {
+        let (tab, origin) = self.sftp_folder_context()?;
+        let Source::Ssh(ssh) = &tab.source else {
+            return None;
+        };
+        let path = uploads::reported_upload_directory(&tab.session, origin.connection, &ssh.host)?;
+        Some((origin, path))
+    }
+
     pub(in crate::app) fn sftp_folder_origin(
         &self,
         scope: Scope,
