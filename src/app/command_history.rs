@@ -120,7 +120,7 @@ enum MenuKind {
 }
 
 pub(super) const OPEN_READER: &str = "Open output in reader";
-const SHELL_MENU: &str = "Open shell in command directory";
+pub(super) const SHELL_MENU: &str = "Open shell in command directory";
 pub(super) const SHELL_TARGETS: [(&str, &str, directory_split::Destination); 3] = [
     ("tab", "New tab", directory_split::Destination::Tab),
     (
@@ -134,6 +134,23 @@ pub(super) const SHELL_TARGETS: [(&str, &str, directory_split::Destination); 3] 
         directory_split::Destination::Split(Axis::Rows),
     ),
 ];
+
+pub(super) fn shell_menu(
+    sender: LocalSender<Message>,
+    open: impl Fn(directory_split::Destination) -> Message + 'static,
+) -> Menu {
+    Menu::new(
+        SHELL_TARGETS.map(|(key, label, _)| MenuItem::item(key, label)),
+        sender.callback(move |label: String| {
+            SHELL_TARGETS
+                .into_iter()
+                .find(|(_, text, _)| *text == label)
+                .map_or(Message::ControlIdle, |(_, _, destination)| {
+                    open(destination)
+                })
+        }),
+    )
+}
 
 #[derive(Clone)]
 struct CommandMenu {
@@ -181,20 +198,12 @@ impl Component for CommandMenuButton {
                         .glyph("\u{e710}")
                         .tooltip_with(title_tools::below(SHELL_MENU)),
                 )
-                .menu(Menu::new(
-                    SHELL_TARGETS.map(|(key, label, _)| MenuItem::item(key, label)),
-                    sender.callback(move |label: String| {
-                        SHELL_TARGETS
-                            .into_iter()
-                            .find(|(_, text, _)| *text == label)
-                            .map_or(Message::ControlIdle, |(_, _, destination)| {
-                                Message::History(Action::InPane(
-                                    pane,
-                                    HistoryAction::OpenShell(link, destination),
-                                ))
-                            })
-                    }),
-                ));
+                .menu(shell_menu(sender, move |destination| {
+                    Message::History(Action::InPane(
+                        pane,
+                        HistoryAction::OpenShell(link, destination),
+                    ))
+                }));
         }
         let label = "Logs around command…";
         Button::new()

@@ -4665,6 +4665,7 @@ async fn native_history_opens_shells_in_the_selected_command_directory() {
     fs::write(
         remote.path().join("copy-history.vt"),
         concat!(
+            "\x1b]133;A\x07$ \x1b]133;B\x07no-cwd\r\n\x1b]133;C\x07result\r\n\x1b]133;D;0\x07",
             "\x1b]7;file://127.0.0.1/srv/Pilot%27s%20Work%3B%23\x07",
             "\x1b]133;A\x07$ \x1b]133;B\x07build-release\r\n\x1b]133;C\x07result\r\n",
             "\x1b]7;file:///srv/later\x07\x1b]133;D;0\x07",
@@ -4676,12 +4677,13 @@ async fn native_history_opens_shells_in_the_selected_command_directory() {
     .unwrap();
     drive_mixed_gui("command-history-shell-ui.ps1", &ssh, state.path());
     assert_eq!(accepted.load(Ordering::Relaxed), 1);
-    assert_eq!(opens.load(Ordering::Relaxed), 2);
+    assert_eq!(opens.load(Ordering::Relaxed), 3);
     let expected =
         w11term::workspace::SshStartup::new(&ssh, "/srv/Pilot's Work;#".into(), String::new())
             .unwrap()
             .exec_request();
-    assert_eq!(fs::read_to_string(exec).unwrap(), expected);
+    // Pane history and window search must both send only the directory startup.
+    assert_eq!(fs::read_to_string(exec).unwrap(), expected.repeat(2));
     assert_eq!(fs::read(input).unwrap(), b"parent-live");
     server.abort();
 }

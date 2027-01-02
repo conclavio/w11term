@@ -547,6 +547,7 @@ pub enum Shortcut {
     PickerComparePane,
     PickerCompareCommand,
     PickerInsertCommand,
+    PickerHistoryShell,
     PickerEditCommand,
     PickerConfirmCommandEdit,
     PickerCancelCommandEdit,
@@ -2683,6 +2684,12 @@ impl State {
                         if modifiers().is_empty() && !ime::native_composing(message.hwnd) =>
                     {
                         Shortcut::PickerEditCommand
+                    }
+                    (PickerStage::CommandHistory, 0x73)
+                        if modifiers() == KeyModifiers::SHIFT
+                            && !ime::native_composing(message.hwnd) =>
+                    {
+                        Shortcut::PickerHistoryShell
                     }
                     (PickerStage::ComposeCommand, 0x72)
                         if self.draft_field_focused
@@ -5417,6 +5424,27 @@ mod tests {
             state.picker = Some(PickerStage::EditHistoryCommand);
             assert!(!state.handle(&find_key(WM_KEYDOWN, 0x0d, 0x1c, false)));
         }
+    }
+
+    #[test]
+    fn history_shell_shortcut_opens_once_and_stays_local_after_the_picker_closes() {
+        let _keys = unmodified_keyboard();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State::new(move |s| seen.borrow_mut().push(s));
+        let f4 = |msg, repeat| find_key(msg, 0x73, 0x3e, repeat);
+        let mut keys = [0; 256];
+        keys[VK_SHIFT.0 as usize] = 0x80;
+        unsafe { SetKeyboardState(&keys).unwrap() };
+        state.picker = Some(PickerStage::EditHistoryCommand);
+        assert!(!state.handle(&f4(WM_KEYDOWN, false)));
+        assert!(!state.handle(&f4(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::CommandHistory);
+        assert!(state.handle(&f4(WM_KEYDOWN, false)));
+        state.picker = None;
+        assert!(state.handle(&f4(WM_KEYDOWN, true)));
+        assert!(state.handle(&f4(WM_KEYUP, false)));
+        assert_eq!(actions.take(), [Shortcut::PickerHistoryShell]);
     }
 
     #[test]
