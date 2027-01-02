@@ -250,26 +250,33 @@ pub(in crate::app) fn comparison(
     let timing = super::comparison_timing(durations);
     let text =
         format!("Command output comparison\nReference · {before}\nSelected · {after}\n{timing}\n");
-    changed_rows(text, diff, outputs, limit)
+    changed_rows(text, ["Reference", "Selected"], diff, outputs, limit)
 }
 
 pub(in crate::app) fn group_comparison_excerpt(
+    scope: crate::app::host_groups::DifferenceScope,
     diff: &Difference,
-    [reference, selected]: [i32; 2],
+    [first, second]: [i32; 2],
     outputs: [&str; 2],
     limit: w11term::openrouter::InputLimit,
 ) -> String {
-    let mut text = format!(
-        "SSH group · Same submission on two hosts\nReference · Exit {reference}\nSelected · Exit {selected}\n"
-    );
+    use crate::app::host_groups::DifferenceScope;
+    let (heading, labels) = match scope {
+        DifferenceScope::Hosts => ("One submission, two SSH panes", ["Reference", "Selected"]),
+        DifferenceScope::Runs => ("Two runs on the same host", ["Earlier", "Current"]),
+    };
+    let [left, right] = labels;
+    let mut text =
+        format!("SSH group · {heading}\n{left} · Exit {first}\n{right} · Exit {second}\n");
     if !diff.ignore_timestamps {
         text.push_str("Timestamps included in comparison.\n");
     }
-    changed_rows(text, diff, outputs, limit)
+    changed_rows(text, labels, diff, outputs, limit)
 }
 
 fn changed_rows(
     mut text: String,
+    [before, after]: [&str; 2],
     diff: &Difference,
     [left, right]: [&str; 2],
     limit: w11term::openrouter::InputLimit,
@@ -289,8 +296,8 @@ fn changed_rows(
     }
     // Only the bounded diff (256 rows) goes through display escaping.
     let sides = [
-        (Edit::Removed, "Reference", left, right),
-        (Edit::Added, "Selected", right, left),
+        (Edit::Removed, before, left, right),
+        (Edit::Added, after, right, left),
     ]
     .map(|(edit, label, source, other)| {
         let distinct = diff
@@ -342,7 +349,26 @@ fn changed_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::host_groups::DifferenceScope;
     use w11term::openrouter::InputLimit;
+
+    #[test]
+    fn group_run_review_preserves_direction_and_numbers_both_outputs() {
+        let lines = ["shared\nold\n", "shared\nnew\n"];
+        let diff = Difference::build(lines[0], lines[1]);
+        let text = group_comparison_excerpt(
+            DifferenceScope::Runs,
+            &diff,
+            [17, 0],
+            lines,
+            InputLimit::default(),
+        );
+        assert!(text.contains("Two runs on the same host"));
+        assert!(text.contains("Earlier · Exit 17\nCurrent · Exit 0"));
+        assert!(text.contains("Earlier line 2 · old"));
+        assert!(text.contains("Current line 2 · new"));
+        assert!(!text.contains("shared") && !text.contains("Reference"));
+    }
 
     #[test]
     fn group_comparison_keeps_verified_exits_even_when_only_clocks_differ() {
@@ -352,7 +378,13 @@ mod tests {
         ];
         let mut diff = crate::app::text_diff::OutputComparison::new(outputs[0], outputs[1]);
         let review = |shown: &Difference| {
-            group_comparison_excerpt(shown, [0, 17], outputs, InputLimit::default())
+            group_comparison_excerpt(
+                DifferenceScope::Hosts,
+                shown,
+                [0, 17],
+                outputs,
+                InputLimit::default(),
+            )
         };
         let exact = review(&diff.shown);
         assert!(exact.contains("Reference line 1 · [2026-11-01T10:02:00Z] ready"));
@@ -376,7 +408,13 @@ mod tests {
         let (left, right) = (side('a'), side('b'));
         let diff = Difference::build(&left, &right);
         for limit in InputLimit::CHOICES {
-            let body = group_comparison_excerpt(&diff, [1, 0], [&left, &right], limit);
+            let body = group_comparison_excerpt(
+                DifferenceScope::Hosts,
+                &diff,
+                [1, 0],
+                [&left, &right],
+                limit,
+            );
             assert!(body.len() <= limit.bytes());
             assert!(
                 body.contains("Reference line 2 · aaa") && body.contains("Selected line 2 · bbb")

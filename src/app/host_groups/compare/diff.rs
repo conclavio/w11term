@@ -2,17 +2,33 @@ use super::*;
 use std::io::{self, Write};
 use w11term::openrouter::InputLimit;
 
+#[derive(Clone, Copy)]
+pub(in crate::app) enum DifferenceScope {
+    Hosts,
+    Runs,
+}
+
 // A local handle to the displayed pair. Opening another diff or toggling
 // timestamps changes the revision. An analysis never owns the raw captures.
 #[derive(Clone, Copy)]
 pub(in crate::app) struct GroupDifference {
+    pub(in crate::app) scope: DifferenceScope,
     submission: u64,
     revision: u64,
 }
 
 impl GroupDifference {
-    pub(super) fn new(submission: u64, revision: u64) -> Self {
+    pub(super) fn hosts(submission: u64, revision: u64) -> Self {
         Self {
+            scope: DifferenceScope::Hosts,
+            submission,
+            revision,
+        }
+    }
+
+    pub(super) fn runs(submission: u64, revision: u64) -> Self {
+        Self {
+            scope: DifferenceScope::Runs,
             submission,
             revision,
         }
@@ -29,8 +45,25 @@ impl GroupDifference {
         Some((panel, panel.result.as_ref()?.as_ref().ok()?))
     }
 
+    fn data(self, page: &HostGroup) -> Option<ReviewData<'_>> {
+        match self.scope {
+            DifferenceScope::Hosts => {
+                let (panel, result) = self.panel(page)?;
+                Some(ReviewData {
+                    diff: &result.shown,
+                    exits: [panel.reference.exit_code, panel.selected.exit_code],
+                    outputs: [
+                        panel.reference.output.complete()?,
+                        panel.selected.output.complete()?,
+                    ],
+                })
+            }
+            DifferenceScope::Runs => runs::review_data(page, self.submission, self.revision),
+        }
+    }
+
     pub(in crate::app) fn current(self, app: &TerminalApp, id: TabId) -> bool {
-        matches!(app.tabs.get(id).map(|tab| &tab.page), Some(Page::HostGroup(page)) if self.panel(page).is_some())
+        matches!(app.tabs.get(id).map(|tab| &tab.page), Some(Page::HostGroup(page)) if self.data(page).is_some())
     }
 
     pub(in crate::app) fn excerpt(
@@ -42,17 +75,21 @@ impl GroupDifference {
         let Page::HostGroup(page) = &app.tabs.get(id)?.page else {
             return None;
         };
-        let (panel, comparison) = self.panel(page)?;
+        let data = self.data(page)?;
         Some(command_history::group_comparison_excerpt(
-            &comparison.shown,
-            [panel.reference.exit_code, panel.selected.exit_code],
-            [
-                panel.reference.output.complete()?,
-                panel.selected.output.complete()?,
-            ],
+            self.scope,
+            data.diff,
+            data.exits,
+            data.outputs,
             limit,
         ))
     }
+}
+
+pub(super) struct ReviewData<'a> {
+    pub(super) diff: &'a text_diff::Difference,
+    pub(super) exits: [i32; 2],
+    pub(super) outputs: [&'a str; 2],
 }
 
 pub(super) struct Panel {
@@ -170,7 +207,7 @@ impl TerminalApp {
         let Some(submission) = page.viewed_submission(submission_id) else {
             return;
         };
-        let Some((panel, result)) = GroupDifference::new(submission_id, revision).panel(page)
+        let Some((panel, result)) = GroupDifference::hosts(submission_id, revision).panel(page)
         else {
             return;
         };
@@ -319,7 +356,7 @@ mod tests {
             deliveries.into(),
             GroupTranscript::default(),
         );
-        let request = GroupDifference::new(page.viewing, 3);
+        let request = GroupDifference::hosts(page.viewing, 3);
         page.comparison.revision = 3;
         page.comparison.open = Some(Box::new(Open {
             submission: page.viewing,
@@ -342,14 +379,15 @@ mod tests {
             .unwrap()
             .result = Some(Ok(diff));
         assert!(request.panel(&page).is_some());
+        assert!(GroupDifference::runs(page.viewing, 3).data(&page).is_none());
         assert!(
-            GroupDifference::new(page.viewing + 1, 3)
+            GroupDifference::hosts(page.viewing + 1, 3)
                 .panel(&page)
                 .is_none()
         );
         page.comparison.revision += 1;
         assert!(request.panel(&page).is_none());
-        let fresh = GroupDifference::new(page.viewing, 4);
+        let fresh = GroupDifference::hosts(page.viewing, 4);
         assert!(fresh.panel(&page).is_some());
         page.comparison.close();
         assert!(fresh.panel(&page).is_none());

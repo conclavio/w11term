@@ -155,7 +155,7 @@ impl TerminalApp {
             page.comparison = capture;
             page.review = None;
             page.status = Some(if page.group_difference.is_some() {
-                "Updated the comparison from the same two hosts. Review the changes before sending."
+                "Updated the preview from the original SSH comparison. Review the changes before sending."
             } else {
                 "Updated the comparison from the same two commands. Review the changes before sending."
             }.into());
