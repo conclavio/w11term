@@ -255,7 +255,9 @@ To collect several checkpoints, filter the bookmark list and open the arrow besi
 
 To copy a continuous section of output, filter the list to **two bookmarks in the same pane** and choose **Copy between bookmarks**. The clipboard gets both complete lines and everything between them in terminal order, even lines that do not match the filter. Soft wraps join back together and concealed text stays hidden. This works without shell integration. The copy stops if the range changed or exceeds 1 MiB.
 
-The same menu offers two other ways to use that range.
+When the two bookmarks are hard to find with one filter, select either one, open the arrow beside Copy and choose **Start range here**. Change the search and select the other bookmark in that pane. The range follows the highlighted row, even when the first bookmark is hidden by your filter. Listed actions still use only the filtered list. **Clear range start** keeps your search. Refreshing with **F5**, editing a bookmark or closing the picker also clears the start.
+
+The same menu offers two other ways to use either selection.
 
 - **Save bookmark range as text…** writes up to 32 MiB of plain text. The Save dialog suggests a timestamped name such as `scrollback-range-261220_0930.txt`. Saving or canceling keeps your filter and clipboard intact.
 - **Review bookmark range in Analysis…** opens an editable draft with the selected output. The draft omits bookmark names and pane details. It has no command target. Check the text for secrets, add your question and choose whether to send. The default input limit is 256 KiB and can be raised to 1 MiB for this review.

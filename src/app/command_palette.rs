@@ -3592,6 +3592,17 @@ pub(super) fn page_layout<'a>(
         } else {
             0.0
         };
+    let header_height = header_height
+        + if matches!(mode, Search::Bookmarks(_))
+            && app
+                .picker
+                .as_ref()
+                .is_some_and(pane_picker::Picker::has_bookmark_range_start)
+        {
+            36.0
+        } else {
+            0.0
+        };
     let page_size = ((app.window_height - search_height - header_height - help_height) / 40.0)
         .clamp(1.0, 10.0) as usize;
     PageLayout {
@@ -4062,6 +4073,13 @@ pub(super) fn view(
                 .text(scrollback_position::range_hint(view))
                 .text_wrapping(TextWrapping::Wrap),
         ));
+    }
+    if let Some(start) = app
+        .picker
+        .as_ref()
+        .and_then(|p| p.bookmark_range_hint(app, ctx))
+    {
+        results.push(KeyedView::new("bookmark-range-start", start));
     }
     if !rows.is_empty()
         && let Some(message) = app.picker.as_ref().and_then(|p| p.bookmark_status(app))
