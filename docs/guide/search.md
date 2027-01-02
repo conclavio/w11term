@@ -211,6 +211,8 @@ To include nearby output in a follow-up, choose **Attach to follow-up → Curren
 
 ## Retrace scrollback jumps
 
+Look for the **←** and **→** arrows in the focused pane’s status strip after a jump. Hover over an arrow to see how far its destination is from live output. The arrows stay in place when **↓ Live** disappears, so you can return from live output with one click. Narrow splits keep the command palette and keyboard actions available. The title bar and mouse Back and Forward buttons still navigate tools and panes.
+
 Use **Jump back in scrollback** and **Jump forward in scrollback** in the command palette to revisit positions in the focused pane. Both commands start unbound. Assign them in **Settings → Keyboard**. For example, jump from the live prompt to a bookmark, then to a failed command. Back returns to the bookmark. Back again follows the latest output, even if more arrived while you were reading.
 
 Bookmarks, command output, prompt jumps and explicit jumps to the start or live edge leave a return position. Close Find with **Esc** to keep the result as one jump, or **Shift+Esc** to return without changing the history. Scrolling and dragging the scrollbar leave history alone. A new jump after Back replaces the forward path. Keyboard copy mode has its own jump history.

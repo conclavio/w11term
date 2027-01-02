@@ -5,6 +5,7 @@ const DIVIDER: f64 = 6.0;
 mod follow_mouse;
 mod live_output;
 pub(super) use follow_mouse::MouseMotion;
+pub(super) use live_output::FooterJump;
 
 fn native_pointer_shape(
     shape: wezterm_term::PointerShape,
@@ -891,8 +892,8 @@ impl TerminalApp {
         let mut inset = 0.0;
         if active
             && show_scrollbar
-            && let Some(view) = self.live_output_view(id, tab)
-            && let Some((button, reserved)) = live_output::button(id, view, tab, context)
+            && let Some(footer) = self.scrollback_footer(id, tab)
+            && let Some((button, reserved)) = footer.buttons(id, tab, context)
         {
             inset = reserved;
             layers.push(KeyedView::new("live-output", button));

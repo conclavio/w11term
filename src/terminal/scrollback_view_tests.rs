@@ -382,6 +382,7 @@ fn scrollback_jump_history_skips_evicted_rows_and_follows_live_output() {
     history.decorate(&mut live);
     assert!(live.history_jump(false).is_none());
     assert!(live.history_jump(true).is_some());
+    assert_eq!(live.history_destination(true), Some(4));
     // A no-op jump cannot clear Forward.
     history.record(
         ScrollbackTarget::position(&term, 0, 0).unwrap(),
@@ -390,6 +391,10 @@ fn scrollback_jump_history_skips_evicted_rows_and_follows_live_output() {
         0,
     );
     assert_eq!(history.navigate(&term, 0, 0, view, true), Some(4));
+    let mut earlier = frame(&term, 4);
+    history.decorate(&mut earlier);
+    assert_eq!(earlier.history_destination(false), Some(0));
+    assert_eq!(earlier.history_destination(true), None);
 }
 
 #[test]
