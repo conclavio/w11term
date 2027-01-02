@@ -5369,7 +5369,7 @@ async fn native_regex_find_in_mixed_panes_keeps_search_input_off_the_wire() {
     // All the old CaseOne searches leave the viewport beyond these matches.
     let mut history = String::new();
     for index in 1..=20_003 {
-        if matches!(index, 1 | 10_000 | 10_001 | 20_003) {
+        if matches!(index, 1 | 10_000..=10_003 | 20_003) {
             history.push_str(&format!("\r\nQ{index}\r\n"));
         } else {
             history.push('Q');

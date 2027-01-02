@@ -1,6 +1,6 @@
 //! An occurrence search belongs to the copy cursor. It never changes the
 //! pane's Find query, regex options, history, highlights or selected hit.
-use super::{LineTarget, Point, Search, Terminal};
+use super::{LineTarget, Point, Position, Search, Terminal};
 use crate::{
     copy_mode::{ScreenId, WordAction, WordTarget},
     interaction::FindSelection,
@@ -13,8 +13,10 @@ pub struct CopyMatch {
     // A step rechecks the destination on the worker. Use that revision,
     // not the time of the initial search, when the UI receives the result.
     checked: Option<(isize, usize)>,
-    // None uses the original Find scan on the worker.
+    // None borrows the pane's closed Find scan. Crossing its edge creates a
+    // private window so the pane's query and selected result never change.
     scan: Option<Arc<Search>>,
+    from_find: bool,
 }
 
 impl std::fmt::Debug for CopyMatch {
@@ -28,12 +30,66 @@ impl From<LineTarget> for CopyMatch {
         Self {
             hit,
             scan: None,
+            from_find: true,
             checked: None,
         }
     }
 }
 
 impl CopyMatch {
+    fn step(
+        mut self,
+        find: &Search,
+        term: &Terminal,
+        direction: isize,
+        cancelled: &impl Fn() -> bool,
+    ) -> Option<Self> {
+        let source = self.scan.as_deref().unwrap_or(find);
+        let hit = self.hit;
+        if !hit.truncated
+            || hit
+                .index
+                .checked_add_signed(direction)
+                .is_some_and(|i| i < hit.total)
+        {
+            self.hit = source.step_copy_match(term, hit, direction)?;
+            return Some(self);
+        }
+        // A new window needs a fresh scan. Never silently join a selection
+        // from a frozen Find result to later output or another screen.
+        if source.target_at(hit.index)? != hit
+            || source.open
+            || source.query.is_empty()
+            || source.match_seqno != term.current_seqno()
+            || source.match_row_epoch != term.screen().row_epoch()
+            || source.alternate != term.is_alt_screen_active()
+            || cancelled()
+        {
+            return None;
+        }
+        let forward = direction > 0;
+        let to_next = if forward {
+            hit.total - hit.index
+        } else {
+            hit.index + 1
+        };
+        let remaining = direction - direction.signum() * to_next as isize;
+        let mut page = Search {
+            query: source.query.clone(),
+            sensitive: source.sensitive,
+            regex: source.regex,
+            whole_word: source.whole_word,
+            compiled: source.compiled.clone(),
+            alternate: source.alternate,
+            ..Search::default()
+        };
+        let first = page.load_page(term, forward, source.next_boundary(forward), cancelled)?;
+        let index = page.step_index(first, remaining, term, cancelled)?;
+        self.hit = page.target_at(index)?;
+        self.scan = Some(Arc::new(page));
+        Some(self)
+    }
+
     /// Pane Find entries have no private index. Independent searches retain
     /// their selection but release their match index when superseded.
     pub(crate) fn compatible_with(&self, active: &Self) -> bool {
@@ -84,22 +140,24 @@ impl CopyLookup {
         cancelled: impl Fn() -> bool,
     ) -> Result<CopyMatch, &'static str> {
         const STALE: &str = "Terminal changed · Try again";
-        if !screen.matches(term, generation) || term.synchronized_output() || find.open {
+        if !screen.matches(term, generation)
+            || term.synchronized_output()
+            || find.open
+            || cancelled()
+        {
             return Err(STALE);
         }
         let selection = match self {
-            Self::Step(mut current) => {
-                current.hit = current
-                    .scan
-                    .as_deref()
-                    .unwrap_or(find)
-                    .step_copy_match(term, current.hit, direction)
-                    .ok_or(if current.scan.is_some() {
-                        "Match unavailable · Press * to search again"
-                    } else {
-                        "Match unavailable · Reopen Find to refresh"
-                    })?;
-                return Ok(current.checked(term));
+            Self::Step(current) => {
+                let message = if current.from_find {
+                    "Match unavailable · Reopen Find to refresh"
+                } else {
+                    "Match unavailable · Press * to search again"
+                };
+                return current
+                    .step(find, term, direction, &cancelled)
+                    .map(|hit| hit.checked(term))
+                    .ok_or(message);
             }
             Self::Selection(selection) => selection,
             Self::Word {
@@ -129,8 +187,10 @@ impl CopyLookup {
             ..Search::default()
         };
         scan.collect_matches(term, &cancelled);
-        // Retain only coordinates. The text is never used again.
-        scan.query = String::new();
+        // Only a paged private search needs the bounded needle again.
+        if !scan.truncated {
+            scan.query = String::new();
+        }
         if cancelled() {
             return Err(STALE);
         }
@@ -138,20 +198,148 @@ impl CopyLookup {
         // The literal scanner retains non-overlapping hits. An arbitrary
         // selection need not itself be one of them.
         let before = hits.partition_point(|m| m.start() < start);
-        if scan.truncated && before == hits.len() {
-            return Err("Outside the first 10,000 matches · Use Find");
-        }
         let at_source = hits.get(before).is_some_and(|m| m.start() == start);
         if hits.len() <= usize::from(at_source) {
             return Err("No other occurrence");
         }
-        let base = before as isize - isize::from(direction > 0 && !at_source);
-        let index = (base + direction).rem_euclid(hits.len() as isize) as usize;
+        let index = if scan.truncated && before == hits.len() {
+            // Seek straight to the cursor, even for an arbitrary selection
+            // outside both retained ends of a very long log.
+            let first = scan
+                .load_page(
+                    term,
+                    direction > 0,
+                    Some(Position {
+                        point: start,
+                        ordinal: 0,
+                    }),
+                    &cancelled,
+                )
+                .ok_or(STALE)?;
+            scan.step_index(first, direction - direction.signum(), term, &cancelled)
+                .ok_or(STALE)?
+        } else {
+            let step = direction - isize::from(direction > 0 && !at_source);
+            scan.step_index(before % hits.len(), step, term, &cancelled)
+                .ok_or(STALE)?
+        };
         Ok(CopyMatch {
             hit: scan.target_at(index).ok_or(STALE)?,
             checked: None,
             scan: Some(Arc::new(scan)),
+            from_find: false,
         }
         .checked(term))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::search::{LIMIT, tests::screen};
+    use crate::terminal::Snapshot;
+
+    fn at(index: usize) -> Point {
+        Point {
+            row: (index / 100) as isize,
+            col: index % 100,
+        }
+    }
+
+    #[test]
+    fn copy_selection_steps_over_both_edges_and_leaves_find_untouched() {
+        let term = screen(100, 4, &"x".repeat(2 * LIMIT + 1));
+        let frame = Snapshot::capture(&term, None, 1, 0, String::new(), 0);
+        for regex in [false, true] {
+            let mut find = Search::default();
+            find.configure_with_mode("x".into(), true, regex, &term, 0);
+            let source = find.line_target(&term).unwrap();
+            assert_eq!(source.start, at(LIMIT - 1));
+            find.open = false;
+            let mut current = CopyMatch::from(source);
+            for (step, index) in [
+                (1, LIMIT),
+                (-1, LIMIT - 1),
+                (2, LIMIT + 1),
+                (LIMIT as isize, 0),
+                (-1, 2 * LIMIT),
+                (1, 0),
+            ] {
+                current = CopyLookup::Step(current)
+                    .resolve(&find, &term, 0, (&frame).into(), step, || false)
+                    .unwrap();
+                assert_eq!(current.hit.start, at(index));
+                assert_eq!(current.hit.start, current.hit.end);
+                assert!(current.scan.as_ref().unwrap().matches.len() <= LIMIT);
+            }
+            assert_eq!(find.selected, Some(source.index));
+            assert_eq!(find.target_at(source.index), Some(source));
+            assert!(!find.open);
+        }
+    }
+
+    #[test]
+    fn private_literal_search_can_start_in_the_middle_or_at_either_end() {
+        let term = screen(100, 4, &"x".repeat(2 * LIMIT + 1));
+        let frame = Snapshot::capture(&term, None, 1, 0, String::new(), 0);
+        let screen = ScreenId::from(&frame);
+        let mut find = Search::default();
+        find.configure("unrelated".into(), true, &term, 0);
+        find.open = false;
+        for (index, step, expected) in [
+            (LIMIT, 1, LIMIT + 1),
+            (LIMIT, -1, LIMIT - 1),
+            (LIMIT, 3, LIMIT + 3),
+            (2 * LIMIT, 1, 0),
+            (0, -1, 2 * LIMIT),
+        ] {
+            let point = at(index);
+            let source =
+                FindSelection::word(screen, frame.seqno, frame.cols, point, point).unwrap();
+            let hit = CopyLookup::Selection(source)
+                .resolve(&find, &term, 0, screen, step, || false)
+                .unwrap();
+            assert_eq!(hit.hit.start, at(expected));
+            let back = CopyLookup::Step(hit)
+                .resolve(&find, &term, 0, screen, -step, || false)
+                .unwrap();
+            assert_eq!(back.hit.start, point);
+        }
+        assert_eq!(find.query, "unrelated");
+        assert!(find.matches.is_empty());
+    }
+
+    #[test]
+    fn a_canceled_or_outdated_scan_never_moves_to_another_page() {
+        let mut term = screen(100, 4, &"x".repeat(2 * LIMIT + 1));
+        let frame = Snapshot::capture(&term, None, 1, 0, String::new(), 0);
+        let screen = ScreenId::from(&frame);
+        let mut find = Search::default();
+        find.configure("x".into(), true, &term, 0);
+        let source = find.line_target(&term).unwrap();
+        find.open = false;
+        let step = || CopyLookup::Step(source.into());
+        let calls = std::cell::Cell::new(0);
+        assert!(
+            step()
+                .resolve(&find, &term, 0, screen, 1, || {
+                    calls.set(calls.get() + 1);
+                    calls.get() > 4
+                })
+                .is_err()
+        );
+        assert!(calls.get() > 4);
+        term.advance_bytes("\r\nnew output");
+        assert!(
+            step()
+                .resolve(&find, &term, 0, screen, 1, || false)
+                .is_err()
+        );
+        assert!(
+            step()
+                .resolve(&find, &term, 0, screen, -1, || false)
+                .is_ok()
+        );
+        assert_eq!(find.selected, Some(source.index));
     }
 }
