@@ -3921,6 +3921,36 @@ impl TerminalApp {
         self.insert_tab(child, ctx);
     }
 
+    pub(in crate::app) fn inspect_group_service(
+        &mut self,
+        pane: u64,
+        generation: u64,
+        unit: ServiceUnit,
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        if !self.triage_session().is_some_and(|session| {
+            session.pane_id == pane && session.health_connection_generation() == Some(generation)
+        }) {
+            return false;
+        }
+        let source = Connection { pane, generation };
+        self.start_live_health(ctx);
+        self.select_health_connection(source, ctx);
+        if self.health.connection != Some(source) {
+            self.close_health();
+            return false;
+        }
+        // Inspect directly. Back will load the full Services list on demand.
+        let mut browser = self.health.inventory_preferences.open(Kind::Systemd);
+        let name = unit.name().to_owned();
+        browser.inspection = Some(inspection::Inspection::new(
+            InventoryTarget::Service(unit),
+            name,
+        ));
+        self.open_health_inventory(browser);
+        true
+    }
+
     pub(in crate::app) fn show_triage_journal(
         &mut self,
         reading: triage::JournalReading,

@@ -2,9 +2,13 @@ use super::*;
 use health::{ServiceUnit, group::failed_services};
 use w11term::diagnostic_text::approval_text_preview;
 
+const PREVIEW: usize = 8;
+
 struct Host {
     pane: u64,
     name: String,
+    generation: Option<u64>,
+    expanded: bool,
     result: Option<Result<Vec<ServiceUnit>, String>>,
 }
 
@@ -17,7 +21,63 @@ impl Host {
         }
     }
 
-    fn view(&self) -> KeyedView {
+    fn listed_units(&self) -> &[ServiceUnit] {
+        match &self.result {
+            Some(Ok(units)) if self.expanded => units,
+            Some(Ok(units)) => &units[..units.len().min(PREVIEW)],
+            _ => &[],
+        }
+    }
+
+    fn links(
+        &self,
+        total: usize,
+        id: TabId,
+        revision: u64,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let pane = self.pane;
+        let links = self
+            .listed_units()
+            .iter()
+            .map(|unit| {
+                let choice = unit.clone();
+                KeyedView::new(
+                    unit.name().to_owned(),
+                    HyperlinkButton::new()
+                        .automation_name(format!("Inspect {} on {}", unit.name(), self.name))
+                        .on_click(ctx.callback(move |_| {
+                            message(
+                                id,
+                                Action::InspectFailedService(revision, pane, choice.clone()),
+                            )
+                        }))
+                        .content(
+                            TextBlock::new()
+                                .text(unit.name().to_owned())
+                                .text_wrapping(TextWrapping::Wrap),
+                        ),
+                )
+            })
+            .collect::<Vec<_>>();
+        let more = if total > PREVIEW {
+            let label = if self.expanded {
+                "Show fewer".to_owned()
+            } else {
+                format!("Show {} more", total - PREVIEW)
+            };
+            Button::new()
+                .on_click(
+                    ctx.callback(move |_| message(id, Action::ToggleServiceList(revision, pane))),
+                )
+                .content(label)
+        } else {
+            View::empty()
+        };
+        StackPanel::new().children((StackPanel::new().keyed_children(links), more))
+    }
+
+    fn view(&self, id: TabId, revision: u64, ctx: &ViewContext<TerminalApp>) -> KeyedView {
         let (caption, names) = match &self.result {
             None => ("Waiting…".into(), View::empty()),
             Some(Err(error)) => (
@@ -31,18 +91,7 @@ impl Host {
                 } else {
                     format!("{} failed services", units.len())
                 };
-                let names = units
-                    .iter()
-                    .map(ServiceUnit::name)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                (
-                    label,
-                    TextBlock::new()
-                        .text(names)
-                        .text_wrapping(TextWrapping::Wrap)
-                        .into(),
-                )
+                (label, self.links(units.len(), id, revision, ctx))
             }
         };
         KeyedView::new(
@@ -63,11 +112,25 @@ impl Host {
 
 pub(super) struct Page {
     hosts: Vec<Host>,
+    feedback: Option<String>,
     running: Option<oneshot::Sender<()>>,
     summary: String,
 }
 
 impl Page {
+    pub(super) fn toggle_units(&mut self, pane: u64) {
+        if let Some(host) = self.hosts.iter_mut().find(|host| host.pane == pane) {
+            host.expanded = !host.expanded;
+        }
+    }
+
+    fn source(&self, pane: u64, unit: &ServiceUnit) -> Option<u64> {
+        self.hosts
+            .iter()
+            .find(|host| host.pane == pane && host.listed_units().contains(unit))?
+            .generation
+    }
+
     pub(super) fn panes(&self) -> BTreeSet<u64> {
         self.hosts.iter().map(|host| host.pane).collect()
     }
@@ -114,7 +177,11 @@ impl Page {
 
     pub(super) fn view(&self, id: TabId, revision: u64, ctx: &ViewContext<TerminalApp>) -> View {
         let running = !self.idle();
-        let rows = self.hosts.iter().map(Host::view).collect::<Vec<_>>();
+        let rows = self
+            .hosts
+            .iter()
+            .map(|host| host.view(id, revision, ctx))
+            .collect::<Vec<_>>();
         Grid::new()
             .margin(16.0)
             .row_spacing(12.0)
@@ -154,6 +221,12 @@ impl Page {
                     TextBlock::new()
                         .text(&self.summary)
                         .text_wrapping(TextWrapping::Wrap),
+                    self.feedback.as_deref().map_or_else(View::empty, |text| {
+                        TextBlock::new()
+                            .text(text)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .into()
+                    }),
                 )),
                 ScrollViewer::new()
                     .grid_row(1)
@@ -164,6 +237,45 @@ impl Page {
 }
 
 impl TerminalApp {
+    pub(super) fn open_group_failure(
+        &mut self,
+        id: TabId,
+        revision: u64,
+        pane: u64,
+        unit: ServiceUnit,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(generation) = self
+            .host_group_mut(id)
+            .filter(|group| group.health_check.revision == revision)
+            .and_then(|group| group.health_check.failed_services.as_ref())
+            .and_then(|page| page.source(pane, &unit))
+        else {
+            return;
+        };
+        if self
+            .group_health_target(pane)
+            .is_ok_and(|target| target.connection_generation() == generation)
+        {
+            self.focus_host_group_pane(id, pane, ctx);
+            if self.inspect_group_service(pane, generation, unit, ctx) {
+                return;
+            }
+            if self.tabs.select(id) {
+                self.sync_selection(ctx);
+                self.activate(ctx);
+            }
+        }
+        if let Some(group) = self.host_group_mut(id)
+            && group.health_check.revision == revision
+            && let Some(page) = &mut group.health_check.failed_services
+        {
+            page.feedback = Some(format!(
+                "Pane {pane} closed or its SSH connection changed. Check again before inspecting this service."
+            ));
+        }
+    }
+
     pub(super) fn check_group_services(
         &mut self,
         id: TabId,
@@ -182,6 +294,7 @@ impl TerminalApp {
         let Ok(shown) = selected_hosts(group, &targets, Some(&expected)) else {
             group.health_check.failed_services = Some(Page {
                 hosts: Vec::new(),
+                feedback: None,
                 running: None,
                 summary: "The checked hosts changed. Go back and review the roster.".into(),
             });
@@ -191,22 +304,26 @@ impl TerminalApp {
         let mut hosts = Vec::new();
         for target in shown {
             let pane = target.pane;
-            let result = match self.group_health_target(pane) {
+            let (generation, result) = match self.group_health_target(pane) {
                 Ok(source) => {
+                    let generation = source.connection_generation();
                     sources.push((pane, source));
-                    None
+                    (Some(generation), None)
                 }
-                Err(error) => Some(Err(format!("{error:#}"))),
+                Err(error) => (None, Some(Err(format!("{error:#}")))),
             };
             hosts.push(Host {
                 pane,
                 name: target.names.display(pane),
+                generation,
+                expanded: false,
                 result,
             });
         }
         let (cancel, stopped) = oneshot::channel();
         let mut page = Page {
             hosts,
+            feedback: None,
             running: Some(cancel),
             summary: "Checking services…".into(),
         };
@@ -244,17 +361,36 @@ mod tests {
             .map(|pane| Host {
                 pane,
                 name: format!("Pane {pane}"),
+                generation: Some(100 + pane),
+                expanded: false,
                 result: None,
             })
             .collect();
         (
             Page {
                 hosts,
+                feedback: None,
                 running: Some(cancel),
                 summary: String::new(),
             },
             stopped,
         )
+    }
+
+    #[test]
+    fn inspect_only_displayed_failures_on_the_original_pane() {
+        let (mut page, _stopped) = pending();
+        let units = (0..=PREVIEW)
+            .map(|index| ServiceUnit::parse_instance(&format!("worker@{index}.service")).unwrap())
+            .collect::<Vec<_>>();
+        page.finish(Ok(vec![(2, Ok(units.clone()))]));
+        assert_eq!(page.source(2, &units[0]), Some(102));
+        assert_eq!(page.source(1, &units[0]), None);
+        assert_eq!(page.source(2, &units[PREVIEW]), None);
+        page.toggle_units(2);
+        assert_eq!(page.source(2, &units[PREVIEW]), Some(102));
+        page.toggle_units(2);
+        assert_eq!(page.source(2, &units[PREVIEW]), None);
     }
 
     #[test]

@@ -6452,6 +6452,16 @@ async fn native_ssh_group_checks_failed_services() {
             unreachable!()
         };
         let unit = if name == "Fleet West" {
+            capture_process_fixture(root.path());
+            fs::write(root.path().join("service-details-mode"), "ok").unwrap();
+            fs::write(
+                root.path().join("service-details-output"),
+                concat!(
+                    "Id=worker@canonical.service\nNames=worker@canonical.service worker@demo.service\n",
+                    "LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=exit-code\n",
+                ),
+            )
+            .unwrap();
             "worker@demo.service loaded failed failed Demo worker\n"
         } else {
             ""
@@ -6482,14 +6492,18 @@ async fn native_ssh_group_checks_failed_services() {
 
     for (name, root, opens, server) in peers {
         let trace = fs::read_to_string(root.path().join("services-trace")).unwrap();
-        let probes = if name == "Witness" { 0 } else { 3 };
-        assert_eq!(trace.lines().count(), probes, "{name}");
-        assert!(
-            trace
-                .lines()
-                .all(|line| line.starts_with("failed-services "))
-        );
-        assert_eq!(opens.load(Ordering::Relaxed), 1 + probes, "{name}");
+        let reads: Vec<_> = trace
+            .lines()
+            .map(|line| line.split_once(' ').unwrap().0)
+            .collect();
+        let mut expected = vec!["failed-services"; if name == "Witness" { 0 } else { 3 }];
+        if name == "Fleet West" {
+            // The inspector may also start sampling Health in the background.
+            expected.insert(1, "details");
+        } else {
+            assert_eq!(opens.load(Ordering::Relaxed), 1 + expected.len(), "{name}");
+        }
+        assert_eq!(reads, expected, "{name}");
         let input = fs::read(root.path().join("keyboard-input.bin")).unwrap();
         assert!(input.is_empty(), "unexpected shell input on {name}");
         server.abort();

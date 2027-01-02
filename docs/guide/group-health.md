@@ -30,6 +30,8 @@ Use **Compare with baseline…** after a check finishes to compare it with a sav
 
 Choose **Roster actions → Check failed services…** to ask systemd for failed system services on each checked, visible pane. Hosts with failures come first, followed by unavailable hosts and then hosts reporting no failures. A failed query, missing systemd, incomplete reply or more than 256 failed units on one host shows **Unavailable** for that host. A clean result covers only system services.
 
+Select a failed unit to inspect its current service details in SSH Health on the original pane. **Show more** reveals additional failures on that host. The group tab retains the last check while you investigate. A service may have recovered since the check. If SSH reconnected, check again before opening details.
+
 **Check again** repeats the read for the same selection. If the selection changed, go back to the roster and review it first. **Cancel check** or **Back to host group** stops outstanding reads. This check uses up to four SSH tool channels at once and leaves the interactive shells alone.
 
 ## Check a rollout baseline
