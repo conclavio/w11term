@@ -5,6 +5,7 @@ use w11term::session::BookmarkRangeOutput as RangeOutput;
 const UNAVAILABLE: &str = "Cannot read every bookmark. Press F5 to refresh.";
 const LIMIT: &str = "Bookmarks exceed the 1 MiB clipboard limit. Narrow the search.";
 const PLAIN: &str = "Copy all listed lines";
+const START: &str = "Start range here";
 const RANGE: &str = "Copy between bookmarks";
 const SAVE_RANGE: &str = "Save bookmark range as text…";
 const REVIEW_RANGE: &str = "Review bookmark range in Analysis…";
@@ -15,7 +16,7 @@ const REVIEW: &str = "Review listed bookmarks in Analysis…";
 const REVIEW_LIMIT: &str = "Bookmarks exceed the 1 MiB Analysis limit. Narrow the search.";
 
 #[derive(Clone, Copy, PartialEq)]
-struct Line {
+pub(super) struct Line {
     target: Target,
     key: BookmarkKey,
 }
@@ -24,6 +25,26 @@ impl Line {
     fn pair(self, other: Self) -> bool {
         self.target == other.target && self.key.id != other.key.id
     }
+
+    fn retained(self, app: &TerminalApp, scope: BookmarkScope) -> bool {
+        app.bookmark_frame(scope, self.target)
+            .is_some_and(|(_, _, frame)| frame.has_bookmark(self.key))
+    }
+}
+
+fn range_endpoints(
+    start: Option<Line>,
+    selected: Option<Line>,
+    listed: &[Line],
+) -> Option<[Line; 2]> {
+    // A chosen start always wins. Never silently export a different pair
+    // just because the new filter happens to match exactly two lines.
+    let [a, b] = if let Some(start) = start {
+        [start, selected?]
+    } else {
+        listed.try_into().ok()?
+    };
+    a.pair(b).then_some([a, b])
 }
 
 fn line(row: &Row) -> Option<Line> {
@@ -136,12 +157,82 @@ impl Picker {
         app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        let Mode::Commands(Search::Bookmarks(scope)) = self.mode else {
+            return View::empty();
+        };
+        let offered = self.listed_bookmarks();
+        let current = self
+            .bookmark_copy()
+            .filter(|r| r.lines[0].retained(app, scope));
+        let endpoints = offered
+            .as_ref()
+            .and_then(|r| {
+                range_endpoints(
+                    self.bookmarks.range_start,
+                    current.as_ref().map(|r| r.lines[0]),
+                    &r.lines,
+                )
+            })
+            .filter(|pair| pair.iter().all(|mark| mark.retained(app, scope)));
         View::component::<BookmarkMenu>(MenuInput {
-            offered: self.listed_bookmarks(),
+            offered,
+            current,
+            endpoints,
             can_save: app.export.pending.is_none(),
             can_review: app.can_prepare_analysis(),
             sender: ctx.sender(),
         })
+    }
+
+    pub(in crate::app) fn has_bookmark_range_start(&self) -> bool {
+        self.bookmarks.range_start.is_some()
+    }
+
+    pub(in crate::app) fn bookmark_range_hint(
+        &self,
+        app: &TerminalApp,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<View> {
+        let Mode::Commands(Search::Bookmarks(scope)) = self.mode else {
+            return None;
+        };
+        let start = self.bookmarks.range_start?;
+        let selected = self.commands.rows.get(self.selected).and_then(line);
+        let caption = if start.retained(app, scope) {
+            let entry = self
+                .bookmarks
+                .report
+                .as_ref()?
+                .entry(start.target, start.key)?;
+            let name = entry.label.as_deref().unwrap_or(&entry.excerpt);
+            let name = if name.is_empty() { "Blank line" } else { name };
+            let pane = start.target.origin.pane;
+            if selected.is_some_and(|mark| start.pair(mark)) {
+                format!("Range start · Pane {pane} · {name}")
+            } else {
+                format!("Select another bookmark in pane {pane} · Start at {name}")
+            }
+        } else {
+            "Range start expired. Clear it or choose another bookmark.".to_owned()
+        };
+        let epoch = self.bookmarks.epoch.clone();
+        Some(
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    TextBlock::new()
+                        .text(caption)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .text_trimming(TextTrimming::CharacterEllipsis),
+                    title_tools::button("Clear range start")
+                        .grid_column(1)
+                        .width(32.0)
+                        .height(32.0)
+                        .on_click(ctx.callback(move |_| Message::ClearBookmarkRange(epoch.clone())))
+                        .content(FontIcon::new().glyph("\u{e711}"))
+                        .tooltip_with(title_tools::below("Clear range start")),
+                )),
+        )
     }
 
     pub(super) fn matches_copy(&self, request: &BookmarkCopy) -> bool {
@@ -154,6 +245,11 @@ impl Picker {
         if request.format == Format::Current {
             return self.commands.rows.get(self.selected).and_then(line)
                 == request.lines.first().copied();
+        }
+        if matches!(request.format, Format::Range(_)) && self.bookmarks.range_start.is_some() {
+            let selected = self.commands.rows.get(self.selected).and_then(line);
+            return range_endpoints(self.bookmarks.range_start, selected, &[])
+                .is_some_and(|pair| *request.lines == pair);
         }
         self.commands
             .rows
@@ -170,6 +266,8 @@ struct BookmarkMenu;
 #[derive(Clone)]
 struct MenuInput {
     offered: Option<BookmarkCopy>,
+    current: Option<Arc<BookmarkCopy>>,
+    endpoints: Option<[Line; 2]>,
     can_save: bool,
     can_review: bool,
     sender: LocalSender<Message>,
@@ -180,6 +278,8 @@ impl PartialEq for MenuInput {
         self.can_save == other.can_save
             && self.can_review == other.can_review
             && self.offered == other.offered
+            && self.current == other.current
+            && self.endpoints == other.endpoints
     }
 }
 
@@ -193,20 +293,18 @@ impl Component for BookmarkMenu {
 
     fn view(&self, input: &MenuInput, _: &mut ViewContext<Self>) -> View {
         let offered = input.offered.clone();
-        let can_copy_range = offered
-            .as_ref()
-            .is_some_and(|request| matches!(&*request.lines, [a, b] if a.pair(*b)));
+        let current = input.current.clone();
+        let endpoints = input.endpoints;
+        let can_copy_range = endpoints.is_some();
         let can_save = input.can_save;
         let can_review = input.can_review;
         title_tools::button("Bookmark copy options")
             .width(20.0)
             .height(32.0)
             .is_enabled(offered.is_some())
-            .content(
-                TextBlock::new()
-                    .text("▾")
-                    .tooltip_with(title_tools::below("Copy, save or analyze listed bookmarks")),
-            )
+            .content(TextBlock::new().text("▾").tooltip_with(title_tools::below(
+                "Copy, save or analyze bookmarks and ranges",
+            )))
             .menu(Menu::new(
                 [
                     MenuItem::item("plain", PLAIN),
@@ -214,6 +312,7 @@ impl Component for BookmarkMenu {
                     command_menu_item("save", SAVE, can_save),
                     command_menu_item("review", REVIEW, can_review),
                     MenuItem::separator("bookmark-range"),
+                    command_menu_item("start", START, current.is_some()),
                     command_menu_item("range", RANGE, can_copy_range),
                     command_menu_item("save-range", SAVE_RANGE, can_copy_range && can_save),
                     command_menu_item("review-range", REVIEW_RANGE, can_copy_range && can_review),
@@ -223,6 +322,11 @@ impl Component for BookmarkMenu {
                         return Message::ControlIdle;
                     };
                     request.format = match label.as_str() {
+                        START => {
+                            return current
+                                .clone()
+                                .map_or(Message::ControlIdle, Message::StartBookmarkRange);
+                        }
                         PLAIN => Format::Listed,
                         RANGE if can_copy_range => Format::Range(RangeOutput::Clipboard),
                         SAVE_RANGE if can_copy_range && can_save => {
@@ -236,6 +340,12 @@ impl Component for BookmarkMenu {
                         REVIEW if can_review => Format::Review,
                         _ => return Message::ControlIdle,
                     };
+                    if let Format::Range(_) = request.format {
+                        let Some(pair) = endpoints else {
+                            return Message::ControlIdle;
+                        };
+                        request.lines = Arc::from(pair);
+                    }
                     Message::CopyBookmark(Arc::new(request))
                 }),
             ))
@@ -334,6 +444,44 @@ async fn collect_lines(sources: Vec<Source>, format: Format) -> Result<String, &
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn start_bookmark_range(
+        &mut self,
+        request: Arc<BookmarkCopy>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(picker) = self.picker.as_ref().filter(|p| p.matches_copy(&request)) else {
+            return;
+        };
+        let Mode::Commands(Search::Bookmarks(scope)) = picker.mode else {
+            return;
+        };
+        let [start] = *request.lines else { return };
+        if request.format != Format::Current || !start.retained(self, scope) {
+            return;
+        }
+        let state = &mut self.picker.as_mut().unwrap().bookmarks;
+        state.reset_copy();
+        state.range_start = Some(start);
+        self.focus_picker_input(0, ctx);
+    }
+
+    pub(in crate::app) fn clear_bookmark_range(
+        &mut self,
+        epoch: Arc<()>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(picker) = self
+            .picker
+            .as_mut()
+            .filter(|p| p.bookmark_search_ready() && Arc::ptr_eq(&p.bookmarks.epoch, &epoch))
+        else {
+            return;
+        };
+        picker.bookmarks.reset_copy();
+        picker.bookmarks.range_start = None;
+        self.focus_picker_input(0, ctx);
+    }
+
     pub(in crate::app) fn copy_bookmark_line(
         &mut self,
         request: Arc<BookmarkCopy>,
@@ -405,10 +553,7 @@ impl TerminalApp {
         let Mode::Commands(Search::Bookmarks(scope)) = picker.mode else {
             return;
         };
-        let valid = request.lines.iter().all(|line| {
-            self.bookmark_frame(scope, line.target)
-                .is_some_and(|(_, _, frame)| frame.has_bookmark(line.key))
-        });
+        let valid = request.lines.iter().all(|line| line.retained(self, scope));
         let status = match (result, request.format.export()) {
             (Err(error), _) => error,
             (Ok(_), _) if !valid => UNAVAILABLE,
@@ -557,6 +702,28 @@ mod tests {
         let limit = w11term::terminal::TEXT_EXPORT_LIMIT;
         assert_eq!(Format::SaveMarkdown.check_size(limit), Ok(()));
         assert_eq!(Format::SaveMarkdown.check_size(limit + 1), Err(FILE_LIMIT));
+    }
+
+    #[test]
+    fn selected_range_overrides_the_filter_even_when_it_hides_the_start() {
+        let (pane, _) = super::super::tests::fixture(5);
+        let (other, _) = super::super::tests::fixture(7);
+        let mark = |id| Line {
+            target: pane.target,
+            key: BookmarkKey { id, row: 2 },
+        };
+        let [a, b, c] = [mark(1), mark(2), mark(3)];
+        let elsewhere = Line {
+            target: other.target,
+            ..c
+        };
+        assert!(range_endpoints(None, Some(a), &[a, b]) == Some([a, b]));
+        assert!(range_endpoints(None, Some(a), &[a, b, c]).is_none());
+        assert!(range_endpoints(Some(c), Some(a), &[a, b]) == Some([c, a]));
+        assert!(range_endpoints(Some(c), Some(b), &[b]) == Some([c, b]));
+        for selected in [None, Some(c), Some(elsewhere)] {
+            assert!(range_endpoints(Some(c), selected, &[a, b]).is_none());
+        }
     }
 
     #[test]

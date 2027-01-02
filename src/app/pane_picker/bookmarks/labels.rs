@@ -156,6 +156,7 @@ impl TerminalApp {
         };
         let state = &mut self.picker.as_mut().unwrap().bookmarks;
         state.reset_copy();
+        state.range_start = None;
         state.editor = Some(editor);
         self.keyboard.set_picker(Some(PickerStage::BookmarkName));
         self.focus_picker_input(0, ctx);

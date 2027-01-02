@@ -20,6 +20,7 @@ pub(super) struct State {
     pub(super) revealing: bool,
     editor: Option<labels::Editor>,
     epoch: Arc<()>,
+    range_start: Option<copy::Line>,
     copy: Option<(Arc<BookmarkCopy>, oneshot::Sender<()>)>,
     copied: Option<(Arc<BookmarkCopy>, &'static str)>,
 }
@@ -245,6 +246,7 @@ impl TerminalApp {
     fn read_bookmarks(&mut self, requests: Vec<Request>, ctx: &ComponentContext<Self>) {
         let picker = self.picker.as_mut().unwrap();
         picker.bookmarks.reset_copy();
+        picker.bookmarks.range_start = None;
         if requests.is_empty() {
             picker.bookmarks.report = Some(BookmarkReport::default());
             picker.bookmarks.status = None;

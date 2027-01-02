@@ -2106,6 +2106,8 @@ pub enum Message {
     PickerFrame(u64, u64),
     BookmarksRead(Arc<()>, Option<pane_picker::BookmarkReport>),
     BookmarkRevealed(pane_picker::Reveal, bool),
+    StartBookmarkRange(Arc<pane_picker::BookmarkCopy>),
+    ClearBookmarkRange(Arc<()>),
     CopyBookmark(Arc<pane_picker::BookmarkCopy>),
     BookmarkCopied(Arc<pane_picker::BookmarkCopy>, Result<String, &'static str>),
     BookmarkLabel(pane_picker::BookmarkLabel),
@@ -7818,6 +7820,8 @@ impl Component for TerminalApp {
             Message::PickerHover(pane) => self.hover_picker(pane, context),
             Message::PickerFrame(pane, generation) => self.picker_frame(pane, generation, context),
             Message::BookmarksRead(launch, entries) => self.bookmarks_received(&launch, entries),
+            Message::StartBookmarkRange(request) => self.start_bookmark_range(request, context),
+            Message::ClearBookmarkRange(epoch) => self.clear_bookmark_range(epoch, context),
             Message::CopyBookmark(request) => self.copy_bookmark_line(request, context),
             Message::BookmarkCopied(request, result) => {
                 self.bookmark_copied(request, result, context)

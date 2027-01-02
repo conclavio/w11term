@@ -354,6 +354,35 @@ try {
     $null = Wait-Until 'window search combines the line with the original profile name' {
         (Bookmark-Button 'Deploy Omega checkpoint') -and !(Bookmark-Button 'Deploy Alpha checkpoint')
     }
+    Invoke-NativeMenuAction 'Bookmark copy options' 'Start range here'
+    $null = Wait-Until 'Omega is the range start' { Bookmark-Button 'Clear range start' }
+    $field = Wait-PickerEditor $windowPicker 'start a range without leaving the picker'
+    $field.GetCurrentPattern($value).SetValue('markZebra')
+    $null = Wait-Until 'only the local mark is listed' { (Buttons) -like "*markZebra*Pane $local *" }
+    # A different pane has no compatible endpoint. Listed copy still works independently.
+    $action = Get-NativeMenuAction 'Bookmark copy options' 'Copy all listed lines' -VisibleItem
+    $crossPane = Wait-Until 'range action for the local mark' {
+        Find-Element 'Copy between bookmarks' ([System.Windows.Automation.ControlType]::MenuItem)
+    }
+    if ($crossPane.Current.IsEnabled) { throw 'Range copy offered across different panes' }
+    Invoke-Button $action
+    $null = Wait-Until 'listed copy ignores the range start on SSH' {
+        if (!(Find-Element 'Listed lines copied')) { return }
+        $line = [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE)
+        $line -clike '*markZebra*' -and !$line.Contains('Deploy')
+    }
+    $field = Wait-PickerEditor $windowPicker 'select an earlier endpoint on SSH'
+    $field.GetCurrentPattern($value).SetValue('^deploy alpha')
+    $null = Wait-Until 'Alpha is listed while the range start is filtered out' {
+        (Bookmark-Button 'Deploy Alpha checkpoint') -and !(Bookmark-Button 'Deploy Omega checkpoint')
+    }
+    $null = Copy-BookmarkRange $pair $windowPicker '^deploy alpha'
+    Wait-Focus $local
+    Invoke-Button (Find-Element 'Clear range start' ([System.Windows.Automation.ControlType]::Button))
+    $null = Wait-Until 'the range start strip disappears' { !(Find-Element 'Clear range start') }
+    $field = Wait-PickerEditor $windowPicker 'clear returns focus to the same search'
+    if ($field.GetCurrentPattern($value).Current.Value -cne '^deploy alpha') { throw 'Clear changed the search' }
+    Wait-Focus $local
     Press-Key 27
     $null = Wait-Until 'Escape leaves the local tab focused' { !(Find-Element $windowPicker) }
     Wait-Focus $local
