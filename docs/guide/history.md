@@ -144,6 +144,10 @@ The arrow beside the copy icon opens **Command output options**. Choose **Copy c
 
 Choose **Command output options → Open output in reader** to search the full output of a single result in a separate window. The same action is on the **Output** toolbar in **Command history**. The reader keeps the captured output, including lines outside the original search, even if the source pane closes. The title identifies the pane, command number and exit status without exposing command arguments.
 
+To find other commands from the same project folder, highlight a result and choose **Filter to command folder** (**F10**). The filter keeps the exact folder where the command started even if the shell has moved on. Change the query, search captured output or switch on **All windows**. Press **F10** again or use the × beside the folder to clear the filter even when no results remain.
+
+SSH matches require the same user, host and port. WSL paths stay within one distribution. Windows folders ignore case and Linux paths preserve case. The filter combines with `cwd:here`, `ssh:here` and `addr:here`, so conflicting filters can leave the list empty. **Save results as JSON** includes the active folder in `folder_filter` separately from the query.
+
 Choose the folder icon (**F4**) to browse the command’s original folder. PowerShell and WSL use Explorer. SSH opens **Files** in the source pane. Use the toolbar’s **Back** arrow to retrace folders, then return to the search with your filters, selected command and output match intact. This return requires the same window, SSH login and retained command. **Close files** leaves you in the terminal.
 
 To start a shell in the selected command’s original folder, choose **Open shell in command directory** beside Copy. Choose **New tab** (**Shift+F4**), **Split right of source pane** or **Split below source pane**. A split opens beside the pane that ran the command, even when you searched from another tab. The original shell stays where it is and the command never runs again automatically.

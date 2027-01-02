@@ -103,43 +103,33 @@ impl TerminalApp {
     }
 
     // The worker may finish after a pane moved or started a prompt. Check
-    // each sibling's current snapshot once before publishing its matches.
-    pub(super) fn validate_sibling_results(&self, picker: &Picker, report: &mut Report) {
+    // each pane's current snapshot once before publishing scoped results.
+    pub(super) fn validate_history_results(&self, picker: &Picker, report: &mut Report) {
         let options = picker.window_history.options;
-        if !options.all_windows {
+        if !options.all_windows && !picker.has_history_folder_filter() {
             return;
         }
-        let filter = Here::command_query(&picker.query, options.fuzzy)
-            .0
-            .filter(self);
+        let filter = self.history_filter(&picker.query, options);
         let mut panes = BTreeMap::new();
         report.rows.retain(|row| {
             let command_palette::CommandId::OpenWindowCommand(target, _) = row.id else {
                 return false;
             };
-            let Some(window) = target.window else {
-                return true;
-            };
             let Some(filter) = &filter else {
                 return false;
             };
-            if !filter.includes_login(target.pane) {
+            if !filter.includes_login(target.pane)
+                || target.window.is_some() && !options.all_windows
+            {
                 return false;
             }
-            let source = panes.entry((window, target.pane)).or_insert_with(|| {
-                self.sibling_history_source(window, target.pane)
-                    .map(|source| source.capture)
-            });
-            source.as_ref().is_some_and(|source| {
-                source
-                    .frame
-                    .command_for_link(target.link)
-                    .is_some_and(|command| {
-                        filter.includes_directory(
-                            &source.source,
-                            command.reported_directory.as_deref(),
-                        )
-                    })
+            let pane = panes
+                .entry((target.window, target.pane))
+                .or_insert_with(|| self.history_source_frame(target));
+            pane.as_ref().is_some_and(|(source, frame)| {
+                frame.command_for_link(target.link).is_some_and(|command| {
+                    filter.includes_directory(source, command.reported_directory.as_deref())
+                })
             })
         });
     }

@@ -94,9 +94,10 @@ fn current_report<'a>(frame: &'a Snapshot, events: &Events) -> Option<&'a Arc<st
     (events.shell_generation() == Some(frame.connection_generation)).then_some(report)
 }
 
-struct Folder {
-    source: DirectorySource,
-    path: Directory,
+#[derive(Clone)]
+pub(super) struct Folder {
+    pub(super) source: DirectorySource,
+    pub(super) path: Directory,
 }
 
 impl Folder {
@@ -108,25 +109,31 @@ impl Folder {
     }
 
     fn matches(&self, source: &DirectorySource, report: &str) -> bool {
-        let same_source = match (&self.source, source) {
+        self.same_source(source)
+            && source
+                .decode(report)
+                .is_some_and(|path| self.matches_path(&path))
+    }
+
+    fn same_source(&self, source: &DirectorySource) -> bool {
+        match (&self.source, source) {
             (DirectorySource::Wsl(a), DirectorySource::Wsl(b)) => a.eq_ignore_ascii_case(b),
             _ => self.source == *source,
-        };
-        if !same_source {
-            return false;
         }
+    }
+
+    fn matches_path(&self, path: &Directory) -> bool {
         // Compare decoded paths before any UI redaction or truncation. Never
         // resolve a shell-provided path on the client or start a WSL process.
-        match (&self.path, source.decode(report)) {
-            (Directory::Local(a), Some(Directory::Local(b))) => {
+        match (&self.path, path) {
+            (Directory::Local(a), Directory::Local(b)) => {
                 use std::os::windows::ffi::OsStrExt;
                 use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
                 let left: Vec<_> = a.as_os_str().encode_wide().collect();
                 let right: Vec<_> = b.as_os_str().encode_wide().collect();
                 unsafe { CompareStringOrdinal(&left, &right, true) == CSTR_EQUAL }
             }
-            (Directory::Ssh(a), Some(Directory::Ssh(b)))
-            | (Directory::Wsl(a), Some(Directory::Wsl(b))) => {
+            (Directory::Ssh(a), Directory::Ssh(b)) | (Directory::Wsl(a), Directory::Wsl(b)) => {
                 a.trim_end_matches('/') == b.trim_end_matches('/')
             }
             _ => false,
@@ -142,6 +149,21 @@ pub(in crate::app) struct PaneFilter {
 }
 
 impl PaneFilter {
+    // A pinned command folder narrows the live filters. In particular a
+    // conflicting cwd:here must yield no matches, never widen the search.
+    pub(super) fn restrict_folder(mut self, pinned: Option<&Folder>) -> Option<Self> {
+        if let Some(pin) = pinned {
+            if let Some(current) = &self.folder {
+                if !current.same_source(&pin.source) || !current.matches_path(&pin.path) {
+                    return None;
+                }
+            } else {
+                self.folder = Some(pin.clone());
+            }
+        }
+        Some(self)
+    }
+
     pub(in crate::app) fn active(&self) -> bool {
         self.login.is_some() || self.address.is_some() || self.folder.is_some()
     }
@@ -535,6 +557,50 @@ mod tests {
         ] {
             assert!(!here.matches(&source, same));
         }
+    }
+
+    #[test]
+    fn a_command_folder_intersects_current_folder_and_keeps_endpoint_restrictions() {
+        let source = DirectorySource::Ssh {
+            user: "sam".into(),
+            host: "build".into(),
+            port: 2222,
+        };
+        let pin = folder(source.clone(), "file:///srv/Build%20Logs/");
+        let here = |report| PaneFilter {
+            folder: Some(folder(source.clone(), report)),
+            ..Default::default()
+        };
+        let both = here("file://build/srv/Build%20Logs")
+            .restrict_folder(Some(&pin))
+            .unwrap();
+        assert!(both.includes_directory(&source, Some("file:///srv/Build%20Logs")));
+        assert!(!both.includes_directory(&source, Some("file:///srv/Build%20Logs/jobs")));
+        assert!(!both.includes_directory(&source, None));
+        assert!(
+            here("file:///srv/build%20logs")
+                .restrict_folder(Some(&pin))
+                .is_none()
+        );
+        let other = PaneFilter {
+            address: Some(DirectorySource::Local),
+            ..Default::default()
+        };
+        assert!(
+            !other
+                .restrict_folder(Some(&pin))
+                .unwrap()
+                .includes_directory(&source, Some("file:///srv/Build%20Logs"))
+        );
+        let local = folder(DirectorySource::Local, "file:///C:/work");
+        assert!(
+            PaneFilter {
+                folder: Some(local),
+                ..Default::default()
+            }
+            .restrict_folder(Some(&pin))
+            .is_none()
+        );
     }
 
     #[test]

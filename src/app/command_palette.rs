@@ -3128,7 +3128,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
             "Command history search syntax",
             [
                 "F5 includes other windows. Ctrl+Shift+C copies the command. F2 edits a copy. Shift+Enter inserts the original without running it.",
-                "Use cwd:here, ssh:here or addr:here for folder, login or address. F4 browses the folder. Shift+F4 starts a shell there.",
+                "Use cwd:here, ssh:here or addr:here for folder, login or address. F10 filters by the result’s folder. F4 browses it. Shift+F4 starts a shell there.",
                 "F6 enables fuzzy search. gst matches git status. ^git matches a prefix. !debug excludes a term. build | test matches either term.",
                 "slower:500ms and faster:25% compare with the median of earlier successful runs.",
                 "Filter with exit:2 or duration:>=30s. Add out:error to search output with Fuzzy search off.",
@@ -3474,11 +3474,21 @@ pub(super) fn page_layout<'a>(
         } else {
             304.0
         };
-        base + if app.history_reference.is_some() {
-            40.0
+        let folder_height = if app
+            .picker
+            .as_ref()
+            .is_some_and(pane_picker::Picker::has_history_folder_filter)
+        {
+            36.0
         } else {
             0.0
-        }
+        };
+        base + folder_height
+            + if app.history_reference.is_some() {
+                40.0
+            } else {
+                0.0
+            }
     } else if mode == Search::RunningCommands {
         running.map_or(332.0, pane_picker::Picker::running_controls_height)
     } else if mode == Search::Alerts && app.picker.as_ref().is_some_and(|p| p.alert_output) {

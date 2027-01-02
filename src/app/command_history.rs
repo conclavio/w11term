@@ -1139,8 +1139,8 @@ impl TerminalApp {
         query: &str,
         options: WindowHistoryOptions,
     ) -> Vec<command_palette::Row> {
-        let (scope, terms) = pane_picker::Here::command_query(query, options.fuzzy);
-        let Some(filter) = scope.filter(self) else {
+        let (_, terms) = pane_picker::Here::command_query(query, options.fuzzy);
+        let Some(filter) = self.history_filter(query, options) else {
             return Vec::new();
         };
         window_history_rows(
