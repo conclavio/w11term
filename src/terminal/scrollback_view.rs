@@ -197,14 +197,13 @@ impl BookmarkScreen {
         Some(entries)
     }
 
-    pub(crate) fn line_text(
+    fn checked_line(
         self,
         term: &Terminal,
         connection: u64,
         key: BookmarkKey,
         observed: BookmarkRevision,
-    ) -> Result<String, &'static str> {
-        use crate::interaction::{TextShape, TextVisibility, plain_text};
+    ) -> Result<std::ops::Range<usize>, &'static str> {
         const CHANGED: &str = "Bookmark changed. Press F5 to refresh.";
         self.offset(term, connection, key).ok_or(CHANGED)?;
         let screen = term.screen();
@@ -225,9 +224,23 @@ impl BookmarkScreen {
                 return Err(CHANGED);
             }
         }
+        Ok(range)
+    }
+
+    pub(crate) fn line_text(
+        self,
+        term: &Terminal,
+        connection: u64,
+        key: BookmarkKey,
+        observed: BookmarkRevision,
+    ) -> Result<String, &'static str> {
+        use crate::interaction::{TextShape, TextVisibility, plain_text};
+        let range = self.checked_line(term, connection, key, observed)?;
+        let screen = term.screen();
         let cols = screen.physical_cols;
+        let rows = screen.physical_lines().skip(range.start).take(range.len());
         let text = plain_text(
-            rows().map(|row| (row, 0..cols)),
+            rows.map(|row| (row, 0..cols)),
             cols,
             TextShape::Linear,
             TextVisibility::Visible,
@@ -236,6 +249,54 @@ impl BookmarkScreen {
         )?;
         if text.is_empty() {
             return Err("No visible text on this line.");
+        }
+        Ok(text)
+    }
+
+    pub(crate) fn range_text(
+        self,
+        term: &Terminal,
+        connection: u64,
+        endpoints: [(BookmarkKey, BookmarkRevision); 2],
+    ) -> Result<String, &'static str> {
+        use crate::interaction::{TextShape, TextVisibility, plain_text};
+        let [(a, first), (b, second)] = endpoints;
+        if a.id == b.id {
+            return Err("Choose two different bookmarks in one pane.");
+        }
+        let mut start = self.checked_line(term, connection, a, first)?;
+        let mut end = self.checked_line(term, connection, b, second)?;
+        if start.start > end.start {
+            std::mem::swap(&mut start, &mut end);
+        }
+        // Only the boundaries have content digests. Never silently include a
+        // rewritten interior line, or reject unrelated output after the range.
+        let screen = term.screen();
+        let interior = start.end..end.start;
+        if screen
+            .physical_lines()
+            .skip(interior.start)
+            .take(interior.len())
+            .any(|line| line.current_seqno() > first.seqno.min(second.seqno))
+        {
+            return Err("Bookmark range changed. Press F5 to refresh.");
+        }
+        // Two marks can belong to one wrapped line. Emit it just once.
+        let cols = screen.physical_cols;
+        let rows = screen
+            .physical_lines()
+            .skip(start.start)
+            .take(end.end - start.start);
+        let text = plain_text(
+            rows.map(|row| (row, 0..cols)),
+            cols,
+            TextShape::Linear,
+            TextVisibility::Visible,
+            crate::clipboard::MAX_TEXT,
+            "Bookmark range exceeds the 1 MiB clipboard limit. Choose closer bookmarks.",
+        )?;
+        if text.trim().is_empty() {
+            return Err("No visible text in this bookmark range.");
         }
         Ok(text)
     }
@@ -436,6 +497,16 @@ impl Snapshot {
             clear: self.history_clear_count,
             connection: self.connection_generation,
         })
+    }
+
+    pub fn has_bookmark(&self, key: BookmarkKey) -> bool {
+        let start = self
+            .bookmark_keys
+            .partition_point(|mark| mark.row < key.row);
+        self.bookmark_keys[start..]
+            .iter()
+            .take_while(|mark| mark.row == key.row)
+            .any(|mark| mark.id == key.id)
     }
 
     pub fn bookmark_target(&self) -> Option<BookmarkTarget> {

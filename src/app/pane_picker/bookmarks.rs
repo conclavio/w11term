@@ -108,7 +108,7 @@ impl Picker {
             && self.commands.rows.iter().any(|choice| {
                 matches!(choice.id, CommandId::OpenScrollbackBookmark(origin, screen, key)
                     if pane == origin.pane && (frame.bookmark_screen() != Some(screen)
-                        || frame.scrollback_bookmarks.binary_search(&key.row).is_err()))
+                        || !frame.has_bookmark(key)))
             })
     }
 
@@ -396,11 +396,7 @@ impl TerminalApp {
                 .first_stable_row
                 .saturating_add_unsigned(frame.scroll_offset);
             for entry in entries.iter().rev() {
-                if frame
-                    .scrollback_bookmarks
-                    .binary_search(&entry.key.row)
-                    .is_err()
-                {
+                if !frame.has_bookmark(entry.key) {
                     continue;
                 }
                 let label = if entry.excerpt.is_empty() {

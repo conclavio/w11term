@@ -4,6 +4,7 @@ use w11term::diagnostic_text::approval_reply_text;
 const UNAVAILABLE: &str = "Cannot read every bookmark. Press F5 to refresh.";
 const LIMIT: &str = "Bookmarks exceed the 1 MiB clipboard limit. Narrow the search.";
 const PLAIN: &str = "Copy all listed lines";
+const RANGE: &str = "Copy between bookmarks";
 const MARKDOWN: &str = "Copy listed bookmarks as Markdown";
 const SAVE: &str = "Save listed bookmarks as Markdown…";
 const FILE_LIMIT: &str = "Bookmarks exceed the 32 MiB file limit. Narrow the search.";
@@ -14,6 +15,12 @@ const REVIEW_LIMIT: &str = "Bookmarks exceed the 1 MiB Analysis limit. Narrow th
 struct Line {
     target: Target,
     key: BookmarkKey,
+}
+
+impl Line {
+    fn pair(self, other: Self) -> bool {
+        self.target == other.target && self.key.id != other.key.id
+    }
 }
 
 fn line(row: &Row) -> Option<Line> {
@@ -30,6 +37,7 @@ fn line(row: &Row) -> Option<Line> {
 enum Format {
     Current,
     Listed,
+    Range,
     Markdown,
     SaveMarkdown,
     Review,
@@ -174,6 +182,9 @@ impl Component for BookmarkMenu {
 
     fn view(&self, input: &MenuInput, _: &mut ViewContext<Self>) -> View {
         let offered = input.offered.clone();
+        let can_copy_range = offered
+            .as_ref()
+            .is_some_and(|request| matches!(&*request.lines, [a, b] if a.pair(*b)));
         let can_save = input.can_save;
         let can_review = input.can_review;
         title_tools::button("Bookmark copy options")
@@ -188,6 +199,7 @@ impl Component for BookmarkMenu {
             .menu(Menu::new(
                 [
                     MenuItem::item("plain", PLAIN),
+                    command_menu_item("range", RANGE, can_copy_range),
                     MenuItem::item("markdown", MARKDOWN),
                     command_menu_item("save", SAVE, can_save),
                     command_menu_item("review", REVIEW, can_review),
@@ -198,6 +210,7 @@ impl Component for BookmarkMenu {
                     };
                     request.format = match label.as_str() {
                         PLAIN => Format::Listed,
+                        RANGE if can_copy_range => Format::Range,
                         MARKDOWN => Format::Markdown,
                         SAVE if can_save => Format::SaveMarkdown,
                         REVIEW if can_review => Format::Review,
@@ -256,6 +269,23 @@ fn append_line(
 // One outstanding request keeps memory bounded even for a large window.
 // The source order here is the picker order across all pages.
 async fn collect_lines(sources: Vec<Source>, format: Format) -> Result<String, &'static str> {
+    if format == Format::Range {
+        let [a, b] = sources.as_slice() else {
+            return Err(UNAVAILABLE);
+        };
+        if !a.line.pair(b.line) || !a.input.same_channel(&b.input) {
+            return Err(UNAVAILABLE);
+        }
+        let (reply, receiver) = oneshot::channel();
+        a.input
+            .send(Command::ReadBookmarkRange {
+                screen: a.line.target.screen,
+                endpoints: [(a.line.key, a.observed), (b.line.key, b.observed)],
+                reply,
+            })
+            .map_err(|_| UNAVAILABLE)?;
+        return receiver.await.map_err(|_| UNAVAILABLE)?;
+    }
     let mut output = String::new();
     for (index, source) in sources.into_iter().enumerate() {
         let Line { target, key } = source.line;
@@ -356,12 +386,7 @@ impl TerminalApp {
         };
         let valid = request.lines.iter().all(|line| {
             self.bookmark_frame(scope, line.target)
-                .is_some_and(|(_, _, frame)| {
-                    frame
-                        .scrollback_bookmarks
-                        .binary_search(&line.key.row)
-                        .is_ok()
-                })
+                .is_some_and(|(_, _, frame)| frame.has_bookmark(line.key))
         });
         let status = match result {
             Err(error) => error,
@@ -388,6 +413,7 @@ impl TerminalApp {
                 Err(_) => "Could not copy bookmarked text.",
                 Ok(_) if request.format == Format::Current => "Bookmarked line copied",
                 Ok(_) if request.format == Format::Listed => "Listed lines copied",
+                Ok(_) if request.format == Format::Range => "Bookmark range copied",
                 Ok(_) => "Bookmarks copied as Markdown",
             },
         };
@@ -520,6 +546,47 @@ mod tests {
         next.lines = original.lines.clone();
         next.epoch = Arc::new(());
         assert!(next != original);
+    }
+
+    #[tokio::test]
+    async fn bookmark_range_is_one_read_on_one_pane_and_never_combines_sessions() {
+        let (pane, mut rx) = super::super::tests::fixture(5);
+        let (other, mut other_rx) = super::super::tests::fixture(7);
+        let source = |request: &Request, id| Source {
+            line: Line {
+                target: request.target,
+                key: BookmarkKey {
+                    id,
+                    row: id as isize,
+                },
+            },
+            input: request.input.clone(),
+            observed: Default::default(),
+            label: None,
+        };
+        for lines in [
+            vec![source(&pane, 1)],
+            vec![source(&pane, 1), source(&other, 2)],
+            vec![source(&pane, 1), source(&pane, 1)],
+            vec![source(&pane, 1), source(&pane, 2), source(&pane, 3)],
+        ] {
+            assert_eq!(collect_lines(lines, Format::Range).await, Err(UNAVAILABLE));
+        }
+        assert!(rx.try_recv().is_err() && other_rx.try_recv().is_err());
+        let task = tokio::spawn(collect_lines(
+            vec![source(&pane, 9), source(&pane, 4)],
+            Format::Range,
+        ));
+        let Some(Command::ReadBookmarkRange {
+            endpoints, reply, ..
+        }) = rx.recv().await
+        else {
+            panic!()
+        };
+        assert_eq!(endpoints.map(|(key, _)| key.id), [9, 4]);
+        reply.send(Ok("earlier\r\nmiddle\r\nlater".into())).unwrap();
+        assert_eq!(task.await.unwrap().unwrap(), "earlier\r\nmiddle\r\nlater");
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]

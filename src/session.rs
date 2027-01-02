@@ -237,6 +237,14 @@ pub enum Command {
         observed: crate::terminal::BookmarkRevision,
         reply: tokio::sync::oneshot::Sender<Result<String, &'static str>>,
     },
+    ReadBookmarkRange {
+        screen: crate::terminal::BookmarkScreen,
+        endpoints: [(
+            crate::terminal::BookmarkKey,
+            crate::terminal::BookmarkRevision,
+        ); 2],
+        reply: tokio::sync::oneshot::Sender<Result<String, &'static str>>,
+    },
     RevealScrollbackBookmark {
         screen: crate::terminal::BookmarkScreen,
         key: crate::terminal::BookmarkKey,
@@ -2219,6 +2227,12 @@ async fn run(
                     Some(Command::ReadBookmarkLine { screen, key, observed, reply }) => {
                         if !reply.is_closed() {
                             let _ = reply.send(screen.line_text(&terminal, connection_generation, key, observed));
+                        }
+                        Ok(())
+                    }
+                    Some(Command::ReadBookmarkRange { screen, endpoints, reply }) => {
+                        if !reply.is_closed() {
+                            let _ = reply.send(screen.range_text(&terminal, connection_generation, endpoints));
                         }
                         Ok(())
                     }
