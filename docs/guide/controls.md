@@ -28,7 +28,7 @@
 | Ctrl+C with a selection | Copy; without a selection, send Ctrl+C to the remote program |
 | Ctrl++ / Ctrl+- / Ctrl+0 | Increase / decrease / reset font size (16 DIPs) |
 | Ctrl+mouse wheel | Zoom the font |
-| Ctrl+click a URL | Open an HTTP(S) or mail link. Links underline on hover. |
+| Ctrl+click a URL | Open an HTTP(S) or mail link. Hover first to underline the link and see where a web link goes. |
 | Ctrl+click an SSH path | Select the entry in Files or preview a diagnostic at its source line |
 | Middle-click a command’s output | Inspect that command in [Command history](history.md#navigate-command-output) |
 | Shift+PageUp / Shift+PageDown | Browse scrollback by one visible page |
@@ -180,6 +180,8 @@ In an SSH pane, hold **Ctrl** and move over a path to underline it. Click `/etc/
 With [shell integration](integration.md), Ctrl+click and keyboard hints use the directory reported when a completed command started. If you build in `/srv/a`, then change to `/srv/b`, a link to `src/main.rs` in that build’s output still opens `/srv/a/src/main.rs`. A missing or invalid directory report for that command leaves the relative path available to copy. Absolute paths need no report.
 
 Mouse-aware terminal applications keep their own clicks. Use keyboard hints there, or when you want to choose an action explicitly. **Settings → Detect URLs and file paths** controls automatic mouse detection. Explicit OSC 8 links keep priority.
+
+Hover over a web link to see its destination in that pane’s status bar. This also works when an OSC 8 link shows a caption like **Open dashboard**. The preview shows the web scheme, ASCII hostname and any non-default port. Credentials, paths, queries and fragments stay out of the preview. If the full host won’t fit, widen the pane. Moving away restores the usual status.
 
 **Ctrl+Shift+H** or **More → Panes → Input → Keyboard hints** freezes the focused viewport and labels its URLs and file paths. Type the letters shown beside a target. **Enter** opens a URL or copies a path, **C** copies either, **Backspace** edits the label, and **Esc** returns to the live pane. URLs use the same link rules as Ctrl+click, including OSC 8 hyperlinks. Paths can include quoted spaces and soft wraps. Keyboard hints and selected paths recognize `src/main.rs:12:8`, MSBuild locations such as `src/App.cs(12,8)`, and Python traceback frames such as `File "src/task runner.py", line 12, in check`. Ordinary copy and reveal use the filename alone. The SSH preview and log viewer use the reported line.
 

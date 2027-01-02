@@ -4,9 +4,107 @@ use keyboard_hints::Reveal;
 use w11term::{
     copy_mode::ScreenId,
     hints::SourcePosition,
-    interaction::{LinkSpans, PointerTarget, pointer_target},
+    interaction::{LinkSpans, PointerTarget, logical_rows, pointer_target},
     terminal::Snapshot,
 };
+
+// This is a display hint only. Opening a link still requires identical press
+// and release targets, including the complete path and query.
+pub(super) struct Hover {
+    pub(super) spans: LinkSpans,
+    web: Option<WebPreview>,
+}
+
+struct WebPreview {
+    origin: String,
+    screen: ScreenId,
+    top: isize,
+    row: usize,
+    col: usize,
+    detect: bool,
+    logical_rows: (usize, usize),
+    lines: Vec<(usize, std::sync::Weak<wezterm_term::Line>)>,
+}
+
+pub(super) fn web_origin(uri: &str) -> Option<String> {
+    let url = url::Url::parse(uri).ok()?;
+    // Never put credentials, path tokens, mail addresses or queries in
+    // the footer. Use ASCII domain labels even when the URI contains IDNs.
+    matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
+}
+
+impl Hover {
+    pub(super) fn new(
+        spans: LinkSpans,
+        origin: Option<String>,
+        frame: &Snapshot,
+        hit: &crate::renderer::CellHit,
+        detect: bool,
+    ) -> Self {
+        let web = origin
+            .filter(|_| hit.inside && hit.row < frame.rows.len())
+            .map(|origin| {
+                let (first, last) = logical_rows(frame, hit.row);
+                // OSC 8 groups can underline other captions for this same
+                // destination. Recheck those rows too, even across blank lines.
+                let mut lines = (first..=last)
+                    .map(|i| (i, Arc::downgrade(&frame.rows[i])))
+                    .collect::<Vec<_>>();
+                for (row, _) in &spans {
+                    let i = (*row - frame.first_stable_row) as usize;
+                    if !(first..=last).contains(&i)
+                        && lines.last().is_none_or(|(prev, _)| *prev != i)
+                    {
+                        lines.push((i, Arc::downgrade(&frame.rows[i])));
+                    }
+                }
+                WebPreview {
+                    origin,
+                    screen: frame.into(),
+                    top: frame.first_stable_row,
+                    row: hit.row,
+                    col: hit.col,
+                    detect,
+                    logical_rows: (first, last),
+                    lines,
+                }
+            });
+        Self { spans, web }
+    }
+
+    pub(super) fn origin(&self) -> Option<&str> {
+        self.web.as_ref().map(|web| web.origin.as_str())
+    }
+
+    // Recheck the exact snapshot being painted. A terminal can replace the
+    // destination without changing a single character in its caption.
+    pub(super) fn refresh(current: &mut Option<Self>, frame: &Snapshot) {
+        let Some(web) = current.as_ref().and_then(|hover| hover.web.as_ref()) else {
+            return;
+        };
+        if web.screen != frame.into() || web.top != frame.first_stable_row {
+            *current = None;
+            return;
+        }
+        // Unrelated SSH output usually shares these rows. Keep weak
+        // references so the pointer can't pin old lines and graphics.
+        if web.logical_rows == logical_rows(frame, web.row)
+            && web
+                .lines
+                .iter()
+                .all(|(i, old)| Arc::as_ptr(&frame.rows[*i]) == old.as_ptr())
+        {
+            return;
+        }
+        let hit = crate::renderer::CellHit {
+            row: web.row,
+            col: web.col,
+            inside: true,
+        };
+        *current = link_at(frame, hit.point(frame), web.detect)
+            .map(|link| Self::new(link.spans, web_origin(&link.uri), frame, &hit, web.detect));
+    }
+}
 
 // Resolve on both press and release. A repaint may change the filename,
 // source coordinates, reported directory or authenticated connection.
@@ -198,10 +296,12 @@ pub(super) fn target(
     detect: bool,
     modifiers: KeyModifiers,
 ) -> Target {
+    if !hit.inside {
+        return Target::None;
+    }
     // Leave mouse reporting to the remote application. Preserve Ctrl+Shift
     // selection and avoid trying to resolve a path on ordinary pointer moves.
-    let paths = hit.inside
-        && !frame.mouse_grabbed
+    let paths = !frame.mouse_grabbed
         && (modifiers == KeyModifiers::CTRL
             || matches!(tab.clicked_link.as_deref(), Some(Click::File { .. })))
         && matches!(tab.source, Source::Ssh(_) | Source::Local(_));
@@ -240,6 +340,118 @@ pub(super) fn target(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_preview_only_displays_the_ascii_web_origin() {
+        for (uri, origin) in [
+            (
+                "HTTPS://account:password@bücher.example:443/path/token?secret=123#fragment",
+                "https://xn--bcher-kva.example",
+            ),
+            ("http://[::1]:8090/app", "http://[::1]:8090"),
+            (
+                "https://trusted.example@actual.example/",
+                "https://actual.example",
+            ),
+        ] {
+            assert_eq!(web_origin(uri).as_deref(), Some(origin));
+        }
+        for uri in [
+            "mailto:user@example.com",
+            "file:///tmp/foo",
+            "https://",
+            "javascript:alert()",
+        ] {
+            assert!(web_origin(uri).is_none());
+        }
+    }
+
+    fn hover_first_cell(frame: &Snapshot, detect: bool) -> Option<Hover> {
+        let hit = crate::renderer::CellHit {
+            row: 0,
+            col: 0,
+            inside: true,
+        };
+        let link = link_at(frame, hit.point(frame), detect)?;
+        Some(Hover::new(
+            link.spans,
+            web_origin(&link.uri),
+            frame,
+            &hit,
+            detect,
+        ))
+    }
+
+    #[test]
+    fn stationary_web_preview_rechecks_an_identical_caption_and_drops_hidden_links() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut term = w11term::terminal::create(TerminalSize::default(), tx);
+        term.advance_bytes("\x1b]8;;https://first.example/?key=secret\x07Dashboard\x1b]8;;\x07");
+        let first = Snapshot::capture(&term, None, 1, 0, String::new(), 0);
+        let mut hover = hover_first_cell(&first, false);
+        assert_eq!(
+            hover.as_ref().unwrap().origin(),
+            Some("https://first.example")
+        );
+        term.advance_bytes("\r\x1b]8;;https://second.example:8443/path\x07Dashboard\x1b]8;;\x07");
+        let next = Snapshot::capture(&term, None, 2, 0, String::new(), 0);
+        Hover::refresh(&mut hover, &next);
+        assert_eq!(
+            hover.as_ref().unwrap().origin(),
+            Some("https://second.example:8443")
+        );
+        term.advance_bytes("\r\x1b[8m\x1b]8;;https://hidden.example/\x07Dashboard\x1b]8;;\x07");
+        let hidden = Snapshot::capture(&term, None, 3, 0, String::new(), 0);
+        Hover::refresh(&mut hover, &hidden);
+        assert!(hover.is_none());
+    }
+
+    #[test]
+    fn stationary_web_preview_drops_a_second_caption_when_it_changes_destination() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut term = w11term::terminal::create(TerminalSize::default(), tx);
+        term.advance_bytes("\x1b]8;;https://a.test/\x07A\r\n\r\nB\x1b]8;;\x07");
+        let frame = Snapshot::capture(&term, None, 1, 0, String::new(), 0);
+        let mut hover = hover_first_cell(&frame, false);
+        assert_eq!(hover.as_ref().unwrap().spans.len(), 2);
+        term.advance_bytes("\r\x1b]8;;https://b.test/\x07B\x1b]8;;\x07");
+        let next = Snapshot::capture(&term, Some(&frame), 2, 0, String::new(), 0);
+        Hover::refresh(&mut hover, &next);
+        let updated = hover.unwrap();
+        assert_eq!(updated.spans, [(next.first_stable_row, 0..1)]);
+        assert_eq!(updated.origin(), Some("https://a.test"));
+    }
+
+    #[test]
+    fn stationary_web_preview_rechecks_the_suffix_of_a_wrapped_url() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut term = w11term::terminal::create(
+            TerminalSize {
+                cols: 12,
+                rows: 3,
+                ..Default::default()
+            },
+            tx,
+        );
+        term.advance_bytes("https://www.one.test/");
+        let frame = Snapshot::capture(&term, None, 1, 0, String::new(), 0);
+        assert!(hover_first_cell(&frame, false).is_none());
+        let mut hover = hover_first_cell(&frame, true);
+        assert_eq!(
+            hover.as_ref().unwrap().origin(),
+            Some("https://www.one.test")
+        );
+        term.advance_bytes("\rtwo.test/");
+        let mut next = Snapshot::capture(&term, Some(&frame), 2, 0, String::new(), 0);
+        Hover::refresh(&mut hover, &next);
+        assert_eq!(
+            hover.as_ref().unwrap().origin(),
+            Some("https://www.two.test")
+        );
+        next.connection_generation += 1;
+        Hover::refresh(&mut hover, &next);
+        assert!(hover.is_none());
+    }
 
     #[test]
     fn forward_click_requires_the_same_ssh_screen_link_and_modifiers_on_release() {
