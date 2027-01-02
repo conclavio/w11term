@@ -119,6 +119,8 @@ To look inside a window before switching, choose its tab count or press **F4**. 
 
 ## Split panes and broadcast input
 
+Choose **Split automatically** from **Pane layout** or the command palette to open another shell of the current profile. It chooses right or below using the focused pane’s size, text metrics, divider and footer. It favors the layout that leaves more room for an 80 × 24 terminal in each half. Restore a zoomed pane first. Assign a key under **Settings → Keyboard** (`split_auto`) to reuse the same shortcut in both wide and tall panes.
+
 Use **Pane layout** to split right or below. Splitting the current host opens a new shell channel on its authenticated SSH connection when the endpoint, user, authentication method and host-key settings match. A server that declines the extra channel gets a separate login attempt. Choosing a specific profile always opens an independent login. Each pane owns its PTY and SFTP handles. Either pane can close while the other keeps running.
 
 In **Pane layout**, choose **Find profile to split right…** or **Find profile to split below…** to search by profile name or SSH address. The same actions are in the command palette. Enter opens the selected profile beside the focused pane. Escape returns to that pane. With a compact toolbar, open **Terminal tools → Pane layout**. If the toolbar hides those tools, use **More → Panes → Pane layout**. The same menu offers text and image exports.
