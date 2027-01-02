@@ -26,6 +26,7 @@ pub struct PaneSearchQuery {
     options: SearchOptions,
     pattern: Option<Regex>,
     single: bool,
+    // The list keeps its display order when a scan reaches the opposite end.
     newest_first: bool,
     find_page: Option<super::FindPage>,
     context: Option<usize>,
@@ -76,6 +77,11 @@ impl PaneSearchQuery {
         self
     }
 
+    fn newest_window(&self) -> bool {
+        self.find_page
+            .map_or(self.newest_first, |p| p.newest_window)
+    }
+
     fn find_window(&self, term: &Terminal, cancelled: &impl Fn() -> bool) -> Option<Search> {
         let mut search = Search {
             open: true,
@@ -83,8 +89,9 @@ impl PaneSearchQuery {
             sensitive: self.options.sensitive,
             regex: self.options.regex,
             whole_word: self.options.whole_word,
-            newest_window: self.newest_first,
-            boundary: self.find_page.map(|page| page.boundary),
+            newest_window: self.newest_window(),
+            list_newest_first: Some(self.newest_first),
+            boundary: self.find_page.and_then(|page| page.boundary),
             alternate: term.is_alt_screen_active(),
             ..Search::default()
         };
@@ -141,6 +148,18 @@ impl From<&str> for PaneSearchQuery {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum PaneSearchTarget {
+    Index(usize),
+    Beyond { previous: bool },
+}
+
+#[derive(Debug)]
+pub struct PaneSearchBatch {
+    pub index: usize,
+    pub hits: Vec<(String, PaneSearchAnchor)>,
+}
+
 /// A hit in one connection's active buffer. The row revisions catch rewrites
 /// even if the same text reappears at the same coordinates.
 #[derive(Clone, Debug)]
@@ -163,6 +182,12 @@ impl PaneSearchAnchor {
 
     pub fn index(&self) -> usize {
         self.index
+    }
+
+    /// At a capped result set's edge, arrows stop at the real ends. F3 wraps.
+    pub fn has_more(&self, previous: bool) -> bool {
+        self.query.find_page.is_some_and(super::FindPage::is_middle)
+            || previous == (self.query.newest_window() != self.query.newest_first)
     }
 
     /// Byte range of the complete matched terminal cells within the paired
@@ -255,6 +280,73 @@ impl PaneSearchAnchor {
             )?);
         }
         (entries.len() == page.len()).then_some(entries)
+    }
+
+    pub(crate) fn browse_page(
+        self,
+        terminal: &Terminal,
+        origin: &Arc<()>,
+        target: PaneSearchTarget,
+        total: usize,
+        size: usize,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<PaneSearchBatch> {
+        if !(1..=super::PAGE_LIMIT).contains(&size) || total > LIMIT {
+            return None;
+        }
+        let previous = match target {
+            PaneSearchTarget::Beyond { previous } => previous,
+            PaneSearchTarget::Index(index) => {
+                if index >= total {
+                    return None;
+                }
+                let offset = index / size * size;
+                let limit = size.min(total - offset);
+                return Some(PaneSearchBatch {
+                    index,
+                    hits: self.preview_page(terminal, origin, offset, limit, cancelled)?,
+                });
+            }
+        };
+        if total != LIMIT || cancelled() || !self.current(terminal, origin) {
+            return None;
+        }
+        // Recheck the offered occurrence before moving the window. This also
+        // rejects an ordinal shifted by lost history or a changed earlier line.
+        let mut query = self.query;
+        let mut search = query.find_window(terminal, &cancelled)?;
+        let displayed = |i: usize| if query.newest_first { LIMIT - 1 - i } else { i };
+        if !search.truncated
+            || self.index >= LIMIT
+            || search.matches.get(displayed(self.index)) != Some(&self.matched)
+        {
+            return None;
+        }
+        let forward = previous == query.newest_first;
+        search.open = false;
+        let selected =
+            search.load_page(terminal, forward, search.next_boundary(forward), &cancelled)?;
+        if !search.truncated || search.matches.len() != LIMIT {
+            return None;
+        }
+        search.selected = Some(selected);
+        query.find_page = search.find_page();
+        let index = displayed(selected);
+        let offset = index / size * size;
+        let mut hits = Vec::with_capacity(size);
+        for i in offset..(offset + size).min(LIMIT) {
+            if cancelled() {
+                return None;
+            }
+            hits.push(PreviewHits::render(
+                terminal,
+                origin,
+                query.clone(),
+                i,
+                search.matches[displayed(i)].clone(),
+            )?);
+        }
+        Some(PaneSearchBatch { index, hits })
     }
 
     pub(crate) fn prepare_reveal(
@@ -401,8 +493,8 @@ impl PreviewHits {
             .as_ref()
             .map(|(index, _)| (self.wanted.max(*index) + 1).max(self.extra_range.end));
         if query.find_page.is_some() {
-            // A local index in a middle window is not an occurrence number
-            // from either end. Rebuild just that bounded window and verify
+            // A local index may be relative to a middle window or ordered
+            // from the opposite end. Rebuild that bounded window and verify
             // the Find selection before opening a list, preview or context.
             let Some(mut search) = query.find_window(terminal, &cancelled) else {
                 self.stale = true;
@@ -627,6 +719,119 @@ mod tests {
 
     fn scan(t: &Terminal, id: &Arc<()>, query: &str) -> PaneSearchPreview {
         PaneSearchPreview::scan(t, id, query.into(), || false)
+    }
+
+    fn browse(
+        anchor: PaneSearchAnchor,
+        term: &Terminal,
+        id: &Arc<()>,
+        target: PaneSearchTarget,
+    ) -> PaneSearchAnchor {
+        let page = anchor
+            .browse_page(term, id, target, LIMIT, 7, || false)
+            .unwrap();
+        assert!((1..=7).contains(&page.hits.len()));
+        assert!(
+            page.hits
+                .windows(2)
+                .all(|pair| pair[0].1.index() + 1 == pair[1].1.index())
+        );
+        page.hits
+            .into_iter()
+            .find(|(_, a)| a.index() == page.index)
+            .unwrap()
+            .1
+    }
+
+    #[test]
+    fn list_and_preview_cross_windows_without_reversing_sort_or_revealing_the_wrong_hit() {
+        use PaneSearchTarget::{Beyond, Index};
+        let id = Arc::new(());
+        let block = ("x ".repeat(40) + "\r\n").repeat(LIMIT / 40);
+        let term = screen(87, 5, &format!("{block}X middle\r\n{block}"));
+        for newest in [false, true] {
+            let query = PaneSearchQuery::new("x".into(), false, newest)
+                .unwrap()
+                .with_newest_first(newest);
+            let (_, start) = PaneSearchPreview::scan(&term, &id, query, || false)
+                .first
+                .unwrap();
+            assert!(start.has_more(false) && !start.has_more(true));
+            let edge = browse(start.clone(), &term, &id, Index(LIMIT - 1));
+            let next = Beyond { previous: false };
+            let prev = Beyond { previous: true };
+            let middle = browse(edge.clone(), &term, &id, next);
+            assert_eq!(middle.index(), 0);
+            assert!(middle.has_more(true) && middle.has_more(false));
+            assert_eq!(
+                middle.context_lines(&term, &id, 0, || false).unwrap()[0].text,
+                "X middle"
+            );
+            let (find, _) = middle
+                .clone()
+                .prepare_reveal(&term, &id, "x".into(), 0, || false)
+                .unwrap();
+            assert_eq!(find.matches[find.selected.unwrap()], middle.matched);
+            let back = browse(middle.clone(), &term, &id, prev);
+            assert_eq!(back.matched, edge.matched);
+            assert_eq!(back.index(), LIMIT - 1);
+            let later = browse(middle, &term, &id, Index(13));
+            assert_eq!(later.start() < edge.start(), newest);
+            let last = browse(later, &term, &id, next);
+            assert_eq!(last.index(), LIMIT - 1);
+            assert!(!last.has_more(false) && last.has_more(true));
+            // The final window is anchored at the opposite end. Subsequent
+            // fetches and reveal must still use the original display order.
+            let earlier = browse(last.clone(), &term, &id, Index(5));
+            assert_eq!(earlier.start() > last.start(), newest);
+            let (find, _) = earlier
+                .clone()
+                .prepare_reveal(&term, &id, "x".into(), 0, || false)
+                .unwrap();
+            assert_eq!(find.matches[find.selected.unwrap()], earlier.matched);
+            let page = find.find_page().unwrap();
+            assert!(!page.is_middle());
+            assert_eq!(page.newest_first, newest);
+            let reopened = PaneSearchQuery::new("x".into(), false, newest)
+                .unwrap()
+                .with_newest_first(page.newest_first)
+                .with_find_page(Some(page));
+            let (_, first) = PaneSearchPreview::scan(&term, &id, reopened, || false)
+                .first
+                .unwrap();
+            assert_eq!(browse(first, &term, &id, Index(5)).matched, earlier.matched);
+            assert_eq!(
+                browse(last.clone(), &term, &id, next).matched,
+                start.matched
+            );
+            assert_eq!(browse(start, &term, &id, prev).matched, last.matched);
+        }
+    }
+
+    #[test]
+    fn crossing_a_window_rejects_changed_anchors_and_invalid_or_cancelled_requests() {
+        let id = Arc::new(());
+        let mut term = screen(86, 3, &"x".repeat(LIMIT + 1));
+        let (_, start) = scan(&term, &id, "x").first.unwrap();
+        let edge = browse(start, &term, &id, PaneSearchTarget::Index(LIMIT - 1));
+        let next = PaneSearchTarget::Beyond { previous: false };
+        for (origin, size, cancelled) in [
+            (&Arc::new(()), 2, false),
+            (&id, 0, false),
+            (&id, 65, false),
+            (&id, 8, true),
+        ] {
+            assert!(
+                edge.clone()
+                    .browse_page(&term, origin, next, LIMIT, size, || cancelled)
+                    .is_none()
+            );
+        }
+        term.advance_bytes("\x1b[3J");
+        assert!(
+            edge.browse_page(&term, &id, next, LIMIT, 2, || false)
+                .is_none()
+        );
     }
 
     #[test]

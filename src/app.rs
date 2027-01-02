@@ -520,7 +520,10 @@ impl Find {
                 if result.truncated { "+" } else { "" }
             )
         };
-        if result.page.is_some() {
+        if result
+            .page
+            .is_some_and(w11term::search::FindPage::is_middle)
+        {
             count.push_str(" · More on both sides");
         } else if result.truncated && result.newest_window {
             count.push_str(" · Newest matches");

@@ -137,9 +137,7 @@ Press `*` (Shift+8 or numpad multiply) or `#` (Shift+3) to jump to the next or p
 
 To retrace jumps, press **Ctrl+O** or **-** to go back and **Ctrl+I** or **=** to go forward. A count such as **2-** goes back two jumps. Copy mode remembers up to 64 jumps between search hits, matching brackets, command outputs, failures and bookmarks, plus **g**, **Shift+G**, **Page Up**, **Page Down** and **Select all terminal text**. Each jump restores the view, cursor and selection, including which end you were adjusting. Rows that have changed, left scrollback or can no longer be verified are skipped. A new jump clears the forward history.
 
-After returning to a match, press **n** or **Shift+N** to continue from that occurrence, even across groups of 10,000 matches. Starting a new private search keeps earlier selections in the jump history and discards the previous private search.
-
-Starting a new **\*** or **#** search releases the previous search results, so going back restores the selection but only the latest search can resume with **n**. **Esc** exits copy mode and discards this history.
+After returning to a match, press **n** or **Shift+N** to continue from that occurrence, even across groups of 10,000 matches. Starting a new **\*** or **#** search keeps earlier selections in the jump history. Only the latest private search can resume with **n**. **Esc** exits copy mode and discards this history.
 
 On a parenthesis, square bracket or brace, press **%** (Shift+5) or **t** to jump to its partner. Press **v**, **%**, **y** to copy a whole nested block. Matching follows visible brackets in either direction across wraps and scrollback, including brackets inside quotes. A missing or mismatched partner leaves the cursor and selection in place and cancels queued keys. Each scan covers up to 4,096 rows, 262,144 cells and 256 nesting levels.
 

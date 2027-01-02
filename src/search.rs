@@ -29,7 +29,9 @@ use navigation::Position;
 mod panes;
 pub mod query;
 pub mod saved;
-pub use panes::{PaneSearchAnchor, PaneSearchPreview, PaneSearchQuery};
+pub use panes::{
+    PaneSearchAnchor, PaneSearchBatch, PaneSearchPreview, PaneSearchQuery, PaneSearchTarget,
+};
 
 const LIMIT: usize = 10_000;
 const PAGE_LIMIT: usize = 64;
@@ -125,6 +127,7 @@ pub struct Search {
     selected: Option<usize>,
     truncated: bool,
     newest_window: bool,
+    list_newest_first: Option<bool>,
     boundary: Option<Position>,
     alternate: bool,
 }
@@ -234,6 +237,7 @@ impl Search {
         if changed || !self.open {
             self.selected = None;
             self.newest_window = false;
+            self.list_newest_first = None;
             self.boundary = None;
             // A click can arrive after editing or reopening Find. Give the
             // new query its own marks even if it hits exactly the same rows.

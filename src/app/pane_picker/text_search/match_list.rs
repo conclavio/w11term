@@ -123,14 +123,15 @@ impl TerminalApp {
             .as_ref()
             .filter(|result| tab.find.matches(result))
             .map_or((false, None, None), |result| {
+                let newest = result.page.map_or(result.newest_window, |p| p.newest_first);
                 let selected = result.selected.map(|index| {
-                    if result.newest_window {
+                    if newest {
                         result.total - 1 - index
                     } else {
                         index
                     }
                 });
-                (result.newest_window, selected, result.page)
+                (newest, selected, result.page)
             });
         if preview && (tab.find.pending || selected.is_none()) {
             return;
@@ -226,6 +227,19 @@ impl TerminalApp {
         // Follow the displayed edges, including a partially displayed page.
         let first = selected / size * size;
         let end = offset + (first + size).min(rows.len());
+        let crossing = match shortcut {
+            Shortcut::PickerMove(delta) if delta < 0 && index == 0 => Some(true),
+            Shortcut::PickerMove(delta) if delta > 0 && index + 1 == row.total => Some(false),
+            Shortcut::PickerPage(delta) if delta < 0 && offset + first == 0 => Some(true),
+            Shortcut::PickerPage(delta) if delta > 0 && end == row.total => Some(false),
+            _ => None,
+        };
+        if let Some(previous) = crossing {
+            if row.more_matches(previous) {
+                self.preview_text_page(PaneSearchTarget::Beyond { previous }, ctx);
+            }
+            return true;
+        }
         let next = match shortcut {
             Shortcut::PickerMove(delta) => index.saturating_add_signed(delta),
             Shortcut::PickerPage(delta) if delta < 0 && offset + first > 0 => {

@@ -61,14 +61,29 @@ impl Match {
 /// The ordinal within that slice alone would refer to a different match.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FindPage {
-    pub(super) boundary: Position,
+    pub(super) boundary: Option<Position>,
+    pub(super) newest_window: bool,
+    pub newest_first: bool,
     pub(super) selected: LineTarget,
+}
+
+impl FindPage {
+    pub fn is_middle(self) -> bool {
+        self.boundary.is_some()
+    }
 }
 
 impl Search {
     pub(super) fn find_page(&self) -> Option<FindPage> {
+        // Even at a natural end, a new match during the picker debounce
+        // could silently move the selected ordinal to a different row.
+        if !self.truncated {
+            return None;
+        }
         Some(FindPage {
-            boundary: self.boundary?,
+            boundary: self.boundary,
+            newest_window: self.newest_window,
+            newest_first: self.list_newest_first.unwrap_or(self.newest_window),
             selected: self.target_at(self.selected?)?,
         })
     }
@@ -297,6 +312,26 @@ mod tests {
         assert_eq!(second.ordinal, 1);
         search.navigate(-1, &term, 0);
         assert_eq!(search.matches[search.selected.unwrap()].position(), first);
+    }
+
+    #[test]
+    fn newest_list_verifies_the_original_selection_while_opening() {
+        let mut term = screen(88, 4, &format!("{}\r\nX original\r\n", "x".repeat(LIMIT)));
+        let mut search = Search::default();
+        search.configure("x".into(), false, &term, 0);
+        search.jump_to_edge(true, &term, 0);
+        let page = search.find_page().unwrap();
+        assert!(!page.is_middle());
+        let origin = Arc::new(());
+        let query = PaneSearchQuery::from("x")
+            .with_newest_first(page.newest_first)
+            .with_find_page(Some(page));
+        term.advance_bytes("unrelated\r\n");
+        let current = PaneSearchPreview::scan(&term, &origin, query.clone(), || false);
+        assert_eq!(current.first.unwrap().0, "X original");
+        term.advance_bytes("X arrived while opening\r\n");
+        let shifted = PaneSearchPreview::scan(&term, &origin, query, || false);
+        assert!(shifted.updating && shifted.first.is_none());
     }
 
     #[test]

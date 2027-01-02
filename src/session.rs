@@ -374,9 +374,10 @@ pub enum Command {
     },
     SearchPreviewPage {
         anchor: crate::search::PaneSearchAnchor,
-        offset: usize,
-        limit: usize,
-        reply: tokio::sync::oneshot::Sender<Option<Vec<(String, crate::search::PaneSearchAnchor)>>>,
+        target: crate::search::PaneSearchTarget,
+        total: usize,
+        size: usize,
+        reply: tokio::sync::oneshot::Sender<Option<crate::search::PaneSearchBatch>>,
     },
     SearchReveal {
         query: String,
@@ -2407,8 +2408,8 @@ async fn run(
                         let _ = reply.send(lines);
                         Ok(())
                     }
-                    Some(Command::SearchPreviewPage { anchor, offset, limit, reply }) => {
-                        let hits = anchor.preview_page(&terminal, &search_origin, offset, limit, || reply.is_closed());
+                    Some(Command::SearchPreviewPage { anchor, target, total, size, reply }) => {
+                        let hits = anchor.browse_page(&terminal, &search_origin, target, total, size, || reply.is_closed());
                         let _ = reply.send(hits);
                         Ok(())
                     }
