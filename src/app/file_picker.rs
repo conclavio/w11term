@@ -122,6 +122,7 @@ pub(super) enum Purpose {
     FindValues(String),
     CaptureTable(String),
     ScrollbackBookmarks,
+    BookmarkRange,
     PaneText,
     PaneSelection,
     PaneReference,
@@ -1985,6 +1986,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::FindValues(_)
             | Purpose::CaptureTable(_)
             | Purpose::ScrollbackBookmarks
+            | Purpose::BookmarkRange
             | Purpose::PaneText
             | Purpose::PaneSelection
             | Purpose::PaneReference
@@ -2096,6 +2098,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         "scrollback-bookmarks.md",
                         w!("md"),
                     ),
+                    Purpose::BookmarkRange => {
+                        (w!("Save bookmark range"), "scrollback-range.txt", w!("txt"))
+                    }
                     Purpose::PaneSelection => {
                         (w!("Save selection as text"), "selection.txt", w!("txt"))
                     }

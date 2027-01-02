@@ -1340,12 +1340,29 @@ impl TerminalApp {
     }
 
     pub(super) fn review_bookmarks(&mut self, text: String, ctx: &ComponentContext<Self>) -> bool {
+        self.review_bookmark_text(Task::ScrollbackBookmarks, text, ctx)
+    }
+
+    pub(super) fn review_bookmark_range(
+        &mut self,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        self.review_bookmark_text(Task::BookmarkRange, text, ctx)
+    }
+
+    fn review_bookmark_text(
+        &mut self,
+        task: Task,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
         // The picker is still open until show_openrouter activates the new page.
-        // A selection may span hosts, so it cannot inherit a command target.
+        // Even one pane's retained text can span multiple commands or sessions.
         if !self.can_prepare_analysis() {
             return false;
         }
-        self.show_openrouter(Task::ScrollbackBookmarks, Evidence::Text(text), ctx);
+        self.show_openrouter(task, Evidence::Text(text), ctx);
         true
     }
 
@@ -3607,6 +3624,7 @@ impl PageState {
             Task::ScrollbackBookmarks => {
                 "Review bookmark names and lines for secrets before sharing"
             }
+            Task::BookmarkRange => "Review text between bookmarks for secrets before sharing",
             Task::WebChat => return self.quoted_chat_label(),
             Task::ManualExample => "Explain a manual example",
             Task::ProcessMemory => "Review process memory",

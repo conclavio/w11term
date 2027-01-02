@@ -255,9 +255,14 @@ To collect several checkpoints, filter the bookmark list and open the arrow besi
 
 To copy a continuous section of output, filter the list to **two bookmarks in the same pane** and choose **Copy between bookmarks**. The clipboard gets both complete lines and everything between them in terminal order, even lines that do not match the filter. Soft wraps join back together and concealed text stays hidden. This works without shell integration. The copy stops if the range changed or exceeds 1 MiB.
 
+The same menu offers two other ways to use that range.
+
+- **Save bookmark range as text…** writes up to 32 MiB of plain text. The Save dialog suggests a timestamped name such as `scrollback-range-261220_0930.txt`. Saving or canceling keeps your filter and clipboard intact.
+- **Review bookmark range in Analysis…** opens an editable draft with the selected output. The draft omits bookmark names and pane details. It has no command target. Check the text for secrets, add your question and choose whether to send. The default input limit is 256 KiB and can be raised to 1 MiB for this review.
+
 Choose **Save listed bookmarks as Markdown…** from the same menu for a local file up to 32 MiB. The Save dialog suggests a timestamped name such as `scrollback-bookmarks-261220_0930.md`. Saving and canceling both keep the filter and leave your clipboard alone.
 
-Refresh with **F5** if some panes were unavailable. List actions require a complete search. If any line is blank, has changed, was discarded or exceeds 1 MiB, the entire operation stops. Clipboard copies also have a combined 1 MiB limit.
+Refresh with **F5** if some panes were unavailable. List actions require a complete search. Copying individual checkpoints stops if a marked line is blank, has changed, was discarded or exceeds 1 MiB. Continuous ranges preserve blank lines and require some visible text. Clipboard copies have a combined 1 MiB limit.
 
 **Review listed bookmarks in Analysis…** opens the filtered Markdown in an editable draft. Check the bookmark names and text for secrets and add a question before sending. The draft includes pane numbers and omits the search expression, pane titles and connection details. It has no SSH command target, even for a single pane. The model gets a reminder that result order can differ from time order and that the marks may come from different hosts. The input limit starts at 256 KiB and can be raised to 1 MiB for this review.
 

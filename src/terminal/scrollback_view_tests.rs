@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     options::Source,
-    session::{RangeScroll, Session},
+    session::{BookmarkRangeOutput, RangeScroll, Session},
     terminal::create_with_profile,
 };
 use std::sync::{Arc, atomic::AtomicBool};
@@ -198,12 +198,30 @@ fn bookmark_range_reads_full_wrapped_lines_in_screen_order_and_ignores_the_tail(
     let marks = scope.list(&term, 0).unwrap();
     let endpoints = [1, 0].map(|i| (marks[i].key, marks[i].observed));
     let expected = "0123456789abcdef first\r\n\r\n  a       b\r\nend of range wraps";
-    assert_eq!(scope.range_text(&term, 0, endpoints).unwrap(), expected);
+    assert_eq!(
+        scope
+            .range_text(&term, 0, endpoints, BookmarkRangeOutput::Clipboard)
+            .unwrap(),
+        expected
+    );
     term.advance_bytes("\r\nmore output\r\nappended");
-    assert_eq!(scope.range_text(&term, 0, endpoints).unwrap(), expected);
-    assert!(scope.range_text(&term, 1, endpoints).is_err());
+    assert_eq!(
+        scope
+            .range_text(&term, 0, endpoints, BookmarkRangeOutput::Clipboard)
+            .unwrap(),
+        expected
+    );
+    assert!(
+        scope
+            .range_text(&term, 1, endpoints, BookmarkRangeOutput::Clipboard)
+            .is_err()
+    );
     term.advance_bytes("\x1b[?1049h");
-    assert!(scope.range_text(&term, 0, endpoints).is_err());
+    assert!(
+        scope
+            .range_text(&term, 0, endpoints, BookmarkRangeOutput::Clipboard)
+            .is_err()
+    );
 }
 
 #[test]
@@ -221,18 +239,24 @@ fn bookmark_range_rejects_interior_changes_and_same_row_replacement_marks() {
     let original = read(&term);
     term.advance_bytes("\x1b[2;1Hinside");
     assert_eq!(
-        scope.range_text(&term, 0, original),
+        scope.range_text(&term, 0, original, BookmarkRangeOutput::Clipboard),
         Err("Bookmark range changed. Press F5 to refresh.")
     );
     let fresh = read(&term);
     assert_eq!(
-        scope.range_text(&term, 0, fresh).unwrap(),
+        scope
+            .range_text(&term, 0, fresh, BookmarkRangeOutput::Clipboard)
+            .unwrap(),
         "first\r\ninside\r\nlast"
     );
     assert!(term.screen_mut().remove_scrollback_bookmark(fresh[1].0.id));
     assert!(term.screen_mut().toggle_scrollback_bookmark(2, 0));
     assert!(!frame(&term, 0).has_bookmark(fresh[1].0));
-    assert!(scope.range_text(&term, 0, fresh).is_err());
+    assert!(
+        scope
+            .range_text(&term, 0, fresh, BookmarkRangeOutput::Clipboard)
+            .is_err()
+    );
 }
 
 #[test]
@@ -246,12 +270,22 @@ fn bookmark_range_emits_a_shared_logical_line_once_and_rejects_partial_eviction(
     let marks = scope.list(&term, 0).unwrap();
     let endpoints = [0, 1].map(|i| (marks[i].key, marks[i].observed));
     assert_eq!(
-        scope.range_text(&term, 0, endpoints).unwrap(),
+        scope
+            .range_text(&term, 0, endpoints, BookmarkRangeOutput::Clipboard)
+            .unwrap(),
         "0123456789abcdefsuffix"
     );
-    assert!(scope.range_text(&term, 0, [endpoints[0]; 2]).is_err());
+    assert!(
+        scope
+            .range_text(&term, 0, [endpoints[0]; 2], BookmarkRangeOutput::Clipboard)
+            .is_err()
+    );
     term.advance_bytes("\r\na\r\nb\r\nc");
-    assert!(scope.range_text(&term, 0, endpoints).is_err());
+    assert!(
+        scope
+            .range_text(&term, 0, endpoints, BookmarkRangeOutput::Clipboard)
+            .is_err()
+    );
 }
 
 #[test]

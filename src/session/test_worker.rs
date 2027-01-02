@@ -8,6 +8,50 @@ pub(super) async fn capture(input: &mpsc::UnboundedSender<Command>) -> Snapshot 
 }
 
 #[tokio::test]
+async fn bookmark_range_keeps_a_single_snapshot_across_all_local_destinations() {
+    use BookmarkRangeOutput::{Analysis, Clipboard, TextFile};
+    assert_eq!(Clipboard.limit().0, crate::clipboard::MAX_TEXT);
+    assert_eq!(TextFile.limit().0, terminal::TEXT_EXPORT_LIMIT);
+    assert_eq!(Analysis.limit().0, crate::openrouter::HARD_INPUT);
+    let pane = Session::start_sized(
+        Source::Demo,
+        TerminalSize {
+            cols: 40,
+            rows: 3,
+            ..Default::default()
+        },
+    );
+    for input in ["\nfirst", "\ninside\nlast"] {
+        let frame = feed(&pane.input, input).await;
+        pane.input
+            .send(Command::ToggleScrollbackBookmark(
+                frame.bookmark_target().unwrap(),
+            ))
+            .unwrap();
+    }
+    let frame = capture(&pane.input).await;
+    let screen = frame.bookmark_screen().unwrap();
+    let (reply, receiver) = oneshot::channel();
+    pane.input
+        .send(Command::ReadScrollbackBookmarks { screen, reply })
+        .unwrap();
+    let marks = receiver.await.unwrap().unwrap();
+    let endpoints = [1, 0].map(|i| (marks[i].key, marks[i].observed));
+    for output in [Analysis, TextFile, Clipboard] {
+        let (reply, receiver) = oneshot::channel();
+        pane.input
+            .send(Command::ReadBookmarkRange {
+                screen,
+                endpoints,
+                output,
+                reply,
+            })
+            .unwrap();
+        assert_eq!(receiver.await.unwrap().unwrap(), "first\r\ninside\r\nlast");
+    }
+}
+
+#[tokio::test]
 async fn session_uses_the_configured_cursor_before_publishing_its_first_frame() {
     use termwiz::surface::CursorShape::*;
     let session = Session::start_configured(
