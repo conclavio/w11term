@@ -79,6 +79,7 @@ pub struct Renderer {
     pub cursor_guide: CursorGuide,
     pub read_only: bool,
     pub hovered_origin: Option<String>,
+    pub footer_inset: f32,
     pub copy_cursor: Option<w11term::interaction::Point>,
     normal: TextFormat,
     bold: TextFormat,
@@ -444,6 +445,7 @@ impl Renderer {
             cursor_guide: CursorGuide::Off,
             read_only: false,
             hovered_origin: None,
+            footer_inset: 0.0,
             normal,
             bold,
             small: TextFormat::new("Segoe UI", 11.0)?.with_word_wrapping(WordWrapping::NoWrap),
@@ -1239,6 +1241,12 @@ impl Renderer {
             &brush,
         );
         brush.set_color(ColorF::new(0.59, 0.64, 0.71, 1.0));
+        let inset = if display == CursorDisplay::Live {
+            self.footer_inset
+        } else {
+            0.0
+        };
+        let available = (width - 2.0 * PADDING - inset).max(1.0);
         let mut label = format!(
             "{}{}   ·   {} × {}   ·   {} KiB{}",
             if self.read_only {
@@ -1250,7 +1258,7 @@ impl Renderer {
             self.metrics.cols,
             self.metrics.rows,
             frame.bytes_received / 1024,
-            if frame.scroll_offset > 0 {
+            if frame.scroll_offset > 0 && inset == 0.0 {
                 "   ·   scrollback"
             } else {
                 ""
@@ -1273,25 +1281,25 @@ impl Renderer {
             // If the whole origin won't fit, don't paint any of its characters.
             let fits =
                 TextLayout::new(&label, &self.small, 100000.0, STATUS_HEIGHT).is_ok_and(|layout| {
-                    layout.metrics().width_including_trailing_whitespace.ceil()
-                        <= width - 2.0 * PADDING
+                    layout.metrics().width_including_trailing_whitespace.ceil() <= available
                 });
             if !fits {
                 label = format!("{prefix}Widen pane to see destination");
             }
             brush.set_color(ColorF::new(0.48, 0.79, 0.98, 1.0));
         }
-        ctx.draw_text(
-            &label,
-            &self.small,
-            &Rect::from_xywh(
-                PADDING,
-                height - STATUS_HEIGHT + 5.0,
-                (width - 2.0 * PADDING).max(1.0),
-                STATUS_HEIGHT,
-            ),
-            &brush,
+        let bounds = Rect::from_xywh(
+            PADDING,
+            height - STATUS_HEIGHT + 5.0,
+            available,
+            STATUS_HEIGHT,
         );
+        let draw = || ctx.draw_text(&label, &self.small, &bounds, &brush);
+        if inset > 0.0 {
+            native.with_clip(bounds, draw);
+        } else {
+            draw();
+        }
         Ok(self.metrics)
     }
 
@@ -1650,6 +1658,15 @@ mod tests {
             assert!(render(&mut renderer, Live) == too_wide);
             assert!(too_wide[footer..] != normal[footer..]);
             assert!(too_wide[footer..] != first[footer..]);
+            // A live button must also leave the entire host visible, or
+            // fall back to the same notice without exposing a partial URL.
+            renderer.hovered_origin = Some(format!("https://{}.test", "m".repeat(34)));
+            let full = render(&mut renderer, Live);
+            assert!(full != too_wide);
+            renderer.footer_inset = 112.;
+            assert!(render(&mut renderer, Live) == too_wide);
+            assert!(render(&mut renderer, Static) == normal);
+            renderer.footer_inset = 0.;
             renderer.hovered_origin = None;
             assert!(render(&mut renderer, Live) == normal);
         }

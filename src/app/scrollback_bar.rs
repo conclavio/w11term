@@ -204,6 +204,10 @@ impl ScrollMark {
 }
 
 impl ScrollBar {
+    pub(super) fn interacting(&self) -> bool {
+        self.owns_press.get()
+    }
+
     pub(super) fn configure(&self, enabled: bool, find_open: bool, show_failures: bool) -> bool {
         let was_enabled = self.enabled.replace(enabled);
         let had_find = self.find_open.replace(find_open);

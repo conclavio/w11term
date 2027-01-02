@@ -3,6 +3,7 @@ use w11term::pane_layout::{Axis, Layout};
 
 const DIVIDER: f64 = 6.0;
 mod follow_mouse;
+mod live_output;
 pub(super) use follow_mouse::MouseMotion;
 
 fn native_pointer_shape(
@@ -246,6 +247,7 @@ pub(super) struct PaneSurface {
     pub(super) metrics: Rc<Cell<Metrics>>,
     pub(super) invalidator: Invalidator,
     pub(super) scrollbar: Rc<scrollback_bar::ScrollBar>,
+    footer_inset: Rc<Cell<f32>>,
     cursor_blink: Rc<RefCell<crate::cursor_blink::CursorBlink>>,
     cursor_guide: Rc<Cell<CursorGuide>>,
     bell: Rc<Cell<visual_bell::Pulse>>,
@@ -538,6 +540,7 @@ impl TerminalApp {
         let read_only = tab.read_only.clone();
         let cursor_guide = surface.cursor_guide.clone();
         let scrollbar = surface.scrollbar.clone();
+        let footer_inset = surface.footer_inset.clone();
         let scrollbar_brush = RefCell::new(None);
         let bell = surface.bell.clone();
         let bell_brush = RefCell::new(None);
@@ -562,6 +565,7 @@ impl TerminalApp {
                 .filter(|m| m.pane == id && m.state.valid(&frame));
             renderer.copy_cursor = mode.map(|m| m.state.cursor);
             renderer.read_only = read_only.get();
+            renderer.footer_inset = footer_inset.get();
             renderer.cursor_guide = cursor_guide.get();
             let marked = mode.and_then(|m| m.state.selection());
             let measured = {
@@ -829,6 +833,18 @@ impl TerminalApp {
             content
         };
         let mut layers = vec![KeyedView::new("pane-content", content)];
+        let mut inset = 0.0;
+        if active
+            && show_scrollbar
+            && let Some(view) = self.live_output_view(id, tab)
+            && let Some((button, reserved)) = live_output::button(id, view, tab, context)
+        {
+            inset = reserved;
+            layers.push(KeyedView::new("live-output", button));
+        }
+        if tab.surface.footer_inset.replace(inset) != inset {
+            tab.surface.invalidator.invalidate();
+        }
         if let Some(mode) = self.copy_mode.borrow().as_ref().filter(|m| m.pane == id) {
             layers.push(KeyedView::new(
                 "copy-mode",

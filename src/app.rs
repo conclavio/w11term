@@ -2219,6 +2219,7 @@ pub enum Message {
     Discovery(session_browser::Action),
     FrameReady(TabId, u64),
     JumpToCommandContext(TabId, w11term::terminal::ScrollbackTarget),
+    JumpToLive(TabId, w11term::terminal::ScrollbackView),
     RequestWindowClose,
     CloseWindow,
     Select(Option<usize>, u64, bool),
@@ -8952,6 +8953,7 @@ impl Component for TerminalApp {
             Message::RequestWindowClose => self.close_user_window(context),
             Message::CloseWindow => self.close_window_now(context),
             Message::PaneFocus(id) => self.focus_pane(id, context),
+            Message::JumpToLive(id, offered) => self.jump_to_live(id, offered),
             Message::JumpToCommandContext(id, target) => {
                 if self.tabs.visible(id)
                     && let Some(AppTab {
