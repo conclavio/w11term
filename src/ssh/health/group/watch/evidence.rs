@@ -495,6 +495,7 @@ mod tests {
             load_one_minute: 0.17000000000000004,
             root_space: None,
             root_inodes: None,
+            uptime_seconds: 1,
             sampled_at: timestamp(),
         };
         let host = Host::new(1, "East", None, "ops@east:22", Ok(&reading));

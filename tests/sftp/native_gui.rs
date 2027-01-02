@@ -6518,6 +6518,7 @@ async fn native_control_opens_and_checks_retained_ssh_rollout_setup() {
         memory_total: 4096,
         root_space: None,
         root_inodes: None,
+        uptime_seconds: 1,
         load_one_minute: 0.25,
         sampled_at: now,
     };

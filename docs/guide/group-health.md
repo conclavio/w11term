@@ -15,6 +15,10 @@ Choose **Least available space on /** to find hosts closest to running out of sp
 
 Choose **Fewest free inodes on /** to find hosts that may run out of file entries even with disk space to spare. **Inodes exhausted** means the root filesystem reported zero free inodes. Hosts without a count sort below measured hosts. Open a host and expand **Disk** to investigate which directories use the most inodes.
 
+Choose **Shortest uptime** to see which hosts have been up for the least time. The group uses the uptime from each host’s last sample. A host reporting zero seconds sorts first, and failed probes appear after the measured hosts. Refresh to update the readings.
+
+When you compare two reports, **Uptime lower by** shows how much less uptime the current sample reports than the baseline. Check the order of the reports and the host identity before investigating a possible restart. Older reports without uptime still open normally. Uptime does not change the rollout verdict.
+
 You can also sort by CPU, percentage of RAM used, or one-minute load. Hosts without a reading for the selected metric appear below measured hosts. Return to the group tab to see the same readings and sort order.
 
 Choose **Save Health report…** after a check finishes to save a versioned JSON report in the displayed order. The file includes each checked host's identity, Windows-local sample time, raw CPU, memory, load, available root disk space and inode counts, or the error that prevented a reading.
