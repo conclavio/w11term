@@ -153,7 +153,7 @@ impl TerminalApp {
             let Some(Launch::Waiting(waiting)) = &page.health_check.queued_watch else {
                 return None;
             };
-            let result = if page.health_check.check.is_some() || page.health_check.rollout_restore_pending() {
+            let result = if page.health_check.is_open() || page.health_check.rollout_restore_pending() {
                 Err("Another SSH Health operation was opened before the archived watch could start.".into())
             } else {
                 Waiting::ready(&waiting.roster, waiting.deadline, self.control_group_health_plan(entry.id), now)?

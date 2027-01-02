@@ -11,6 +11,7 @@ use tokio::{
 };
 
 pub mod comparison;
+pub mod failed_services;
 pub mod report;
 pub mod rollout_setup;
 pub mod watch;
@@ -84,7 +85,7 @@ pub fn root_inodes_caption(inodes: Option<Inodes>) -> String {
     )
 }
 
-pub type Results = Vec<(u64, Result<Reading, String>)>;
+pub type Results<T = Reading> = Vec<(u64, Result<T, String>)>;
 
 #[derive(Debug)]
 pub struct SnapshotPlan {
@@ -166,7 +167,7 @@ impl SnapshotPlan {
             }
             rows.push((pane_id, name, profile, endpoint));
         }
-        readings.extend(collect(targets, Some(deadline)).await?);
+        readings.extend(collect_with(targets, Some(deadline), read_health).await?);
         let hosts = rows
             .into_iter()
             .map(|(pane_id, name, profile, endpoint)| {
@@ -195,18 +196,45 @@ impl SnapshotPlan {
 /// Collect two bounded samples per host on the existing authenticated connections.
 pub fn check_blocking(
     targets: Vec<(u64, Target)>,
-    mut cancel: oneshot::Receiver<()>,
+    cancel: oneshot::Receiver<()>,
 ) -> Result<Results> {
+    check_with(targets, cancel, read_health)
+}
+
+fn check_with<T, F>(
+    targets: Vec<(u64, Target)>,
+    mut cancel: oneshot::Receiver<()>,
+    probe: fn(Target) -> F,
+) -> Result<Results<T>>
+where
+    T: Send + 'static,
+    F: Future<Output = Result<T>> + Send + 'static,
+{
     crate::ssh::NETWORK.block_on(async move {
         tokio::select! {
             biased;
             _ = &mut cancel => bail!("SSH group health check canceled"),
-            result = collect(targets, None) => result,
+            result = collect_with(targets, None, probe) => result,
         }
     })
 }
 
-async fn collect(targets: Vec<(u64, Target)>, deadline: Option<Instant>) -> Result<Results> {
+async fn read_health(target: Target) -> Result<Reading> {
+    Ok(target
+        .collect_report(ProcessScope::None)
+        .await?
+        .group_reading())
+}
+
+async fn collect_with<T, F>(
+    targets: Vec<(u64, Target)>,
+    deadline: Option<Instant>,
+    probe: fn(Target) -> F,
+) -> Result<Results<T>>
+where
+    T: Send + 'static,
+    F: Future<Output = Result<T>> + Send + 'static,
+{
     let mut pending = targets.into_iter();
     let mut checked = Vec::with_capacity(pending.len());
     let mut workers = JoinSet::new();
@@ -215,13 +243,7 @@ async fn collect(targets: Vec<(u64, Target)>, deadline: Option<Instant>) -> Resu
             && let Some((pane, target)) = pending.next()
         {
             workers.spawn(async move {
-                let probe = async {
-                    target
-                        .collect_report(ProcessScope::None)
-                        .await
-                        .map(|report| report.group_reading())
-                        .map_err(|error| format!("{error:#}"))
-                };
+                let probe = async { probe(target).await.map_err(|error| format!("{error:#}")) };
                 let reading = match deadline {
                     Some(deadline) if Instant::now() >= deadline => Err(TIMEOUT_ERROR.into()),
                     Some(deadline) => timeout_at(deadline, probe)

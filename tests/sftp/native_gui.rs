@@ -6437,6 +6437,66 @@ async fn native_cli_opens_saved_ssh_groups_without_switching_tabs() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "checks failed services on selected visible SSH hosts and cancels a held refresh"]
+async fn native_ssh_group_checks_failed_services() {
+    let state = tempfile::tempdir().unwrap();
+    let mut profiles = serde_json::Map::new();
+    let mut peers = Vec::new();
+    for (name, mode) in [
+        ("Fleet West", "ok"),
+        ("Fleet East", "reject"),
+        ("Fleet South", "ok"),
+        ("Witness", "reject"),
+    ] {
+        let (Source::Ssh(ssh), root, opens, server) = fixture_server(false).await else {
+            unreachable!()
+        };
+        let unit = if name == "Fleet West" {
+            "worker@demo.service loaded failed failed Demo worker\n"
+        } else {
+            ""
+        };
+        fs::write(root.path().join("services-mode"), mode).unwrap();
+        fs::write(
+            root.path().join("failed-services-output"),
+            format!("w11term-group-failed-services-v1\n{unit}end\n"),
+        )
+        .unwrap();
+        for trace in [
+            "services-trace",
+            "session-channel-trace",
+            "keyboard-input.bin",
+        ] {
+            fs::write(root.path().join(trace), []).unwrap();
+        }
+        fs::write(state.path().join(name), root.path().to_str().unwrap()).unwrap();
+        profiles.insert(name.into(), serde_json::to_value(ssh).unwrap());
+        peers.push((name, root, opens, server));
+    }
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles": profiles})).unwrap(),
+    )
+    .unwrap();
+    drive_gui("ssh-group-failed-services-ui.ps1", state.path());
+
+    for (name, root, opens, server) in peers {
+        let trace = fs::read_to_string(root.path().join("services-trace")).unwrap();
+        let probes = if name == "Witness" { 0 } else { 3 };
+        assert_eq!(trace.lines().count(), probes, "{name}");
+        assert!(
+            trace
+                .lines()
+                .all(|line| line.starts_with("failed-services "))
+        );
+        assert_eq!(opens.load(Ordering::Relaxed), 1 + probes, "{name}");
+        let input = fs::read(root.path().join("keyboard-input.bin")).unwrap();
+        assert!(input.is_empty(), "unexpected shell input on {name}");
+        server.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "checks the selected SSH roster over separate tool channels while a shell stays interactive"]
 async fn native_ssh_group_health_reports_mixed_results_and_cancels_pending_reads() {
     let state = tempfile::tempdir().unwrap();

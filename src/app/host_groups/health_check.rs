@@ -16,11 +16,13 @@ use w11term::{
 };
 
 pub(super) const MENU_LABEL: &str = "Check SSH Health…";
+pub(super) const FAILED_SERVICES_LABEL: &str = "Check failed services…";
 pub(super) const ROLLOUT_CHECK_LABEL: &str = "Check against rollout baseline…";
 pub(super) const ROLLOUT_RESTORE_LABEL: &str = "Restore rollout baseline…";
 const SAVE_LABEL: &str = "Save Health report…";
 const COMPARE_LABEL: &str = "Compare with baseline…";
 
+mod failed_services;
 mod rollout;
 use rollout::Baseline as RolloutBaseline;
 mod profiles;
@@ -31,6 +33,7 @@ pub(in crate::app) use profiles::{Plan as RolloutProfilePlan, Row as RolloutProf
 pub(super) struct State {
     revision: u64,
     check: Option<Check>,
+    failed_services: Option<failed_services::Page>,
     order: Order,
     rollout_baseline: Option<RolloutBaseline>,
     rollout_restore: Option<Arc<()>>,
@@ -138,6 +141,11 @@ struct Row {
 }
 
 pub enum Action {
+    CheckServices(BTreeSet<u64>),
+    ServicesFinished(u64, Result<group::failed_services::Results, String>),
+    ServicesRefresh(u64),
+    ServicesCancel(u64),
+    ServicesBack(u64),
     Open(BTreeSet<u64>),
     Refresh(u64),
     Cancel(u64),
@@ -392,7 +400,7 @@ impl Row {
 
 impl State {
     pub(super) fn is_open(&self) -> bool {
-        self.check.is_some()
+        self.check.is_some() || self.failed_services.is_some()
     }
 
     fn install_rollout(&mut self, baseline: RolloutBaseline) {
@@ -499,6 +507,9 @@ impl State {
         export_busy: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<View> {
+        if let Some(page) = &self.failed_services {
+            return Some(page.view(id, self.revision, ctx));
+        }
         let check = self.check.as_ref()?;
         let revision = self.revision;
         if let Some(comparison) = &check.comparison {
@@ -681,6 +692,38 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         match action {
+            Action::CheckServices(expected) => self.check_group_services(id, expected, ctx),
+            Action::ServicesFinished(revision, result) => {
+                if let Some(group) = self.host_group_by_id_mut(id)
+                    && group.health_check.revision == revision
+                    && let Some(page) = &mut group.health_check.failed_services
+                {
+                    page.finish(result);
+                }
+            }
+            Action::ServicesRefresh(revision)
+            | Action::ServicesCancel(revision)
+            | Action::ServicesBack(revision) => {
+                let Some(group) = self
+                    .host_group_mut(id)
+                    .filter(|group| group.health_check.revision == revision)
+                else {
+                    return;
+                };
+                let Some(page) = &mut group.health_check.failed_services else {
+                    return;
+                };
+                match action {
+                    Action::ServicesRefresh(_) if page.idle() => {
+                        let expected = page.panes();
+                        group.health_check.failed_services = None;
+                        self.check_group_services(id, expected, ctx);
+                    }
+                    Action::ServicesCancel(_) => page.finish(Err("Check canceled".into())),
+                    Action::ServicesBack(_) => group.health_check.failed_services = None,
+                    _ => {}
+                }
+            }
             Action::Open(expected) => self.start_host_group_health(id, Some(expected), None, ctx),
             Action::Sort(revision, index) => {
                 if let Some(page) = self.host_group_mut(id)
@@ -885,7 +928,7 @@ impl TerminalApp {
             {
                 None
             }
-            RolloutOrigin::Roster(expected) if state.check.is_none() => Some(expected),
+            RolloutOrigin::Roster(expected) if !state.is_open() => Some(expected),
             _ => return,
         };
         self.start_host_group_health(id, selected, Some(baseline), ctx);
@@ -908,7 +951,7 @@ impl TerminalApp {
         let Some(page) = self.host_group_mut(id) else {
             return;
         };
-        if page.health_check.check.is_some() || page.health_check.rollout_restore_pending() {
+        if page.health_check.is_open() || page.health_check.rollout_restore_pending() {
             return;
         }
         let roster = match selected_hosts(page, &targets, Some(&expected)) {
@@ -1225,7 +1268,7 @@ impl TerminalApp {
         };
         let state = &page.health_check;
         anyhow::ensure!(
-            state.check.is_none() && !state.rollout_restore_pending(),
+            !state.is_open() && !state.rollout_restore_pending(),
             "Return to this group's roster and let any pending restore finish before using saved Health data."
         );
         anyhow::ensure!(
@@ -1501,7 +1544,9 @@ impl TerminalApp {
         let Some(page) = self.host_group_mut(id) else {
             return;
         };
-        if page.health_check.rollout_restore_pending() {
+        if page.health_check.failed_services.is_some()
+            || page.health_check.rollout_restore_pending()
+        {
             return;
         }
         let started_at = Local::now().fixed_offset();

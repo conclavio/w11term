@@ -3522,6 +3522,7 @@ impl server::Handler for Peer {
         if let Ok(mode) = fs::read_to_string(self.root.join("services-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && (command.starts_with("/bin/sh -c '# w11term-systemd-services-v1")
+                || command.starts_with("/bin/sh -c '# w11term-group-failed-services-v1")
                 || command.starts_with("LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl "))
         {
             let journal = !command.starts_with("/bin/sh");
@@ -3529,7 +3530,9 @@ impl server::Handler for Peer {
             let severity = service_journal_severity(command, service_recent).unwrap_or_default();
             let pinned = self.root.join("pinned-service-output").is_file()
                 && command == format!("{service_recent} --boot={PREVIOUS_JOURNAL_BOOT}");
-            let kind = if pinned {
+            let kind = if command.starts_with("/bin/sh -c '# w11term-group-failed-services-v1") {
+                "failed-services"
+            } else if pinned {
                 "pinned-service"
             } else if journal {
                 "journal"
