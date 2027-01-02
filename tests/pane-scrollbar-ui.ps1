@@ -30,6 +30,10 @@ function Top-WireRow($Document) {
 function Live-Jump {
     Find-Element 'Jump to live output' ([System.Windows.Automation.ControlType]::Button) -Visible
 }
+function Get-EnabledHistoryJump([string]$Direction) {
+    $item = Find-Element "Jump $Direction in scrollback" ([System.Windows.Automation.ControlType]::Button) -Visible
+    if ($item -and $item.Current.IsEnabled) { $item }
+}
 function Wait-LiveJump([int]$Below) {
     $label = [char]0x2193 + ' Live ' + [char]0xb7 + " $Below"
     Wait-Until "enabled footer '$label'" {
@@ -243,9 +247,30 @@ try {
         (Visible $document).Contains('wire-202') -and $scroll.Current.VerticalScrollPercent -eq 100 -and !(Live-Jump)
     }
     Wait-Focus $ssh
-    if ((Geometry) -cne $geometry) { throw 'Jump to live changed pane geometry or sessions' }
+    Invoke-Button (Wait-Until 'Back is available at the live edge' {
+        $back = Get-EnabledHistoryJump 'back'
+        if ($back -and !(Get-EnabledHistoryJump 'forward') -and
+            $back.Current.HelpText -like "*$($below + 3) rows above live output") { $back }
+    })
+    $null = Wait-Until 'Back restores the exact SSH viewport from before the live jump' {
+        (Visible $document) -ceq $anchored -and (Live-Jump)
+    }
+    Wait-Focus $ssh
+    Invoke-Button (Wait-Until 'Forward is available beside Live in history' {
+        $forward = Get-EnabledHistoryJump 'forward'
+        if ($forward -and $forward.Current.HelpText -like '*Live output') { $forward }
+    })
+    $null = Wait-Until 'Forward follows the new live tail and leaves only Back enabled' {
+        (Visible $document).Contains('wire-202') -and $scroll.Current.VerticalScrollPercent -eq 100 -and
+            (Get-EnabledHistoryJump 'back') -and !(Live-Jump) -and !(Get-EnabledHistoryJump 'forward')
+    }
+    Wait-Focus $ssh
+    if ((Geometry) -cne $geometry) { throw 'Footer navigation changed pane geometry or sessions' }
     $localDoc = Focus-Reader $local
-    if ((Visible $localDoc) -cne $parked) { throw 'Jump to live moved the PowerShell viewport' }
+    if ((Visible $localDoc) -cne $parked) { throw 'SSH footer navigation moved the PowerShell viewport' }
+    $null = Wait-Until 'the focused PowerShell split has its own Live button and no SSH history actions' {
+        (Live-Jump) -and !(Get-EnabledHistoryJump 'back') -and !(Get-EnabledHistoryJump 'forward')
+    }
     $localDoc.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern).SetScrollPercent(-1, 100)
     $null = Wait-Until 'PowerShell restored after SSH jump' { (Visible $localDoc) -ceq $localBefore }
     $document = Focus-Reader $ssh
@@ -283,7 +308,8 @@ try {
     Send-To $ssh ($esc + '[?1049h' + $esc + '[Halternate-proof')
     $null = Wait-Until 'alternate screen exposes no scrollable history' {
         (Visible $document).Contains('alternate-proof') -and !$scroll.Current.VerticallyScrollable -and
-            $scroll.Current.VerticalScrollPercent -eq -1 -and $scroll.Current.VerticalViewSize -eq 100 -and !(Live-Jump)
+            $scroll.Current.VerticalScrollPercent -eq -1 -and $scroll.Current.VerticalViewSize -eq 100 -and
+            !(Live-Jump) -and !(Get-EnabledHistoryJump 'back') -and !(Get-EnabledHistoryJump 'forward')
     }
     # The fixture checks the exact SSH input stream, including here where scrolling is unavailable.
     Press-Key 0x78

@@ -664,7 +664,7 @@ pub struct Snapshot {
     pub pointer_shape: Option<PointerShape>,
     pub cols: usize,
     pub scroll_offset: usize,
-    pub(crate) jump_directions: [bool; 2],
+    pub(crate) jump_destinations: [Option<usize>; 2],
     pub title: String,
     application_title: Option<Arc<ApplicationTitle>>,
     pub command_history: Arc<std::collections::VecDeque<Arc<wezterm_term::CompletedCommand>>>,
@@ -1023,7 +1023,7 @@ impl Snapshot {
             pointer_shape: terminal.application_pointer_shape(),
             cols: screen.physical_cols,
             scroll_offset: offset,
-            jump_directions: [false; 2],
+            jump_destinations: [None; 2],
             title: terminal.get_title().to_owned(),
             application_title: terminal.application_window_title().map(|raw| {
                 previous
@@ -1124,7 +1124,7 @@ impl Snapshot {
             && self.oldest_stable_row == old.oldest_stable_row
             && self.scrollback_clear_generation == old.scrollback_clear_generation
             && self.scroll_offset == old.scroll_offset
-            && self.jump_directions == old.jump_directions
+            && self.jump_destinations == old.jump_destinations
             && self.alternate == old.alternate
             && self.bracketed_paste == old.bracketed_paste
             && self.cursor_visible == old.cursor_visible

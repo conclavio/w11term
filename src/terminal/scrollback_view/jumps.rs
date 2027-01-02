@@ -83,24 +83,30 @@ impl JumpHistory {
     }
 
     pub(crate) fn decorate(&self, frame: &mut Snapshot) {
-        frame.jump_directions = [false; 2];
+        frame.jump_destinations = [None; 2];
         if let Some(screen) = self.screen
             && let Some(view) = frame.scrollback_view()
             && screen.same_screen(&view)
         {
-            frame.jump_directions = [
-                destination(&self.back, view).is_some(),
-                destination(&self.forward, view).is_some(),
-            ];
+            frame.jump_destinations = [&self.back, &self.forward].map(|trail| {
+                let (_, top) = destination(trail, view)?;
+                Some(top.map_or(0, |row| view.live.abs_diff(row)))
+            });
         }
     }
 }
 
 impl Snapshot {
-    pub fn history_jump(&self, forward: bool) -> Option<Command> {
-        if self.search.is_some() || !self.jump_directions[usize::from(forward)] {
+    /// Rows above the live edge, or zero for a destination following new output.
+    pub fn history_destination(&self, forward: bool) -> Option<usize> {
+        if self.search.is_some() {
             return None;
         }
+        self.jump_destinations[usize::from(forward)]
+    }
+
+    pub fn history_jump(&self, forward: bool) -> Option<Command> {
+        self.history_destination(forward)?;
         Some(Command::JumpHistory {
             view: self.scrollback_view()?,
             forward,
