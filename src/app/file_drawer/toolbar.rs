@@ -321,7 +321,7 @@ impl FileDrawer {
         let reports = |kind| ShowFolderReport(pane, generation, revision, kind);
         let pinned = viewport.window_folder_reference.map(Arc::downgrade);
         let pinnable = self.pinnable_folder_reference().map(Arc::downgrade);
-        let items = [
+        let mut items = vec![
             item(
                 "bookmarks",
                 "Bookmarks…",
@@ -371,6 +371,32 @@ impl FileDrawer {
                 writable && generation != 0,
                 UploadCopied(DropTarget::new(pane, self, folder)),
             ),
+        ];
+        if let Some(source) = viewport.pinned_file {
+            let expected = Arc::downgrade(source);
+            items.extend([
+                item(
+                    "copy-pinned-file",
+                    "Copy pinned file here…",
+                    writable && generation != 0,
+                    PinnedCopy(
+                        pane,
+                        generation,
+                        pinned_copy::Action::Review {
+                            revision,
+                            expected: expected.clone(),
+                        },
+                    ),
+                ),
+                item(
+                    "clear-pinned-file",
+                    "Clear pinned file",
+                    ready,
+                    PinnedCopy(pane, generation, pinned_copy::Action::Clear(expected)),
+                ),
+            ]);
+        }
+        items.extend([
             MenuItem::separator("write-end"),
             MenuItem::submenu(
                 "download-folder-default",
@@ -568,7 +594,7 @@ impl FileDrawer {
                     ),
                 ],
             ),
-        ];
+        ]);
         menu.button(
             "More folder actions",
             "\u{e712}",

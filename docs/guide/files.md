@@ -130,6 +130,10 @@ Choose **New folder** and enter a name to create a directory under the displayed
 
 ## Rename and copy entries
 
+To copy a file between SSH sessions, select a regular file up to 32 MiB in **Files** and choose **Pin file for copy**. In the same window, switch to the destination pane or tab, open the target folder and choose **More folder actions → Copy pinned file here…**. Check both SSH accounts, fingerprints, paths and the size, then select **Copy file**. You can reuse the pin for another destination or choose **Clear pinned file**.
+
+Keep the original SSH pane connected. Pinning remembers the path, size and available modification time. A file with the same size and timestamp can still change. Only after confirmation does w11term read the current bytes over SFTP, relay them through memory on this PC and request a private file with the original name. An existing entry stops the copy. **Stop copy** requests cancellation. If the final rename already completed the copy remains. Check the destination before retrying an interrupted transfer.
+
 Select a file or directory and choose **Rename…** to change its name in the current remote folder. The drawer checks for an existing destination, sends a standard SFTP rename, and selects the new name after the server confirms it. Renaming a link changes the directory entry itself. If the connection drops before confirmation, refresh the parent directory to see which name the server retained.
 
 Choose **Move to folder…** in the listing or on a search result to move a file, folder, or link under its existing name. Enter an absolute destination or a path relative to the entry’s containing folder. **Browse folders…** starts at the typed path or the entry’s containing folder. Navigate to a destination and choose **Use this folder** to fill in its path. Select **Move** to confirm. The destination folder must exist on the same SSH connection. A confirmed move refreshes the source listing or reruns the search. If the connection drops before confirmation, refresh both folders to check the outcome. A server can reject moves between filesystems.

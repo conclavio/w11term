@@ -185,6 +185,9 @@ impl FileDrawer {
         &mut self,
         result: Result<Value, String>,
     ) -> Option<String> {
+        // Closing Files keeps its listing. Refresh confirmed copies in that
+        // cache too, or reopening it would show success without the new file.
+        let refresh = self.open || result.is_ok();
         self.status = match result {
             Ok(reply) => format!(
                 "Copied {}",
@@ -193,7 +196,7 @@ impl FileDrawer {
             Err(error) => format!("Copy failed · {}", approval_text(&error)),
         };
         // Even a lost rename reply can mean the file is present.
-        self.directory.clone().filter(|_| self.open)
+        self.directory.clone().filter(|_| refresh)
     }
 
     pub(in crate::app::file_drawer) fn reviewing_missing_file(&self) -> bool {
@@ -455,7 +458,7 @@ mod tests {
     use w11term::sftp::{FolderChange, FolderDifference, MISSING_FILE_MAX_BYTES};
 
     #[test]
-    fn closing_mid_copy_keeps_the_eventual_outcome_and_refreshes_an_open_drawer() {
+    fn closing_mid_copy_keeps_the_outcome_and_refreshes_confirmed_copies() {
         let mut files = FileDrawer {
             open: true,
             directory: Some("/to".into()),
@@ -473,6 +476,9 @@ mod tests {
         assert!(files.status.contains("publication unknown"));
         files.close();
         assert!(files.closed_copy_result(Err("cancelled".into())).is_none());
+        let result = Ok(serde_json::json!({"path":"/to/file"}));
+        assert_eq!(files.closed_copy_result(result).as_deref(), Some("/to"));
+        assert_eq!(files.status, "Copied /to/file");
     }
 
     #[test]

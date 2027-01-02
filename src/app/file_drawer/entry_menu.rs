@@ -135,6 +135,16 @@ impl FileDrawer {
                 can_copy,
                 CopyEntry(pane, generation, target(), CopyFileMode::ToFolder),
             ),
+        ]);
+        if self.can_pin_file(entry) {
+            items.push(menu.item(
+                "pin-file",
+                "Pin file for copy",
+                true,
+                PinnedCopy(pane, generation, pinned_copy::Action::Pin(entry.clone())),
+            ));
+        }
+        items.extend([
             menu.item(
                 "duplicate",
                 "Duplicate as…",

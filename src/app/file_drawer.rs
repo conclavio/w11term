@@ -42,6 +42,7 @@ mod listing;
 pub(super) mod log_document;
 pub(super) mod markdown;
 mod options;
+pub(super) mod pinned_copy;
 mod preview;
 mod properties;
 pub(super) mod recent_copies;
@@ -253,6 +254,7 @@ pub enum FileAction {
     CheckDeployment(u64, u64, u64),
     FolderReferenceArchive(u64, u64, folder_report::archive::Action),
     WindowFolderReference(u64, u64, folder_report::window::Action),
+    PinnedCopy(u64, u64, pinned_copy::Action),
     OpenEntry(u64, u64, ListedEntry),
     EditFilter(u64, u64, u64, bool),
     FocusFilter(u64, u64, u64, u8),
@@ -405,6 +407,7 @@ pub(super) struct FileDrawer {
     move_listing_refresh: Option<folder_batch::ListingRefresh>,
     reveal: Option<RevealTarget>,
     dialog: Option<EntryDialog>,
+    copy_review: Option<pinned_copy::Review>,
     preview: Option<preview::EntryPreview>,
     text_reference: Option<preview::TextReference>,
     folder_report: Option<folder_report::Panel>,
@@ -437,6 +440,7 @@ struct CachedPanel {
     layout: DrawerLayout,
     window_reference: Option<Weak<WindowReference>>,
     window_folder_reference: Option<Weak<WindowFolderReference>>,
+    pinned_file: Option<Weak<pinned_copy::SourceFile>>,
     view: View,
 }
 
@@ -447,6 +451,7 @@ struct DrawerViewport<'a> {
     layout: DrawerLayout,
     window_reference: Option<&'a Arc<WindowReference>>,
     window_folder_reference: Option<&'a Arc<WindowFolderReference>>,
+    pinned_file: Option<&'a Arc<pinned_copy::SourceFile>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -977,6 +982,7 @@ enum Step {
     FolderReport(u64),
     CheckMissingFolders(u64),
     CopyMissing(u64),
+    PinnedCopy(pinned_copy::Running),
     RevealCompared(u64, u64),
     VerifyCompared(u64),
     ReadComparedText(u64),
@@ -1724,6 +1730,7 @@ impl FileDrawer {
 
     pub(super) fn entry_dialog_open(&self) -> bool {
         self.dialog.is_some()
+            || self.copy_review.is_some()
             || self.preview.is_some()
             || self.folder_report.is_some()
             || self.recent_copies.is_some()
@@ -1731,6 +1738,9 @@ impl FileDrawer {
     }
 
     pub(super) fn entry_dialog_key(&self) -> String {
+        if let Some(review) = &self.copy_review {
+            return format!("sftp-pinned-copy-{}", review.serial);
+        }
         if let Some(recent) = &self.recent_copies {
             return recent.dialog_key("sftp-name-editor");
         }
@@ -1747,6 +1757,9 @@ impl FileDrawer {
     }
 
     pub(super) fn cancel_entry_dialog(&mut self) {
+        if self.copy_review.take().is_some() {
+            self.cached.get_mut().take();
+        }
         self.recent_copies = None;
         self.analysis_return = None;
         self.cancel_folder_report();
@@ -2333,6 +2346,9 @@ impl FileDrawer {
         references: PreviewReferences<'_>,
         context: &ViewContext<TerminalApp>,
     ) -> Option<View> {
+        if let Some(review) = &self.copy_review {
+            return Some(review.dialog(pane, self.generation, context));
+        }
         if let Some(editor) = self.editor.as_ref().filter(|e| e.is_open()) {
             return Some(editor.dialog(pane, self.generation, context));
         }
@@ -2972,6 +2988,11 @@ impl FileDrawer {
         let mut last_download = self.last_download.take();
         let mut finished_transfer_details = None;
         let status = match self.pending.as_mut() {
+            Some(Pending { step: Step::PinnedCopy(_), reply, .. }) => match reply.try_recv() {
+                Ok(Ok(reply)) => format!("Copied {} before SSH reconnected.", w11term::diagnostic_text::approval_text(reply["path"].as_str().unwrap_or("file"))),
+                Ok(Err(error)) => format!("Copy failed · {}", w11term::diagnostic_text::approval_text(&error)),
+                Err(_) => "SSH reconnected during copy. Check the destination before retrying.".into(),
+            },
             Some(Pending {
                 step: Step::Change { change, .. },
                 reply,
@@ -3082,6 +3103,7 @@ impl FileDrawer {
             layout,
             window_reference,
             window_folder_reference,
+            pinned_file,
         } = viewport;
         if let Some(cached) = self.cached.borrow().as_ref().filter(|saved| {
             saved.profile.as_deref() == profile
@@ -3092,6 +3114,7 @@ impl FileDrawer {
                     == window_reference.map(Arc::as_ptr)
                 && saved.window_folder_reference.as_ref().map(Weak::as_ptr)
                     == window_folder_reference.map(Arc::as_ptr)
+                && saved.pinned_file.as_ref().map(Weak::as_ptr) == pinned_file.map(Arc::as_ptr)
         }) {
             return cached.view.clone();
         }
@@ -3103,6 +3126,7 @@ impl FileDrawer {
                 layout,
                 window_reference: window_reference.map(Arc::downgrade),
                 window_folder_reference: window_folder_reference.map(Arc::downgrade),
+                pinned_file: pinned_file.map(Arc::downgrade),
                 view: view.clone(),
             });
             view
@@ -3511,6 +3535,23 @@ impl FileDrawer {
                 CancelTransfer(preparation.id),
             ));
         }
+        if let Some(Step::PinnedCopy(job)) = self.pending.as_ref().map(|p| &p.step) {
+            activity.push(button(
+                "Stop copy",
+                !job.cancel.is_cancelled(),
+                PinnedCopy(pane, generation, pinned_copy::Action::Stop(job.serial)),
+            ));
+        }
+        // Another pane can clear or replace the window pin at any time.
+        if let Some(label) = pinned_file.and_then(|source| source.label_for(pane)) {
+            activity.push(
+                TextBlock::new()
+                    .text(label)
+                    .max_width(layout.content_width())
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            );
+        }
         if !self.status.is_empty() {
             activity.push(
                 TextBlock::new()
@@ -3819,6 +3860,8 @@ impl FileDrawer {
                     self.pending.take();
                     self.cached.borrow_mut().take();
                     bail!("{error}");
+                } else if matches!(pending.step, Step::PinnedCopy(_)) {
+                    Err("SSH connection closed. Check the destination before retrying.".into())
                 } else {
                     Err("SSH connection closed".into())
                 }
@@ -3840,7 +3883,10 @@ impl FileDrawer {
             }
             (Step::FolderReport(serial), reply) => self.finish_folder_report(serial, reply),
             (Step::CheckMissingFolders(serial), reply) => self.finish_missing_check(serial, reply),
-            (Step::CopyMissing(_), reply) if self.folder_report.is_none() => {
+            (Step::CopyMissing(serial), reply) if self.folder_report.is_some() => {
+                self.finish_missing_copy(id, session, serial, reply, context);
+            }
+            (Step::CopyMissing(_) | Step::PinnedCopy(_), reply) => {
                 if let Some(path) = self.closed_copy_result(reply) {
                     self.job(
                         id,
@@ -3850,9 +3896,6 @@ impl FileDrawer {
                         context,
                     )?;
                 }
-            }
-            (Step::CopyMissing(serial), reply) => {
-                self.finish_missing_copy(id, session, serial, reply, context);
             }
             (Step::RevealCompared(serial, revision), reply) => {
                 self.parse_compared_listing(id, serial, revision, reply, context);
@@ -4350,6 +4393,7 @@ impl TerminalApp {
                                 layout,
                                 window_reference: self.window_file_reference.as_ref(),
                                 window_folder_reference: self.window_folder_reference.as_ref(),
+                                pinned_file: self.current_file_pin(),
                             },
                             context,
                         )),
@@ -4428,6 +4472,7 @@ impl TerminalApp {
             | CheckDeployment(id, ..)
             | FolderReferenceArchive(id, ..)
             | WindowFolderReference(id, ..)
+            | PinnedCopy(id, ..)
             | OpenEntry(id, ..)
             | EditFilter(id, ..)
             | FocusFilter(id, ..)
@@ -4509,6 +4554,9 @@ impl TerminalApp {
         let Some(id) = self.tab_for_pane(pane) else {
             return;
         };
+        if matches!(&action, PinnedCopy(..)) && self.current_file_pin().is_none() {
+            self.pinned_file = None;
+        }
         let visible = self.tabs.active_id() == Some(id);
         let covered = self
             .active_drawer()
@@ -5465,6 +5513,16 @@ impl TerminalApp {
                             }
                             _ => {}
                         }
+                    }
+                }
+                PinnedCopy(_, generation, action) => {
+                    if generation == files.generation && may_open_dialog && !covered {
+                        files.pinned_copy_action(
+                            session,
+                            &mut self.pinned_file,
+                            action,
+                            context,
+                        )?;
                     }
                 }
                 WindowFolderReference(_, generation, action) => {
