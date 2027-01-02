@@ -401,6 +401,20 @@ pub(super) fn from_recording(
 }
 
 impl Window {
+    pub(super) fn spike_baseline(&self, original: &Self) -> Option<usize> {
+        let trigger = original.measured.last()?;
+        if trigger.number != original.latest
+            || self.measured.last()?.number <= trigger.number
+            || self.boot_id != original.boot_id
+        {
+            return None;
+        }
+        // A new history can reuse slot numbers. Even a second reading in the
+        // trigger slot replaces its Arc when it updates the interval peaks.
+        self.intervals()
+            .position(|(_, slot)| slot.is_some_and(|slot| Arc::ptr_eq(slot, trigger)))
+    }
+
     pub(super) fn observed_oom_kills(&self) -> u128 {
         self.measured
             .iter()
@@ -880,6 +894,36 @@ pub(super) fn core_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spike_comparison_requires_the_original_measured_slot_and_a_later_measurement() {
+        let start = Instant::now();
+        let sample = |history: &mut History, seconds| {
+            history.advance(start + Duration::from_secs(seconds), 100 + seconds);
+            history.add(Some(90), std::iter::empty(), MemoryUsage::default());
+            history.window()
+        };
+        let mut history = History::default();
+        let trigger = sample(&mut history, 0);
+        let unrelated = sample(&mut History::default(), 0);
+        assert_eq!(trigger.spike_baseline(&trigger), None);
+        history.advance(start + POLL, 105);
+        let missing = history.window();
+        assert_eq!(missing.spike_baseline(&trigger), None);
+        let after = sample(&mut history, 15);
+        assert_eq!(after.spike_baseline(&missing), None);
+        assert_eq!(after.spike_baseline(&unrelated), None);
+        assert_eq!(after.spike_baseline(&trigger), Some(SLOTS - 4));
+        let expired = sample(&mut history, POLL.as_secs() * SLOTS as u64);
+        assert_eq!(expired.spike_baseline(&trigger), None);
+
+        let mut history = History::default();
+        let first = sample(&mut history, 0);
+        let refreshed = sample(&mut history, 1);
+        let later = sample(&mut history, 5);
+        assert_eq!(later.spike_baseline(&first), None);
+        assert_eq!(later.spike_baseline(&refreshed), Some(SLOTS - 2));
+    }
 
     #[test]
     fn live_oom_evidence_matches_the_whole_interval_and_ages_out_once() {

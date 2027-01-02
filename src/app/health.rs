@@ -265,6 +265,8 @@ struct Pending {
 }
 
 struct Reading {
+    // A held spike stays the visible reading, even as later intervals arrive.
+    after: Option<Box<spike::after_spike::Capture>>,
     snapshot: Arc<Snapshot>,
     previous_snapshot: Option<Arc<Snapshot>>,
     previous_timestamp: Option<chrono::DateTime<chrono::FixedOffset>>,
@@ -707,6 +709,9 @@ impl Panel {
     }
 
     fn process_scope(&self) -> ProcessScope {
+        if self.spike.collecting() {
+            return self.spike.process_scope();
+        }
         if self.spike.process_scope() == ProcessScope::Storage
             || self
                 .processes
@@ -855,6 +860,21 @@ impl Panel {
         let mut matched = None;
         let now = Instant::now();
         match result {
+            Ok(snapshot) if self.spike.collecting() => {
+                let finished = self.reading.as_mut().is_none_or(|trigger| {
+                    trigger.collect_interval(snapshot, &mut self.history, &pending, connection, ctx)
+                });
+                self.error = None;
+                self.sampling.completed(
+                    pending.slot_at,
+                    pending.processes,
+                    self.spike.process_scope(),
+                    now,
+                );
+                if finished {
+                    self.finish_capture();
+                }
+            }
             Ok(snapshot) => {
                 if self.disk.as_ref().is_some_and(|disk| {
                     !disk.valid_for_sample(
@@ -870,7 +890,7 @@ impl Panel {
                 {
                     self.disk = None;
                 }
-                let reading = Reading::new(
+                let mut reading = Reading::new(
                     Arc::from(snapshot),
                     &mut self.history,
                     resource_history::SampleTime {
@@ -878,7 +898,7 @@ impl Panel {
                         observed_at: now,
                     },
                     pending.started_at,
-                    self.reading.as_ref(),
+                    self.reading.as_ref().map(Reading::latest_sample),
                     connection,
                     ctx.sender(),
                 );
@@ -903,7 +923,9 @@ impl Panel {
                 {
                     matched = Some((connection, SampleMatch::Spike(trigger.hit)));
                     self.show_spike_history(trigger, &reading);
-                    self.set_sampling_paused(true);
+                    if !self.spike.begin_capture(&mut reading, pending.slot_at) {
+                        self.set_sampling_paused(true);
+                    }
                 }
                 self.reading = Some(reading);
                 if let Some(browser) = &mut self.processes {
@@ -1028,6 +1050,7 @@ impl Reading {
             block_io.iter().flat_map(block_io::Rows::measurements),
         );
         Self {
+            after: None,
             snapshot,
             previous_snapshot: previous.map(|before| before.snapshot.clone()),
             previous_timestamp: previous.map(|before| before.timestamp),
@@ -1571,7 +1594,9 @@ impl TerminalApp {
             }
             Action::CancelBackgroundWatch(id) => self.health.recent.cancel_watch(&id),
             Action::Refresh(source)
-                if self.health.can_control_sampling(source) && self.health.pending.is_none() =>
+                if self.health.can_control_sampling(source)
+                    && self.health.pending.is_none()
+                    && !self.health.spike.collecting() =>
             {
                 self.health.sampling.request_reading();
                 self.health.spike.release();
@@ -1580,7 +1605,9 @@ impl TerminalApp {
                     browser.release_match();
                 }
             }
-            Action::PauseSampling(source, paused) if self.health.can_control_sampling(source) => {
+            Action::PauseSampling(source, paused)
+                if self.health.can_control_sampling(source) && !self.health.spike.collecting() =>
+            {
                 self.health.spike = Default::default();
                 if let Some(browser) = &mut self.health.processes {
                     browser.clear_watch();
@@ -1943,6 +1970,7 @@ impl TerminalApp {
 
     pub(super) fn reconcile_health(&mut self, ctx: &ComponentContext<Self>) {
         if self.health.section() != Some(Section::Overview) {
+            self.health.finish_capture();
             self.health.spike.cancel_wait();
         }
         self.health.recent.keep_watches_for(self.health.section());
@@ -2102,6 +2130,17 @@ impl TerminalApp {
             return;
         }
         let Some(connection) = connection else { return };
+        // A tab switch or a delayed UI message can restore this watch before
+        // the next timer tick. Check the deadline before starting any probe.
+        if self.health.spike.collecting()
+            && self
+                .health
+                .reading
+                .as_ref()
+                .is_none_or(|r| r.capture_expired(Instant::now()))
+        {
+            self.health.finish_capture();
+        }
         self.poll_descriptor_watch(ctx);
         self.poll_process_watch(ctx);
         if self.health.inventory.is_some() {
@@ -2363,7 +2402,10 @@ impl TerminalApp {
                                     || {
                                         health.connection.is_some()
                                             && inventory.map_or_else(
-                                                || health.pending.is_none(),
+                                                || {
+                                                    health.pending.is_none()
+                                                        && !health.spike.collecting()
+                                                },
                                                 inventory::Browser::can_refresh,
                                             )
                                     },
@@ -2444,6 +2486,7 @@ fn sampling_label(
         return None;
     }
     let status = match (paused, health.error.is_some()) {
+        _ if health.spike.collecting() => "Spike at",
         (true, true) => "Paused · Stale",
         (true, false) => "Paused",
         (false, true) => "Stale · Last sampled",
@@ -2464,6 +2507,7 @@ fn sampling_label(
     });
     let record = source.map_or_else(View::empty, |source| health.recording.button(source, ctx));
     let pause = live
+        .filter(|_| !health.spike.collecting())
         .filter(|_| health.reading.is_some() || paused)
         .map_or_else(View::empty, |source| -> View {
             let (name, glyph, help) = if paused {

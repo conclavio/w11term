@@ -9,6 +9,8 @@ enum Destination {
     Processes,
     Disk,
     Packets,
+    FinishCapture,
+    CompareIntervals,
     Rearm,
 }
 
@@ -17,6 +19,20 @@ pub struct Request {
     source: Connection,
     sample: Weak<Snapshot>,
     destination: Destination,
+}
+
+impl Request {
+    pub(super) fn capture(source: Connection, sample: Weak<Snapshot>, active: bool) -> Self {
+        Self {
+            source,
+            sample,
+            destination: if active {
+                Destination::FinishCapture
+            } else {
+                Destination::CompareIntervals
+            },
+        }
+    }
 }
 
 impl TerminalApp {
@@ -30,14 +46,24 @@ impl TerminalApp {
         };
         if self.health.section() != Some(Section::Overview)
             || self.health.connection != Some(request.source)
-            || !self.health.sampling.paused()
-            || !matches!(self.health.spike, Watch::Held(_))
             || !request.sample.ptr_eq(&Arc::downgrade(&reading.snapshot))
             || self.triage_session().is_none_or(|session| {
                 session.pane_id != request.source.pane
                     || session.health_connection_generation() != Some(request.source.generation)
             })
         {
+            return;
+        }
+        if matches!(request.destination, Destination::FinishCapture) {
+            self.health.finish_capture();
+            return;
+        }
+        if !self.health.sampling.paused() || !matches!(self.health.spike, Watch::Held(_)) {
+            return;
+        }
+        if matches!(request.destination, Destination::CompareIntervals) {
+            let Connection { pane, generation } = request.source;
+            self.inspect_spike_intervals(flame_graph::Connection { pane, generation }, ctx);
             return;
         }
         if matches!(request.destination, Destination::Rearm) {

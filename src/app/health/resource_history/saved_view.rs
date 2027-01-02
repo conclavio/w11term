@@ -374,6 +374,23 @@ pub struct Inspection {
     pub(in crate::app::health) full_range: bool,
 }
 
+impl Inspection {
+    pub(in crate::app::health) fn after_spike(original: &Window, after: &Window) -> Option<Self> {
+        let baseline = after.spike_baseline(original)?;
+        let selected = after
+            .intervals()
+            .enumerate()
+            .filter_map(|(index, (_, slot))| slot.map(|_| index))
+            .last()?;
+        Some(Self {
+            selected,
+            baseline: Some(baseline),
+            changes_only: false,
+            full_range: false,
+        })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::app::health) struct LogTimes {
     pub selected: DateTime<chrono::Utc>,
@@ -500,8 +517,14 @@ pub(in crate::app::health) enum State {
     },
 }
 
+#[derive(Clone)]
+pub(in crate::app::health) enum Initial {
+    Peak(Peak),
+    Spike(Inspection),
+}
+
 pub(in crate::app::health) struct Pending {
-    peak: Option<Peak>,
+    initial: Option<Initial>,
     visit: Arc<()>,
     kind: SourceKind,
     cancel: TransferCancel,
@@ -682,10 +705,10 @@ impl TerminalApp {
     pub(in crate::app::health) fn open_recorded_health_history(
         &mut self,
         report: Arc<RecordedHistory>,
-        peak: Option<Peak>,
+        initial: Option<Initial>,
         ctx: &ComponentContext<Self>,
     ) {
-        self.load_health_history(Source::Recording(report), peak, ctx);
+        self.load_health_history(Source::Recording(report), initial, ctx);
     }
 
     pub(in crate::app) fn open_oom_evidence(
@@ -702,14 +725,14 @@ impl TerminalApp {
     fn load_health_history(
         &mut self,
         source: Source,
-        peak: Option<Peak>,
+        initial: Option<Initial>,
         ctx: &ComponentContext<Self>,
     ) {
         let ticket = Arc::new(());
         let cancel = TransferCancel::default();
         self.health.open = true;
         self.health.saved = Some(saved::ViewState::History(State::Loading(Pending {
-            peak,
+            initial,
             visit: ticket.clone(),
             kind: source.kind(),
             cancel: cancel.clone(),
@@ -747,7 +770,11 @@ impl TerminalApp {
             return;
         }
         let kind = pending.kind;
-        let peak = pending.peak.clone();
+        let (peak, comparison) = match pending.initial.clone() {
+            Some(Initial::Peak(peak)) => (Some(peak), None),
+            Some(Initial::Spike(comparison)) => (None, Some(comparison)),
+            None => (None, None),
+        };
         let state = match result {
             Ok(Some(mut loaded)) => {
                 match &loaded.source {
@@ -795,12 +822,12 @@ impl TerminalApp {
                     visit: ticket,
                     loaded,
                     expanded,
-                    inspection: Inspection {
+                    inspection: comparison.unwrap_or(Inspection {
                         selected,
                         baseline: None,
                         changes_only: false,
                         full_range: false,
-                    },
+                    }),
                     oom_budget: oom_budget::Draft::default(),
                     baseline_picker: None,
                     baseline_error: None,
@@ -1204,5 +1231,30 @@ impl TerminalApp {
             move |file| report.write(std::io::BufWriter::new(file)),
             ctx,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spike_inspection_selects_the_last_sample_preserving_gaps_and_endpoint_order() {
+        let mut history = History::default();
+        let start = Instant::now();
+        history.advance(start, 100);
+        history.add(Some(99), std::iter::empty(), MemoryUsage::default());
+        let original = history.window();
+        assert!(Inspection::after_spike(&original, &original).is_none());
+        history.advance(start + POLL * 3, 115);
+        history.add(Some(10), std::iter::empty(), MemoryUsage::default());
+        let comparison = Inspection::after_spike(&original, &history.window()).unwrap();
+        assert_eq!(comparison.baseline, Some(SLOTS - 4));
+        assert_eq!(comparison.selected, SLOTS - 1);
+        assert!(!comparison.full_range && !comparison.changes_only);
+        history.advance(start + POLL * 4, 120);
+        let partial = Inspection::after_spike(&original, &history.window()).unwrap();
+        assert_eq!(partial.baseline, Some(SLOTS - 5));
+        assert_eq!(partial.selected, SLOTS - 2);
     }
 }

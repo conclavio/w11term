@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod after_spike;
 mod devices;
 mod logs;
 mod packets;
@@ -15,6 +16,7 @@ use w11term::ssh::health::{
 };
 
 const COUNTS: [u16; 5] = [1, 2, 3, 6, 12];
+const AFTER_SECONDS: [u16; 4] = [0, 15, 30, 60];
 
 const METRICS: [Metric; 24] = [
     Metric::Cpu,
@@ -222,6 +224,9 @@ fn waiting_label(rule: Rule, options: WatchOptions, reading: Option<&Reading>) -
     }) {
         label.push_str(" · No reading");
     }
+    if options.after_seconds > 0 {
+        label.push_str(&format!(" · {} s after spike", options.after_seconds));
+    }
     label
 }
 
@@ -282,6 +287,7 @@ enum Phase {
 #[derive(Clone, Copy, Default)]
 pub(super) struct WatchOptions {
     phase: Phase,
+    after_seconds: u16,
     across_tabs: bool,
     processes: bool,
     streak: Streak,
@@ -334,6 +340,7 @@ pub(super) enum Watch {
     // value is copied to a running watch or retained incident.
     Editing(Rule, WatchOptions, Draft),
     Waiting(Rule, WatchOptions),
+    Collecting(Trigger),
     Held(Trigger),
 }
 
@@ -350,6 +357,7 @@ pub enum Edit {
     Limit(Metric, u16),
     Consecutive(Metric, u16),
     AcrossTabs(bool),
+    AfterSeconds(u16),
     Processes(bool),
     Arm,
     Cancel,
@@ -357,11 +365,12 @@ pub enum Edit {
 
 impl Watch {
     pub(super) fn across_tabs(&self) -> bool {
-        matches!(self, Self::Waiting(_, options) if options.across_tabs)
+        matches!(self, Self::Waiting(_, options) | Self::Collecting(Trigger {options, ..}) if options.across_tabs)
     }
 
     pub(super) fn process_scope(&self) -> ProcessScope {
-        if matches!(self, Self::Waiting(_, options) if options.processes) {
+        if matches!(self, Self::Waiting(_, options) | Self::Collecting(Trigger {options, ..}) if options.processes)
+        {
             ProcessScope::Storage
         } else {
             ProcessScope::None
@@ -369,6 +378,12 @@ impl Watch {
     }
 
     pub(super) fn background_label(&self, reading: Option<&Reading>) -> Option<String> {
+        if self.collecting() {
+            return Some(format!(
+                "Collecting · {}",
+                reading?.after.as_ref()?.progress()
+            ));
+        }
         let Self::Waiting(rule, options) = *self else {
             return None;
         };
@@ -419,6 +434,11 @@ impl Watch {
                 );
             }
             (Self::Editing(_, options, _), Edit::AcrossTabs(value)) => options.across_tabs = value,
+            (Self::Editing(_, options, _), Edit::AfterSeconds(seconds))
+                if AFTER_SECONDS.contains(&seconds) =>
+            {
+                options.after_seconds = seconds
+            }
             (Self::Editing(_, options, _), Edit::Processes(value)) => options.processes = value,
             (Self::Editing(rule, _, draft), Edit::Free(unit)) => {
                 if matches!(rule.metric, Metric::Mount(current, _) if current == unit)
@@ -755,8 +775,10 @@ impl Panel {
 
     pub(super) fn spike_source(&self) -> Option<flame_graph::Connection> {
         let Connection { pane, generation } = self.connection?;
-        (self.section() == Some(Section::Overview) && !self.sampling.paused())
-            .then_some(flame_graph::Connection { pane, generation })
+        (self.section() == Some(Section::Overview)
+            && !self.sampling.paused()
+            && !self.spike.collecting())
+        .then_some(flame_graph::Connection { pane, generation })
     }
 
     pub(super) fn spike_view(
@@ -765,20 +787,34 @@ impl Panel {
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<KeyedView> {
         let connection = self.connection?;
-        if let Watch::Held(trigger) = self.spike {
+        if let Watch::Collecting(trigger) = self.spike {
+            let reading = self.reading.as_ref()?;
             return Some(KeyedView::new(
-                "held-spike",
-                View::component::<logs::Actions>(logs::Input {
-                    source: connection,
-                    sample: Arc::downgrade(&self.reading.as_ref()?.snapshot),
-                    hit: trigger.hit,
-                    interface: trigger.interface(&self.reading.as_ref()?.snapshot),
-                    device: trigger.device(self.reading.as_ref()?).map(|d| d.name),
-                    capture_idle: app.packet_capture.pending.is_none(),
-                    can_rearm: trigger.can_rearm(&self.recent),
-                    sender: ctx.sender(),
-                }),
+                "collecting-spike",
+                StackPanel::new().spacing(4.).children((
+                    TextBlock::new()
+                        .text(format!("Spike · {}", trigger.hit.description()))
+                        .text_wrapping(TextWrapping::Wrap),
+                    reading.capture_view(connection, true, ctx)?,
+                )),
             ));
+        }
+        if let Watch::Held(trigger) = self.spike {
+            let actions = View::component::<logs::Actions>(logs::Input {
+                source: connection,
+                sample: Arc::downgrade(&self.reading.as_ref()?.snapshot),
+                hit: trigger.hit,
+                interface: trigger.interface(&self.reading.as_ref()?.snapshot),
+                device: trigger.device(self.reading.as_ref()?).map(|d| d.name),
+                capture_idle: app.packet_capture.pending.is_none(),
+                can_rearm: trigger.can_rearm(&self.recent),
+                sender: ctx.sender(),
+            });
+            let view = match self.reading.as_ref()?.capture_view(connection, false, ctx) {
+                Some(summary) => StackPanel::new().spacing(4.).children((actions, summary)),
+                None => actions,
+            };
+            return Some(KeyedView::new("held-spike", view));
         }
         let source = self.spike_source()?;
         let message = move |edit| Message::Health(Action::Spike(source, edit));
@@ -1101,6 +1137,38 @@ impl Panel {
                             .children((metric, threshold)),
                         hint,
                         amount_editor,
+                        Grid::new()
+                            .columns([GridLength::STAR, GridLength::Auto])
+                            .column_spacing(6.)
+                            .children((
+                                TextBlock::new()
+                                    .text("After spike")
+                                    .vertical_alignment(VerticalAlignment::Center),
+                                ComboBox::new()
+                                    .grid_column(1)
+                                    .automation_name("Keep sampling after spike")
+                                    .items_source(AFTER_SECONDS.map(|seconds| {
+                                        if seconds == 0 {
+                                            "Freeze immediately".to_owned()
+                                        } else {
+                                            format!("{seconds} seconds")
+                                        }
+                                    }))
+                                    .selected_index(
+                                        AFTER_SECONDS
+                                            .iter()
+                                            .position(|&n| n == options.after_seconds),
+                                    )
+                                    .on_selection_changed(ctx.callback(
+                                        move |index: Option<usize>| {
+                                            index
+                                                .and_then(|i| AFTER_SECONDS.get(i))
+                                                .map_or(Message::ControlIdle, |&n| {
+                                                    message(Edit::AfterSeconds(n))
+                                                })
+                                        },
+                                    )),
+                            )),
                         CheckBox::new()
                             .automation_name("Include process CPU, memory and I/O")
                             .is_checked(options.processes)
