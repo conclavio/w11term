@@ -5,8 +5,9 @@
 - [Find a pane](#find-a-pane)
 - [Search across panes](#search-across-panes)
 - [Find text in one pane](#find-text-in-one-pane)
-- [Bookmark scrollback](#bookmark-scrollback)
+- [Go to a scrollback position](#go-to-a-scrollback-position)
 - [Retrace scrollback jumps](#retrace-scrollback-jumps)
+- [Bookmark scrollback](#bookmark-scrollback)
 - [Save or clear scrollback](#save-or-clear-scrollback)
 
 ## Find a pane
@@ -212,6 +213,19 @@ Check the editable [analysis preview](analysis.md#select-evidence-and-run-follow
 To add more evidence to an existing conversation, return to its source pane, search again and choose **Attach to follow-up → Current line** or **All matching lines** from the same arrow. This submenu appears after a reply when the pane and connection still match and the draft has no pending attachment. Edit or redact the lines and review your follow-up again. Your question stays in place.
 
 To include nearby output in a follow-up, choose **Attach to follow-up → Current line with context** or **All matches with context**. The attachment keeps its own label when you save and reopen the analysis.
+
+## Go to a scrollback position
+
+Open **Ctrl+Shift+P → Go to scrollback position…** in a pane with scrollback. Pick a preset or type a position. The preview shows where the top of the pane will land. **Enter** jumps and **Esc** cancels.
+
+| Input | Destination |
+| --- | --- |
+| `250` | 250 screen rows above live output |
+| `-20` or `+20` | 20 rows up or down from the starting position |
+| `0%`, `50%`, `100%` | Oldest retained row, halfway down the scrollbar, or live output |
+| `0` | Follow live output |
+
+Wrapped lines count as multiple rows. The preview uses the scrollback available when you opened the picker. New output leaves the chosen row in place unless you choose live output. If the row expires or the pane reconnects, reopen the picker to choose from the new range. Use **Jump back in scrollback** to undo a jump.
 
 ## Retrace scrollback jumps
 

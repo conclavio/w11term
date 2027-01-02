@@ -5,7 +5,7 @@ use file_drawer::folder_picker::{FolderSource, Scope as SftpFolderScope};
 use host_groups::WindowRunScope;
 use w11term::diagnostic_text::approval_multiline_text;
 use w11term::shortcuts::BINDINGS;
-use w11term::terminal::{BookmarkKey, BookmarkScreen};
+use w11term::terminal::{BookmarkKey, BookmarkScreen, ScrollbackView};
 
 mod check_sets;
 pub(super) mod drop_down;
@@ -14,6 +14,7 @@ mod pins;
 mod profile_details;
 mod recent;
 mod saved_text;
+pub(super) mod scrollback_position;
 pub(super) mod tab_position;
 pub(super) mod title_bar;
 pub(super) use pins::PinnedActions;
@@ -65,6 +66,7 @@ pub enum BookmarkScope {
 pub(super) enum Search {
     Window,
     DropDownHeight,
+    ScrollbackPosition(clipboard_paste::Origin, ScrollbackView),
     TitleBar,
     TabPosition(TabId),
     Tabs,
@@ -148,6 +150,7 @@ impl Search {
         match self {
             Self::Window => "Search commands",
             Self::DropDownHeight => "Drop-down height",
+            Self::ScrollbackPosition(..) => "Go to scrollback position",
             Self::TitleBar => "Tab width and title bar",
             Self::TabPosition(_) => "Move tab to position",
             Self::Tabs => "Search tabs",
@@ -206,6 +209,7 @@ impl Search {
     fn empty(self, query: &str) -> &'static str {
         match self {
             Self::DropDownHeight => "Enter a whole percentage from 25 to 90.",
+            Self::ScrollbackPosition(..) => "Enter a position within the range above.",
             Self::TitleBar => "No matching title bar settings",
             Self::TabPosition(_) => "No matching position in this tab’s pinned or unpinned section",
             Self::SavedCommands(_) if query.trim().is_empty() => "Add saved commands in Settings.",
@@ -326,6 +330,8 @@ impl Search {
 #[derive(Clone, Debug, PartialEq)]
 pub enum CommandId {
     ChooseDropDownHeight,
+    ChooseScrollbackPosition(Option<clipboard_paste::Origin>),
+    GoToScrollbackPosition(clipboard_paste::Origin, ScrollbackView, Option<isize>),
     ChooseTitleBar,
     SetTabPlacement(usize),
     PlaceTab(w11term::tabs::TabMove),
@@ -1931,6 +1937,14 @@ impl TerminalApp {
         }
         let selection = self.active_selection();
         let readable = origin.filter(|_| live.is_some_and(|tab| tab.find_available()));
+        rows.push(Row {
+            id: CommandId::ChooseScrollbackPosition(origin),
+            label: "Go to scrollback position…".into(),
+            chord: String::new(),
+            enabled: origin
+                .and_then(|origin| self.position_view(origin))
+                .is_some(),
+        });
         for (request, label, enabled) in
             self.pane_text
                 .actions(readable, self.export.pending.is_none(), selection)
@@ -2467,6 +2481,26 @@ impl TerminalApp {
         let message = match id {
             CommandId::UnavailablePin(_) => return,
             CommandId::ChooseDropDownHeight => return self.open_drop_down_height(ctx),
+            CommandId::ChooseScrollbackPosition(origin) => {
+                if let Some(origin) = origin
+                    && let Some(view) = self.position_view(origin)
+                {
+                    self.open_scrollback_position(origin, view, ctx);
+                }
+                return;
+            }
+            CommandId::GoToScrollbackPosition(origin, offered, row) => {
+                if let Some(view) = self.position_view(origin)
+                    && scrollback_position::retained(offered, view, row)
+                    && let Some(AppTab {
+                        page: Page::Terminal(tab),
+                        ..
+                    }) = self.tabs.active()
+                {
+                    let _ = tab.session.input.send(offered.jump_to(row));
+                }
+                return;
+            }
             CommandId::ChooseTitleBar => return self.open_title_bar_picker(ctx),
             CommandId::SetTabPlacement(index) => Message::TabPlacement(Some(index)),
             CommandId::PlaceTab(choice) => Message::PlaceTab(choice),
@@ -3906,6 +3940,9 @@ pub(super) fn view(
                 .text(query)
                 .placeholder_text(match mode {
                     Search::DropDownHeight => "Choose a height or enter 25–90%",
+                    Search::ScrollbackPosition(..) => {
+                        "Rows above live, percentage, -N up or +N down"
+                    }
                     Search::TitleBar => "Search tab width, placement, numbers or title bar tools",
                     Search::TabPosition(_) => "Tab number, title, first or last",
                     Search::Profiles(
@@ -3936,6 +3973,7 @@ pub(super) fn view(
                     Search::Tabs => "Close tab search",
                     Search::Windows => "Close window search",
                     Search::DropDownHeight => "Cancel drop-down height",
+                    Search::ScrollbackPosition(..) => "Cancel scrollback jump",
                     Search::TitleBar => "Cancel title bar settings",
                     Search::TabPosition(_) => "Cancel tab move",
                     Search::Workspaces => "Close workspace search",
@@ -4017,6 +4055,14 @@ pub(super) fn view(
     }
     .filter(|query| !query.is_empty());
     let mut results = Vec::new();
+    if let Search::ScrollbackPosition(_, view) = mode {
+        results.push(KeyedView::new(
+            "scrollback-range",
+            TextBlock::new()
+                .text(scrollback_position::range_hint(view))
+                .text_wrapping(TextWrapping::Wrap),
+        ));
+    }
     if !rows.is_empty()
         && let Some(message) = app.picker.as_ref().and_then(|p| p.bookmark_status(app))
     {
