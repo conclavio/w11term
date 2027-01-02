@@ -10370,6 +10370,10 @@ async fn native_sftp_window_folder_comparison_reads_each_original_connection() {
     assert_eq!(fs::read(&source).unwrap(), binary);
     assert_eq!(fs::read(approved).unwrap(), binary);
     assert_eq!(
+        fs::read(after_root.path().join("pinned-copy.bin")).unwrap(),
+        binary
+    );
+    assert_eq!(
         fs::read(after_root.path().join("late-reply.bin")).unwrap(),
         binary
     );
@@ -10399,17 +10403,25 @@ async fn native_sftp_window_folder_comparison_reads_each_original_connection() {
             .lines()
             .filter(|line| line.starts_with("OPEN "))
             .collect();
-        for path in ["source-only.txt", nested, "source-only.txt"] {
-            let copied = opened.pop().unwrap();
+        // Most recent first. A late collision reads the source but stages no file.
+        for (path, destination) in [
+            ("source-only.txt", Some("nested/")),
+            ("source-only.txt", None),
+            ("source-only.txt", Some("")),
+            (nested, Some("nested/config/")),
+            ("source-only.txt", Some("")),
+        ] {
             if root == before_root.path() {
-                assert_eq!(copied, format!("OPEN /shell directory/{path}"));
-            } else {
-                let token = copied
-                    .strip_prefix(if path == nested {
-                        "OPEN /shell directory/nested/config/.w11term-copy-"
-                    } else {
-                        "OPEN /shell directory/.w11term-copy-"
-                    })
+                assert_eq!(
+                    opened.pop().unwrap(),
+                    format!("OPEN /shell directory/{path}")
+                );
+            } else if let Some(folder) = destination {
+                let prefix = format!("OPEN /shell directory/{folder}.w11term-copy-");
+                let token = opened
+                    .pop()
+                    .unwrap()
+                    .strip_prefix(prefix.as_str())
                     .and_then(|name| name.strip_suffix(".tmp"))
                     .unwrap();
                 assert_eq!(token.len(), 32);

@@ -22,6 +22,90 @@ function Window-FolderAction([string]$Name) {
     Invoke-Button (Get-NativeMenuAction 'More folder actions' $Name -Submenu 'Window folder reference')
 }
 
+function Review-PinnedFile {
+    Invoke-SftpFolderAction ('Copy pinned file here' + [char]0x2026)
+    $null = Wait-Until 'review both endpoints, exact paths and binary size' {
+        $labels = Get-NativeTextLabels
+        ($labels -like "From  $beforeLabel $dot * $dot /shell directory/source-only.txt") -and
+            ($labels -like "To  $afterLabel $dot * $dot /shell directory/nested/source-only.txt") -and
+            ($labels -contains "$sourceBytes bytes") -and
+            (Find-Element 'Cancel' $button) -and (Find-Element 'Copy file' $button).Current.IsEnabled
+    }
+}
+
+function Test-PinnedFileCopy {
+    $sourceFolder = Split-Path -Parent $sourceFile
+    $sourceBytes = (Get-Item -LiteralPath (Join-Path $sourceFolder 'source-only.txt')).Length
+    $sourceTrace = Join-Path (Split-Path -Parent $sourceFolder) 'transfer-trace'
+    $priorSource = [IO.File]::ReadAllText($sourceTrace)
+    $priorTarget = [IO.File]::ReadAllText($targetTrace)
+    $file = Join-Path $nested 'source-only.txt'
+
+    $null = Control @('focus-pane','--pane',"$source")
+    Wait-Focus $source
+    $null = Wait-Until 'return to the original file drawer' { Find-Element $beforeLabel }
+    Click 'source-only.txt'
+    Invoke-SftpEntryAction 'Pin file for copy'
+    $null = Wait-Until 'the original file is pinned' {
+        Find-Element "Pinned for copy $dot /shell directory/source-only.txt"
+    }
+    $null = Control @('focus-pane','--pane',"$target")
+    Wait-Focus $target
+    $null = Wait-Until 'return to the second file drawer' { Find-Element $afterLabel }
+    Click 'nested/'
+    Click 'Open folder'
+    $null = Wait-Until 'the second host lists the destination folder' { Find-Element 'config/' $button }
+
+    Review-PinnedFile
+    Click 'Cancel'
+    $null = Wait-Until 'cancel leaves the destination open' {
+        !(Find-Element 'Copy file' $button) -and (Find-Element 'config/' $button)
+    }
+    Review-PinnedFile
+    if ([IO.File]::Exists($file) -or [IO.File]::ReadAllText($sourceTrace) -cne $priorSource -or
+        [IO.File]::ReadAllText($targetTrace) -cne $priorTarget) {
+        throw 'Pinning, reviewing or cancelling transferred file data before approval'
+    }
+
+    # A different writer wins the name after review but before approval.
+    [IO.File]::WriteAllText($file, 'keep existing')
+    Click 'Copy file'
+    $null = Wait-Until 'the late collision is reported and the listing refreshes' {
+        ((Get-NativeTextLabels) -like "Copy failed $dot *already exists*") -and (Find-Element 'source-only.txt' $button)
+    }
+    if ([IO.File]::ReadAllText($file) -cne 'keep existing' -or [IO.File]::ReadAllText($targetTrace) -cne $priorTarget) {
+        throw 'The collision replaced a file or opened a destination for writing'
+    }
+    [IO.File]::Move($file, (Join-Path $peerRoot 'late-collision.txt'))
+    Click 'Refresh'
+    $null = Wait-Until 'the destination name is free' {
+        (Find-Element 'config/' $button) -and !(Find-Element 'source-only.txt' $button)
+    }
+
+    Review-PinnedFile
+    Click 'Copy file'
+    $null = Wait-Until 'the copied file appears in the second drawer' {
+        (Find-Element 'Copied /shell directory/nested/source-only.txt') -and
+            (Find-Element 'source-only.txt' $button) -and [IO.File]::Exists($file)
+    }
+    Wait-Focus $target
+    Invoke-SftpFolderAction 'Clear pinned file'
+    $null = Wait-Until 'clear the file pin independently of the folder reference' { Find-Element 'File pin cleared' }
+    $null = Control @('focus-pane','--pane',"$source")
+    Wait-Focus $source
+    $null = Wait-Until 'the original drawer drops its pin indicator' {
+        (Find-Element $beforeLabel) -and (Find-Element 'source-only.txt' $button) -and
+            !(Find-Element "Pinned for copy $dot /shell directory/source-only.txt")
+    }
+    $null = Control @('focus-pane','--pane',"$target")
+    Wait-Focus $target
+    $null = Wait-Until 'return to the copied file' { (Find-Element $afterLabel) -and (Find-Element 'source-only.txt' $button) }
+    # Preserve the bytes for Rust and restore the compared tree.
+    [IO.File]::Move($file, (Join-Path $peerRoot 'pinned-copy.bin'))
+    Click 'Up'
+    $null = Wait-Until 'return to the compared folder' { Find-Element 'current-only.txt' $button }
+}
+
 function Wait-FolderReport {
     $null = Wait-Until 'the report identifies both hosts at the same remote path' {
         $labels = Get-NativeTextLabels
@@ -301,6 +385,7 @@ try {
         (Find-Element 'Copied /shell directory/source-only.txt') -and (Find-Element 'source-only.txt' $button)
     }
     [IO.File]::Move($destination, (Join-Path $peerRoot 'late-reply.bin'))
+    Test-PinnedFileCopy
     Window-FolderAction $compare
     Wait-FolderReport
     $null = Control @('close-pane','--pane',"$source")
