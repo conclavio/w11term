@@ -6496,7 +6496,7 @@ async fn native_ssh_group_checks_failed_services() {
             .lines()
             .map(|line| line.split_once(' ').unwrap().0)
             .collect();
-        let mut expected = vec!["failed-services"; if name == "Witness" { 0 } else { 3 }];
+        let mut expected = vec!["failed-services"; if name == "Witness" { 0 } else { 4 }];
         if name == "Fleet West" {
             // The inspector may also start sampling Health in the background.
             expected.insert(1, "details");

@@ -7,6 +7,7 @@ const PREVIEW: usize = 8;
 struct Host {
     pane: u64,
     name: String,
+    address: String,
     generation: Option<u64>,
     expanded: bool,
     result: Option<Result<Vec<ServiceUnit>, String>>,
@@ -118,6 +119,40 @@ pub(super) struct Page {
 }
 
 impl Page {
+    fn affected(&self) -> Option<BTreeSet<u64>> {
+        if !self.idle() {
+            return None;
+        }
+        let panes: BTreeSet<_> = self
+            .hosts
+            .iter()
+            .filter_map(|host| {
+                matches!(&host.result, Some(Ok(units)) if !units.is_empty()).then_some(host.pane)
+            })
+            .collect();
+        (!panes.is_empty() && panes.len() < self.hosts.len()).then_some(panes)
+    }
+
+    fn matches_selection(
+        &self,
+        offered: &BTreeSet<u64>,
+        checked: &BTreeSet<u64>,
+        visible: &BTreeMap<u64, &str>,
+        logins: &BTreeMap<u64, u64>,
+    ) -> bool {
+        self.affected().as_ref() == Some(offered)
+            && self.panes() == *checked
+            && self
+                .hosts
+                .iter()
+                .filter(|host| offered.contains(&host.pane))
+                .all(|host| {
+                    visible.get(&host.pane).copied() == Some(host.address.as_str())
+                        && host.generation.is_some()
+                        && logins.get(&host.pane).copied() == host.generation
+                })
+    }
+
     pub(super) fn toggle_units(&mut self, pane: u64) {
         if let Some(host) = self.hosts.iter_mut().find(|host| host.pane == pane) {
             host.expanded = !host.expanded;
@@ -177,6 +212,15 @@ impl Page {
 
     pub(super) fn view(&self, id: TabId, revision: u64, ctx: &ViewContext<TerminalApp>) -> View {
         let running = !self.idle();
+        let select = self.affected().map_or_else(View::empty, |panes| {
+            let label = format!("Select affected ({})", panes.len());
+            Button::new()
+                .automation_name("Select hosts with failures")
+                .on_click(ctx.callback(move |_| {
+                    message(id, Action::SelectFailedHosts(revision, panes.clone()))
+                }))
+                .content(label)
+        });
         let rows = self
             .hosts
             .iter()
@@ -217,6 +261,7 @@ impl Page {
                                 } else {
                                     "Check again"
                                 }),
+                            select,
                         )),
                     TextBlock::new()
                         .text(&self.summary)
@@ -237,6 +282,35 @@ impl Page {
 }
 
 impl TerminalApp {
+    pub(super) fn select_group_failures(
+        &mut self,
+        id: TabId,
+        revision: u64,
+        offered: BTreeSet<u64>,
+    ) {
+        let Some(logins) = self.follow_up_logins(id, &offered) else {
+            return;
+        };
+        let roster = self.host_group_targets();
+        let Some(group) = self
+            .host_group_mut(id)
+            .filter(|group| group.health_check.revision == revision)
+        else {
+            return;
+        };
+        let checked = group.selected_shown(&roster);
+        let visible = group.visible_addresses(&roster);
+        let Some(page) = &mut group.health_check.failed_services else {
+            return;
+        };
+        if !page.matches_selection(&offered, &checked, &visible, &logins) {
+            page.feedback = Some("The affected hosts or their SSH logins changed. Review the roster and check again.".into());
+            return;
+        }
+        group.load_scoped_draft(group.draft.clone(), offered);
+        group.health_check.failed_services = None;
+    }
+
     pub(super) fn open_group_failure(
         &mut self,
         id: TabId,
@@ -315,6 +389,7 @@ impl TerminalApp {
             hosts.push(Host {
                 pane,
                 name: target.names.display(pane),
+                address: target.names.address().into(),
                 generation,
                 expanded: false,
                 result,
@@ -361,6 +436,7 @@ mod tests {
             .map(|pane| Host {
                 pane,
                 name: format!("Pane {pane}"),
+                address: format!("ops@{pane}:22"),
                 generation: Some(100 + pane),
                 expanded: false,
                 result: None,
@@ -375,6 +451,67 @@ mod tests {
             },
             stopped,
         )
+    }
+
+    #[test]
+    fn mixed_results_select_only_confirmed_failures_on_original_logins() {
+        let (mut page, _stopped) = pending();
+        assert_eq!(page.affected(), None);
+        let unit = ServiceUnit::parse_instance("web.service").unwrap();
+        page.finish(Ok(vec![
+            (1, Ok(vec![unit])),
+            (2, Err("denied".into())),
+            (3, Ok(vec![])),
+        ]));
+        let failed = BTreeSet::from([1]);
+        assert_eq!(page.affected().as_ref(), Some(&failed));
+        let checked = page.panes();
+        let visible = BTreeMap::from([(1, "ops@1:22")]);
+        let logins = BTreeMap::from([(1, 101)]);
+        assert!(page.matches_selection(&failed, &checked, &visible, &logins));
+        assert!(!page.matches_selection(&BTreeSet::from([1, 2]), &checked, &visible, &logins));
+        assert!(!page.matches_selection(&failed, &BTreeSet::from([2, 3]), &visible, &logins));
+        assert!(!page.matches_selection(&failed, &checked, &BTreeMap::new(), &logins));
+        assert!(!page.matches_selection(
+            &failed,
+            &checked,
+            &BTreeMap::from([(1, "ops@changed:22")]),
+            &logins
+        ));
+        assert!(!page.matches_selection(&failed, &checked, &visible, &BTreeMap::from([(1, 102)])));
+        assert!(!page.matches_selection(&failed, &checked, &visible, &BTreeMap::new()));
+    }
+
+    #[test]
+    fn a_replaced_login_blocks_the_entire_follow_up() {
+        let (mut page, _stopped) = pending();
+        let unit = ServiceUnit::parse_instance("web.service").unwrap();
+        page.finish(Ok(vec![
+            (1, Ok(vec![unit.clone()])),
+            (2, Ok(vec![unit])),
+            (3, Ok(vec![])),
+        ]));
+        let failed = BTreeSet::from([1, 2]);
+        let checked = page.panes();
+        let visible = BTreeMap::from([(1, "ops@1:22"), (2, "ops@2:22"), (3, "ops@3:22")]);
+        let mut logins = BTreeMap::from([(1, 101), (2, 102)]);
+        assert!(page.matches_selection(&failed, &checked, &visible, &logins));
+        logins.insert(2, 202);
+        assert!(!page.matches_selection(&failed, &checked, &visible, &logins));
+        assert!(!page.matches_selection(&BTreeSet::from([1]), &checked, &visible, &logins));
+    }
+
+    #[test]
+    fn no_selection_action_for_uniform_or_canceled_checks() {
+        let unit = ServiceUnit::parse_instance("web.service").unwrap();
+        for units in [vec![], vec![unit]] {
+            let (mut page, _stopped) = pending();
+            page.finish(Ok((1..=3).map(|pane| (pane, Ok(units.clone()))).collect()));
+            assert!(page.affected().is_none());
+        }
+        let (mut page, _stopped) = pending();
+        page.finish(Err("Canceled".into()));
+        assert!(page.affected().is_none());
     }
 
     #[test]
