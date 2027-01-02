@@ -364,9 +364,16 @@ impl TerminalApp {
                     self.history_from_files(live)
                 };
                 let running = self.running_from_files(live);
-                let back = live
-                    .files
-                    .back_message(pane, health || history.is_some() || running.is_some())?;
+                let search = self.history_search_from_files(live);
+                let parent = health || history.is_some() || running.is_some() || search.is_some();
+                let back = live.files.back_message(pane, parent)?;
+                if let Some(visit) = search
+                    && matches!(back, Message::Files(FileAction::Close(_)))
+                {
+                    return Some(Message::WindowHistory(
+                        pane_picker::WindowHistoryAction::BackFromFiles(visit.clone()),
+                    ));
+                }
                 if let Some(visit) = running
                     && matches!(back, Message::Files(FileAction::Close(_)))
                 {

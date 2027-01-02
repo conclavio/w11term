@@ -548,6 +548,7 @@ pub enum Shortcut {
     PickerCompareCommand,
     PickerInsertCommand,
     PickerHistoryShell,
+    PickerHistoryFolder,
     PickerEditCommand,
     PickerConfirmCommandEdit,
     PickerCancelCommandEdit,
@@ -2690,6 +2691,11 @@ impl State {
                             && !ime::native_composing(message.hwnd) =>
                     {
                         Shortcut::PickerHistoryShell
+                    }
+                    (PickerStage::CommandHistory, 0x73)
+                        if modifiers().is_empty() && !ime::native_composing(message.hwnd) =>
+                    {
+                        Shortcut::PickerHistoryFolder
                     }
                     (PickerStage::ComposeCommand, 0x72)
                         if self.draft_field_focused
@@ -5427,7 +5433,7 @@ mod tests {
     }
 
     #[test]
-    fn history_shell_shortcut_opens_once_and_stays_local_after_the_picker_closes() {
+    fn history_folder_shortcuts_open_once_and_stay_local_after_the_picker_closes() {
         let _keys = unmodified_keyboard();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
@@ -5445,6 +5451,14 @@ mod tests {
         assert!(state.handle(&f4(WM_KEYDOWN, true)));
         assert!(state.handle(&f4(WM_KEYUP, false)));
         assert_eq!(actions.take(), [Shortcut::PickerHistoryShell]);
+        keys[VK_SHIFT.0 as usize] = 0;
+        unsafe { SetKeyboardState(&keys).unwrap() };
+        state.picker = Some(PickerStage::CommandHistory);
+        assert!(state.handle(&f4(WM_KEYDOWN, false)));
+        state.picker = None;
+        assert!(state.handle(&f4(WM_KEYDOWN, true)));
+        assert!(state.handle(&f4(WM_KEYUP, false)));
+        assert_eq!(actions.take(), [Shortcut::PickerHistoryFolder]);
     }
 
     #[test]

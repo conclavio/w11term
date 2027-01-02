@@ -9396,7 +9396,9 @@ impl Component for TerminalApp {
                 Shortcut::PickerComparePane => self.compare_picker_panes(None, context),
                 Shortcut::PickerCompareCommand => self.compare_window_command(context),
                 Shortcut::PickerInsertCommand => self.insert_window_command(context),
-                Shortcut::PickerHistoryShell => self.new_tab_from_history_result(context),
+                Shortcut::PickerHistoryShell | Shortcut::PickerHistoryFolder => {
+                    self.history_directory_shortcut(shortcut, context)
+                }
                 Shortcut::PickerEditCommand => self.edit_window_command(context),
                 Shortcut::PickerConfirmCommandEdit => self.confirm_command_edit(context),
                 Shortcut::PickerCancelCommandEdit => self.finish_command_edit(false, context),

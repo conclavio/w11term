@@ -7,6 +7,7 @@ use w11term::control::CommandStatus;
 use w11term::events::CommandLink;
 mod copy_menu;
 mod directory;
+pub use directory::DirectoryVisit;
 mod edit;
 mod export;
 mod matches;
@@ -47,7 +48,8 @@ pub enum Action {
     Save(Arc<()>),
     SaveOutput(Arc<()>, Selection),
     ReadOutput(Arc<()>, Selection),
-    Shell(Arc<()>, Selection, directory_split::Destination),
+    Directory(Arc<()>, Selection, directory::Request),
+    BackFromFiles(Arc<DirectoryVisit>),
     Insert(Arc<()>, Selection),
     Compose(Arc<()>, Selection),
     ChangeDraft(Arc<()>, String),
@@ -681,6 +683,10 @@ impl TerminalApp {
         mut action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        if let Action::BackFromFiles(visit) = action {
+            self.restore_search_from_files(visit, ctx);
+            return;
+        }
         if let Some(editor) = self
             .picker
             .as_mut()
@@ -844,8 +850,8 @@ impl TerminalApp {
                     self.export_command_output(target.pane, &command, ctx);
                 }
             }
-            Action::Shell(launch, target, destination) => {
-                self.open_history_result_shell(&launch, target, destination, ctx);
+            Action::Directory(launch, target, requested) => {
+                self.open_history_directory(&launch, target, requested, ctx);
             }
             Action::Compose(launch, target)
                 if Arc::ptr_eq(&launch, &picker.launch)

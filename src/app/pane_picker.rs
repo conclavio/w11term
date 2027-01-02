@@ -45,7 +45,7 @@ pub use saved_layouts::{LoadedLayouts, PaneLayoutChoice};
 pub use text_search::Action as TextAction;
 pub use text_search::RemoteReveal;
 pub use window_history::Action as WindowHistoryAction;
-pub(super) use window_history::WindowHistoryReturn;
+pub(super) use window_history::{DirectoryVisit, WindowHistoryReturn};
 pub(super) use workspace_search::Action as WorkspaceSearchAction;
 pub(super) const FIND_TEXT_LABEL: &str = "Find in all panes…";
 
@@ -3487,6 +3487,35 @@ impl TerminalApp {
             .match_offer(picker.selected)
             .map_or(CommandAction::Run, |(_, action)| action);
         self.accept_picker(action, ctx);
+    }
+
+    // Both completed and running commands return to their picker only after
+    // the user has retraced any nested folders in this visit.
+    fn reveal_picker_directory(
+        &mut self,
+        pane: u64,
+        generation: u64,
+        tab: TabId,
+        path: String,
+        visit: file_drawer::CommandVisit,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.close_picker(ctx);
+        if !self.tabs.select(tab) {
+            return;
+        }
+        if self.files_from_health(pane, Some(generation)) {
+            self.close_health();
+        }
+        self.file_action(FileAction::Reveal(pane, generation, path, None), ctx);
+        if let Some(Page::Terminal(live)) = self.tabs.get_mut(tab).map(|tab| &mut tab.page)
+            && live.files.open
+            && live.session.ssh_connection_generation() == Some(generation)
+        {
+            live.files.begin_directory_visit(visit);
+        }
+        self.sync_selection(ctx);
+        self.activate(ctx);
     }
 
     pub(super) fn accept_picker(&mut self, action: CommandAction, ctx: &ComponentContext<Self>) {

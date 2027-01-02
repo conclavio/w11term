@@ -4950,13 +4950,15 @@ async fn native_running_command_directory_returns_to_live_search() {
             "\x1b]133;A\x07$ \x1b]133;B\x07build\r\n\x1b]133;C;cmdline_url=build\x07",
             "\x1b]133;D;0\x07",
             "\x1b]133;A\x07$ \x1b]133;B\x07build\r\n\x1b]133;C;cmdline_url=build\x07",
-            "\x1b]7;file:///changed\x07build-started\r\n",
+            "\x1b]7;file:///changed\x07build-started part-A part-B\r\n",
         ),
     )
     .unwrap();
     // A new capture still matches the search but its directory belongs to another host.
     let replacement = concat!(
         "\x1b]133;D;0\x07\x1b]7;file://unrelated.example/srv/Project%20One\x07",
+        // The newest matching completion has the same path but a foreign authority.
+        "\x1b]133;A\x07$ \x1b]133;B\x07review\r\n\x1b]133;C\x07part-X\r\n\x1b]133;D;0\x07",
         "\x1b]133;A\x07$ \x1b]133;B\x07build faster:1ms\r\n",
         "\x1b]133;C;cmdline_url=build%20faster%3A1ms\x07replacement-started\r\n",
     );

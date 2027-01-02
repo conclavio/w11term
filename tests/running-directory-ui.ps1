@@ -28,6 +28,28 @@ function Assert-RunningSearch {
     $null = Wait-CheckBox $fuzzy On
     Wait-Focus $local
 }
+function Test-BuildHit([string]$Position) {
+    # The SSH fixture writes a grid-size marker each time Files resizes its
+    # pane. Check the command and hit independently of those trailing bytes.
+    $rootView = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $kind = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+    $prefix = $source + $Position + 'build-started part-A part-B'
+    foreach ($item in $rootView.FindAll([System.Windows.Automation.TreeScope]::Descendants, $kind)) {
+        $name = $item.Current.Name
+        if ($name -and $name.StartsWith($prefix) -and $name.EndsWith($sep + 'build') -and !$item.Current.IsOffscreen) {
+            return $true
+        }
+    }
+    return $false
+}
+function Visit-NestedReport {
+    Click-RunningTool 'reports/'
+    Click-RunningTool 'Open folder'
+    $null = Wait-Until 'the nested report' { Find-Element 'done.txt' $button }
+    Click-RunningTool $back
+    $null = Wait-Until 'Back first returns to the command directory' { Find-Element 'build.txt' $button }
+    Click-RunningTool $back
+}
 function Open-RunningFolder {
     Click-RunningTool $folder
     Wait-Focus $remote
@@ -77,12 +99,7 @@ try {
     Click-RunningTool 'Show recent command output'
     $null = Wait-Until 'preview of the original build' { Find-Element 'Hide recent command output' }
     Open-RunningFolder
-    Click-RunningTool 'reports/'
-    Click-RunningTool 'Open folder'
-    $null = Wait-Until 'the nested report' { Find-Element 'done.txt' $button }
-    Click-RunningTool $back
-    $null = Wait-Until 'Back first returns to the command directory' { Find-Element 'build.txt' $button }
-    Click-RunningTool $back
+    Visit-NestedReport
     Assert-RunningSearch
     $null = Wait-Until 'Back restores the original preview' {
         (Find-Element 'Hide recent command output' $button) -and (Find-Element $folder $button)
@@ -108,6 +125,50 @@ try {
     Press-Key 0x1b
     $null = Wait-Until 'Escape closes the restored picker' { !(Find-Element $search) }
     Wait-Focus $local
+
+    # The original build has finished. The newer result has a foreign OSC 7
+    # authority pointing at the same path and must not inherit the Files action.
+    $history = 'Search commands across panes'
+    $open = 'Open command directory in Files'
+    $terms = 'exit:0 out:part'
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $ssh = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
+    $sep = " $dot "
+    $source = "Pane $remote$sep$($ssh.user)@$($ssh.host):$($ssh.port)${sep}palette-ssh${sep}exit 0$sep"
+    $foreign = "${source}part-X${sep}review"
+    $second = "2 of 2$sep"
+    Run-Palette ('Find command history' + [char]0x2026)
+    $field = Wait-PickerEditor $history 'search the two completed SSH commands from PowerShell'
+    $field.GetCurrentPattern($value).SetValue($terms)
+    $null = Wait-Until 'the newest output result cannot open a foreign folder' {
+        (Find-Element $foreign $button -Visible) -and (Test-BuildHit '') -and
+            !(Find-Element $open $button)
+    }
+    Press-Key 0x73 # F4
+    $null = Wait-Until 'F4 rejects the foreign directory without leaving history' {
+        (Find-Element 'No usable working directory for this command.') -and (Find-Element $history)
+    }
+    Wait-Focus $local
+    Press-Key 0x28 # Down selects the older build.
+    $null = Wait-Until 'the original build offers Files' { Find-Element $open $button -Visible }
+    Click-RunningTool 'Next output match'
+    $null = Wait-Until 'the second build output marker is selected' { Test-BuildHit $second }
+    Click-RunningTool $open
+    Wait-Focus $remote
+    $null = Wait-Until 'Files uses the completed build directory rather than the later OSC 7 path' {
+        (Find-Element '/srv/Project One') -and (Find-Element 'build.txt' $button) -and !(Find-Element $history)
+    }
+    Visit-NestedReport
+    $field = Wait-PickerEditor $history 'return to completed commands'
+    Wait-Focus $local
+    $null = Wait-Until 'Back restores the exact output query and second hit on the older result' {
+        $field.GetCurrentPattern($value).Current.Value -ceq $terms -and (Find-Element $foreign $button) -and
+            (Test-BuildHit $second) -and (Find-Element $open $button -Visible)
+    }
+    Press-Key 0x26 # Up selects the foreign command again.
+    $null = Wait-Until 'Files is no longer offered after moving away from the build' {
+        (Find-Element $foreign $button) -and !(Find-Element $open $button)
+    }
 } finally {
     Close-FixtureApp $app
 }

@@ -191,22 +191,14 @@ impl TerminalApp {
                     fuzzy: picker.fuzzy_search,
                     preview: picker.running_output_open(),
                 });
-                self.close_picker(ctx);
-                if !self.tabs.select(tab) {
-                    return;
-                }
-                if self.files_from_health(pane, Some(target.generation)) {
-                    self.close_health();
-                }
-                self.file_action(FileAction::Reveal(pane, target.generation, path, None), ctx);
-                if let Some(Page::Terminal(live)) = self.tabs.get_mut(tab).map(|tab| &mut tab.page)
-                    && live.files.open
-                    && live.session.ssh_connection_generation() == Some(target.generation)
-                {
-                    live.files.begin_running_visit(visit);
-                }
-                self.sync_selection(ctx);
-                self.activate(ctx);
+                self.reveal_picker_directory(
+                    pane,
+                    target.generation,
+                    tab,
+                    path,
+                    file_drawer::CommandVisit::Running(visit),
+                    ctx,
+                );
             }
         }
     }
