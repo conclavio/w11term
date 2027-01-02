@@ -273,6 +273,14 @@ try {
     Wait-CopyHit 'Q10001'
     Press-Key 0x70 # Rebound Find previous (N)
     Wait-CopyHit 'Q10000'
+    Press-Key 0xbd # Jump back to the match from the previous window.
+    Wait-CopyHit 'Q10001'
+    Press-Key 0xbb # Forward, back and step again from the restored hit.
+    Wait-CopyHit 'Q10000'
+    Press-Key 0xbd
+    Wait-CopyHit 'Q10001'
+    Press-Key 0x70
+    Wait-CopyHit 'Q10000'
     Press-Key 0x32
     Press-Key 0x4e # 2n
     Wait-CopyHit 'Q10002'
@@ -283,6 +291,10 @@ try {
     Press-Key 0x33
     Press-Key 0x70 # 3N
     Wait-CopyHit 'Q10000' 'Q'
+    Press-Key 0xbd # The private literal search can resume after a jump too.
+    Wait-CopyHit 'Q10003' 'Q'
+    Press-Key 0x70
+    Wait-CopyHit 'Q10002' 'Q'
     Press-Key 27
     $null = Wait-Until 'paged copy mode closed' { !(Copy-ModeOpen) }
     Wait-Focus $remote

@@ -81,11 +81,7 @@ impl CopyMode {
     // even if the user keeps starting new searches before leaving copy mode.
     pub(super) fn keep_scan(&mut self, active: &CopyMatch) {
         for stop in self.jumps.back.iter_mut().chain(&mut self.jumps.forward) {
-            if stop
-                .hit
-                .as_ref()
-                .is_some_and(|hit| !hit.compatible_with(active))
-            {
+            if stop.hit.as_mut().is_some_and(|hit| !hit.retain_for(active)) {
                 stop.hit = None;
             }
         }

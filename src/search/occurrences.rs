@@ -16,7 +16,10 @@ pub struct CopyMatch {
     // None borrows the pane's closed Find scan. Crossing its edge creates a
     // private window so the pane's query and selected result never change.
     scan: Option<Arc<Search>>,
-    from_find: bool,
+    // One identity per independent * or # search, shared across its pages.
+    // None denotes the pane's original Find session.
+    private: Option<Arc<()>>,
+    resume: Option<Position>,
 }
 
 impl std::fmt::Debug for CopyMatch {
@@ -30,7 +33,8 @@ impl From<LineTarget> for CopyMatch {
         Self {
             hit,
             scan: None,
-            from_find: true,
+            private: None,
+            resume: None,
             checked: None,
         }
     }
@@ -46,18 +50,20 @@ impl CopyMatch {
     ) -> Option<Self> {
         let source = self.scan.as_deref().unwrap_or(find);
         let hit = self.hit;
-        if !hit.truncated
-            || hit
-                .index
-                .checked_add_signed(direction)
-                .is_some_and(|i| i < hit.total)
+        if self.resume.is_none()
+            && (!hit.truncated
+                || hit
+                    .index
+                    .checked_add_signed(direction)
+                    .is_some_and(|i| i < hit.total))
         {
             self.hit = source.step_copy_match(term, hit, direction)?;
             return Some(self);
         }
         // A new window needs a fresh scan. Never silently join a selection
         // from a frozen Find result to later output or another screen.
-        if source.target_at(hit.index)? != hit
+        if (self.resume.is_none() && source.target_at(hit.index)? != hit)
+            || !source.same_scan(hit)
             || source.open
             || source.query.is_empty()
             || source.match_seqno != term.current_seqno()
@@ -68,10 +74,19 @@ impl CopyMatch {
             return None;
         }
         let forward = direction > 0;
-        let to_next = if forward {
-            hit.total - hit.index
+        let (cut, to_next) = if let Some(position) = self.resume.take() {
+            // The jump points into a retired page. Seek from the recorded
+            // cell rather than using its index in the currently cached page.
+            (Some(position), 1)
         } else {
-            hit.index + 1
+            (
+                source.next_boundary(forward),
+                if forward {
+                    hit.total - hit.index
+                } else {
+                    hit.index + 1
+                },
+            )
         };
         let remaining = direction - direction.signum() * to_next as isize;
         let mut page = Search {
@@ -83,22 +98,47 @@ impl CopyMatch {
             alternate: source.alternate,
             ..Search::default()
         };
-        let first = page.load_page(term, forward, source.next_boundary(forward), cancelled)?;
+        let first = page.load_page(term, forward, cut, cancelled)?;
         let index = page.step_index(first, remaining, term, cancelled)?;
         self.hit = page.target_at(index)?;
         self.scan = Some(Arc::new(page));
         Some(self)
     }
 
-    /// Pane Find entries have no private index. Independent searches retain
-    /// their selection but release their match index when superseded.
-    pub(crate) fn compatible_with(&self, active: &Self) -> bool {
-        self.scan.as_ref().is_none_or(|old| {
-            active
-                .scan
+    /// Keep one match index for the trail. Different literal searches lose
+    /// their query and matches. Stops on older pages of this same search
+    /// keep just their coordinates and a reference to the shared query.
+    pub(crate) fn retain_for(&mut self, active: &Self) -> bool {
+        if let Some(id) = &self.private
+            && !active
+                .private
                 .as_ref()
-                .is_some_and(|scan| Arc::ptr_eq(scan, old))
-        })
+                .is_some_and(|next| Arc::ptr_eq(id, next))
+        {
+            return false;
+        }
+        let Some(old) = &self.scan else {
+            return true;
+        };
+        if active
+            .scan
+            .as_ref()
+            .is_some_and(|next| Arc::ptr_eq(old, next))
+        {
+            return true;
+        }
+        if self.resume.is_none() {
+            let Some(hit) = old.matches.get(self.hit.index) else {
+                return false;
+            };
+            self.resume = Some(hit.position());
+        }
+        self.scan = if self.private.is_some() {
+            active.scan.clone()
+        } else {
+            None
+        };
+        true
     }
 
     fn checked(mut self, term: &Terminal) -> Self {
@@ -149,7 +189,7 @@ impl CopyLookup {
         }
         let selection = match self {
             Self::Step(current) => {
-                let message = if current.from_find {
+                let message = if current.private.is_none() {
                     "Match unavailable · Reopen Find to refresh"
                 } else {
                     "Match unavailable · Press * to search again"
@@ -227,7 +267,8 @@ impl CopyLookup {
             hit: scan.target_at(index).ok_or(STALE)?,
             checked: None,
             scan: Some(Arc::new(scan)),
-            from_find: false,
+            private: Some(Arc::new(())),
+            resume: None,
         }
         .checked(term))
     }
@@ -307,6 +348,78 @@ mod tests {
         }
         assert_eq!(find.query, "unrelated");
         assert!(find.matches.is_empty());
+    }
+
+    #[test]
+    fn jumps_keep_the_same_search_but_release_pages_and_reject_a_different_search() {
+        let mut term = screen(100, 4, &"x".repeat(2 * LIMIT + 1));
+        let frame = Snapshot::capture(&term, None, 1, 0, String::new(), 0);
+        let id = ScreenId::from(&frame);
+        let find = Search::default();
+        let start = at(LIMIT - 2);
+        let first = || {
+            CopyLookup::Selection(
+                FindSelection::word(id, frame.seqno, frame.cols, start, start).unwrap(),
+            )
+            .resolve(&find, &term, 0, id, 1, || false)
+            .unwrap()
+        };
+        let mut retired = first();
+        assert_eq!(retired.hit.start, at(LIMIT - 1));
+        let weak = Arc::downgrade(retired.scan.as_ref().unwrap());
+        let active = CopyLookup::Step(retired.clone())
+            .resolve(&find, &term, 0, id, 1, || false)
+            .unwrap();
+        assert_eq!(active.hit.start, at(LIMIT));
+        assert!(retired.retain_for(&active));
+        assert!(weak.upgrade().is_none());
+        assert!(Arc::ptr_eq(
+            retired.scan.as_ref().unwrap(),
+            active.scan.as_ref().unwrap()
+        ));
+        assert!(active.scan.as_ref().unwrap().match_rows.is_empty());
+        let resumed = CopyLookup::Step(retired.clone())
+            .resolve(&find, &term, 0, id, 2, || false)
+            .unwrap();
+        assert_eq!(resumed.hit.start, at(LIMIT + 1));
+        assert!(retired.retain_for(&resumed));
+        let back = CopyLookup::Step(retired.clone())
+            .resolve(&find, &term, 0, id, -1, || false)
+            .unwrap();
+        assert_eq!(back.hit.start, at(LIMIT - 2));
+        assert!(!retired.retain_for(&first()));
+        term.advance_bytes("\r\nadded");
+        assert!(
+            CopyLookup::Step(retired)
+                .resolve(&find, &term, 0, id, 1, || false)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_retired_find_jump_seeks_from_the_exact_cell_in_the_original_regex() {
+        let term = screen(
+            100,
+            4,
+            &format!("{}Y{}", "x".repeat(LIMIT), "x".repeat(LIMIT)),
+        );
+        let frame = Snapshot::capture(&term, None, 1, 0, String::new(), 0);
+        let id = ScreenId::from(&frame);
+        let mut find = Search::default();
+        find.configure_with_mode("[xy]".into(), false, true, &term, 0);
+        let first = CopyMatch::from(find.line_target(&term).unwrap());
+        find.open = false;
+        let mut middle = CopyLookup::Step(first.clone())
+            .resolve(&find, &term, 0, id, 1, || false)
+            .unwrap();
+        assert_eq!(middle.hit.start, at(LIMIT));
+        assert!(middle.retain_for(&first));
+        assert!(middle.scan.is_none());
+        let back = CopyLookup::Step(middle)
+            .resolve(&find, &term, 0, id, -1, || false)
+            .unwrap();
+        assert_eq!(back.hit.start, first.hit.start);
+        assert_eq!(find.selected, Some(first.hit.index));
     }
 
     #[test]

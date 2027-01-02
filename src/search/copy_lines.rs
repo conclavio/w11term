@@ -32,6 +32,12 @@ pub(super) const STALE: &str = "Results changed. Try again.";
 pub(super) const PARTIAL: &str = "Regex skipped long lines. Use a literal search to include them.";
 
 impl Search {
+    pub(super) fn same_scan(&self, hit: LineTarget) -> bool {
+        hit.seqno == self.match_seqno
+            && hit.row_epoch == self.match_row_epoch
+            && hit.alternate == self.alternate
+    }
+
     // An unrelated append is fine while a pane-list request is debounced.
     // Reject a shifted occurrence or a rewrite, even of identical text.
     pub(super) fn retains_selection(&self, term: &Terminal, expected: LineTarget) -> bool {

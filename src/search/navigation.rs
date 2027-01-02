@@ -123,8 +123,12 @@ impl Search {
         }
         // Two pages can occupy the same row. Retire outstanding scrollbar
         // clicks even if the set of physical row numbers did not change.
-        self.match_rows = Default::default();
-        self.update_match_rows(term.screen().row_epoch());
+        if self.open {
+            self.match_rows = Default::default();
+            self.update_match_rows(term.screen().row_epoch());
+        } else {
+            self.match_row_epoch = term.screen().row_epoch();
+        }
         let next = next?;
         self.matches
             .binary_search_by_key(&next, Match::position)
