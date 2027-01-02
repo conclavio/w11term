@@ -163,7 +163,7 @@ impl TerminalApp {
         };
         let epoch = picker.text.epoch;
         let offered = plan.panes.len();
-        picker.text.watch_notice = Some("Setting line alerts…".into());
+        picker.text.result_notice = Some("Setting line alerts…".into());
         let here = self.registry.window_id();
         let current: HashMap<_, _> = self
             .picker_choices(Mode::Text, "")

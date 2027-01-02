@@ -114,7 +114,7 @@ Press **F8** or use the arrow beside the scope to switch between oldest and newe
 
 **This profile** searches panes opened from the same named local or SSH profile in any window. It includes independent SSH logins with the same username, host and port. Other profiles at that address stay out of the results. The profile scope appears in panes with a profile. Both SSH scopes appear in SSH panes.
 
-Press **F5** or choose **Refresh** to include later output. The same pane stays highlighted if it still matches, even if its position changes. Otherwise the first remaining result is selected. Refresh leaves the terminal views alone until you open a result.
+Press **F5** or choose **Refresh** to include later output. The list or preview stays on the same occurrence, even if newer output changes its number. If the line was overwritten or left scrollback, **Previous match unavailable** appears. The search selects the first available hit in the same pane, or the first remaining pane if necessary. Refresh leaves the terminal views alone until you open a result.
 
 Turn on **Match case** for case-sensitive matching or **Regex** for a regular expression. **Whole word** excludes matches next to Unicode word characters such as letters, digits, combining marks and underscores. These settings carry over to the selected pane’s Find bar. Queries accept up to 4,096 UTF-8 bytes, and results show `10,000+` when a pane contains additional matches. Regex search skips logical lines larger than 64 KiB and flags panes with incomplete results.
 
